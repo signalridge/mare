@@ -29,6 +29,10 @@ const fn essential_act(name: &'static str, desc: &'static str, contexts: &'stati
 pub const CORE_ACTIONS: &[CoreAction] = &[
     act("interrupt", "interrupt the agent · twice when idle: rewind picker (/undo)", &["editor"]),
     act("transcript", "expanded transcript", &["editor"]),
+    declining_act("transcript.page_up", "scroll transcript up a page", &["editor"]),
+    declining_act("transcript.page_down", "scroll transcript down a page", &["editor"]),
+    declining_act("transcript.top", "scroll transcript to top", &["editor"]),
+    declining_act("transcript.bottom", "scroll transcript to bottom", &["editor"]),
     act("keymap-help", "all key bindings (on an empty input)", &["editor"]),
     act("toggle-expand", "toggle compact / expanded tool output and thinking", &["editor"]),
     declining_act("quit-if-empty", "exit when the input is empty", &["editor"]),

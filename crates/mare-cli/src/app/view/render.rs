@@ -76,7 +76,7 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn reconcile_tasks_dock_clip(
+    pub(super) fn reconcile_tasks_dock_clip(
         &mut self,
         regions: &[RegionLines],
         below_pre_global_lines: &[Line],
@@ -318,6 +318,25 @@ impl App {
                 }
             }
             regions.push(RegionLines { kind, lines, cursor: region_cursor });
+        }
+
+        if self.fullscreen.is_some() {
+            self.render_fullscreen(
+                regions,
+                &theme,
+                w,
+                frame,
+                super::fullscreen::FullscreenDockMeta {
+                    completion_list_h,
+                    below_pre_global_lines,
+                    below_post_mh_owners,
+                    below_had_selected,
+                    below_tasks_submitted,
+                    below_other_submitted,
+                    below_other_priority_sig,
+                },
+            );
+            return;
         }
 
         let chrome_rows: usize = regions.iter().map(|r| r.lines.len()).sum();
@@ -565,7 +584,7 @@ impl App {
         }
     }
 
-    fn take_external_output(&mut self, theme: &Theme) -> Vec<Line> {
+    pub(super) fn take_external_output(&mut self, theme: &Theme) -> Vec<Line> {
         let mut commit = vec![];
         let ext = mare_tui::capture::take_frame();
         if !ext.is_empty() {
@@ -744,7 +763,7 @@ impl App {
     }
 
     /// Completion popup: Lua `mare.ui.CompletionPopup:render(p)` with generic `Fallback::Frame` + `Fallback::Lines`.
-    fn append_completion_popup(
+    pub(super) fn append_completion_popup(
         &self,
         live: &mut Vec<Line>,
         w: usize,
@@ -1453,13 +1472,13 @@ pub(super) enum NoticeTarget {
 }
 
 pub(super) struct NoticeLayout {
-    stream_end: usize,
-    pop_top: Option<usize>,
-    working_row: Option<usize>,
-    above_editor_top: Option<usize>,
-    completion_top: Option<usize>,
-    editor_top: usize,
-    max_h: usize,
+    pub(super) stream_end: usize,
+    pub(super) pop_top: Option<usize>,
+    pub(super) working_row: Option<usize>,
+    pub(super) above_editor_top: Option<usize>,
+    pub(super) completion_top: Option<usize>,
+    pub(super) editor_top: usize,
+    pub(super) max_h: usize,
 }
 
 fn line_has_ink_from(line: &Line, start_col: usize) -> bool {
@@ -1467,13 +1486,13 @@ fn line_has_ink_from(line: &Line, start_col: usize) -> bool {
     w > start_col && slice_cells(line, start_col, w).spans.iter().any(|sp| !sp.text.trim().is_empty())
 }
 
-struct OverlayBounds {
-    w: usize,
-    max_h: usize,
-    clear_row: bool,
+pub(super) struct OverlayBounds {
+    pub(super) w: usize,
+    pub(super) max_h: usize,
+    pub(super) clear_row: bool,
 }
 
-fn overlay_popup(
+pub(super) fn overlay_popup(
     live: &mut Vec<Line>,
     boxed: &[Line],
     pop_cursor: Option<(usize, usize)>,

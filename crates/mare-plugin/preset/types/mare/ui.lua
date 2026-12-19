@@ -1053,6 +1053,7 @@ function ui.image_id() end
 ---@field max_rows? integer Maximum rows replayed on resize reflow (`0` = unlimited; unset = terminal default).
 
 ---@class (exact) mare.TerminalOpts
+---@field alternate_screen? "auto"|"always"|"never" Alternate-screen fullscreen TUI with pinned bottom composer (`"auto"` | `"always"` | `"never"`, default `"auto"`).
 ---@field ambiwidth? "single"|"double" Width of East Asian ambiguous characters (`"single"` | `"double"`).
 ---@field clipboard? "auto"|"terminal" Clipboard backend preference (`"auto"` | `"terminal"`, default `"auto"`).
 ---@field color? "auto"|"truecolor"|"256"|"16"|"none" Terminal color depth override (default `"auto"`).

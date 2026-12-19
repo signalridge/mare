@@ -51,6 +51,7 @@ use startup::gate::StartupGate;
 pub(crate) use startup::trust::settle_and_ask_trust;
 pub(crate) use term::term_guard::{hand_off_terminal, reclaim_terminal_for_exit, take_back_terminal};
 use view::block::Block;
+use view::fullscreen::FullscreenState;
 use view::modal::Modal;
 use view::notices::Notices;
 use view::scrollback::HeldCommit;
@@ -246,6 +247,8 @@ struct App {
     cpr_position_epoch: u64,
     /// the Ctrl+T transcript overlay
     transcript: TranscriptView,
+    /// fullscreen alternate-screen mode with pinned bottom composer (`None` = inline scrollback)
+    fullscreen: Option<FullscreenState>,
     editor_prompt: String,
     editor_placeholder: Option<String>,
     editor_busy_placeholder: Option<String>,
@@ -519,7 +522,14 @@ impl App {
         self.height = rows as usize;
         self.ui.width.store(lw, std::sync::atomic::Ordering::Relaxed);
         self.ui.height.store(rows, std::sync::atomic::Ordering::Relaxed);
-        if self.transcript.is_open() {
+        if let Some(fs) = self.fullscreen.as_mut() {
+            fs.on_resize();
+            self.renderer.width = cols as usize;
+            self.renderer.height = (rows as usize).max(1);
+            if self.select.active() {
+                self.leave_select_mode();
+            }
+        } else if self.transcript.is_open() {
             self.renderer.width = cols as usize;
             self.renderer.height = (rows as usize).max(1);
             self.invalidate_live_area(now);
@@ -529,7 +539,9 @@ impl App {
         }
         self.invalidate_cpr();
         self.sync_position_known();
-        self.reflow.resized(lw as usize, now);
+        if self.fullscreen.is_none() {
+            self.reflow.resized(lw as usize, now);
+        }
         self.emit("ui/resize", serde_json::json!({ "width": lw, "height": rows }));
     }
 
@@ -559,13 +571,19 @@ impl App {
             }
         }
         if std::mem::take(&mut self.deferred_clear) && !self.transcript.is_open() {
-            self.renderer.clear_screen();
+            if let Some(fs) = self.fullscreen.as_mut() {
+                fs.clear();
+            } else {
+                self.renderer.clear_screen();
+            }
         }
         if let Some(title) = self.deferred_title.take() {
             mare_tui::out::title(&title);
         }
         if self.transcript.is_open() {
             self.transcript.frame.clear();
+        } else if let Some(fs) = self.fullscreen.as_mut() {
+            fs.invalidate_frame();
         }
     }
 

@@ -47,6 +47,8 @@ impl App {
             "interrupt" => {
                 if self.completion.is_open() {
                     self.completion.invalidate();
+                } else if self.working.is_none() && self.fullscreen_is_scrolled_up() {
+                    self.fullscreen_scroll_bottom();
                 } else if self.working.is_none() && matches!(self.ed().raw_text().trim(), "!" | "!!") {
                     self.bump_draft_generation();
                     self.ed().clear();
@@ -55,6 +57,30 @@ impl App {
                 }
             }
             "transcript" => self.transcript_overlay(),
+            "transcript.page_up" => {
+                if !self.is_fullscreen() {
+                    return false;
+                }
+                self.fullscreen_scroll_page(-1);
+            }
+            "transcript.page_down" => {
+                if !self.is_fullscreen() {
+                    return false;
+                }
+                self.fullscreen_scroll_page(1);
+            }
+            "transcript.top" => {
+                if !self.is_fullscreen() {
+                    return false;
+                }
+                self.fullscreen_scroll_top();
+            }
+            "transcript.bottom" => {
+                if !self.is_fullscreen() {
+                    return false;
+                }
+                self.fullscreen_scroll_bottom();
+            }
             // all key bindings, searchable; `?`
             // runs it on an empty input (its default binding's `when`)
             "keymap-help" => self.open_keymap_help(),
@@ -63,6 +89,9 @@ impl App {
                 // scrollback (via debounced reflow) and live blocks.
                 self.expand_all = !self.expand_all;
                 self.transcript.invalidate_cache();
+                if let Some(fs) = self.fullscreen.as_mut() {
+                    fs.invalidate_cache();
+                }
                 self.refresh_held_commits();
                 self.reflow.force_invalidated(app_now());
                 let mode = if self.expand_all { "expanded" } else { "compact" };
@@ -107,6 +136,9 @@ impl App {
             "redraw" => {
                 if self.transcript.is_open() {
                     self.transcript.frame.clear();
+                } else if let Some(fs) = self.fullscreen.as_mut() {
+                    fs.invalidate_cache();
+                    fs.invalidate_frame();
                 } else {
                     self.rebuild_history();
                 }

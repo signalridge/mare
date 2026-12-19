@@ -22,6 +22,7 @@ impl App {
         let detected_emoji_wide = mare_tui::termcaps::detect(&env).is_none_or(|c| c.emoji_wide);
         let resolved_icons = mare_shared::style::resolve_icons(icons_opt.as_deref(), &env, Some(detected_emoji_wide));
         let mut caps = serde_json::json!({
+            "alternate_screen": self.is_fullscreen(),
             "sync": self.renderer.caps.sync,
             "scroll_region": self.renderer.caps.scroll_region,
             "position_known": self.renderer.scroll_insert_ready(),

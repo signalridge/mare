@@ -32,7 +32,7 @@ KEY_TOKEN_NAMES = {
     "down": "↓",
 }
 _MOD_ORDER = {"c": (0, "ctrl"), "m": (1, "alt"), "s": (2, "shift"), "d": (3, "super")}
-_KEY_ALIASES = {"cr": "enter", "bs": "backspace", "del": "delete", "spc": "space", "lt": "<"}
+_KEY_ALIASES = {"cr": "enter", "bs": "backspace", "del": "delete", "spc": "space", "lt": "<", "gt": ">"}
 _LUA_PROBE = """
 local function probe(os_name)
   local function record_one(ctx, key, action, opts)

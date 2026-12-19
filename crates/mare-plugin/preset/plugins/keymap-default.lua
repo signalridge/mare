@@ -12,6 +12,10 @@ return {
 			{ "editor", "<C-d>", "quit-if-empty" },
 			{ "editor", "<C-o>", "toggle-expand" },
 			{ "editor", "<C-t>", "transcript" },
+			{ "editor", { "<PageUp>", "<S-PageUp>" }, "transcript.page_up" },
+			{ "editor", { "<PageDown>", "<S-PageDown>" }, "transcript.page_down" },
+			{ "editor", { "<C-Home>", "<M-lt>" }, "transcript.top" },
+			{ "editor", { "<C-End>", "<M-gt>" }, "transcript.bottom" },
 			{ "editor", "<C-s>", "steer" },
 			-- Only bind Alt+Enter to follow-up when Kitty keyboard is active (so Shift+Enter
 			-- and Alt+Enter are distinct); otherwise Alt+Enter stays newline (Apple Terminal

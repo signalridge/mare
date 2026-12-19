@@ -144,6 +144,9 @@ pub(crate) struct Cli {
     /// Start the TUI, quit once it is ready, and print how long each startup stage took
     #[arg(long, global = true)]
     pub(crate) profile_startup: bool,
+    /// Disable the alternate screen buffer and run the TUI in inline scrollback mode
+    #[arg(long, global = true)]
+    pub(crate) no_alt_screen: bool,
     /// Working directory
     #[arg(short = 'C', long, global = true)]
     pub(crate) cwd: Option<PathBuf>,

@@ -1,0 +1,636 @@
+//! Fullscreen alternate-screen viewport with a pinned bottom composer/dock.
+
+use super::render::{NoticeTarget, OverlayBounds, overlay_popup};
+use super::selection::highlight_selection;
+use crate::app::*;
+use mare_shared::layout::{RegionLines, StackRegion, clip_regions};
+
+const MIN_VIEWPORT_ROWS: usize = 3;
+const MAX_EXTERNAL_LINES: usize = 2000;
+
+/// Reading position in the fullscreen transcript viewport.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum ScrollPos {
+    #[default]
+    FollowBottom,
+    /// Anchored to `(block_idx, row_in_block, block_len)` so streaming and width resize keep the
+    /// reading spot without jumping when a block's height doesn't change.
+    Pinned { block_idx: usize, row_in_block: usize, block_len: usize },
+    /// Fallback absolute row offset when anchored before/between blocks (e.g. external output).
+    PinnedTop { row: usize },
+}
+
+struct FullscreenBlockCache {
+    width: usize,
+    viewport_rows: usize,
+    theme_gen: u64,
+    theme: Theme,
+    expand_all: bool,
+    show_reasoning: bool,
+    expand_key: Option<String>,
+    ext_len: usize,
+    blocks: usize,
+    prefix: std::sync::Arc<Vec<Line>>,
+    ranges: std::sync::Arc<Vec<(usize, usize, usize)>>,
+}
+
+/// Per-app state owned while the TUI runs in fullscreen alternate-screen mode.
+pub(in crate::app) struct FullscreenState {
+    pub(in crate::app) scroll: ScrollPos,
+    pub(in crate::app) unseen_output: bool,
+    /// Screen hit-rect `(row, col_start, col_end)` of the jump-to-bottom pill, when drawn.
+    pub(in crate::app) jump_pill_rect: Option<(usize, usize, usize)>,
+    pub(in crate::app) last_top: usize,
+    pub(in crate::app) last_viewport_h: usize,
+    pub(in crate::app) last_total_rows: usize,
+    pub(in crate::app) last_width: usize,
+    last_ranges: Vec<(usize, usize, usize)>,
+    cache: Option<FullscreenBlockCache>,
+    pub(in crate::app) external_lines: Vec<(usize, Line)>,
+    /// Previously emitted ANSI rows for per-row diffing.
+    pub(in crate::app) frame: Vec<String>,
+    pub(in crate::app) frame_width: usize,
+    pub(in crate::app) cursor: Option<(u16, u16)>,
+    /// Emit `ui/reflow` after the next fullscreen rewrap following a resize.
+    pub(in crate::app) pending_reflow_emit: bool,
+}
+
+impl FullscreenState {
+    pub(in crate::app) fn new() -> Self {
+        Self {
+            scroll: ScrollPos::FollowBottom,
+            unseen_output: false,
+            jump_pill_rect: None,
+            last_top: 0,
+            last_viewport_h: 0,
+            last_total_rows: 0,
+            last_width: 0,
+            last_ranges: Vec::new(),
+            cache: None,
+            external_lines: Vec::new(),
+            frame: Vec::new(),
+            frame_width: 0,
+            cursor: None,
+            pending_reflow_emit: false,
+        }
+    }
+
+    pub(in crate::app) fn invalidate_cache(&mut self) {
+        self.cache = None;
+    }
+
+    pub(in crate::app) fn invalidate_frame(&mut self) {
+        self.frame.clear();
+        self.cursor = None;
+    }
+
+    pub(in crate::app) fn clear(&mut self) {
+        self.scroll = ScrollPos::FollowBottom;
+        self.unseen_output = false;
+        self.jump_pill_rect = None;
+        self.last_top = 0;
+        self.last_total_rows = 0;
+        self.last_ranges.clear();
+        self.cache = None;
+        self.external_lines.clear();
+        self.invalidate_frame();
+    }
+
+    pub(in crate::app) fn is_scrolled_up(&self) -> bool {
+        !matches!(self.scroll, ScrollPos::FollowBottom)
+    }
+
+    pub(in crate::app) fn on_resize(&mut self) {
+        self.cache = None;
+        self.pending_reflow_emit = true;
+        self.invalidate_frame();
+    }
+
+    fn anchor_for_top(&self, top: usize) -> ScrollPos {
+        for &(block_idx, start, len) in &self.last_ranges {
+            if len > 0 && top >= start && top < start + len {
+                return ScrollPos::Pinned { block_idx, row_in_block: top - start, block_len: len };
+            }
+        }
+        ScrollPos::PinnedTop { row: top }
+    }
+
+    fn resolve_top(
+        &mut self,
+        ranges: &[(usize, usize, usize)],
+        total: usize,
+        viewport_h: usize,
+        width: usize,
+    ) -> usize {
+        let max_top = total.saturating_sub(viewport_h);
+        let top = match self.scroll {
+            ScrollPos::FollowBottom => {
+                self.unseen_output = false;
+                max_top
+            }
+            ScrollPos::Pinned { block_idx, row_in_block, block_len } => {
+                let width_changed = self.last_width > 0 && self.last_width != width;
+                let raw = ranges
+                    .iter()
+                    .find(|&&(idx, _, _)| idx == block_idx)
+                    .map(|&(_, start, new_len)| {
+                        let resolved_row = if width_changed && block_len > 0 && new_len != block_len {
+                            let scaled = (row_in_block * new_len) / block_len;
+                            self.scroll = ScrollPos::Pinned { block_idx, row_in_block: scaled, block_len: new_len };
+                            scaled
+                        } else {
+                            if new_len != block_len {
+                                let clamped = row_in_block.min(new_len.saturating_sub(1));
+                                self.scroll =
+                                    ScrollPos::Pinned { block_idx, row_in_block: clamped, block_len: new_len };
+                            }
+                            row_in_block
+                        };
+                        start + resolved_row.min(new_len.saturating_sub(1))
+                    })
+                    .unwrap_or(self.last_top);
+                raw.min(max_top)
+            }
+            ScrollPos::PinnedTop { row } => row.min(max_top),
+        };
+        if top >= max_top {
+            self.scroll = ScrollPos::FollowBottom;
+            self.unseen_output = false;
+        }
+        top
+    }
+
+    pub(in crate::app) fn scroll_by(&mut self, delta: isize) -> bool {
+        let max_top = self.last_total_rows.saturating_sub(self.last_viewport_h);
+        if max_top == 0 {
+            let changed = self.is_scrolled_up();
+            self.scroll = ScrollPos::FollowBottom;
+            self.unseen_output = false;
+            return changed;
+        }
+        let cur = if matches!(self.scroll, ScrollPos::FollowBottom) { max_top } else { self.last_top.min(max_top) };
+        let next = if delta < 0 {
+            cur.saturating_sub(delta.unsigned_abs())
+        } else {
+            cur.saturating_add(delta as usize).min(max_top)
+        };
+        if next >= max_top {
+            let changed = !matches!(self.scroll, ScrollPos::FollowBottom) || self.unseen_output;
+            self.scroll = ScrollPos::FollowBottom;
+            self.unseen_output = false;
+            self.last_top = max_top;
+            return changed;
+        }
+        let changed = next != cur || matches!(self.scroll, ScrollPos::FollowBottom);
+        self.last_top = next;
+        self.scroll = self.anchor_for_top(next);
+        changed
+    }
+
+    pub(in crate::app) fn scroll_top(&mut self) -> bool {
+        let max_top = self.last_total_rows.saturating_sub(self.last_viewport_h);
+        if max_top == 0 {
+            return false;
+        }
+        let changed = self.last_top != 0 || matches!(self.scroll, ScrollPos::FollowBottom);
+        self.last_top = 0;
+        self.scroll = self.anchor_for_top(0);
+        changed
+    }
+
+    pub(in crate::app) fn scroll_bottom(&mut self) -> bool {
+        let changed = self.is_scrolled_up() || self.unseen_output;
+        self.scroll = ScrollPos::FollowBottom;
+        self.unseen_output = false;
+        self.last_top = self.last_total_rows.saturating_sub(self.last_viewport_h);
+        changed
+    }
+
+    pub(in crate::app) fn hit_jump_pill(&self, row: u16, col: u16) -> bool {
+        self.jump_pill_rect.is_some_and(|(r, c0, c1)| row as usize == r && (col as usize) >= c0 && (col as usize) < c1)
+    }
+}
+
+pub(super) struct FullscreenDockMeta {
+    pub(super) completion_list_h: usize,
+    pub(super) below_pre_global_lines: Vec<Line>,
+    pub(super) below_post_mh_owners: Vec<bool>,
+    pub(super) below_had_selected: bool,
+    pub(super) below_tasks_submitted: usize,
+    pub(super) below_other_submitted: usize,
+    pub(super) below_other_priority_sig: u64,
+}
+
+impl App {
+    pub(in crate::app) fn is_fullscreen(&self) -> bool {
+        self.fullscreen.is_some()
+    }
+
+    pub(in crate::app) fn fullscreen_scroll_by(&mut self, delta: isize) -> bool {
+        self.fullscreen.as_mut().is_some_and(|fs| fs.scroll_by(delta))
+    }
+
+    pub(in crate::app) fn fullscreen_scroll_page(&mut self, delta_pages: isize) -> bool {
+        let Some(fs) = self.fullscreen.as_mut() else { return false };
+        let page = fs.last_viewport_h.saturating_sub(1).max(1) as isize;
+        fs.scroll_by(delta_pages * page)
+    }
+
+    pub(in crate::app) fn fullscreen_scroll_top(&mut self) -> bool {
+        self.fullscreen.as_mut().is_some_and(|fs| fs.scroll_top())
+    }
+
+    pub(in crate::app) fn fullscreen_scroll_bottom(&mut self) -> bool {
+        self.fullscreen.as_mut().is_some_and(|fs| fs.scroll_bottom())
+    }
+
+    pub(in crate::app) fn fullscreen_is_scrolled_up(&self) -> bool {
+        self.fullscreen.as_ref().is_some_and(|fs| fs.is_scrolled_up())
+    }
+
+    fn jump_pill_line(&self, unseen: bool, w: usize, theme: &Theme) -> Line {
+        let style = theme.style("MareSelection");
+        let label = if unseen {
+            if w >= 28 {
+                " ↓ New output · Ctrl+End "
+            } else if w >= 16 {
+                " ↓ New output "
+            } else {
+                " ↓ "
+            }
+        } else if w >= 32 {
+            " ↓ Back to bottom · Ctrl+End "
+        } else if w >= 12 {
+            " ↓ Bottom "
+        } else {
+            " ↓ "
+        };
+        Line::styled(label, style)
+    }
+
+    pub(super) fn render_fullscreen(
+        &mut self,
+        mut regions: Vec<RegionLines>,
+        theme: &Arc<Theme>,
+        w: usize,
+        frame: usize,
+        meta: FullscreenDockMeta,
+    ) {
+        // 1. Capture any external stdout/stderr anchored at the current block count so output
+        // stays chronologically interleaved with blocks and wraps cleanly to the terminal width.
+        let ext = self.take_external_output(theme);
+        if !ext.is_empty()
+            && let Some(fs) = self.fullscreen.as_mut()
+        {
+            if fs.is_scrolled_up() {
+                fs.unseen_output = true;
+            }
+            let anchor = self.blocks.len();
+            for line in ext {
+                fs.external_lines.push((anchor, line));
+            }
+            if fs.external_lines.len() > MAX_EXTERNAL_LINES {
+                let drop_n = fs.external_lines.len() - MAX_EXTERNAL_LINES;
+                fs.external_lines.drain(..drop_n);
+            }
+            fs.invalidate_cache();
+        }
+
+        // 2. Advance `self.committed` on finished blocks so the prefix cache stays immutable.
+        while self.committed < self.blocks.len() && self.blocks[self.committed].finished {
+            self.committed += 1;
+        }
+
+        // 3. Clip the pinned bottom dock, reserving at least `MIN_VIEWPORT_ROWS` for the transcript.
+        let min_vp = if self.height >= 8 { MIN_VIEWPORT_ROWS } else { 0 };
+        let dock_max_h = self.height.saturating_sub(min_vp).max(4).min(self.height.max(1));
+        let pre_clip_completion_h =
+            regions.iter().find(|r| r.kind == StackRegion::Completion).map_or(0, |r| r.lines.len());
+        let mut dummy_stream_end = 0usize;
+        clip_regions(&mut regions, dock_max_h, &mut dummy_stream_end, || self.status_line(w, theme, frame, true));
+        let mut rendered_list_h = 0usize;
+        let mut completion_visible = false;
+        if let Some(r) = regions.iter_mut().find(|r| r.kind == StackRegion::Completion && !r.lines.is_empty()) {
+            let post_clip_h = r.lines.len();
+            if post_clip_h < pre_clip_completion_h {
+                let mut re_lines = Vec::new();
+                rendered_list_h = self.append_completion_popup(&mut re_lines, w, theme, Some(post_clip_h));
+                r.lines = re_lines;
+            } else {
+                rendered_list_h = meta.completion_list_h;
+            }
+            completion_visible = rendered_list_h > 0 && !r.lines.is_empty();
+        }
+        self.completion.set_rendered(completion_visible, rendered_list_h);
+        self.reconcile_tasks_dock_clip(
+            &regions,
+            &meta.below_pre_global_lines,
+            &meta.below_post_mh_owners,
+            meta.below_had_selected,
+            meta.below_tasks_submitted,
+            meta.below_other_submitted,
+            meta.below_other_priority_sig,
+            dock_max_h,
+        );
+
+        let mut dock: Vec<Line> = Vec::new();
+        let mut working_row: Option<usize> = None;
+        let mut above_editor_top: Option<usize> = None;
+        let mut completion_top: Option<usize> = None;
+        let mut editor_top = 0usize;
+        let mut editor_len = 0usize;
+        let mut status_row: Option<usize> = None;
+        let mut status_len = 0usize;
+        let mut cursor: Option<(usize, usize)> = None;
+        for r in regions {
+            if r.kind == StackRegion::Live {
+                continue;
+            }
+            let start = dock.len();
+            match r.kind {
+                StackRegion::Working if !r.lines.is_empty() => working_row = Some(start),
+                StackRegion::AboveEditor if !r.lines.is_empty() => above_editor_top = Some(start),
+                StackRegion::Completion if !r.lines.is_empty() => completion_top = Some(start),
+                StackRegion::Editor => {
+                    editor_top = start;
+                    editor_len = r.lines.len();
+                    if self.modal.is_none()
+                        && let Some((cr, cc)) = r.cursor
+                    {
+                        cursor = Some((start + cr, cc));
+                    }
+                }
+                StackRegion::Status if !r.lines.is_empty() => {
+                    status_row = Some(start);
+                    status_len = r.lines.len();
+                }
+                _ => {}
+            }
+            dock.extend(r.lines);
+        }
+
+        let screen_h = self.height.max(1);
+        if dock.len() > screen_h {
+            let cut = dock.len() - screen_h;
+            dock.drain(..cut);
+            working_row = working_row.and_then(|r| r.checked_sub(cut));
+            above_editor_top = above_editor_top.and_then(|r| r.checked_sub(cut));
+            completion_top = completion_top.and_then(|r| r.checked_sub(cut));
+            editor_top = editor_top.saturating_sub(cut);
+            status_row = status_row.and_then(|r| r.checked_sub(cut));
+            cursor = cursor.map(|(r, c)| (r.saturating_sub(cut), c));
+        }
+        let viewport_h = screen_h.saturating_sub(dock.len());
+
+        // 4. Render cached finished blocks + live suffix blocks into the top transcript viewport.
+        let theme_gen = mare_shared::style::theme_gen();
+        let expand_key = self.editor_action_key("toggle-expand");
+        let committed = self.committed.min(self.blocks.len());
+        let (prefix, suffix, all_ranges, total, top, unseen, scrolled_up) = {
+            let _vp = mare_tui::image::viewport_rows(viewport_h.max(1));
+            let fs = self.fullscreen.as_mut().expect("fullscreen active");
+            let ext_len = fs.external_lines.len();
+            let stale = fs.cache.as_ref().is_none_or(|c| {
+                c.width != w
+                    || c.viewport_rows != viewport_h
+                    || c.theme_gen != theme_gen
+                    || c.theme != **theme
+                    || c.expand_all != self.expand_all
+                    || c.show_reasoning != self.show_reasoning
+                    || c.expand_key != expand_key
+                    || c.ext_len != ext_len
+                    || c.blocks > committed
+            });
+            if stale {
+                fs.cache = Some(FullscreenBlockCache {
+                    width: w,
+                    viewport_rows: viewport_h,
+                    theme_gen,
+                    theme: (**theme).clone(),
+                    expand_all: self.expand_all,
+                    show_reasoning: self.show_reasoning,
+                    expand_key: expand_key.clone(),
+                    ext_len,
+                    blocks: 0,
+                    prefix: Default::default(),
+                    ranges: Default::default(),
+                });
+            }
+            let c = fs.cache.as_mut().expect("just set");
+            let ext_slice = &fs.external_lines;
+            let push_ext = |out: &mut Vec<Line>, anchor: usize, at_end: bool| {
+                for (a, line) in ext_slice {
+                    let matches = if at_end { *a >= anchor } else { *a == anchor };
+                    if matches {
+                        out.extend(mare_shared::style::wrap_line(line, w.max(1)));
+                    }
+                }
+            };
+            for (offset, b) in self.blocks[c.blocks..committed].iter_mut().enumerate() {
+                let idx = c.blocks + offset;
+                let prefix = std::sync::Arc::make_mut(&mut c.prefix);
+                let ranges = std::sync::Arc::make_mut(&mut c.ranges);
+                push_ext(prefix, idx, false);
+                if !prefix.is_empty() {
+                    prefix.push(Line::empty());
+                }
+                let start = prefix.len();
+                prefix.extend(b.render(w, theme, frame, self.expand_all, self.show_reasoning, expand_key.as_deref()));
+                ranges.push((idx, start, prefix.len() - start));
+            }
+            c.blocks = committed;
+            let prefix = c.prefix.clone();
+            let mut all_ranges = (*c.ranges).clone();
+            let mut suffix = Vec::new();
+            for (offset, b) in self.blocks[committed..].iter_mut().enumerate() {
+                let idx = committed + offset;
+                push_ext(&mut suffix, idx, false);
+                if !prefix.is_empty() || !suffix.is_empty() {
+                    suffix.push(Line::empty());
+                }
+                let start = prefix.len() + suffix.len();
+                suffix.extend(b.render(w, theme, frame, self.expand_all, self.show_reasoning, expand_key.as_deref()));
+                all_ranges.push((idx, start, (prefix.len() + suffix.len()) - start));
+            }
+            push_ext(&mut suffix, self.blocks.len(), true);
+            let total = prefix.len() + suffix.len();
+            let top = fs.resolve_top(&all_ranges, total, viewport_h, w);
+            fs.last_top = top;
+            fs.last_viewport_h = viewport_h;
+            fs.last_total_rows = total;
+            fs.last_width = w;
+            fs.last_ranges = all_ranges.clone();
+            (prefix, suffix, all_ranges, total, top, fs.unseen_output, fs.is_scrolled_up())
+        };
+        let _ = (&all_ranges, total);
+
+        let mut screen: Vec<Line> = Vec::with_capacity(screen_h);
+        for line in prefix.iter().chain(suffix.iter()).skip(top).take(viewport_h) {
+            screen.push(line.clone());
+        }
+        mare_tui::image::strip_clipped_raw_images(&mut screen);
+        while screen.len() < viewport_h {
+            screen.push(Line::empty());
+        }
+
+        // Jump-to-bottom pill on the bottom row of the transcript viewport when scrolled up.
+        let mut pill_rect = None;
+        if scrolled_up && viewport_h >= 1 {
+            let pill = self.jump_pill_line(unseen, w, theme);
+            let pw = pill.width();
+            let x = w.saturating_sub(pw) / 2;
+            let pill_row = viewport_h - 1;
+            screen[pill_row] = overlay_line(&screen[pill_row], x, &pill);
+            pill_rect = Some((pill_row, x, x + pw));
+        }
+        if let Some(fs) = self.fullscreen.as_mut() {
+            fs.jump_pill_rect = pill_rect;
+        }
+
+        let emit_reflow = self.fullscreen.as_mut().is_some_and(|fs| std::mem::take(&mut fs.pending_reflow_emit));
+        if emit_reflow {
+            self.emit("ui/reflow", serde_json::json!({ "rows": total, "preserved": true }));
+        }
+
+        // 5. Append pinned bottom dock and shift dock row coordinates by `viewport_h`.
+        screen.extend(dock);
+        working_row = working_row.map(|r| r + viewport_h);
+        above_editor_top = above_editor_top.map(|r| r + viewport_h);
+        completion_top = completion_top.map(|r| r + viewport_h);
+        editor_top += viewport_h;
+        status_row = status_row.map(|r| r + viewport_h);
+        cursor = cursor.map(|(r, c)| (r + viewport_h, c));
+
+        // 6. Overlays in fixed z-order: notices < modal < which-key.
+        let set = frame::BorderSet::for_theme(&theme.border, &theme.icons);
+        let status_below = status_row.is_some_and(|sr| sr >= editor_top + editor_len);
+        let modal_max_h = if status_below { screen_h.saturating_sub(status_len).max(4) } else { screen_h };
+        let (boxed, pop_cursor, _pop_w) = self.modal_box(w, modal_max_h, theme, frame);
+        if self.modal.is_some()
+            && let Some(sr) = status_row
+            && sr < screen.len()
+        {
+            screen[sr] = self.status_line(w, theme, frame, false);
+        }
+        let mut popup_anchor = editor_top;
+        if !boxed.is_empty() {
+            let below_working = working_row.filter(|&wr| wr < editor_top).map(|wr| screen.len().saturating_sub(wr));
+            if let (Some(wr), Some(below)) = (working_row, below_working)
+                && boxed.len() + below <= screen_h
+            {
+                popup_anchor = wr;
+            }
+            let editor_end = editor_top + editor_len;
+            let limit = status_row.filter(|&sr| sr >= editor_end && sr >= boxed.len()).unwrap_or(screen.len());
+            if popup_anchor < boxed.len() && popup_anchor == editor_top && editor_end <= limit {
+                popup_anchor = editor_end;
+            }
+        }
+
+        let dock_top = working_row
+            .unwrap_or(usize::MAX)
+            .min(above_editor_top.unwrap_or(usize::MAX))
+            .min(completion_top.unwrap_or(usize::MAX))
+            .min(editor_top);
+        let safe_bottom = if pill_rect.is_some() { dock_top.saturating_sub(1) } else { dock_top };
+        let notice_layout = NoticeTarget::Transcript { safe_top: 0, safe_bottom };
+        self.flush_component_notices();
+        let notice_pad = self.overlay_notices(&mut screen, notice_layout, w, theme, set, &mut cursor);
+        if notice_pad > 0 && screen.len() > screen_h {
+            screen.truncate(screen_h);
+        }
+        if !boxed.is_empty() {
+            let editor_end = editor_top + editor_len;
+            let overlay_max_h = status_row.filter(|&sr| sr >= editor_end && sr >= boxed.len()).unwrap_or(screen_h);
+            let placed_top = overlay_popup(
+                &mut screen,
+                &boxed,
+                pop_cursor,
+                &mut popup_anchor,
+                &mut cursor,
+                OverlayBounds { w, max_h: overlay_max_h, clear_row: true },
+            );
+            if let Some(pt) = placed_top
+                && editor_len > 0
+            {
+                let pop_end = (pt + boxed.len()).min(screen.len());
+                if pt < editor_end && pop_end > editor_top {
+                    let live_end = editor_end.min(screen.len());
+                    for (r, line) in screen.iter_mut().enumerate().take(live_end).skip(editor_top) {
+                        if r < pt || r >= pop_end {
+                            *line = Line::empty();
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((wk_box, _wk_w)) = self.which_key_box(w, theme, set) {
+            overlay_popup(
+                &mut screen,
+                &wk_box,
+                None,
+                &mut editor_top,
+                &mut cursor,
+                OverlayBounds { w, max_h: screen_h, clear_row: false },
+            );
+        }
+        screen.truncate(screen_h);
+        while screen.len() < screen_h {
+            screen.push(Line::empty());
+        }
+
+        // 7. Always keep a clean pre-highlight screen copy for drag-selection copying.
+        let drawn = screen.clone();
+        if let Some(sel) = self.select.sel {
+            if let Some((snap, _, _)) = self
+                .select
+                .drag_snapshot
+                .as_ref()
+                .filter(|(lines, _, snap_w)| *snap_w == w && lines.len() == screen.len())
+            {
+                screen = snap.clone();
+            }
+            if let Some((a, b)) = sel.range() {
+                highlight_selection(&mut screen, a, b, w);
+            }
+        }
+        self.select.record(drawn, 1, w);
+
+        // 8. Per-row ANSI diff write to the alternate screen.
+        let color = self.renderer.color;
+        let next_frame: Vec<String> = screen.iter().map(|l| line_to_ansi(l, self.width, color)).collect();
+        let fs = self.fullscreen.as_mut().expect("fullscreen active");
+        let full = fs.frame.len() != next_frame.len() || fs.frame_width != self.width;
+        let mut out = String::new();
+        for (i, row) in next_frame.iter().enumerate() {
+            if !full && fs.frame.get(i) == Some(row) {
+                continue;
+            }
+            let _ = std::fmt::Write::write_fmt(&mut out, format_args!("\x1b[{};1H\x1b[0m\x1b[2K", i + 1));
+            out.push_str(row);
+        }
+        fs.frame = next_frame;
+        fs.frame_width = self.width;
+        match cursor {
+            Some((r, c)) if !out.is_empty() || fs.cursor != Some((r as u16, c as u16)) => {
+                let _ = std::fmt::Write::write_fmt(&mut out, format_args!("\x1b[{};{}H\x1b[?25h", r + 1, c + 1));
+                fs.cursor = Some((r as u16, c as u16));
+            }
+            None if fs.cursor.is_some() => {
+                out.push_str("\x1b[?25l");
+                fs.cursor = None;
+            }
+            _ => {}
+        }
+        if !out.is_empty() {
+            if self.renderer.caps.sync {
+                out.insert_str(0, "\x1b[?2026h");
+                out.push_str("\x1b[?2026l");
+            }
+            mare_tui::out::write(out.into_bytes());
+        }
+        if !boxed.is_empty() {
+            self.mark_modal_drawn();
+        }
+    }
+}

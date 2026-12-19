@@ -85,7 +85,7 @@ impl App {
             return;
         }
         drop(file);
-        if !self.transcript.is_open() {
+        if !self.transcript.is_open() && !self.is_fullscreen() {
             self.erase_live_area(app_now());
         }
         // Focus reporting turns off during handoff (`?1004l`): treat focus as unknown until a new report arrives.

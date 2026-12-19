@@ -1,0 +1,373 @@
+use mare_tui::tty::{MouseButton, MouseEventKind};
+
+use super::*;
+
+fn long_reply(prefix: &str, lines: usize) -> String {
+    (1..=lines).map(|i| format!("- {prefix}-line-{i:02}")).collect::<Vec<_>>().join("\n")
+}
+
+/// Find the 0-based screen row containing the bottom border of the pinned composer box.
+fn composer_bottom_row(screen: &str) -> Option<usize> {
+    screen.lines().enumerate().filter(|(_, l)| l.contains('╰') && l.contains('╯')).map(|(i, _)| i).last()
+}
+
+#[tokio::test]
+async fn fullscreen_pins_composer_at_bottom_and_scrolls_transcript() {
+    local(async {
+        let reply = long_reply("alpha", 36);
+        let mut t = Term::fullscreen(json!([{ "text": reply }]), 80, 16).await;
+        assert!(t.vt.is_fullscreen(), "fullscreen mode should be active");
+        assert!(t.parser.screen().alternate_screen(), "vt100 should be on alternate screen");
+
+        t.submit("first prompt").await;
+        t.idle().await;
+        t.until("tail of long reply visible", |s| s.contains("alpha-line-36")).await;
+
+        let initial_screen = t.screen();
+        let bottom_before = composer_bottom_row(&initial_screen).expect("composer bottom border visible");
+        assert!(
+            bottom_before >= 12,
+            "composer must stay pinned near the bottom of the 16-row screen (got row {bottom_before}):\n{initial_screen}"
+        );
+        assert!(
+            !initial_screen.contains("alpha-line-01"),
+            "earliest lines should have scrolled above the 16-row viewport:\n{initial_screen}"
+        );
+
+        // PageUp scrolls the transcript upward while keeping the composer pinned on the exact same row.
+        for _ in 0..5 {
+            t.key(KeyCode::PageUp, Modifiers::NONE);
+            t.step().await;
+        }
+        assert!(t.vt.fullscreen_scrolled_up(), "PageUp should enter scrolled-up state");
+        let scrolled_screen = t.screen();
+        assert!(
+            scrolled_screen.contains("alpha-line-01"),
+            "scrolling up should reveal the top of the transcript:\n{scrolled_screen}"
+        );
+        let bottom_after = composer_bottom_row(&scrolled_screen).expect("composer still visible while scrolled up");
+        assert_eq!(
+            bottom_before, bottom_after,
+            "composer bottom row must remain pinned while scrolling:\n{scrolled_screen}"
+        );
+
+        // Ctrl+End jumps back to the bottom.
+        t.key(KeyCode::End, Modifiers::CONTROL);
+        t.until("Ctrl+End returns to bottom", |s| s.contains("alpha-line-36")).await;
+        assert!(!t.vt.fullscreen_scrolled_up(), "Ctrl+End should re-enable follow-bottom");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fullscreen_scroll_lock_shows_unseen_pill_and_click_jumps_to_bottom() {
+    local(async {
+        let reply1 = long_reply("turn1", 32);
+        let mut t = Term::fullscreen(json!([{ "text": reply1 }, { "text": "LIVE_NEW_OUTPUT_MARKER" }]), 80, 16).await;
+        t.submit("first").await;
+        t.idle().await;
+        t.until("turn1 tail visible", |s| s.contains("turn1-line-32")).await;
+
+        // Scroll to the top via mouse wheel and verify the jump pill appears.
+        for _ in 0..12 {
+            t.vt.mouse(MouseEventKind::ScrollUp, 10, 4);
+        }
+        t.step().await;
+        assert!(t.vt.fullscreen_scrolled_up(), "mouse wheel up should lock scroll");
+        let scrolled = t.screen();
+        assert!(
+            scrolled.contains("turn1-line-01") && scrolled.contains("↓"),
+            "scrolled-up screen should show early lines and jump pill:\n{scrolled}"
+        );
+
+        // New transcript output arriving while scrolled up must keep scroll locked and switch
+        // the pill to "New output".
+        t.submit("second").await;
+        t.idle().await;
+        t.until("unseen output pill appears while staying anchored", |s| {
+            s.contains("New output") && s.contains("turn1-line-01")
+        })
+        .await;
+        assert!(t.vt.fullscreen_scrolled_up(), "new output must not yank viewport away from scrolled position");
+
+        // Clicking the pill jumps back to bottom and reveals the new output.
+        let (pill_row, pill_col) = t.vt.fullscreen_jump_pill_pos().expect("jump pill hit rect recorded");
+        t.vt.mouse(MouseEventKind::Down(MouseButton::Left), pill_col, pill_row);
+        t.until("clicking jump pill reveals new output", |s| s.contains("LIVE_NEW_OUTPUT_MARKER")).await;
+        assert!(!t.vt.fullscreen_scrolled_up(), "clicking jump pill must re-enable follow-bottom");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fullscreen_esc_returns_to_bottom_and_ctrl_t_stays_in_alt_screen() {
+    local(async {
+        let reply = long_reply("beta", 32);
+        let mut t = Term::fullscreen(json!([{ "text": reply }]), 80, 16).await;
+        t.submit("hello").await;
+        t.idle().await;
+        t.until("beta tail visible", |s| s.contains("beta-line-32")).await;
+
+        // Scroll to top with Alt+< then press Esc to jump back to bottom (not opening /undo).
+        t.key(KeyCode::Char('<'), Modifiers::ALT);
+        t.step().await;
+        assert!(t.vt.fullscreen_scrolled_up(), "Alt+< should jump to top");
+        assert!(t.screen().contains("beta-line-01"));
+
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Esc returns to bottom", |s| s.contains("beta-line-32")).await;
+        assert!(!t.vt.fullscreen_scrolled_up());
+        assert!(!t.vt.has_modal(), "Esc while scrolled up should not open a modal");
+
+        // Opening and closing Ctrl+T transcript overlay must stay in alt-screen, hide the cursor
+        // on the read-only view, and restore the composer and cursor on close.
+        t.key(KeyCode::Char('t'), Modifiers::CONTROL);
+        t.until("transcript overlay opens", |s| s.contains("Transcript")).await;
+        assert!(t.parser.screen().alternate_screen());
+        assert!(
+            t.parser.screen().hide_cursor(),
+            "read-only Ctrl+T transcript overlay must hide the fullscreen composer cursor"
+        );
+
+        t.key(KeyCode::Char('q'), Modifiers::NONE);
+        t.until("fullscreen composer restored after Ctrl+T close", |s| {
+            composer_bottom_row(s).is_some() && s.contains("beta-line-32")
+        })
+        .await;
+        assert!(t.parser.screen().alternate_screen(), "closing Ctrl+T in fullscreen must keep alt-screen active");
+        assert!(!t.parser.screen().hide_cursor(), "closing Ctrl+T should restore the composer cursor");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fullscreen_single_click_does_not_copy_and_modal_consumes_wheel() {
+    local(async {
+        let reply = long_reply("gamma", 30);
+        let mut t = Term::fullscreen(json!([{ "text": reply }]), 80, 16).await;
+        t.submit("go").await;
+        t.idle().await;
+        t.until("gamma tail visible", |s| s.contains("gamma-line-30")).await;
+
+        // Single click (press + release on the exact same cell) must NOT trigger a clipboard copy.
+        t.vt.mouse(MouseEventKind::Down(MouseButton::Left), 4, 2);
+        t.vt.mouse(MouseEventKind::Up(MouseButton::Left), 4, 2);
+        t.step().await;
+        assert!(!t.vt.selecting(), "single click must leave selection inactive");
+        assert!(
+            !t.screen().contains("Copied") && !t.screen().contains("clipboard"),
+            "single click must not copy text:\n{}",
+            t.screen()
+        );
+
+        // Multi-cell drag selects and leaves fullscreen wheel scrolling working afterwards.
+        t.vt.mouse(MouseEventKind::Down(MouseButton::Left), 2, 2);
+        t.vt.mouse(MouseEventKind::Drag(MouseButton::Left), 14, 2);
+        t.step().await;
+        assert!(t.vt.selecting(), "drag should keep selection active while mouse button is down");
+        t.vt.mouse(MouseEventKind::Up(MouseButton::Left), 14, 2);
+        t.step().await;
+        assert!(!t.vt.selecting(), "mouse release should finish selection");
+
+        // Open shortcut help modal (`?` on empty editor): mouse wheel must scroll the modal, not
+        // the underlying transcript.
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("keymap help modal opens", |s| s.contains("1 of")).await;
+        let before_modal = t.screen();
+        t.vt.mouse(MouseEventKind::ScrollDown, 20, 6);
+        t.vt.mouse(MouseEventKind::ScrollDown, 20, 6);
+        t.step().await;
+        assert!(!t.vt.fullscreen_scrolled_up(), "wheel inside modal must not scroll transcript");
+        assert_ne!(t.screen(), before_modal, "wheel inside modal should move modal selection");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("modal closes", |s| !s.contains("1 of") && composer_bottom_row(s).is_some()).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fullscreen_resize_and_clear_keep_layout_consistent() {
+    local(async {
+        let reply = long_reply("delta", 30);
+        let mut t = Term::fullscreen(json!([{ "text": reply }]), 80, 16).await;
+        t.submit("start").await;
+        t.idle().await;
+        t.until("delta tail visible", |s| s.contains("delta-line-30")).await;
+
+        t.key(KeyCode::Home, Modifiers::CONTROL);
+        t.step().await;
+        assert!(t.vt.fullscreen_scrolled_up());
+
+        // Resizing narrows width while keeping scroll locked and composer pinned near the bottom.
+        t.resize(56, 16).await;
+        t.step().await;
+        assert!(t.vt.fullscreen_scrolled_up(), "resize while scrolled up should keep scroll locked");
+        let resized = t.screen();
+        let bottom = composer_bottom_row(&resized).expect("composer visible after resize");
+        assert!(bottom >= 12, "composer stays pinned after resize (row {bottom}):\n{resized}");
+
+        // `/clear` resets the viewport back to follow-bottom.
+        t.submit("/clear").await;
+        t.until_vt("/clear resets scroll to follow-bottom", |t| {
+            !t.vt.fullscreen_scrolled_up() && !t.screen().contains("delta-line-01")
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fullscreen_resize_cancels_active_drag_selection() {
+    local(async {
+        let reply = long_reply("drag", 30);
+        let mut t = Term::fullscreen(json!([{ "text": reply }]), 80, 16).await;
+        t.submit("start").await;
+        t.idle().await;
+        t.until("drag tail visible", |s| s.contains("drag-line-30")).await;
+
+        // Start a multi-cell drag selection.
+        t.vt.mouse(MouseEventKind::Down(MouseButton::Left), 2, 2);
+        t.vt.mouse(MouseEventKind::Drag(MouseButton::Left), 16, 2);
+        t.step().await;
+        assert!(t.vt.selecting(), "drag should keep selection active before resize");
+
+        // Resizing mid-drag cancels the selection cleanly while keeping fullscreen mouse active.
+        t.resize(56, 16).await;
+        t.step().await;
+        assert!(!t.vt.selecting(), "resize during active drag must cancel selection");
+
+        // Releasing the mouse button afterwards must not copy stale snapshot text.
+        t.vt.mouse(MouseEventKind::Up(MouseButton::Left), 16, 2);
+        t.step().await;
+        assert!(!t.vt.selecting(), "release after resize-cancelled drag must leave selection inactive");
+        assert!(
+            !t.screen().contains("Copied") && !t.screen().contains("clipboard"),
+            "release after resize-cancelled drag must not copy stale text:\n{}",
+            t.screen()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fullscreen_scroll_views_external_output_without_snapping_past() {
+    local(async {
+        let reply = long_reply("extblk", 30);
+        let mut t = Term::fullscreen(json!([{ "text": reply }]), 80, 16).await;
+        t.vt.push_fullscreen_external_lines(&["EXT_STDOUT_FIRST_01", "EXT_STDOUT_FIRST_02", "EXT_STDOUT_FIRST_03"]);
+        t.submit("after external output").await;
+        t.idle().await;
+        t.until("extblk tail visible", |s| s.contains("extblk-line-30")).await;
+
+        // Ctrl+Home should land on row 0 and display the external lines before the first block.
+        t.key(KeyCode::Home, Modifiers::CONTROL);
+        t.step().await;
+        let at_top = t.screen();
+        assert!(
+            at_top.contains("EXT_STDOUT_FIRST_01") && at_top.contains("EXT_STDOUT_FIRST_02"),
+            "Ctrl+Home must not snap past leading external output lines:\n{at_top}"
+        );
+
+        // Scrolling down and back up via mouse wheel must also reach and hold row 0.
+        t.vt.mouse(MouseEventKind::ScrollDown, 10, 4);
+        t.step().await;
+        t.vt.mouse(MouseEventKind::ScrollUp, 10, 4);
+        t.step().await;
+        let back_at_top = t.screen();
+        assert!(
+            back_at_top.contains("EXT_STDOUT_FIRST_01"),
+            "ScrollUp must not snap past leading external output lines:\n{back_at_top}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fullscreen_resize_keeps_short_line_block_pinned_without_jumping() {
+    local(async {
+        let reply = long_reply("short", 40);
+        let mut t = Term::fullscreen(json!([{ "text": reply }]), 80, 16).await;
+        t.submit("list").await;
+        t.idle().await;
+        t.until("short tail visible", |s| s.contains("short-line-40")).await;
+
+        // Scroll up to mid-block (so row_in_block > 0) and record the exact top visible line.
+        for _ in 0..6 {
+            t.vt.mouse(MouseEventKind::ScrollUp, 10, 4);
+        }
+        t.vt.dismiss_notices();
+        t.step().await;
+        assert!(t.vt.fullscreen_scrolled_up());
+        let top_before = t.screen().lines().next().unwrap_or("").trim().to_string();
+        assert!(
+            top_before.contains("short-line-") && !top_before.contains("short-line-01"),
+            "expected mid-block short line at viewport top, got: {top_before:?}\n{}",
+            t.screen()
+        );
+
+        // Narrowing twice without causing any short line to rewrap must keep the exact same line
+        // pinned at the top of the viewport and must not falsely trigger "New output".
+        t.resize(60, 16).await;
+        t.step().await;
+        let after_first = t.screen();
+        let top_after_first = after_first.lines().next().unwrap_or("").trim().to_string();
+        assert_eq!(
+            top_before, top_after_first,
+            "narrowing terminal must not jump a pinned short-line block:\n{after_first}"
+        );
+        assert!(!after_first.contains("New output"), "width shrink must not falsely show New output:\n{after_first}");
+
+        t.resize(48, 16).await;
+        t.step().await;
+        let after_second = t.screen();
+        let top_after_second = after_second.lines().next().unwrap_or("").trim().to_string();
+        assert_eq!(
+            top_before, top_after_second,
+            "consecutive narrow resizes must not drift a pinned short-line block:\n{after_second}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fullscreen_ascii_height_resize_does_not_falsely_show_new_output() {
+    local(async {
+        let mut t = Term::with(
+            json!([{ "text": long_reply("ascii", 32) }]),
+            json!({ "icons": "ascii", "terminal": { "alternate_screen": "always" } }),
+            80,
+            16,
+        )
+        .await;
+        t.submit("list").await;
+        t.idle().await;
+        t.until("ascii tail visible", |s| s.contains("ascii-line-32")).await;
+
+        for _ in 0..6 {
+            t.vt.mouse(MouseEventKind::ScrollUp, 10, 4);
+        }
+        t.vt.dismiss_notices();
+        t.step().await;
+        assert!(t.vt.fullscreen_scrolled_up());
+        let before = t.screen();
+        assert!(!before.contains("New output"), "scroll-up alone must not show New output:\n{before}");
+
+        t.resize(80, 17).await;
+        t.step().await;
+        t.step().await;
+        let after = t.screen();
+        assert!(!after.contains("New output"), "ASCII height-only resize must not falsely show New output:\n{after}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn inline_fallback_opt_out_stays_off_alternate_screen() {
+    local(async {
+        let mut t = Term::with(json!([]), json!({ "terminal": { "alternate_screen": "never" } }), 80, 16).await;
+        assert!(!t.vt.is_fullscreen(), "alternate_screen=never must disable fullscreen mode");
+        assert!(!t.parser.screen().alternate_screen(), "inline mode must stay on the primary screen");
+        t.step().await;
+    })
+    .await;
+}

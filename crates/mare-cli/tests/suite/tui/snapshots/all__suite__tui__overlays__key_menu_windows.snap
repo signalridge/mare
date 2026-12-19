@@ -9,14 +9,14 @@ expression: t.snap().await
   │ ?  all key bindings (on an empty input) [when: editor_empty, … │
   │ Alt+,  lower reasoning effort (the model's levels)             │
   │ Alt+.  raise reasoning effort (the model's levels)             │
+  │ Alt+<  scroll transcript to top                                │
+  │ Alt+>  scroll transcript to bottom                             │
   │ Alt+Enter  queue the input as a follow-up [when: working, kit… │
   │ Alt+M  next favorite / recent model                            │
   │ Alt+P  select model (keeps the input)                          │
   │ Alt+S  select text in the live area with the mouse, release c… │
   │ Alt+V  paste an image from the clipboard                       │
-  │ Ctrl+[  interrupt the agent · twice when idle: rewind picker … │
-  │ Ctrl+B  move the running agent bash command to the background  │
-  ╰────────────────────────────────────────────────────── 1 of 88 ─╯
+  ╰────────────────────────────────────────────────────── 1 of 96 ─╯
 ╭────────────────────────────────────────────────────────────────────╮
 │ ❯ Ask mare anything… (@ files, / commands, ? keys)                 │
 ╰────────────────────────────────────────────────────────────────────╯

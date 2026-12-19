@@ -130,11 +130,12 @@ pub fn enable_kitty() {
         if MODIFY_OTHER_KEYS_PUSHED.swap(false, Ordering::SeqCst) {
             b.extend_from_slice(MODIFY_OTHER_KEYS_OFF);
         }
-        if !KITTY_PUSHED.swap(true, Ordering::SeqCst) {
+        if IN_ALT.load(Ordering::SeqCst) {
+            if !ALT_KITTY_PUSHED.swap(true, Ordering::SeqCst) {
+                b.extend_from_slice(KITTY_PUSH);
+            }
+        } else if !KITTY_PUSHED.swap(true, Ordering::SeqCst) {
             b.extend_from_slice(&crate::kitty_marker::push_bytes());
-        }
-        if IN_ALT.load(Ordering::SeqCst) && !ALT_KITTY_PUSHED.swap(true, Ordering::SeqCst) {
-            b.extend_from_slice(KITTY_PUSH);
         }
         if !b.is_empty() {
             crate::out::write_own(b);
@@ -175,6 +176,9 @@ pub fn set_alt_screen(on: bool) {
             b.extend_from_slice(KITTY_POP);
         }
         b.extend_from_slice(b"\x1b[?1049l");
+        if KITTY_SUPPORTED.load(Ordering::SeqCst) && !KITTY_PUSHED.swap(true, Ordering::SeqCst) {
+            b.extend_from_slice(&crate::kitty_marker::push_bytes());
+        }
     }
     crate::out::write_own(b);
 }
@@ -249,7 +253,8 @@ pub fn resume() {
     HANDOFF_STATE.store(HANDOFF_OWNED, Ordering::SeqCst);
     crate::capture::resume();
     let kitty = KITTY_SUPPORTED.load(Ordering::SeqCst);
-    let push_main = kitty && !KITTY_PUSHED.swap(true, Ordering::SeqCst);
+    let was_in_alt = WAS_IN_ALT.swap(false, Ordering::SeqCst);
+    let push_main = !was_in_alt && kitty && !KITTY_PUSHED.swap(true, Ordering::SeqCst);
     let push_mok = !kitty
         && MODIFY_OTHER_KEYS_SUPPORTED.load(Ordering::SeqCst)
         && !MODIFY_OTHER_KEYS_PUSHED.swap(true, Ordering::SeqCst);
@@ -260,7 +265,7 @@ pub fn resume() {
     if push_mok {
         b.extend_from_slice(MODIFY_OTHER_KEYS_ON);
     }
-    if WAS_IN_ALT.swap(false, Ordering::SeqCst) {
+    if was_in_alt {
         IN_ALT.store(true, Ordering::SeqCst);
         b.extend_from_slice(b"\x1b[?1049h");
         if kitty && !ALT_KITTY_PUSHED.swap(true, Ordering::SeqCst) {
@@ -427,6 +432,65 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_startup_enable_kitty_after_alt_screen_keeps_push_pop_symmetric() {
+        let _g = crate::out::test_lock();
+        crate::out::capture(true);
+        enter();
+        set_alt_screen(true);
+        enable_kitty();
+        enable_kitty(); // idempotent while on alt screen
+        let startup = String::from_utf8(crate::out::capture(true)).unwrap();
+        assert_eq!(startup.matches("\x1b[?1049h").count(), 1, "alt screen entered once: {startup:?}");
+        assert_eq!(startup.matches("\x1b[>5u").count(), 1, "only alt kitty pushed once: {startup:?}");
+        assert!(
+            startup.find("\x1b[?1049h").unwrap() < startup.find("\x1b[>5u").unwrap(),
+            "kitty push must happen on alt screen: {startup:?}"
+        );
+        assert!(!startup.contains("\x1b[<1u"), "no pops on startup: {startup:?}");
+
+        leave();
+        let first_leave = String::from_utf8(crate::out::capture(true)).unwrap();
+        assert_eq!(first_leave.matches("\x1b[<1u").count(), 1, "pop only alt kitty once: {first_leave:?}");
+        assert_eq!(first_leave.matches("\x1b[?1049l").count(), 1, "leave alt screen once: {first_leave:?}");
+        assert!(
+            first_leave.find("\x1b[<1u").unwrap() < first_leave.find("\x1b[?1049l").unwrap(),
+            "alt kitty pop must precede ?1049l with 0 pops after: {first_leave:?}"
+        );
+
+        resume();
+        let resumed = String::from_utf8(crate::out::capture(true)).unwrap();
+        assert_eq!(resumed.matches("\x1b[?1049h").count(), 1, "re-enter alt screen once: {resumed:?}");
+        assert_eq!(resumed.matches("\x1b[>5u").count(), 1, "re-push only alt kitty once: {resumed:?}");
+        assert!(
+            resumed.find("\x1b[?1049h").unwrap() < resumed.find("\x1b[>5u").unwrap(),
+            "resumed kitty push must happen after ?1049h: {resumed:?}"
+        );
+
+        leave();
+        let second_leave = String::from_utf8(crate::out::capture(true)).unwrap();
+        assert_eq!(second_leave.matches("\x1b[<1u").count(), 1, "pop only alt kitty once: {second_leave:?}");
+        assert_eq!(second_leave.matches("\x1b[?1049l").count(), 1, "leave alt screen once: {second_leave:?}");
+        assert!(
+            second_leave.find("\x1b[<1u").unwrap() < second_leave.find("\x1b[?1049l").unwrap(),
+            "alt kitty pop must precede ?1049l with 0 pops after: {second_leave:?}"
+        );
+
+        // Leaving alt screen back to owned main screen pushes main kitty once, then leave pops it once.
+        resume();
+        let _ = crate::out::capture(true);
+        set_alt_screen(false);
+        let to_main = String::from_utf8(crate::out::capture(true)).unwrap();
+        let alt_pop = to_main.find("\x1b[<1u").expect("alt kitty popped");
+        let alt_leave = to_main.find("\x1b[?1049l").expect("left alt screen");
+        let main_push = to_main.find("\x1b[>5u").expect("main kitty pushed on returning to main screen");
+        assert!(alt_pop < alt_leave && alt_leave < main_push, "{to_main:?}");
+        leave();
+        let final_leave = String::from_utf8(crate::out::capture(false)).unwrap();
+        assert_eq!(final_leave.matches("\x1b[<1u").count(), 1, "main kitty popped once: {final_leave:?}");
+        assert!(!final_leave.contains("\x1b[?1049l"), "already on main screen: {final_leave:?}");
+    }
+
+    #[test]
     fn set_alt_screen_while_handed_off_updates_resume_target_without_desync() {
         let _g = crate::out::test_lock();
         crate::out::capture(true);
@@ -439,11 +503,13 @@ mod tests {
         let during_handoff = String::from_utf8(crate::out::capture(true)).unwrap();
         assert!(during_handoff.is_empty(), "must write nothing while handed off: {during_handoff:?}");
 
-        // Resuming must enter alt screen and push alt Kitty; later leaving alt must emit ?1049l.
+        // Resuming must enter alt screen and push only alt Kitty; later leaving alt must emit ?1049l.
         resume();
         let on_resume = String::from_utf8(crate::out::capture(true)).unwrap();
-        assert!(on_resume.contains("\x1b[?1049h"), "resume must enter deferred alt screen: {on_resume:?}");
-        assert_eq!(on_resume.matches("\x1b[>5u").count(), 2, "main + alt kitty pushed on resume: {on_resume:?}");
+        let alt_enter = on_resume.find("\x1b[?1049h").expect("resume must enter deferred alt screen");
+        let kitty_push = on_resume.find("\x1b[>5u").expect("alt kitty pushed on resume");
+        assert!(alt_enter < kitty_push, "alt kitty must be pushed after entering alt screen: {on_resume:?}");
+        assert_eq!(on_resume.matches("\x1b[>5u").count(), 1, "only alt kitty pushed on resume: {on_resume:?}");
 
         // Now hand off from alt screen, close alt screen while handed off, then resume:
         // resume must NOT re-enter alt screen.

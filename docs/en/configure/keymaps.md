@@ -232,6 +232,8 @@ Note: `background` (`Ctrl+B`) moves the agent's running `bash` tool command to a
 | `editor` | `?` | `keymap-help` | `editor_empty`, `!completion_open`, `!paste_burst` | all key bindings (on an empty input) |
 | `editor` | `Alt+,` | `effort.down` |  | lower reasoning effort (the model's levels) |
 | `editor` | `Alt+.` | `effort.up` |  | raise reasoning effort (the model's levels) |
+| `editor` | `Alt+<` | `transcript.top` |  | scroll transcript to top |
+| `editor` | `Alt+>` | `transcript.bottom` |  | scroll transcript to bottom |
 | `editor` | `Alt+Enter` | `follow-up` | `working`, `kitty_keyboard` | queue the input as a follow-up |
 | `editor` | `Alt+M` | `model.cycle` |  | next favorite / recent model |
 | `editor` | `Alt+P` | `model.picker` |  | select model (keeps the input) |
@@ -240,7 +242,9 @@ Note: `background` (`Ctrl+B`) moves the agent's running `bash` tool command to a
 | `editor` | `Ctrl+[` | `interrupt` |  | interrupt the agent · twice when idle: rewind picker (/undo) |
 | `editor` | `Ctrl+B` | `background` |  | move the running agent bash command to the background |
 | `editor` | `Ctrl+D` | `quit-if-empty` |  | exit when the input is empty |
+| `editor` | `Ctrl+End` | `transcript.bottom` |  | scroll transcript to bottom |
 | `editor` | `Ctrl+G` | `external-editor` |  | edit the input in $EDITOR |
+| `editor` | `Ctrl+Home` | `transcript.top` |  | scroll transcript to top |
 | `editor` | `Ctrl+L` | `redraw` |  | redraw the screen |
 | `editor` | `Ctrl+O` | `toggle-expand` |  | toggle compact / expanded tool output and thinking |
 | `editor` | `Ctrl+Q` | `follow-up` | `working` | queue the input as a follow-up |
@@ -254,6 +258,10 @@ Note: `background` (`Ctrl+B`) moves the agent's running `bash` tool command to a
 | `editor` | `Enter` | `editor.submit` |  | send the input |
 | `editor` | `Esc` | `interrupt` |  | interrupt the agent · twice when idle: rewind picker (/undo) |
 | `editor` | `←` | `agents` | `editor_empty` | sub-agents and other sessions (/agents) |
+| `editor` | `PageDown` | `transcript.page_down` |  | scroll transcript down a page |
+| `editor` | `PageUp` | `transcript.page_up` |  | scroll transcript up a page |
+| `editor` | `Shift+PageDown` | `transcript.page_down` |  | scroll transcript down a page |
+| `editor` | `Shift+PageUp` | `transcript.page_up` |  | scroll transcript up a page |
 | `editor` | `Shift+Tab` | `permissions.cycle` | `!completion_open` | cycle permission mode |
 | `editor` | `Tab` | `complete` |  | complete @file or /command |
 | `text` | `Alt+B` | `text.word_left` |  | one word left |

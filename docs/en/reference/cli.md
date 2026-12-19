@@ -111,6 +111,8 @@ Options:
           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup
           Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen
+          Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>
           Working directory
   -h, --help
@@ -154,6 +156,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -182,6 +185,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -210,6 +214,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -237,6 +242,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -267,6 +273,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -298,6 +305,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -328,6 +336,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -356,6 +365,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -386,6 +396,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -416,6 +427,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -450,6 +462,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -477,6 +490,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -508,6 +522,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -544,6 +559,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -571,6 +587,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -602,6 +619,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -632,6 +650,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -662,6 +681,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -692,6 +712,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -723,6 +744,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -750,6 +772,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -777,6 +800,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -806,6 +830,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -839,6 +864,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -869,6 +895,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -900,6 +927,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -927,6 +955,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -957,6 +986,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -992,6 +1022,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -1019,6 +1050,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -1049,6 +1081,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -1079,6 +1112,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -1109,6 +1143,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -1139,6 +1174,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -1170,6 +1206,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -1201,6 +1238,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -1232,6 +1270,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -1259,6 +1298,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -1291,6 +1331,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -1321,6 +1362,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -1349,6 +1391,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -1381,6 +1424,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -1412,6 +1456,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -1456,6 +1501,8 @@ Options:
           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup
           Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen
+          Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>
           Working directory
   -h, --help
@@ -1489,6 +1536,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
@@ -1516,6 +1564,7 @@ Options:
       --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
   -C, --cwd <CWD>                    Working directory
   -h, --help                         Print help
 ```
