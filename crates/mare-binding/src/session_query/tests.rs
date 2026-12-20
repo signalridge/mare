@@ -2,7 +2,7 @@ use super::*;
 use crate::session_filters::{EventFilters, SessionFilters as Filters};
 use corpus::{corpus, corpus_with_live, validate_live};
 use reader::read;
-use search::{build_eligible_sources, pattern, search as run_search, search_sources, snippet};
+use search::{build_eligible_sources, pattern, search as run_search, search_sources, snippet, validate_search_args};
 use serde_json::json;
 use trace::trace_event_in_corpus;
 
@@ -258,7 +258,7 @@ fn history_cursor_cannot_cross_workspace_or_live_session_epoch() {
             &headers,
             &disk,
             incomplete,
-            args,
+            validate_search_args(args).unwrap(),
             true,
             false,
             &scope.owner,
@@ -684,7 +684,7 @@ fn title_search_updated_at_sort_gz_and_over_32mib_corpus() {
             &headers,
             &disk_sources,
             incomplete,
-            req,
+            validate_search_args(req).unwrap(),
             false,
             false,
             &scope.owner,
@@ -717,7 +717,7 @@ fn title_search_updated_at_sort_gz_and_over_32mib_corpus() {
         &headers,
         &disk_sources,
         incomplete,
-        title_req,
+        validate_search_args(title_req).unwrap(),
         false,
         false,
         &scope.owner,
@@ -815,7 +815,7 @@ async fn search_cursor_binds_caller_owner_under_identical_policy() {
             &headers,
             &disk,
             incomplete,
-            args,
+            validate_search_args(args).unwrap(),
             false,
             false,
             &scope.owner,
@@ -915,7 +915,7 @@ async fn paginated_search_reuses_prepared_batch_and_fts_across_pages() {
             &headers,
             &disk,
             incomplete,
-            args,
+            validate_search_args(args).unwrap(),
             true,
             false,
             &scope.owner,
@@ -992,7 +992,18 @@ fn search_cache_isolates_distinct_projections_and_tracks_fts_and_meta_bytes() {
         let predicate = args.filters.clone().unwrap_or_default();
         let (eligible, headers, disk, incomplete) =
             build_eligible_sources(&scope, &cancel, &args, true, &[], &predicate).unwrap();
-        search_sources(eligible, &headers, &disk, incomplete, args, true, false, &scope.owner, &cancel, projector)
+        search_sources(
+            eligible,
+            &headers,
+            &disk,
+            incomplete,
+            validate_search_args(args).unwrap(),
+            true,
+            false,
+            &scope.owner,
+            &cancel,
+            projector,
+        )
     };
 
     let proj_a =
