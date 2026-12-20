@@ -140,12 +140,15 @@ pub(crate) struct TaskHandle {
 
 impl UserData for TaskHandle {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // Returns whether it cancelled: a task cancelling itself (e.g. a fiber disposed from
+        // inside its own `apply`) keeps running, and `cordis/future` must not reject it.
         mare_shared::lua::reg::internal_method(m, "cancel", |_, this, ()| {
-            if tokio::task::try_id() != Some(this.abort.id()) {
-                this.abort.abort();
-                take_slot(&this.slot);
+            if tokio::task::try_id() == Some(this.abort.id()) {
+                return Ok(false);
             }
-            Ok(())
+            this.abort.abort();
+            take_slot(&this.slot);
+            Ok(true)
         });
     }
 }
