@@ -173,12 +173,15 @@ impl OwnershipState {
         base.join(".ownership.lock")
     }
 
-    fn load_if_exists(base: &Path) -> Self {
-        let p = Self::state_path(base);
-        let Ok(bytes) = fs::read(p) else {
-            return Self::default();
+    /// Load the ownership state; a missing file is the empty state. Unreadable or malformed state
+    /// is an error so mutations never overwrite it with an empty state.
+    fn load_if_exists(base: &Path) -> Result<Self, (&'static str, String)> {
+        let bytes = match fs::read(Self::state_path(base)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(("io", format!("spill ownership state unreadable: {e}"))),
         };
-        serde_json::from_slice(&bytes).unwrap_or_default()
+        serde_json::from_slice(&bytes).map_err(|e| ("corrupt", format!("spill ownership state is malformed: {e}")))
     }
 
     fn save(&self, base: &Path) -> mlua::Result<()> {
@@ -191,7 +194,7 @@ impl OwnershipState {
             return Err(rt_err(e));
         }
         drop(f);
-        if let Err(e) = fs::rename(&tmp, Self::state_path(base)) {
+        if let Err(e) = mare_shared::paths::replace_durable(&tmp, &Self::state_path(base)) {
             let _ = fs::remove_file(&tmp);
             return Err(rt_err(e));
         }
@@ -211,21 +214,28 @@ fn lock_ownership(base: &Path) -> mlua::Result<mare_shared::private::LockGuard> 
     .map_err(|e| rt_err(format!("spill ownership lock failed: {e:?}")))
 }
 
-fn open_sessions_index() -> Option<mare_store::index::Index> {
+fn coded_err((code, message): (&'static str, String)) -> mlua::Error {
+    mlua::Error::external(mare_shared::errors::Coded { code, message })
+}
+
+fn open_sessions_index() -> Option<mare_store::index::Shared> {
     let dir = mare_shared::paths::sessions_dir();
     if !dir.join("index.sqlite").exists() {
         return None;
     }
-    mare_store::index::Index::open(&dir).ok()
+    mare_store::index::shared(&dir).ok()
 }
 
-fn resolve_ancestor_keys(owner: &str, ownership: &OwnershipState) -> HashSet<String> {
+fn resolve_ancestor_keys(
+    owner: &str,
+    ownership: &OwnershipState,
+    index: Option<&mare_store::index::Shared>,
+) -> HashSet<String> {
     let me = owner_key(owner);
     let mut ancestors = HashSet::new();
     let mut visited = HashSet::from([me.clone()]);
     let mut key_queue = VecDeque::from([me]);
     let mut sid_queue = VecDeque::from([owner.to_owned()]);
-    let index = open_sessions_index();
 
     let mut steps = 0usize;
     while (!sid_queue.is_empty() || !key_queue.is_empty()) && steps < 1000 {
@@ -234,8 +244,8 @@ fn resolve_ancestor_keys(owner: &str, ownership: &OwnershipState) -> HashSet<Str
             if steps >= 1000 {
                 break;
             }
-            if let Some(idx) = index.as_ref()
-                && let Ok(rows) = idx.rows_by_keys(&[sid.as_str()], &[])
+            if let Some(idx) = index
+                && let Ok(rows) = idx.lock().unwrap_or_else(|e| e.into_inner()).rows_by_keys(&[sid.as_str()], &[])
                 && let Some(parent_sid) = rows.first().and_then(|r| r.parent_session_id.as_deref())
             {
                 let pk = owner_key(parent_sid);
@@ -262,23 +272,19 @@ fn resolve_ancestor_keys(owner: &str, ownership: &OwnershipState) -> HashSet<Str
     ancestors
 }
 
-fn build_children_map(ownership: &OwnershipState) -> HashMap<String, Vec<String>> {
+fn build_children_map(
+    ownership: &OwnershipState,
+    index: Option<&mare_store::index::Shared>,
+) -> HashMap<String, Vec<String>> {
     let mut children: HashMap<String, Vec<String>> = HashMap::new();
     for (child_k, parent_k) in &ownership.parents {
         children.entry(parent_k.clone()).or_default().push(child_k.clone());
     }
-    if let Some(idx) = open_sessions_index()
-        && let Ok((rows, _)) = idx.list(&mare_store::index::Query {
-            kinds: mare_store::index::Kinds::Any,
-            archived: None,
-            limit: Some(100_000),
-            ..Default::default()
-        })
+    if let Some(idx) = index
+        && let Ok(links) = idx.lock().unwrap_or_else(|e| e.into_inner()).parent_links(100_000)
     {
-        for row in rows {
-            if let Some(parent_sid) = row.parent_session_id.as_deref() {
-                children.entry(owner_key(parent_sid)).or_default().push(owner_key(&row.session_id));
-            }
+        for (session_id, parent_sid) in links {
+            children.entry(owner_key(&parent_sid)).or_default().push(owner_key(&session_id));
         }
     }
     children
@@ -309,19 +315,27 @@ fn has_surviving_other_owners_with_children(
     false
 }
 
-fn has_surviving_other_owners(target_key: &str, spill_id: &str, exclude_key: &str, ownership: &OwnershipState) -> bool {
-    let children = build_children_map(ownership);
+fn has_surviving_other_owners(
+    target_key: &str,
+    spill_id: &str,
+    exclude_key: &str,
+    ownership: &OwnershipState,
+    index: Option<&mare_store::index::Shared>,
+) -> bool {
+    let children = build_children_map(ownership, index);
     has_surviving_other_owners_with_children(target_key, spill_id, exclude_key, ownership, &children)
 }
 
 pub(super) fn resolve_read_path(base: &Path, owner: &str, spill_id: &str) -> Result<PathBuf, (&'static str, String)> {
     let (target_key, _stem, path) = parse_spill_id(base, spill_id)?;
     let me = owner_key(owner);
-    let ownership = OwnershipState::load_if_exists(base);
+    let ownership = OwnershipState::load_if_exists(base)?;
     if ownership.revoked.get(spill_id).is_some_and(|s| s.contains(&me)) {
         return Err(("spill.unknown_spill", "spill object not found".into()));
     }
-    if target_key == me || resolve_ancestor_keys(owner, &ownership).contains(&target_key) {
+    if target_key == me
+        || resolve_ancestor_keys(owner, &ownership, open_sessions_index().as_ref()).contains(&target_key)
+    {
         return Ok(path);
     }
     Err(("spill.unknown_spill", "spill object does not belong to this session".into()))
@@ -337,7 +351,7 @@ fn share_ownership(base: &Path, source_id: &str, fork_id: &str) -> mlua::Result<
         return Ok(());
     }
     let _guard = lock_ownership(base)?;
-    let mut ownership = OwnershipState::load_if_exists(base);
+    let mut ownership = OwnershipState::load_if_exists(base).map_err(coded_err)?;
     let src_key = owner_key(source_id);
     let fork_key = owner_key(fork_id);
     ownership.parents.insert(fork_key.clone(), src_key.clone());
@@ -358,10 +372,10 @@ fn release_session_ownership(base: &Path, session_id: &str) -> mlua::Result<()> 
         return Ok(());
     }
     let _guard = lock_ownership(base)?;
-    let mut ownership = OwnershipState::load_if_exists(base);
+    let mut ownership = OwnershipState::load_if_exists(base).map_err(coded_err)?;
     let me = owner_key(session_id);
     ownership.deleted_sessions.insert(me.clone());
-    let children = build_children_map(&ownership);
+    let children = build_children_map(&ownership, open_sessions_index().as_ref());
     let candidate_ids: Vec<String> = ownership.revoked.keys().cloned().collect();
     for spill_id in candidate_ids {
         match parse_spill_id(base, &spill_id) {
@@ -387,15 +401,16 @@ fn delete_spill_for_owner(base: &Path, owner: &str, spill_id: &str) -> Result<()
     let me = owner_key(owner);
     let ownership_exists = OwnershipState::state_path(base).exists();
     let _guard = lock_ownership(base).map_err(|e| ("spill.unknown_spill", e.to_string()))?;
-    let mut ownership = OwnershipState::load_if_exists(base);
+    let mut ownership = OwnershipState::load_if_exists(base)?;
     if ownership.revoked.get(spill_id).is_some_and(|s| s.contains(&me)) {
         return Err(("spill.unknown_spill", "spill object not found".into()));
     }
-    if target_key != me && !resolve_ancestor_keys(owner, &ownership).contains(&target_key) {
+    let index = open_sessions_index();
+    if target_key != me && !resolve_ancestor_keys(owner, &ownership, index.as_ref()).contains(&target_key) {
         return Err(("spill.unknown_spill", "spill object does not belong to this session".into()));
     }
     validate(base, &path).map_err(unknown_spill_err)?;
-    if has_surviving_other_owners(&target_key, spill_id, &me, &ownership) {
+    if has_surviving_other_owners(&target_key, spill_id, &me, &ownership, index.as_ref()) {
         ownership.revoked.entry(spill_id.to_owned()).or_default().insert(me);
         ownership.save(base).map_err(|e| ("spill.unknown_spill", e.to_string()))?;
         return Ok(());
@@ -1195,8 +1210,9 @@ fn store_api(lua: &Lua, store: std::sync::Arc<local::Store>, prefix: &str, with_
                     return Ok(true);
                 }
                 let base = inherits_store.config.root.clone();
-                let ownership = OwnershipState::load_if_exists(&base);
-                Ok(resolve_ancestor_keys(&child_id, &ownership).contains(&owner_key(&ancestor_id)))
+                let ownership = OwnershipState::load_if_exists(&base).map_err(coded_err)?;
+                Ok(resolve_ancestor_keys(&child_id, &ownership, open_sessions_index().as_ref())
+                    .contains(&owner_key(&ancestor_id)))
             },
         )?,
     )?;
@@ -1560,7 +1576,7 @@ mod tests {
         // Inject a malformed revoked key directly into .ownership.json.
         {
             let _guard = lock_ownership(&base).unwrap();
-            let mut st = OwnershipState::load_if_exists(&base);
+            let mut st = OwnershipState::load_if_exists(&base).unwrap();
             st.revoked.entry("bad-key".into()).or_default().insert(owner_key("root-a"));
             st.save(&base).unwrap();
         }
@@ -1570,11 +1586,32 @@ mod tests {
         release_session_ownership(&base, "child-b").unwrap();
         assert!(!p_live.exists(), "live spill owned only by released child-b must be removed");
 
-        let reloaded = OwnershipState::load_if_exists(&base);
+        let reloaded = OwnershipState::load_if_exists(&base).unwrap();
         assert!(
             reloaded.revoked.is_empty(),
             "missing/invalid/released revoked spill entries must be pruned, found: {:?}",
             reloaded.revoked.keys().collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn malformed_ownership_state_fails_mutations_without_overwriting_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("spill-results");
+        let path = save(&base, "root-m", b"payload\n").unwrap();
+        let spill_id = format!("{}:{}", owner_key("root-m"), path.file_stem().unwrap().to_str().unwrap());
+
+        // A missing state file is the empty state.
+        assert!(!OwnershipState::state_path(&base).exists());
+        assert_eq!(resolve_read_path(&base, "root-m", &spill_id).unwrap(), path);
+
+        let state = OwnershipState::state_path(&base);
+        let garbage = b"{not json".to_vec();
+        fs::write(&state, &garbage).unwrap();
+        assert!(share_ownership(&base, "root-m", "child-m").is_err());
+        assert!(release_session_ownership(&base, "root-m").is_err());
+        assert!(delete_spill_for_owner(&base, "root-m", &spill_id).is_err());
+        assert_eq!(fs::read(&state).unwrap(), garbage, "malformed ownership state must be left untouched");
+        assert!(path.exists());
     }
 }

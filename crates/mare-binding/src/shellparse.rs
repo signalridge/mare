@@ -559,11 +559,6 @@ pub fn literal_argv_candidates_with_cwd(argv: &[String], cwd: Option<&str>) -> V
     )
 }
 
-/// Literal arguments supplied directly as an argv template do not go through shell expansion.
-pub fn literal_argv_candidates(argv: &[String]) -> Vec<String> {
-    literal_argv_candidates_with_cwd(argv, None).into_iter().map(|p| p.path).collect()
-}
-
 fn valid_tilde_candidate(s: &str) -> bool {
     let Some(rest) = s.strip_prefix('~') else {
         return true;

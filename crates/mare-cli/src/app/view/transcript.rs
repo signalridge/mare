@@ -99,6 +99,8 @@ pub(in crate::app) struct TranscriptSearch {
     query: String,
     typing: bool,
     matches: Vec<usize>,
+    /// index into `matches` of the match `n`/`N`/Enter last landed on
+    active: Option<usize>,
     dirty: bool,
     width: usize,
     theme_gen: u64,
@@ -944,8 +946,9 @@ impl App {
                     se.width = width;
                     se.theme_gen = tgen;
                     se.lines_len = lines.len();
-                    let from = self.transcript.top.unwrap_or(0);
-                    if let Some(m) = mare_tui::search::step(&se.matches, from, false) {
+                    let anchor = search_anchor(self.transcript.top.unwrap_or(0).min(max_top), page);
+                    se.active = step_active(&se.matches, None, anchor, false);
+                    if let Some(m) = se.active.map(|i| se.matches[i]) {
                         self.transcript.top = Some(m.saturating_sub(page / 3).min(max_top));
                     }
                     return;
@@ -1056,12 +1059,11 @@ impl App {
                 let lines = self.transcript_lines();
                 self.refresh_transcript_search(&lines);
                 let max_top = lines.len().saturating_sub(page);
-                let se = self.transcript.search.as_ref().expect("checked");
+                let top = self.transcript.top.unwrap_or(0);
+                let se = self.transcript.search.as_mut().expect("checked");
                 let back = action == "view.prev_match";
-                // the match at the reading position (a third down the page) is the current one
-                let cur = self.transcript.top.unwrap_or(0) + page / 3;
-                let from = if back { cur } else { cur + 1 };
-                if let Some(m) = mare_tui::search::step(&se.matches, from, back) {
+                se.active = step_active(&se.matches, se.active, search_anchor(top.min(max_top), page), back);
+                if let Some(m) = se.active.map(|i| se.matches[i]) {
                     self.transcript.top = Some(m.saturating_sub(page / 3).min(max_top));
                 }
             }
@@ -1099,7 +1101,10 @@ impl App {
             && !se.typing
             && (se.dirty || se.width != width || se.theme_gen != tgen || se.lines_len != len)
         {
-            se.matches = lines.find(&se.query);
+            let matches = lines.find(&se.query);
+            let reflowed = se.width != width || se.theme_gen != tgen;
+            se.active = remap_active(&se.matches, se.active, &matches, reflowed);
+            se.matches = matches;
             se.dirty = false;
             se.width = width;
             se.theme_gen = tgen;
@@ -1130,10 +1135,10 @@ impl App {
             } else if se.matches.is_empty() {
                 format!("/{}  no matches", se.query)
             } else {
-                let cur = top + body_rows / 3;
-                let target = cur.min(top + body_rows);
-                let pos = se.matches.partition_point(|&m| m < target);
-                let i = if pos < se.matches.len() { pos } else { 0 };
+                // with none active, the match `n` lands on
+                let i = se.active.unwrap_or_else(|| {
+                    step_active(&se.matches, None, search_anchor(top, body_rows), false).unwrap_or(0)
+                });
                 format!("/{}  {} of {}  n/N next/previous, Esc clears", se.query, i + 1, se.matches.len())
             };
             Line::styled(text, theme.style("MareAccent"))
@@ -1248,19 +1253,8 @@ impl App {
             self.overlay_notices(&mut screen, bounds, self.width, &theme, set, &mut no_cursor);
         }
         let frame: Vec<String> = screen.iter().map(|l| line_to_ansi(l, self.width, color)).collect();
-        let full = self.transcript.frame.len() != frame.len() || self.transcript.frame_width != self.width;
-        let mut s = String::new();
-        for (i, row) in frame.iter().enumerate() {
-            if !full && self.transcript.frame.get(i) == Some(row) {
-                continue;
-            }
-            // erase after an SGR reset, so no leftover background paints the cleared cells
-            let _ = std::fmt::Write::write_fmt(&mut s, format_args!("\x1b[{};1H\x1b[0m\x1b[2K", i + 1));
-            s.push_str(row);
-        }
-        if full {
-            s.insert_str(0, "\x1b[H\x1b[0m\x1b[2J");
-        }
+        let (mut s, full) =
+            super::alt_diff::diff(&self.transcript.frame, self.transcript.frame_width, &frame, self.width);
         self.transcript.frame = frame;
         self.transcript.frame_width = self.width;
         // an input modal's or composer's cursor: parked after the rows are written, hidden again
@@ -1315,9 +1309,86 @@ impl App {
     }
 }
 
+/// Where a search with no active match starts: the line a selected match is scrolled to (a third
+/// down the page from the clamped viewport `top`).
+fn search_anchor(top: usize, page: usize) -> usize {
+    top + page / 3
+}
+
+/// The match index `n` / `N` / Enter lands on: the neighbour of the `active` match (wrapping), or
+/// with none active the first match at/after `anchor` (forward) or the last one before it. The first
+/// press sets `active`, so a clamped viewport cannot stall the stepping.
+fn step_active(matches: &[usize], active: Option<usize>, anchor: usize, back: bool) -> Option<usize> {
+    let len = matches.len();
+    match active.filter(|&i| i < len) {
+        Some(i) if back => Some((i + len - 1) % len),
+        Some(i) => Some((i + 1) % len),
+        None => mare_tui::search::step(matches, anchor, back).map(|m| matches.partition_point(|&x| x < m)),
+    }
+}
+
+/// The active match in re-derived `new` matches: it follows its line while lines are only appended;
+/// a reflow (width or theme change) renumbers every line, so the old line means nothing and the
+/// search restarts from the viewport.
+fn remap_active(old: &[usize], active: Option<usize>, new: &[usize], reflowed: bool) -> Option<usize> {
+    if reflowed {
+        return None;
+    }
+    let line = active.and_then(|i| old.get(i).copied())?;
+    Some(new.partition_point(|&m| m < line)).filter(|&i| i < new.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Presses `n` (or `N`) `times` like `view_action` does, returning the lines landed on.
+    fn press(matches: &[usize], total: usize, page: usize, back: bool, times: usize) -> Vec<usize> {
+        let max_top = total.saturating_sub(page);
+        let (mut active, mut top, mut seen) = (None, 0, vec![]);
+        for _ in 0..times {
+            active = step_active(matches, active, top, back);
+            let m = matches[active.unwrap()];
+            top = m.saturating_sub(page / 3).min(max_top);
+            seen.push(m);
+        }
+        seen
+    }
+
+    #[test]
+    fn search_steps_past_matches_in_the_clamped_top_third() {
+        assert_eq!(press(&[2, 5], 100, 30, false, 3), [2, 5, 2]);
+        assert_eq!(press(&[2, 5], 100, 30, true, 3), [5, 2, 5]);
+    }
+
+    #[test]
+    fn search_steps_past_matches_in_the_clamped_bottom_third() {
+        assert_eq!(press(&[90, 95], 100, 30, false, 3), [90, 95, 90]);
+        assert_eq!(press(&[10, 90, 95], 100, 30, true, 4), [95, 90, 10, 95]);
+    }
+
+    #[test]
+    fn search_wraps_both_ways_and_starts_at_the_viewport() {
+        let m = [3, 40, 80];
+        assert_eq!(step_active(&m, Some(2), 0, false), Some(0), "n wraps past the last match");
+        assert_eq!(step_active(&m, Some(0), 99, true), Some(2), "N wraps before the first match");
+        assert_eq!(step_active(&m, None, 40, false), Some(1), "none active: first match at/after the anchor");
+        assert_eq!(step_active(&m, None, 90, false), Some(0), "Enter past the last match wraps");
+        assert_eq!(step_active(&m, None, 40, true), Some(0), "N with none active: last before the anchor");
+        assert_eq!(step_active(&[], None, 0, false), None);
+    }
+
+    #[test]
+    fn reflow_resets_the_active_match_and_none_steps_from_the_status_anchor() {
+        // appended lines: the active match follows its line
+        assert_eq!(remap_active(&[10, 50], Some(1), &[10, 50, 70], false), Some(1));
+        // a reflow renumbers lines (50 -> 80 at a narrower width): restart instead of guessing
+        assert_eq!(remap_active(&[10, 50], Some(1), &[15, 80, 110], true), None);
+        // with none active, the status line's "i of N" is where `n` lands: from the anchor a third
+        // down the page, not from `top`
+        let (m, top, page) = ([5, 12, 40], 0, 30);
+        assert_eq!(step_active(&m, None, search_anchor(top, page), false), Some(1));
+    }
 
     #[test]
     fn transcript_pages_and_search_cross_the_shared_prefix_boundary() {

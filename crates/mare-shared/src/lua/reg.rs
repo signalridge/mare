@@ -484,18 +484,6 @@ where
     table.set(name, f)
 }
 
-/// Register a public mutable synchronous Lua function on `table` as `"{namespace}.{name}"`.
-pub fn set_sync_fn_mut<F, A, R>(lua: &Lua, table: &Table, namespace: &str, name: &str, func: F) -> mlua::Result<()>
-where
-    F: FnMut(&Lua, A) -> mlua::Result<R> + MaybeSend + 'static,
-    A: FromLuaMulti,
-    R: IntoLuaMulti,
-{
-    let full = format!("{namespace}.{name}");
-    let f = sync_fn_mut(lua, &full, func)?;
-    table.set(name, f)
-}
-
 /// Register a public asynchronous Lua function on `table` as `"{namespace}.{name}"`.
 pub fn set_async_fn<F, A, FR, R>(lua: &Lua, table: &Table, namespace: &str, name: &str, func: F) -> mlua::Result<()>
 where
@@ -833,17 +821,6 @@ where
     R: IntoLuaMulti,
 {
     methods.add_method(name, method);
-}
-
-/// Register a non-public mutable synchronous `UserData` method.
-pub fn internal_method_mut<T, UDM, M, A, R>(methods: &mut UDM, name: &str, method: M)
-where
-    UDM: UserDataMethods<T>,
-    M: FnMut(&Lua, &mut T, A) -> mlua::Result<R> + MaybeSend + 'static,
-    A: FromLuaMulti,
-    R: IntoLuaMulti,
-{
-    methods.add_method_mut(name, method);
 }
 
 /// Register a non-public asynchronous `UserData` method.

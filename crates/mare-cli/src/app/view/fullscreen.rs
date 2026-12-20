@@ -24,6 +24,8 @@ struct FullscreenBlockCache {
     width: usize,
     viewport_rows: usize,
     theme_gen: u64,
+    /// `mare_tui::image::generation()` the blocks were rendered at (image caps, cell size)
+    image_gen: u64,
     theme: Theme,
     expand_all: bool,
     show_reasoning: bool,
@@ -384,9 +386,10 @@ impl App {
 
         // 4. Render cached finished blocks + live suffix blocks into the top transcript viewport.
         let theme_gen = mare_shared::style::theme_gen();
+        let image_gen = mare_tui::image::generation();
         let expand_key = self.editor_action_key("toggle-expand");
         let committed = self.committed.min(self.blocks.len());
-        let (prefix, suffix, all_ranges, total, top, unseen, scrolled_up) = {
+        let (prefix, suffix, total, top, unseen, scrolled_up) = {
             let _vp = mare_tui::image::viewport_rows(viewport_h.max(1));
             let fs = self.fullscreen.as_mut().expect("fullscreen active");
             let ext_len = fs.external_lines.len();
@@ -394,6 +397,7 @@ impl App {
                 c.width != w
                     || c.viewport_rows != viewport_h
                     || c.theme_gen != theme_gen
+                    || c.image_gen != image_gen
                     || c.theme != **theme
                     || c.expand_all != self.expand_all
                     || c.show_reasoning != self.show_reasoning
@@ -406,6 +410,7 @@ impl App {
                     width: w,
                     viewport_rows: viewport_h,
                     theme_gen,
+                    image_gen,
                     theme: (**theme).clone(),
                     expand_all: self.expand_all,
                     show_reasoning: self.show_reasoning,
@@ -459,10 +464,9 @@ impl App {
             fs.last_viewport_h = viewport_h;
             fs.last_total_rows = total;
             fs.last_width = w;
-            fs.last_ranges = all_ranges.clone();
-            (prefix, suffix, all_ranges, total, top, fs.unseen_output, fs.is_scrolled_up())
+            fs.last_ranges = all_ranges;
+            (prefix, suffix, total, top, fs.unseen_output, fs.is_scrolled_up())
         };
-        let _ = (&all_ranges, total);
 
         let mut screen: Vec<Line> = Vec::with_capacity(screen_h);
         for line in prefix.iter().chain(suffix.iter()).skip(top).take(viewport_h) {
@@ -608,15 +612,7 @@ impl App {
         let color = self.renderer.color;
         let next_frame: Vec<String> = screen.iter().map(|l| line_to_ansi(l, self.width, color)).collect();
         let fs = self.fullscreen.as_mut().expect("fullscreen active");
-        let full = fs.frame.len() != next_frame.len() || fs.frame_width != self.width;
-        let mut out = String::new();
-        for (i, row) in next_frame.iter().enumerate() {
-            if !full && fs.frame.get(i) == Some(row) {
-                continue;
-            }
-            let _ = std::fmt::Write::write_fmt(&mut out, format_args!("\x1b[{};1H\x1b[0m\x1b[2K", i + 1));
-            out.push_str(row);
-        }
+        let (mut out, full) = super::alt_diff::diff(&fs.frame, fs.frame_width, &next_frame, self.width);
         fs.frame = next_frame;
         fs.frame_width = self.width;
         match cursor {

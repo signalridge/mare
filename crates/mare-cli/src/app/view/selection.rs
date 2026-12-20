@@ -17,18 +17,31 @@ impl Selection {
     }
 }
 
-/// Columns `[c0, c1)` of `row` within a selection from `start` to `end` (inclusive end column).
-fn sel_cols(row: usize, start: (usize, usize), end: (usize, usize), width: usize) -> (usize, usize) {
+/// Columns `[c0, c1)` of `line` (at `row`) within a selection from `start` to `end` (inclusive end
+/// column), widened so a wide glyph partly covered at either end is wholly selected.
+fn sel_cols(line: &Line, row: usize, start: (usize, usize), end: (usize, usize), width: usize) -> (usize, usize) {
     let c0 = if row == start.0 { start.1 } else { 0 };
     let c1 = if row == end.0 { end.1 + 1 } else { width };
-    (c0, c1.max(c0))
+    let (mut c0, mut c1) = (c0, c1.max(c0));
+    // a column cuts a wide glyph exactly when the cells before it are not a prefix of the line's
+    // text (`slice_cells` blanks a glyph it cuts)
+    let plain = line.plain();
+    let on_boundary = |c: usize| plain.starts_with(&slice_cells(line, 0, c).plain());
+    while c0 > 0 && !on_boundary(c0) {
+        c0 -= 1;
+    }
+    let lw = line.width();
+    while c1 < lw && !on_boundary(c1) {
+        c1 += 1;
+    }
+    (c0, c1)
 }
 
 /// The selected text of `live` (rows joined by newlines, trailing blanks trimmed).
 fn selection_text(live: &[Line], start: (usize, usize), end: (usize, usize), width: usize) -> String {
     let mut out = vec![];
     for (row, line) in live.iter().enumerate().take(end.0 + 1).skip(start.0) {
-        let (c0, c1) = sel_cols(row, start, end, width);
+        let (c0, c1) = sel_cols(line, row, start, end, width);
         out.push(slice_cells(line, c0, c1).plain().trim_end().to_string());
     }
     out.join("\n")
@@ -37,8 +50,8 @@ fn selection_text(live: &[Line], start: (usize, usize), end: (usize, usize), wid
 /// `live` with the selection drawn in reverse video.
 pub(super) fn highlight_selection(live: &mut [Line], start: (usize, usize), end: (usize, usize), width: usize) {
     for (row, slot) in live.iter_mut().enumerate().take(end.0 + 1).skip(start.0) {
-        let (c0, c1) = sel_cols(row, start, end, width);
         let line = &*slot;
+        let (c0, c1) = sel_cols(line, row, start, end, width);
         let mut out = slice_cells(line, 0, c0);
         let mut mid = slice_cells(line, c0, c1.min(width));
         for sp in &mut mid.spans {
@@ -303,5 +316,33 @@ impl App {
         };
         self.push_notice((msg, level.into(), mare_tui::render::clock_now()));
         self.emit("copy/completed", serde_json::json!({ "bytes": bytes, "target": "selection" }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn copy(text: &str, anchor: (usize, usize), head: (usize, usize)) -> String {
+        let (a, b) = Selection { anchor: Some(anchor), head: Some(head) }.range().unwrap();
+        selection_text(&[Line::raw(text)], a, b, 20)
+    }
+
+    #[test]
+    fn selection_includes_wide_glyphs_cut_at_either_end() {
+        assert_eq!(copy("你好世界", (0, 0), (0, 6)), "你好世界", "drag ending on the left cell of 界");
+        assert_eq!(copy("a😀b😀", (0, 2), (0, 3)), "😀b", "drag starting on the right cell of 😀");
+        assert_eq!(copy("x😀b😀", (0, 1), (0, 4)), "😀b😀");
+        let mut live = [Line::raw("你好世界")];
+        highlight_selection(&mut live, (0, 0), (0, 6), 20);
+        assert_eq!(live[0].plain(), "你好世界", "the highlight keeps the cut glyph instead of blanking it");
+        assert!(live[0].spans.iter().all(|sp| sp.style.reverse), "all four glyphs are highlighted");
+    }
+
+    #[test]
+    fn single_cell_and_reverse_drags_select_whole_wide_glyphs() {
+        assert_eq!(copy("你好", (0, 1), (0, 1)), "你", "one cell of a CJK glyph copies the glyph");
+        assert_eq!(copy("你好", (0, 2), (0, 2)), "好");
+        assert_eq!(copy("你好世界", (0, 7), (0, 1)), "你好世界", "right-to-left drag snaps both ends");
     }
 }

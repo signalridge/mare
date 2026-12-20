@@ -198,6 +198,7 @@ pub(super) fn validate_text_query(q: &str, kind: &str) -> mlua::Result<String> {
     Ok(q.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
+#[cfg(test)]
 pub(super) fn pattern(q: &str) -> mlua::Result<regex::Regex> {
     let norm = validate_text_query(q, "query")?;
     let expression = norm.split_whitespace().map(regex::escape).collect::<Vec<_>>().join(r"\s+");
@@ -306,28 +307,30 @@ pub(super) fn build_eligible_sources(
     Ok((eligible, headers, sources, incomplete))
 }
 
-struct ValidatedSearch {
+/// Search arguments validated once (limit, query, title, filters, sort) for every search path.
+pub(super) struct ValidatedSearch {
+    args: Search,
     q: String,
     has_query: bool,
     title_filter: Option<String>,
     filters: Filters,
     event_filters: crate::session_filters::EventFilters,
+    has_event_filters: bool,
     order: SortOrder,
     sort_key_name: &'static str,
     sort_dir_name: &'static str,
 }
 
-fn validate_search_args(args: &Search) -> mlua::Result<ValidatedSearch> {
+pub(super) fn validate_search_args(args: Search) -> mlua::Result<ValidatedSearch> {
     if args.limit == Some(0) {
         return Err(super::coded_err("invalid_arguments", "limit must be a positive integer"));
     }
     let has_query = !args.query.trim().is_empty();
     let has_title = args.title_query.as_deref().is_some_and(|t| !t.trim().is_empty());
     if !has_query && !has_title {
-        return Err(super::query_err("QUERY_INVALID_QUERY: query or title_query must be non-empty"));
+        return Err(super::query_err("QUERY_INVALID_QUERY: query must contain 1..512 non-NUL characters"));
     }
     let q = if has_query {
-        let _ = pattern(&args.query)?;
         validate_text_query(&args.query, "query")?.to_lowercase()
     } else {
         if args.query.contains('\0') || args.query.chars().count() > 512 {
@@ -346,21 +349,55 @@ fn validate_search_args(args: &Search) -> mlua::Result<ValidatedSearch> {
     filters.validate()?;
     let event_filters = args.event_filters.clone().unwrap_or_default();
     event_filters.validate()?;
+    let has_event_filters = !event_filters.is_empty();
     let (order, sort_key_name, sort_dir_name) =
         parse_sort_order(args.sort_key.as_deref(), args.sort_direction.as_deref(), has_query)?;
 
-    Ok(ValidatedSearch { q, has_query, title_filter, filters, event_filters, order, sort_key_name, sort_dir_name })
+    Ok(ValidatedSearch {
+        args,
+        q,
+        has_query,
+        title_filter,
+        filters,
+        event_filters,
+        has_event_filters,
+        order,
+        sort_key_name,
+        sort_dir_name,
+    })
 }
 
-fn sort_eligible_by_created(eligible: &mut [EligibleSource], events: bool, order: SortOrder) {
-    if !events && matches!(order, SortOrder::CreatedAsc | SortOrder::CreatedDesc) {
-        eligible.sort_by(|a, b| {
-            let ca = a.header["created_at_ms"].as_i64().unwrap_or(0);
-            let cb = b.header["created_at_ms"].as_i64().unwrap_or(0);
-            let cmp = if order == SortOrder::CreatedDesc { cb.cmp(&ca) } else { ca.cmp(&cb) };
-            cmp.then_with(|| a.id.cmp(&b.id))
-        });
+/// Cheap per-session `updated_at_ms` estimate used to order sessions before batching: the exact
+/// value (the newest entry timestamp) for live sources, and the file mtime (the last append) for
+/// persisted ones, never earlier than the header's creation time.
+fn approx_updated_at(src: &EligibleSource) -> i64 {
+    let created = src.header["created_at_ms"].as_i64().unwrap_or(0);
+    match &src.kind {
+        SourceKind::Live(entries) => session_timestamps(entries).1,
+        SourceKind::Disk(_, stamp) => i64::try_from(stamp.mtime_ns / 1_000_000).unwrap_or(i64::MAX).max(created),
     }
+}
+
+/// Order eligible sessions by the requested created/updated sort before they are split into
+/// `TOTAL_BYTES` batches, so paging across batches follows the global order instead of path order.
+///
+/// `Relevance` keeps catalogue order: relevance ranking is batch-local, scoped to each
+/// `TOTAL_BYTES` batch, and pages walk batches one after another.
+pub(super) fn sort_eligible_for_batching(eligible: &mut [EligibleSource], events: bool, order: SortOrder) {
+    if events {
+        return;
+    }
+    let key: fn(&EligibleSource) -> i64 = match order {
+        SortOrder::CreatedAsc | SortOrder::CreatedDesc => |s| s.header["created_at_ms"].as_i64().unwrap_or(0),
+        SortOrder::UpdatedAsc | SortOrder::UpdatedDesc => approx_updated_at,
+        SortOrder::Relevance => return,
+    };
+    let desc = matches!(order, SortOrder::CreatedDesc | SortOrder::UpdatedDesc);
+    eligible.sort_by(|a, b| {
+        let (ka, kb) = (key(a), key(b));
+        let cmp = if desc { kb.cmp(&ka) } else { ka.cmp(&kb) };
+        cmp.then_with(|| a.id.cmp(&b.id))
+    });
 }
 
 fn resolve_cursor(
@@ -441,15 +478,18 @@ fn search_title_only(
         let (created_at, updated_at) = session_timestamps(&entries);
         let proj = crate::session_surface::project(&entries)?;
         let (by_seq, all_item_ids) = build_seq_item_ids(&entries);
-        let chosen_seq = (1..entries.len())
-            .rev()
-            .find(|&seq| {
-                validated
-                    .event_filters
-                    .accepts_with_surface(&entries[seq], seq, Some(proj.surfaces[seq].as_str()))
-                    .unwrap_or(false)
-            })
-            .unwrap_or_else(|| entries.len().saturating_sub(1));
+        let matched_seq = (1..entries.len()).rev().find(|&seq| {
+            validated
+                .event_filters
+                .accepts_with_surface(&entries[seq], seq, Some(proj.surfaces[seq].as_str()))
+                .unwrap_or(false)
+        });
+        let chosen_seq = match matched_seq {
+            Some(seq) => seq,
+            // Explicit event filters with no matching event exclude the session.
+            None if validated.has_event_filters => continue,
+            None => entries.len().saturating_sub(1),
+        };
         let p = Position { generation: session_digest, session_id: src.id.clone(), seq: chosen_seq };
         let chosen_surface = proj.surfaces.get(chosen_seq).copied().unwrap_or(crate::session_surface::Surface::LogOnly);
         let chosen_entry = entries.get(chosen_seq);
@@ -710,20 +750,20 @@ pub(super) fn search_sources(
     headers: &[Value],
     disk_sources: &[SourceObservation],
     incomplete: bool,
-    args: Search,
+    validated: ValidatedSearch,
     events: bool,
     items: bool,
     owner: &str,
     cancel: &CancellationToken,
     projector: &crate::projection::JsonProjector,
 ) -> mlua::Result<Value> {
-    let validated = validate_search_args(&args)?;
+    let args = &validated.args;
 
     if events && eligible.is_empty() {
         return Err(super::coded_err("unavailable", "session unavailable in this workspace"));
     }
 
-    sort_eligible_by_created(&mut eligible, events, validated.order);
+    sort_eligible_for_batching(&mut eligible, events, validated.order);
 
     let projection_key = projector.cache_key();
     let stamp_keys: Vec<(&str, bool, &str)> =
@@ -745,7 +785,7 @@ pub(super) fn search_sources(
     ));
 
     let limit = args.limit.unwrap_or(PAGE);
-    let (batch_start, offset) = resolve_cursor(args.cursor, &generation, &identity, eligible.len())?;
+    let (batch_start, offset) = resolve_cursor(args.cursor.clone(), &generation, &identity, eligible.len())?;
 
     // Title-only session list mode: filter and sort matching sessions directly.
     if !validated.has_query && !items {
@@ -943,7 +983,7 @@ pub(super) fn search(
         &headers,
         &[],
         c.incomplete,
-        args,
+        validate_search_args(args)?,
         events,
         items,
         "host",
@@ -969,43 +1009,26 @@ pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
                     return Err(super::coded_err("invalid_arguments", "use filters for session search"));
                 }
                 let source = scope(&lua)?;
-                if !args.query.trim().is_empty() {
-                    pattern(&args.query)?;
-                } else if args.title_query.as_deref().is_none_or(|t| t.trim().is_empty()) {
-                    return Err(super::query_err("QUERY_INVALID_QUERY: query must contain 1..512 non-NUL characters"));
-                }
-                if let Some(tq) = &args.title_query {
-                    validate_text_query(tq, "title_query")?;
-                }
-                parse_sort_order(
-                    args.sort_key.as_deref(),
-                    args.sort_direction.as_deref(),
-                    !args.query.trim().is_empty(),
-                )?;
-                if let Some(filters) = &args.filters {
-                    filters.validate()?;
-                }
-                if let Some(filters) = &args.event_filters {
-                    filters.validate()?;
-                }
+                let validated = validate_search_args(args)?;
                 let projector = crate::projection::JsonProjector::from_lua(&lua)?;
-                Ok((args, source, live, projector))
+                Ok((validated, source, live, projector))
             })();
             async move {
                 let _guard = guard;
-                let (args, source, live, projector) = prepared?;
+                let (validated, source, live, projector) = prepared?;
                 let result = tokio::task::spawn_blocking(move || {
+                    let args = &validated.args;
                     let mut predicate = args.filters.clone().unwrap_or_default();
                     predicate.archived = None;
                     predicate.validate()?;
                     let (eligible, headers, disk_sources, incomplete) =
-                        build_eligible_sources(&source, &cancel, &args, events, &live, &predicate)?;
+                        build_eligible_sources(&source, &cancel, args, events, &live, &predicate)?;
                     let mut result = search_sources(
                         eligible,
                         &headers,
                         &disk_sources,
                         incomplete,
-                        args,
+                        validated,
                         events,
                         items,
                         &source.owner,

@@ -562,6 +562,27 @@ fn index_remove_deletes_nested_subagents_recursively_while_preserving_forks() {
 }
 
 #[test]
+fn parent_links_lists_only_rows_with_a_parent() {
+    let dir = OwnedTempDir::new();
+    let root = dir.path();
+    append(&root.join("--w--/parent.jsonl"), &[header("P", "/w")]);
+    append(
+        &root.join("--w--/fork.jsonl"),
+        &[json!({"type":"session","version":3,"session_id":"F","parent_session_id":"P","cwd":"/w"})],
+    );
+    append(
+        &root.join("--w--/agents/r1/000-child.jsonl"),
+        &[json!({"type":"session","version":3,"session_id":"C1","parent_session_id":"F","cwd":"/w"})],
+    );
+    let mut ix = Index::open(root).unwrap();
+    ix.ensure_built().unwrap();
+    let mut links = ix.parent_links(100).unwrap();
+    links.sort();
+    assert_eq!(links, [("C1".to_string(), "F".to_string()), ("F".to_string(), "P".to_string())]);
+    assert_eq!(ix.parent_links(1).unwrap().len(), 1);
+}
+
+#[test]
 fn query_path_filter_matches_both_plain_and_compressed_representations() {
     let dir = OwnedTempDir::new();
     let root = dir.path();

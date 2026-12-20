@@ -223,10 +223,6 @@ impl WorkspaceState {
         mare_config::trust::decision(&self.id.cwd)
     }
 
-    pub fn save_trust(&self, trusted: bool) -> Result<()> {
-        mare_config::trust::set(&self.id.cwd, trusted)
-    }
-
     pub async fn save_trust_async(&self, trusted: bool) -> Result<()> {
         let cwd = self.id.cwd.clone();
         tokio::task::spawn_blocking(move || mare_config::trust::set(&cwd, trusted))

@@ -76,7 +76,7 @@ return function(prims)
 				local task = scope:spawn(fn)
 				return {
 					cancel = function()
-						task:cancel()
+						return task:cancel()
 					end,
 				}
 			end,

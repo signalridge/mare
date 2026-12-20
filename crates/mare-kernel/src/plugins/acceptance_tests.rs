@@ -1207,6 +1207,49 @@ async fn external_native_latch_coroutine_abort_vs_internal_cancel_on_close() {
     .await;
 }
 
+/// Regression (#1117): a plugin fiber disposing itself from inside its own `apply()` (which runs
+/// in a nested owner coroutine on the same task) cannot cancel that task; the host reports so,
+/// the apply is not rejected with `CANCELLED`, and the disposal waits for the still-running apply.
+#[tokio::test]
+async fn fiber_disposing_itself_during_apply_waits_for_apply() {
+    run_local_bounded("fiber_disposing_itself_during_apply_waits_for_apply", async {
+        let k = kernel_with_real_host();
+        register_memory_plugin(
+            &k,
+            "self_dispose_probe",
+            r#"return {
+                    name = "self_dispose_probe",
+                    apply = function(ctx)
+                        mare._sd_disposing = ctx.fiber:dispose()
+                        mare.task.sleep(20)
+                        mare._sd_settled_early = mare._sd_disposing:state() ~= "pending"
+                        mare._sd_applied = true
+                    end,
+                }"#,
+        );
+        k.start().await.unwrap();
+        let (applied, settled_early, disposed): (bool, bool, String) = eval_async(
+            &k,
+            r#"
+                local cordis = require("mare_kernel.test").boot().cordis
+                local deadline = mare.task.clock() + 2000
+                while not mare._sd_applied and mare.task.clock() < deadline do
+                    mare.task.sleep(5)
+                end
+                cordis.await(mare._sd_disposing)
+                return mare._sd_applied == true, mare._sd_settled_early == true, mare._sd_disposing:state()
+                "#,
+        )
+        .await;
+        assert!(applied, "the self-disposing apply() keeps running to its end");
+        assert!(!settled_early, "disposal settled while apply() was still running");
+        assert_eq!(disposed, "fulfilled");
+        let unconfirmed = k.shutdown_until(tokio::time::Instant::now() + Duration::from_secs(2)).await;
+        assert!(unconfirmed.is_empty(), "{unconfirmed:?}");
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn real_host_reload_abort_drops_unclaimed_retained_jobs() {
     run_local_bounded("real_host_reload_abort_drops_unclaimed_retained_jobs", async {

@@ -306,7 +306,7 @@ return function(D)
 			active_reset_id = reset_id
 			local msg, rid = request.execute_request(S, req, sink, flush, reset_id, decl_holder)
 			local started = is_message_started()
-			if request.try_recover_response(S, msg, started, get_id(), reset_id) == "retry" then
+			if request.try_recover_response(S, msg) == "retry" then
 				emit_step_completed({
 					turn_id = A.turn_id,
 					step_id = reservation.id,

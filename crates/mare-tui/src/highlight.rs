@@ -2,11 +2,16 @@
 
 use std::sync::{Arc, OnceLock};
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
+#[cfg(test)]
+use rustc_hash::FxHashSet;
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{FontStyle, Theme as SynTheme};
+#[cfg(test)]
 use syntect::parsing::syntax_definition::{Context, ContextReference, MatchOperation, MatchPattern, Pattern};
-use syntect::parsing::{Regex as SynRegex, SyntaxDefinition, SyntaxReference, SyntaxSet};
+#[cfg(test)]
+use syntect::parsing::{Regex as SynRegex, SyntaxDefinition};
+use syntect::parsing::{SyntaxReference, SyntaxSet};
 
 use super::style::*;
 
@@ -71,6 +76,7 @@ fn find_in_full(lang: &str) -> Option<&'static SyntaxReference> {
     ss.find_syntax_by_token(token).or_else(|| ss.find_syntax_by_extension(&token.to_ascii_lowercase()))
 }
 
+#[cfg(test)]
 fn substitute_backrefs(pat: &str, non_empty_mask: u16) -> String {
     let mut out = String::with_capacity(pat.len());
     let mut esc = false;
@@ -94,6 +100,7 @@ fn substitute_backrefs(pat: &str, non_empty_mask: u16) -> String {
     out
 }
 
+#[cfg(test)]
 fn pattern_compiles(m: &MatchPattern) -> bool {
     let raw = m.regex.regex_str();
     if !m.has_captures {
@@ -124,6 +131,7 @@ fn pattern_compiles(m: &MatchPattern) -> bool {
     true
 }
 
+#[cfg(test)]
 fn syntax_patterns_valid<'a>(ss: &'a SyntaxSet, defs: &'a [SyntaxDefinition], idx: usize) -> bool {
     let Some(def) = defs.get(idx) else {
         return false;
@@ -163,6 +171,7 @@ fn syntax_patterns_valid<'a>(ss: &'a SyntaxSet, defs: &'a [SyntaxDefinition], id
     true
 }
 
+#[cfg(test)]
 static VALIDATED_SYNTAXES: std::sync::Mutex<Option<FxHashMap<usize, bool>>> = std::sync::Mutex::new(None);
 #[cfg(test)]
 thread_local! {
@@ -172,6 +181,14 @@ thread_local! {
 #[cfg(test)]
 static FULL_SYNTAX_SET_CLONE_VALIDATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Both bundled static syntax sets are verified by `all_selectable_syntaxes_compile_every_pattern`,
+/// so production never revalidates them (only test-injected sets are checked at runtime).
+#[cfg(not(test))]
+fn is_syntax_valid(_ss: &'static SyntaxSet, _syntax: &'static SyntaxReference) -> bool {
+    true
+}
+
+#[cfg(test)]
 fn is_syntax_valid(ss: &'static SyntaxSet, syntax: &'static SyntaxReference) -> bool {
     // Both bundled static syntax sets (curated packdump and syntect's defaults) are exhaustively
     // verified by `all_selectable_syntaxes_compile_every_pattern`; skip runtime `into_builder()`

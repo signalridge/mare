@@ -2,7 +2,7 @@ use super::*;
 use crate::session_filters::{EventFilters, SessionFilters as Filters};
 use corpus::{corpus, corpus_with_live, validate_live};
 use reader::read;
-use search::{build_eligible_sources, pattern, search as run_search, search_sources, snippet};
+use search::{build_eligible_sources, pattern, search as run_search, search_sources, snippet, validate_search_args};
 use serde_json::json;
 use trace::trace_event_in_corpus;
 
@@ -258,7 +258,7 @@ fn history_cursor_cannot_cross_workspace_or_live_session_epoch() {
             &headers,
             &disk,
             incomplete,
-            args,
+            validate_search_args(args).unwrap(),
             true,
             false,
             &scope.owner,
@@ -684,7 +684,7 @@ fn title_search_updated_at_sort_gz_and_over_32mib_corpus() {
             &headers,
             &disk_sources,
             incomplete,
-            req,
+            validate_search_args(req).unwrap(),
             false,
             false,
             &scope.owner,
@@ -717,7 +717,7 @@ fn title_search_updated_at_sort_gz_and_over_32mib_corpus() {
         &headers,
         &disk_sources,
         incomplete,
-        title_req,
+        validate_search_args(title_req).unwrap(),
         false,
         false,
         &scope.owner,
@@ -815,7 +815,7 @@ async fn search_cursor_binds_caller_owner_under_identical_policy() {
             &headers,
             &disk,
             incomplete,
-            args,
+            validate_search_args(args).unwrap(),
             false,
             false,
             &scope.owner,
@@ -915,7 +915,7 @@ async fn paginated_search_reuses_prepared_batch_and_fts_across_pages() {
             &headers,
             &disk,
             incomplete,
-            args,
+            validate_search_args(args).unwrap(),
             true,
             false,
             &scope.owner,
@@ -992,7 +992,18 @@ fn search_cache_isolates_distinct_projections_and_tracks_fts_and_meta_bytes() {
         let predicate = args.filters.clone().unwrap_or_default();
         let (eligible, headers, disk, incomplete) =
             build_eligible_sources(&scope, &cancel, &args, true, &[], &predicate).unwrap();
-        search_sources(eligible, &headers, &disk, incomplete, args, true, false, &scope.owner, &cancel, projector)
+        search_sources(
+            eligible,
+            &headers,
+            &disk,
+            incomplete,
+            validate_search_args(args).unwrap(),
+            true,
+            false,
+            &scope.owner,
+            &cancel,
+            projector,
+        )
     };
 
     let proj_a =
@@ -1103,4 +1114,107 @@ fn estimate_batch_bytes_counts_fts_and_meta_and_evicts_at_budget() {
     assert!(!cache.entries.contains_key(&k1));
     assert!(cache.entries.contains_key(&k2));
     assert_eq!(cache.total_bytes, half_plus);
+}
+
+#[test]
+fn title_only_search_with_unmatched_event_filters_excludes_session() {
+    let session = |id: &str, extra: Option<Value>| {
+        let mut entries = vec![
+            json!({"type":"session","version":mare_store::CURRENT_VERSION,"cwd":"/mine","session_id":id}),
+            json!({"type":"name","name":format!("Plan {id}")}),
+        ];
+        entries.extend(extra);
+        entries
+    };
+    let corpus = || Corpus {
+        sessions: vec![
+            session("with-custom", Some(json!({"type":"custom","entry_id":"c1","kind":"note","data":{}}))),
+            session("without-custom", None),
+        ],
+        live_ids: HashSet::new(),
+        incomplete: false,
+    };
+    let ids = |page: &Value| {
+        let mut ids: Vec<String> =
+            page["data"].as_array().unwrap().iter().map(|h| h["session_id"].as_str().unwrap().to_owned()).collect();
+        ids.sort();
+        ids
+    };
+    let filtered = Search {
+        title_query: Some("plan".into()),
+        event_filters: Some(EventFilters { event_types: Some(vec!["custom".into()]), ..Default::default() }),
+        ..Default::default()
+    };
+    let page = search(corpus(), filtered, false).unwrap();
+    assert_eq!(ids(&page), ["with-custom"], "{page}");
+    assert_eq!(page["data"][0]["type"], "custom", "{page}");
+
+    let unfiltered = Search { title_query: Some("plan".into()), ..Default::default() };
+    let page = search(corpus(), unfiltered, false).unwrap();
+    assert_eq!(ids(&page), ["with-custom", "without-custom"], "{page}");
+}
+
+#[test]
+fn title_only_search_with_empty_event_filters_matches_unfiltered() {
+    // `event_filters = {}` sets no criterion, so it must not exclude any session.
+    let corpus = || Corpus {
+        sessions: ["a", "b"]
+            .map(|id| {
+                vec![
+                    json!({"type":"session","version":mare_store::CURRENT_VERSION,"cwd":"/mine","session_id":id}),
+                    json!({"type":"name","name":format!("Plan {id}")}),
+                ]
+            })
+            .to_vec(),
+        live_ids: HashSet::new(),
+        incomplete: false,
+    };
+    let run = |event_filters| {
+        let page =
+            search(corpus(), Search { title_query: Some("plan".into()), event_filters, ..Default::default() }, false)
+                .unwrap();
+        let mut ids: Vec<String> =
+            page["data"].as_array().unwrap().iter().map(|h| h["session_id"].as_str().unwrap().to_owned()).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(run(Some(EventFilters::default())), run(None));
+    assert_eq!(run(None), ["a", "b"]);
+}
+
+#[test]
+fn updated_sort_orders_sessions_globally_before_batching() {
+    use corpus::{EligibleSource, SourceKind};
+    use mare_store::search::SortOrder;
+    let disk = |id: &str, created: i64, mtime_ms: u64| EligibleSource {
+        id: id.into(),
+        header: json!({"session_id": id, "created_at_ms": created}),
+        is_live: false,
+        kind: SourceKind::Disk(
+            format!("/sessions/{id}.jsonl").into(),
+            mare_store::FileStamp { dev: 0, ino: 0, len: 1, mtime_ns: mtime_ms * 1_000_000 },
+        ),
+        stamp_key: id.into(),
+    };
+    let live = EligibleSource {
+        id: "live".into(),
+        header: json!({"session_id": "live", "created_at_ms": 10}),
+        is_live: true,
+        kind: SourceKind::Live(vec![
+            json!({"type":"session","session_id":"live","created_at_ms":10}),
+            json!({"type":"message","created_at_ms":2_500}),
+        ]),
+        stamp_key: "live".into(),
+    };
+    // Catalogue (path) order differs from both updated and created order.
+    let sources = vec![disk("a-old", 30, 1_000), disk("b-new", 20, 3_000), live, disk("c-mid", 40, 2_000)];
+    let order_of = |order: SortOrder| {
+        let mut eligible = sources.clone();
+        search::sort_eligible_for_batching(&mut eligible, false, order);
+        eligible.into_iter().map(|s| s.id).collect::<Vec<_>>()
+    };
+    assert_eq!(order_of(SortOrder::UpdatedDesc), ["b-new", "live", "c-mid", "a-old"]);
+    assert_eq!(order_of(SortOrder::UpdatedAsc), ["a-old", "c-mid", "live", "b-new"]);
+    assert_eq!(order_of(SortOrder::CreatedAsc), ["live", "b-new", "a-old", "c-mid"]);
+    assert_eq!(order_of(SortOrder::Relevance), ["a-old", "b-new", "live", "c-mid"]);
 }
