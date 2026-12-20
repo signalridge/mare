@@ -389,7 +389,7 @@ impl App {
         let image_gen = mare_tui::image::generation();
         let expand_key = self.editor_action_key("toggle-expand");
         let committed = self.committed.min(self.blocks.len());
-        let (prefix, suffix, all_ranges, total, top, unseen, scrolled_up) = {
+        let (prefix, suffix, total, top, unseen, scrolled_up) = {
             let _vp = mare_tui::image::viewport_rows(viewport_h.max(1));
             let fs = self.fullscreen.as_mut().expect("fullscreen active");
             let ext_len = fs.external_lines.len();
@@ -464,10 +464,9 @@ impl App {
             fs.last_viewport_h = viewport_h;
             fs.last_total_rows = total;
             fs.last_width = w;
-            fs.last_ranges = all_ranges.clone();
-            (prefix, suffix, all_ranges, total, top, fs.unseen_output, fs.is_scrolled_up())
+            fs.last_ranges = all_ranges;
+            (prefix, suffix, total, top, fs.unseen_output, fs.is_scrolled_up())
         };
-        let _ = (&all_ranges, total);
 
         let mut screen: Vec<Line> = Vec::with_capacity(screen_h);
         for line in prefix.iter().chain(suffix.iter()).skip(top).take(viewport_h) {
