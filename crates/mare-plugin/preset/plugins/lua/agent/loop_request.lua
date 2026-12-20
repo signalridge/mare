@@ -589,12 +589,6 @@ return function(D)
 				return ok
 			end,
 		}
-		local off_fallback = ctx:on("llm/fallback", function() end)
-		local _cleanup <close> = setmetatable({}, {
-			__close = function()
-				off_fallback()
-			end,
-		})
 		D.activity.request(req)
 		local msg = ctx.llm:stream(req, sink, control)
 		D.activity.settled()
@@ -604,7 +598,7 @@ return function(D)
 		return msg, rid
 	end
 
-	local function try_recover_response(S, msg, message_started, message_id, reset_id)
+	local function try_recover_response(S, msg)
 		-- too many / too large / unsupported images: drop the failed reply, offload images to
 		-- files (or text references if compact is unavailable) and send again; for payload_too_large,
 		-- fall back to context compaction if no inline images could be offloaded.
