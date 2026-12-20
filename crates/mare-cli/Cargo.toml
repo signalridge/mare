@@ -41,7 +41,7 @@ faux = ["mare-plugin/faux"]
 # Explicitly labelled measurement build; ordinary builds keep the mimalloc default.
 bench-system-allocator = []
 # Test-only support helpers (`testkit`) enabled by dev-dependencies in test/clippy builds.
-test-support = []
+test-support = ["mare-tui/test-support"]
 
 [lints]
 workspace = true
