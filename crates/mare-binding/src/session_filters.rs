@@ -103,6 +103,15 @@ impl SessionFilters {
     }
 }
 impl EventFilters {
+    /// No criterion set (e.g. `event_filters = {}`): filters nothing.
+    pub fn is_empty(&self) -> bool {
+        self.seq_from.is_none()
+            && self.seq_to.is_none()
+            && self.from_ms.is_none()
+            && self.to_ms.is_none()
+            && self.event_types.is_none()
+            && self.surfaces.is_none()
+    }
     pub fn validate(&self) -> mlua::Result<()> {
         if self.seq_from.zip(self.seq_to).is_some_and(|(f, t)| f > t) {
             return Err(query_err("QUERY_INVALID_FILTER: reversed sequence range"));

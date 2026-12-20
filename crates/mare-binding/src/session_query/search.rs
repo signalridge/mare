@@ -347,9 +347,9 @@ pub(super) fn validate_search_args(args: Search) -> mlua::Result<ValidatedSearch
 
     let filters = args.filters.clone().unwrap_or_default();
     filters.validate()?;
-    let has_event_filters = args.event_filters.is_some();
     let event_filters = args.event_filters.clone().unwrap_or_default();
     event_filters.validate()?;
+    let has_event_filters = !event_filters.is_empty();
     let (order, sort_key_name, sort_dir_name) =
         parse_sort_order(args.sort_key.as_deref(), args.sort_direction.as_deref(), has_query)?;
 

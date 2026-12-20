@@ -1155,6 +1155,34 @@ fn title_only_search_with_unmatched_event_filters_excludes_session() {
 }
 
 #[test]
+fn title_only_search_with_empty_event_filters_matches_unfiltered() {
+    // `event_filters = {}` sets no criterion, so it must not exclude any session.
+    let corpus = || Corpus {
+        sessions: ["a", "b"]
+            .map(|id| {
+                vec![
+                    json!({"type":"session","version":mare_store::CURRENT_VERSION,"cwd":"/mine","session_id":id}),
+                    json!({"type":"name","name":format!("Plan {id}")}),
+                ]
+            })
+            .to_vec(),
+        live_ids: HashSet::new(),
+        incomplete: false,
+    };
+    let run = |event_filters| {
+        let page =
+            search(corpus(), Search { title_query: Some("plan".into()), event_filters, ..Default::default() }, false)
+                .unwrap();
+        let mut ids: Vec<String> =
+            page["data"].as_array().unwrap().iter().map(|h| h["session_id"].as_str().unwrap().to_owned()).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(run(Some(EventFilters::default())), run(None));
+    assert_eq!(run(None), ["a", "b"]);
+}
+
+#[test]
 fn updated_sort_orders_sessions_globally_before_batching() {
     use corpus::{EligibleSource, SourceKind};
     use mare_store::search::SortOrder;
