@@ -99,6 +99,94 @@ end
 
 M._callDisposer = callDisposer
 
+-- Run `list` in reverse order. Disposers start synchronously until one
+-- returns a thenable; each later one starts after the previous one settled,
+-- whether or not it failed. Returns `nil, err, failed` when all were
+-- synchronous; otherwise a Future that settles after `settle(ok, err)` ran.
+local function drainSerial(host, list, settle)
+  local task
+  local errCount, firstErr, errs = 0, nil, nil
+  local function recordError(e)
+    errCount = errCount + 1
+    if errCount == 1 then
+      firstErr = e
+    else
+      if not errs then
+        errs = { firstErr == nil and symbols.null or firstErr }
+      end
+      errs[errCount] = e == nil and symbols.null or e
+    end
+  end
+  for i = #list, 1, -1 do
+    local d = list[i]
+    if task then
+      task = task:_next(function()
+        return callDisposer(host, d)
+      end, function(reason)
+        recordError(reason)
+        return callDisposer(host, d)
+      end)
+    else
+      local ok, result = pcall(callDisposer, host, d)
+      if not ok then
+        recordError(result)
+      elseif future.isThenable(result) then
+        task = Future.resolve(host, result)
+      end
+    end
+  end
+  local function collectedError()
+    if errCount == 1 then
+      return firstErr
+    end
+    return errors.AggregateError.new(errs, "one or more disposers failed")
+  end
+  if not task then
+    if errCount > 0 then
+      return nil, collectedError(), true
+    end
+    return nil
+  end
+  return task:_next(function()
+    if errCount > 0 then
+      settle(false, collectedError())
+    else
+      settle(true)
+    end
+  end, function(reason)
+    recordError(reason)
+    settle(false, collectedError())
+  end)
+end
+
+-- The disposers a component execution collects (returned, or yielded by an
+-- iterator) form one entry of the fiber, drained in LIFO order one after
+-- another, as the disposers of an effect are; the other entries of the
+-- fiber are disposed concurrently with it.
+local ApplyGroup = { __name = "cordis.ApplyGroup" }
+ApplyGroup.__index = ApplyGroup
+function ApplyGroup:__call()
+  local fiber = self.fiber
+  if rawequal(fiber._applyGroup, self) then
+    fiber._applyGroup = nil
+  end
+  local list = self.list:clear()
+  local f, resolve, reject = Future.withResolvers(self.host)
+  local task, err, failed = drainSerial(self.host, list, function(ok, e)
+    if ok then
+      resolve(nil)
+    else
+      reject(e)
+    end
+  end)
+  if task then
+    return f
+  end
+  if failed then
+    error(err, 0)
+  end
+end
+
 -- an effect disposer: callable, awaitable, carries `[Context.effect]` meta
 local Disposer = { __name = "cordis.EffectDisposer" }
 Disposer.__index = Disposer
@@ -138,7 +226,28 @@ function Fiber:constructor(parent, config, inject, runtime, options)
   local this = self
 
   local function collect(dispose)
-    this._disposables:push(remember(this.ctx.host, this._scope, dispose), dispose)
+    local group = this._applyGroup
+    if not group then
+      group = setmetatable({
+        fiber = this,
+        host = this.ctx.host,
+        list = DisposableList.new(),
+        [S.effect] = { label = "apply", children = {} },
+      }, ApplyGroup)
+      this._applyGroup = group
+      this._disposables:push(group)
+    end
+    -- a yielded effect of this fiber moves into the group; an awaited effect
+    -- yields its plain disposer, whose wrapper is the registered entry
+    local child = cleanups[dispose]
+    local target = child and child.wrapper or dispose
+    this._disposables:delete(target)
+    group.list:push(remember(this.ctx.host, this._scope, dispose), dispose)
+    local m = rawequal(getmetatable(target), Disposer) and rawget(target, S.effect)
+    if m then
+      local children = group[S.effect].children
+      children[#children + 1] = m
+    end
   end
 
   if runtime then
@@ -243,7 +352,8 @@ function Fiber:constructor(parent, config, inject, runtime, options)
     local ok2, err2 = pcall(this._refresh, this)
     if not ok2 then
       if this.uid ~= nil then
-        this._error = err2
+        -- `_error == nil` means "not failed": store a reasonless error as `null`
+        this._error = err2 == nil and symbols.null or err2
       end
       pcall(function()
         this.ctx.logger:error(err2)
@@ -268,7 +378,12 @@ function Fiber:constructor(parent, config, inject, runtime, options)
 end
 
 function Fiber:leak(dispose)
-  return self.ctx.fiber._disposables:delete(dispose)
+  local fiber = self.ctx.fiber
+  if fiber._disposables:delete(dispose) then
+    return true
+  end
+  local group = fiber._applyGroup
+  return group ~= nil and group.list:delete(dispose)
 end
 
 Fiber.__get.name = function(self)
@@ -352,7 +467,7 @@ end
 function Fiber:_execute(runner)
   local oldEpoch = runner.epoch
   local host = self.ctx.host
-  return trace.composeError(function(info)
+  return trace.composeError(function()
     local function safeCollect(dispose)
       if proto.callable(dispose) and not symbols.isSymbol(dispose) then
         runner.collect(dispose)
@@ -370,14 +485,12 @@ function Fiber:_execute(runner)
     elseif future.isThenable(effect) then
       return Future.resolve(host, effect):_next(safeCollect)
     elseif rawequal(mt, Iter) then
-      info.traceback = errors.traceback()
       effect.fn(safeCollect, table.unpack(effect.args, 1, effect.args.n))
       return nil
     elseif rawequal(mt, AsyncIter) then
       local function runIter()
         -- force async stack trace
         future.tick(host)
-        info.traceback = errors.traceback()
         if runner.epoch ~= oldEpoch then
           return nil
         end
@@ -415,6 +528,12 @@ function Fiber:_execute(runner)
     end
   end, runner.getOuterStack)
 end
+
+local CLOSE_MT = {
+  __close = function(guard)
+    guard[1]()
+  end,
+}
 
 function Fiber:effect(execute, lbl)
   lbl = lbl or "anonymous"
@@ -455,62 +574,15 @@ function Fiber:effect(execute, lbl)
     local barrier = reserve()
     local list = disposables
     disposables = {}
-    local task
-    local errCount, firstErr, errs = 0, nil, nil
-    local function recordError(e)
-      errCount = errCount + 1
-      if errCount == 1 then
-        firstErr = e
-      else
-        if not errs then
-          errs = { firstErr == nil and symbols.null or firstErr }
-        end
-        errs[errCount] = e == nil and symbols.null or e
-      end
-    end
-    for i = #list, 1, -1 do
-      local d = list[i]
-      if task then
-        task = task:_next(function()
-          return callDisposer(host, d)
-        end, function(reason)
-          recordError(reason)
-          return callDisposer(host, d)
-        end)
-      else
-        local ok, result = pcall(callDisposer, host, d)
-        if not ok then
-          recordError(result)
-        elseif future.isThenable(result) then
-          task = Future.resolve(host, result)
-        end
-      end
-    end
-    local function collectedError()
-      if errCount == 1 then
-        return firstErr
-      end
-      return errors.AggregateError.new(errs, "one or more disposers failed")
-    end
+    local task, err, failed = drainSerial(host, list, finish)
     if not task then
-      if errCount > 0 then
-        local e = collectedError()
-        finish(false, e)
-        error(e, 0)
+      if failed then
+        finish(false, err)
+        error(err, 0)
       end
       finish(true)
       return nil
     end
-    task:_next(function()
-      if errCount > 0 then
-        finish(false, collectedError())
-      else
-        finish(true)
-      end
-    end, function(reason)
-      recordError(reason)
-      finish(false, collectedError())
-    end)
     return barrier
   end
 
@@ -580,6 +652,8 @@ function Fiber:effect(execute, lbl)
   rawset(wrapper, S.effect, meta)
   cleanup.join = function()
     if cleanup.inFlight then
+      -- the joiner (an unloading owner, an outer effect) reports its failure
+      cleanup.joined = true
       return cleanup.inFlight
     end
     if not runner.epoch then
@@ -587,9 +661,11 @@ function Fiber:effect(execute, lbl)
     end
     runner.epoch = false
     if settingUp then
+      cleanup.joined = true
       return reserve()
     end
     if task then
+      cleanup.joined = true
       return afterTask()
     end
     return dispose()
@@ -645,13 +721,50 @@ function Fiber:effect(execute, lbl)
   -- register the wrapper before running setup
   unregister = self._disposables:push(wrapper)
 
-  local ok, result = pcall(self._execute, self, runner)
+  -- roll back what setup collected. A failing rollback never replaces the
+  -- setup error; it is reported here unless a joiner (an unloading owner, an
+  -- outer effect) already reports the failure of the cleanup it waits for.
+  local function reportRollback(err)
+    if not cleanup.joined then
+      pcall(function()
+        this.ctx.logger:error(err)
+      end)
+    end
+  end
+  local function rollback()
+    local okDispose, barrier = pcall(dispose)
+    if not okDispose then
+      reportRollback(barrier)
+    elseif barrier then
+      barrier:_catch(reportRollback)
+    end
+  end
+
+  local ok, result
+  do
+    -- the task running setup may be closed while setup is suspended (a
+    -- cancelled apply): `pcall` then never returns, so settle the cleanup
+    -- (and what setup collected) here, or a join waits for it forever
+    local returned = false
+    local _ <close> = setmetatable({
+      function()
+        if returned then
+          return
+        end
+        settingUp = false
+        setupPending = false
+        rollback()
+      end,
+    }, CLOSE_MT)
+    ok, result = pcall(self._execute, self, runner)
+    returned = true
+  end
   settingUp = false
   if not ok then
     setupPending = false
-    -- roll back what setup collected; an unload that started during setup
-    -- waits for this rollback, whether or not it succeeds
-    dispose()
+    -- an unload that started during setup waits for this rollback, whether
+    -- or not it succeeds
+    rollback()
     error(result, 0)
   end
   task = result
@@ -668,11 +781,7 @@ function Fiber:effect(execute, lbl)
         setupError = err
         return dispose()
       end)
-      :_catch(function(e)
-        pcall(function()
-          this.ctx.logger:error(e)
-        end)
-      end)
+      :_catch(reportRollback)
   else
     setupPending = false
   end
@@ -1034,7 +1143,8 @@ function Fiber:_reload()
       end
       -- A superseded load still needs cleanup, but cannot fail the new target.
       if self.uid ~= nil and self._runner.epoch == oldEpoch then
-        self._error = err
+        -- `_error == nil` means "not failed": store a reasonless rejection as `null`
+        self._error = err == nil and symbols.null or err
         self._runner.epoch = INACTIVE
       end
       -- impl guarantees that the error is non-null (?)
@@ -1056,6 +1166,11 @@ end
 
 function Fiber:_unload()
   local host = self.ctx.host
+  -- every caller publishes UNLOADING through `_updateState()` once this
+  -- returns, but `check()` below already disposes descendant dependents:
+  -- they must observe this fiber leaving ACTIVE (`_updateState()` captured
+  -- the old state before calling back here)
+  self.state = UNLOADING
   local f, resolve, reject = Future.withResolvers(host)
 
   local function finish()
@@ -1148,7 +1263,12 @@ function Fiber:_unload()
       end
       for _, dep in ipairs(toDispose) do
         if dep.uid ~= nil then
-          pcall(dep.dispose, dep)
+          local ok, err = pcall(dep.dispose, dep)
+          if not ok then
+            pcall(function()
+              self.ctx.logger:error(err)
+            end)
+          end
         end
       end
     end
@@ -1197,12 +1317,6 @@ function Fiber:restart()
   end
   return fiber:await():_next(function() end)
 end
-
-local CLOSE_MT = {
-  __close = function(guard)
-    guard[1]()
-  end,
-}
 
 local function makeUpdateGate(task)
   return { done = false, task = task }
@@ -1262,21 +1376,70 @@ releaseUpdateGate = function(fiber, gate)
   end
 end
 
+local applyUpdate
+
+-- run `run(gate)` once the update holding `prev` released it
+local function queueUpdate(fiber, host, prev, run)
+  local cycleErr = errors.Error.new("cannot await a re-entrant fiber update")
+  local gate = makeUpdateGate(nil)
+  fiber._updateTail = gate
+  local prevFut = ensureUpdateFuture(fiber, prev, host, cycleErr)
+  local out
+  out = prevFut:next(function()
+    local ok, res = pcall(run, gate)
+    if not ok then
+      releaseUpdateGate(fiber, gate)
+      error(res, 0)
+    end
+    return res
+  end)
+  if not gate.done and not gate.syncCo then
+    gate.task = out
+    if gate.future then
+      future.addWaitDep(gate.future, out, cycleErr)
+    end
+  end
+  return out
+end
+
 local function runUpdate(fiber, host, config, noSave, queuedGate)
   fiber:assertActive()
   if not fiber.runtime then
     error(errors.Error.new("cannot update config on root fiber"), 2)
   end
-  local myGen = (fiber._updateGen or 0) + 1
-  fiber._updateGen = myGen
-  local loaded = fiber._runner.epoch ~= INACTIVE
+  -- `_resolve()` may yield: requests are ordered when they start, but only a
+  -- request whose config resolved claims a generation, so an invalid newer
+  -- update cannot supersede a valid older one
+  local myReq = (fiber._updateReq or 0) + 1
+  fiber._updateReq = myReq
   local resolved = fiber:_resolve(config)
-  if fiber._updateGen ~= myGen then
+  -- an update holding the gate may have started while this one resolved
+  -- its config: queue behind it
+  if not queuedGate then
+    local prev = fiber._updateTail
+    if prev and not prev.done and (fiber._updateGenReq or 0) <= myReq then
+      fiber:assertActive()
+      return queueUpdate(fiber, host, prev, function(gate)
+        return applyUpdate(fiber, host, config, resolved, noSave, gate, myReq)
+      end)
+    end
+  end
+  return applyUpdate(fiber, host, config, resolved, noSave, queuedGate, myReq)
+end
+
+applyUpdate = function(fiber, host, config, resolved, noSave, queuedGate, myReq)
+  -- the fiber may have been disposed, or finished loading, meanwhile
+  fiber:assertActive()
+  if (fiber._updateGenReq or 0) > myReq then
     if queuedGate then
       releaseUpdateGate(fiber, queuedGate)
     end
     return fiber:await():_next(function() end)
   end
+  local myGen = (fiber._updateGen or 0) + 1
+  fiber._updateGen = myGen
+  fiber._updateGenReq = myReq
+  local loaded = fiber._runner.epoch ~= INACTIVE
   local gate = queuedGate
   if not gate or gate.done then
     gate = makeUpdateGate(nil)
@@ -1336,8 +1499,6 @@ local function runUpdate(fiber, host, config, noSave, queuedGate)
     return nil
   end
   local task = Future.resolve(host, result)
-  -- the failure is already reported by the fiber, so mark it handled here
-  task:_catch(function() end)
   if
     not restarted
     and task._state == 0
@@ -1368,27 +1529,9 @@ function Fiber:update(config, noSave)
   local host = self.ctx.host
   local prev = fiber._updateTail
   if prev and not prev.done then
-    local cycleErr = errors.Error.new("cannot await a re-entrant fiber update")
-    local gate = makeUpdateGate(nil)
-    fiber._updateTail = gate
-    local prevFut = ensureUpdateFuture(fiber, prev, host, cycleErr)
-    local out
-    out = prevFut:next(function()
-      local ok, res = pcall(runUpdate, fiber, host, config, noSave, gate)
-      if not ok then
-        releaseUpdateGate(fiber, gate)
-        error(res, 0)
-      end
-      return res
+    return queueUpdate(fiber, host, prev, function(gate)
+      return runUpdate(fiber, host, config, noSave, gate)
     end)
-    if not gate.done and not gate.syncCo then
-      gate.task = out
-      if gate.future then
-        future.addWaitDep(gate.future, out, cycleErr)
-      end
-    end
-    out:_catch(function() end)
-    return out
   end
   return runUpdate(fiber, host, config, noSave, nil)
 end

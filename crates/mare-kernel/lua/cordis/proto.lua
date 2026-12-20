@@ -63,6 +63,34 @@ function M._watchKey(key, bit)
   ctxVersion.n = ctxVersion.n + 1
 end
 
+-- The watched keys defined along the plain prefix of `s`'s chain (up to, not
+-- including, the first proxy). Cached per `watchEpoch`; after a bump (e.g. any
+-- `setPrototypeOf`) it is recomputed on demand instead of disabling the fast
+-- paths for good. Every state on a `pstate` link is already `isProto`, so a
+-- later watched-key write to one of them bumps the epoch again.
+local function watchMask(s)
+  if s.wepoch == watchEpoch then
+    return s.wmask
+  end
+  local mask = 0
+  local cur = s
+  while cur and not cur.handler do
+    if cur ~= s and cur.wepoch == watchEpoch then
+      mask = mask | cur.wmask
+      break
+    end
+    local kv = cur.kv
+    for key, bit in pairs(watchedKeys) do
+      if rawequal(cur.k1, key) or (kv and kv[key] ~= nil) then
+        mask = mask | bit
+      end
+    end
+    cur = cur.pstate
+  end
+  s.wepoch, s.wmask = watchEpoch, mask
+  return mask
+end
+
 local function inheritChainMeta(ps)
   if not ps then
     return nil, nil, nil, nil, 0, watchEpoch
@@ -71,10 +99,7 @@ local function inheritChainMeta(ps)
   if ps.handler then
     return ps, strSkipEpoch, false, true, 0, watchEpoch
   end
-  local wm, we
-  if ps.wepoch == watchEpoch then
-    wm, we = ps.wmask, watchEpoch
-  end
+  local wm, we = watchMask(ps), watchEpoch
   if ps.underProxy then
     if ps.strEpoch == strSkipEpoch then
       return ps.strState, strSkipEpoch, ps.strOwnOnly, true, wm, we
@@ -305,7 +330,7 @@ function M._getUntilHandler(o, k, stopHandler)
   local receiver = o
   local s = state[o]
   local wb = watchedKeys[k]
-  if wb and s and not s.handler and s.wepoch == watchEpoch and (s.wmask & wb) == 0 then
+  if wb and s and not s.handler and ((s.wepoch == watchEpoch and s.wmask or watchMask(s)) & wb) == 0 then
     local ss = s.strEpoch == strSkipEpoch and s.strState or nil
     if ss and ss.handler == stopHandler then
       return nil
@@ -363,12 +388,12 @@ function M._getWatched(o, k)
     local ss
     if s.handler then
       ss = s
-    elseif s.wepoch == watchEpoch and (s.wmask & wb) == 0 and s.strEpoch == strSkipEpoch then
+    elseif ((s.wepoch == watchEpoch and s.wmask or watchMask(s)) & wb) == 0 and s.strEpoch == strSkipEpoch then
       ss = s.strState
     end
     if ss and ss.passthroughWatched then
       local ts = state[ss.target]
-      if ts and not ts.handler and ts.wepoch == watchEpoch and (ts.wmask & wb) == 0 then
+      if ts and not ts.handler and ((ts.wepoch == watchEpoch and ts.wmask or watchMask(ts)) & wb) == 0 then
         local tp = ts.pstate
         if tp == nil and ts.proto == nil then
           return nil
@@ -378,8 +403,7 @@ function M._getWatched(o, k)
           and not tp.handler
           and tp.pstate == nil
           and tp.proto == nil
-          and tp.wepoch == watchEpoch
-          and (tp.wmask & wb) == 0
+          and ((tp.wepoch == watchEpoch and tp.wmask or watchMask(tp)) & wb) == 0
         then
           return nil
         end
