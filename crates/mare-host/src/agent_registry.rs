@@ -821,12 +821,16 @@ impl AgentRegistry {
                 }
             }
             Err(err) => {
-                let cancelled = agent_cancel.is_cancelled() || matches!(err, crate::agent::ChildError::Cancelled);
-                let status = info_status.filter(|s| *s != AgentStatus::Running).unwrap_or(if cancelled {
-                    AgentStatus::Cancelled
-                } else {
-                    AgentStatus::Failed
-                });
+                // Classify from the child's own outcome, not the shared cancel token: the runtime
+                // drains (and thereby cancels) the child scope before publishing the result.
+                let status = info_status.filter(|s| *s != AgentStatus::Running).unwrap_or(
+                    if matches!(err, crate::agent::ChildError::Cancelled) {
+                        AgentStatus::Cancelled
+                    } else {
+                        AgentStatus::Failed
+                    },
+                );
+                let cancelled = status == AgentStatus::Cancelled;
                 let code = if cancelled { "cancelled" } else { "error" };
                 let kind = if cancelled { "aborted" } else { "error" };
                 AgentWaitResult {
@@ -1153,6 +1157,45 @@ mod tests {
         assert_eq!(clean.stop_reason.as_deref(), Some("stop"));
         let clean_json = serde_json::to_value(&clean).unwrap();
         assert!(clean_json.get("truncated").is_none(), "non-truncated wait result must omit truncated: {clean_json}");
+    }
+
+    #[tokio::test]
+    async fn wait_reports_host_failure_as_failed_even_after_scope_drain_cancelled_token() {
+        // The runtime drains (cancels) the child scope before publishing its result, so the
+        // shared cancel token is always cancelled by the time a failure reaches wait().
+        for (num, finalized) in [(31, false), (32, true)] {
+            let (reg, id) = insert_failed_child(num, finalized);
+            let waited = reg.wait(&id, Some(1000), None).await.unwrap();
+            assert_eq!(waited.status, AgentStatus::Failed, "{waited:?}");
+            let err = waited.error.as_ref().expect("failure carries an error");
+            assert_eq!((err.code.as_str(), err.message.as_str()), ("error", "provider exploded"));
+            assert_eq!(waited.error_kind.as_deref(), Some("error"));
+        }
+
+        let reg = AgentRegistry::default();
+        let res = reg.reserve_name(None).unwrap();
+        let (entry, tx, _steer) = dummy_entry(33, None);
+        entry.cancel.cancel();
+        reg.insert(res, entry);
+        tx.send(Some(Err(crate::agent::ChildError::Cancelled))).unwrap();
+        let cancelled = reg.wait("child-33", Some(1000), None).await.unwrap();
+        assert_eq!(cancelled.status, AgentStatus::Cancelled);
+        assert_eq!(cancelled.error.as_ref().map(|e| e.code.as_str()), Some("cancelled"));
+        assert_eq!(cancelled.error_kind.as_deref(), Some("aborted"));
+    }
+
+    fn insert_failed_child(num: u64, finalized: bool) -> (AgentRegistry, String) {
+        let reg = AgentRegistry::default();
+        let res = reg.reserve_name(None).unwrap();
+        let (entry, tx, _steer) = dummy_entry(num, None);
+        entry.cancel.cancel();
+        reg.insert(res, entry);
+        let id = format!("child-{num}");
+        if finalized {
+            reg.mark_finished(&id, AgentStatus::Failed, None, None);
+        }
+        tx.send(Some(Err(crate::agent::ChildError::Failed("provider exploded".into())))).unwrap();
+        (reg, id)
     }
 
     #[test]

@@ -658,3 +658,101 @@ async fn session_child_refuses_to_reuse_or_append_existing_transcript() {
     })
     .await;
 }
+
+/// A child provider whose reply is the system prompt it was sent.
+fn install_system_echo_provider(env: &TestEnv) {
+    let plugins_dir = env.config_dir().join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("system-echo-provider.lua"),
+        r#"return {
+  name = "system-echo-provider",
+  inject = { "llm" },
+  apply = function(ctx)
+    ctx.llm:register_provider({
+      provider = "sysecho",
+      no_key = true,
+      models = {{ model_id = "m", name = "SysEcho", reasoning = false, context_window = 128000, max_output = 4096 }},
+      stream = function(req)
+        return { role = "assistant", stop_reason = "stop", content = {{ type = "text", text = tostring(req.system or "") }} }
+      end,
+    })
+  end,
+}
+"#,
+    )
+    .unwrap();
+}
+
+/// Regression (#1111): resuming a persisted read-only `explore` child from disk sends its type
+/// system prompt with the read-only sandbox note exactly once, as the start and in-memory resume do.
+#[tokio::test]
+async fn disk_resumed_explore_subagent_keeps_its_type_system_prompt() {
+    const NOTE: &str = "non-interactive read-only sandbox";
+    local(async {
+        let env = TestEnv::new().await;
+        install_system_echo_provider(&env);
+        let build = || {
+            let mut b = env
+                .host()
+                .builtins(SUBAGENT_BUILTINS)
+                .user_plugins()
+                .faux(json!([{ "text": "unused" }]))
+                .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "full-access" } } }));
+            b.opts.project_trusted = true;
+            b
+        };
+        let h1 = build().build().await;
+        expose(&h1);
+        let (parent_path, child_id, start_system, mem_system): (String, String, String, String) = eval(
+            &h1,
+            r#"
+            S:create()
+            local svc = C.cordis:get("subagent")
+            local c = svc:start({ type = "explore", prompt = "turn 1", model = "sysecho/m" })
+            local r1 = svc:wait(c.subagent_id, { timeout_ms = 10000 })
+            assert(r1.status == "completed", tostring(r1.status))
+            svc:resume(c.subagent_id, "turn 2")
+            local r2 = svc:wait(c.subagent_id, { timeout_ms = 10000 })
+            assert(r2.status == "completed", tostring(r2.status))
+            local deadline = mare.task.now() + 5000
+            local ends = 0
+            while mare.task.now() < deadline and ends < 2 do
+                ends = 0
+                for _, r in ipairs(S:list_records("subagent").data or {}) do
+                    local d = type(r.data) == "table" and r.data or r
+                    if d.subagent_id == c.subagent_id and d.event == "end" then ends = ends + 1 end
+                end
+                if ends < 2 then mare.task.sleep(10) end
+            end
+            assert(ends >= 2, "subagent end records must persist before shutdown")
+            return S:info().path, c.subagent_id, tostring(r1.text or ""), tostring(r2.text or "")
+            "#,
+        )
+        .await;
+        h1.shutdown().await;
+        drop(h1);
+        assert_eq!(start_system.matches(NOTE).count(), 1, "{start_system}");
+        assert_eq!(mem_system, start_system, "an in-memory resume keeps its original system prompt");
+
+        let h2 = build().build().await;
+        expose(&h2);
+        global(&h2, "SAVED_PARENT", parent_path);
+        global(&h2, "CHILD_ID", child_id);
+        let (status, disk_system): (String, String) = eval(
+            &h2,
+            r#"
+            S:load({ path = SAVED_PARENT })
+            local svc = C.cordis:get("subagent")
+            svc:resume(CHILD_ID, "turn 3")
+            local res = svc:wait(CHILD_ID, { timeout_ms = 15000 })
+            return tostring(res.status), tostring(res.text or "")
+            "#,
+        )
+        .await;
+        assert_eq!(status, "completed");
+        assert_eq!(disk_system, start_system, "a disk resume rebuilds the type system prompt");
+        h2.shutdown().await;
+    })
+    .await
+}

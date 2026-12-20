@@ -1341,9 +1341,11 @@ return {
 			local resume_opts = { prompt = prompt }
 			local existing = mare.subagent.get(id_or_name)
 			local target_type = existing and existing.type or nil
+			local disk_resume = false
 			if not existing then
 				local disk = resolve_disk_resume_target(id_or_name)
 				if disk then
+					disk_resume = true
 					resume_opts.transcript_path = disk.path
 					resume_opts.subagent_id = disk.session_id
 					resume_opts.name = disk.name
@@ -1355,6 +1357,15 @@ return {
 			if type(target_type) == "string" and target_type ~= "" then
 				discovery.ensure_discovered()
 				def = types.get(target_type)
+				-- A disk transcript does not carry the type prompt; rebuild it like the start path.
+				-- In-memory resumes keep their original spec (system included) untouched.
+				if disk_resume and def then
+					local system = def.system
+					if types.is_read_only(target_type) and type(system) == "string" and system ~= "" then
+						system = system .. " " .. READ_ONLY_SANDBOX_NOTE
+					end
+					resume_opts.system = system
+				end
 				if types.is_read_only(target_type) then
 					resume_opts.permission = "read-only"
 					resume_opts.permission_ceiling = "read-only"
