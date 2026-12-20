@@ -715,17 +715,19 @@ async fn disk_resumed_explore_subagent_keeps_its_type_system_prompt() {
             svc:resume(c.subagent_id, "turn 2")
             local r2 = svc:wait(c.subagent_id, { timeout_ms = 10000 })
             assert(r2.status == "completed", tostring(r2.status))
+            -- wait until the child's latest run has persisted its end record (the disk resume
+            -- below reopens from it); only the last record is checked, not one end per run
             local deadline = mare.task.now() + 5000
-            local ends = 0
-            while mare.task.now() < deadline and ends < 2 do
-                ends = 0
+            local last
+            while mare.task.now() < deadline and last ~= "end" do
+                last = nil
                 for _, r in ipairs(S:list_records("subagent").data or {}) do
                     local d = type(r.data) == "table" and r.data or r
-                    if d.subagent_id == c.subagent_id and d.event == "end" then ends = ends + 1 end
+                    if d.subagent_id == c.subagent_id then last = d.event end
                 end
-                if ends < 2 then mare.task.sleep(10) end
+                if last ~= "end" then mare.task.sleep(10) end
             end
-            assert(ends >= 2, "subagent end records must persist before shutdown")
+            assert(last == "end", "the subagent's latest end record must persist before shutdown")
             return S:info().path, c.subagent_id, tostring(r1.text or ""), tostring(r2.text or "")
             "#,
         )
