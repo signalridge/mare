@@ -28,7 +28,8 @@ use crate::rpc::{OUT_QUEUE, OutLine};
 
 const WS_CLOSE_OVERLOADED: u16 = 1013;
 const WS_CLOSE_AUTH_REVOKED: u16 = 4001;
-const WS_RPC_OVERLOADED_CODE: i64 = -32001;
+// Non-standard errors share JSON-RPC `-32000`, told apart by `data.code` (mare-protocol schema).
+const WS_RPC_OVERLOADED_CODE: i64 = mare_protocol::codes::SERVER_ERROR;
 pub(crate) const OVERLOAD_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const WS_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(400);
 const WS_SHUTDOWN_FIN_RESERVE: Duration = Duration::from_millis(50);
@@ -609,7 +610,7 @@ mod tests {
         assert_eq!(rot_code, Some(4001));
         let _ = tokio::time::timeout(Duration::from_secs(1), pump2).await.unwrap();
 
-        // 3) Overflowing requests while inbound_rx is saturated receive per-request JSON-RPC -32001
+        // 3) Overflowing requests while inbound_rx is saturated receive per-request JSON-RPC -32000
         // without closing the WS connection; notifications/invalid JSON are dropped; queued frames drain.
         let auth3 = Arc::new(AuthState::new(TokenSource::Static("tok-b-0123456789abcdef".into())).unwrap());
         let (mut client_ws3, mut inbound_rx3, out_tx3, shutdown3, pump3) = setup_saturated_pump(auth3, None).await;
@@ -645,12 +646,14 @@ mod tests {
 
         let err1 = recv_text(&mut client_ws3).await;
         assert_eq!(err1["id"], 65, "{err1}");
-        assert_eq!(err1["error"]["code"], -32001, "{err1}");
+        assert_eq!(err1["error"]["code"], -32000, "{err1}");
+        assert_eq!(err1["error"]["data"]["code"], "overloaded", "{err1}");
         assert_eq!(err1["error"]["message"], "Server overloaded; retry later.", "{err1}");
 
         let err2 = recv_text(&mut client_ws3).await;
         assert_eq!(err2["id"], "req-66", "{err2}");
-        assert_eq!(err2["error"]["code"], -32001, "{err2}");
+        assert_eq!(err2["error"]["code"], -32000, "{err2}");
+        assert_eq!(err2["error"]["data"]["code"], "overloaded", "{err2}");
         assert_eq!(err2["error"]["message"], "Server overloaded; retry later.", "{err2}");
 
         // Keepalive ping/pong still works over the preserved WS connection.

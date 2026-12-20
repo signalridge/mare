@@ -5908,7 +5908,7 @@ async fn http_client_disconnect_cancels_local_route_handler() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ws_inbound_saturation_returns_32001_and_preserves_connection_and_lifecycle() {
+async fn ws_inbound_saturation_returns_32000_and_preserves_connection_and_lifecycle() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let guard = HOST_LOCK.lock().await;
@@ -6044,7 +6044,8 @@ async fn ws_inbound_saturation_returns_32001_and_preserves_connection_and_lifecy
                             if let Some(id) = v["id"].as_i64()
                                 && (100..172).contains(&id)
                             {
-                                if v["error"]["code"] == -32001 {
+                                if v["error"]["data"]["code"] == "overloaded" {
+                                    assert_eq!(v["error"]["code"], -32000, "{v}");
                                     assert_eq!(v["error"]["message"], "Server overloaded; retry later.", "{v}");
                                     overloaded_ids.push(id);
                                 } else if v["error"].is_null() {
@@ -6064,7 +6065,7 @@ async fn ws_inbound_saturation_returns_32001_and_preserves_connection_and_lifecy
                 }
                 assert!(
                     !overloaded_ids.is_empty(),
-                    "expected at least some -32001 overload rejections when flooding 72 requests into 64-slot queue"
+                    "expected at least some -32000 overload rejections when flooding 72 requests into 64-slot queue"
                 );
                 assert_eq!(ok_ids.len(), 64, "expected all 64 queued requests to drain and succeed; got {ok_ids:?}");
                 assert!(pings >= 1, "expected WS pings to keep working during saturation");

@@ -3,6 +3,10 @@
 Shown once after an update (`mare.o.news = false` turns it off). Newest first; one section per
 version, `## <version>`.
 
+## 1.2.2
+
+- WebSocket inbound-queue overload rejections now use JSON-RPC code `-32000` with `data.code = "overloaded"`, matching the protocol schema, instead of `-32001` (`#1118`).
+
 ## 1.2.1
 
 - Add fullscreen alternate-screen TUI mode with a top scrollable transcript viewport and a permanently pinned bottom composer (`terminal.alternate_screen = "auto"`, opt out with `--no-alt-screen` or `"never"`), including anchor-based scroll preservation, mouse wheel scrolling, clickable `↓ Back to bottom` / `↓ New output` jump pill, and clean drag-select copy that excludes floating notices and jump chrome (`#1106`, `#1107`).
