@@ -2,6 +2,13 @@
 
 All notable changes to mare will be documented in this file.
 
+## [1.2.2](https://github.com/signalridge/mare/compare/v1.2.1...v1.2.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* vendor cordis-lua v1.0.3 and keep subagent end records on immediate resume ([#1121](https://github.com/signalridge/mare/issues/1121)) ([#1122](https://github.com/signalridge/mare/issues/1122)) ([885d5c4](https://github.com/signalridge/mare/commit/885d5c452850ab1d1951b00711de297e7338b4e1))
+
 ## [1.2.1](https://github.com/signalridge/mare/compare/v1.2.0...v1.2.1) (2026-12-19)
 
 
