@@ -928,6 +928,16 @@ impl Index {
         Ok(out)
     }
 
+    /// `(session_id, parent_session_id)` of up to `limit` rows that have a parent, without
+    /// loading full rows.
+    pub fn parent_links(&self, limit: i64) -> Result<Vec<(String, String)>> {
+        let mut st = self.conn.prepare(
+            "SELECT session_id, parent_session_id FROM sessions WHERE parent_session_id IS NOT NULL ORDER BY seq DESC LIMIT ?1",
+        )?;
+        let links = st.query_map([limit], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(links)
+    }
+
     /// Number of rows.
     pub fn count(&self) -> Result<i64> {
         Ok(self.conn.query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))?)
