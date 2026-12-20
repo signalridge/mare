@@ -802,3 +802,41 @@ async fn immediate_in_memory_resume_keeps_every_end_record() {
     })
     .await
 }
+
+/// Regression (#1121): a `session/recorded` listener that waits on the subagent whose `end`
+/// record is being written runs on the writer itself and must not deadlock on that write.
+#[tokio::test]
+async fn recorded_listener_waiting_on_the_ending_subagent_does_not_deadlock() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut b = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([{ "text": "done" }]));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        let run = eval::<Vec<String>>(
+            &h,
+            r#"
+            S:create()
+            local svc = C.cordis:get("subagent")
+            local seen = {}
+            C.cordis:on("session/recorded", function(ev)
+                local d = type(ev) == "table" and type(ev.entry) == "table" and ev.entry.data or nil
+                if type(d) == "table" and d.event == "end" and d.subagent_id then
+                    seen[#seen + 1] = svc:wait(d.subagent_id, { timeout_ms = 0 }).status
+                end
+            end)
+            local c = svc:start({ prompt = "turn 1" })
+            assert(svc:wait(c.subagent_id, { timeout_ms = 10000 }).status == "completed")
+            svc:resume(c.subagent_id, "turn 2")
+            assert(svc:wait(c.subagent_id, { timeout_ms = 10000 }).status == "completed")
+            return seen
+            "#,
+        );
+        let seen = tokio::time::timeout(std::time::Duration::from_secs(30), run)
+            .await
+            .expect("a session/recorded listener waiting on the ending subagent deadlocked");
+        assert_eq!(seen, ["completed", "completed"]);
+        h.shutdown().await;
+    })
+    .await
+}

@@ -164,7 +164,7 @@ return {
 			end
 		end
 		local ended_recorded = {}
-		-- session_id -> senders to wake once the in-flight `end` write for it has landed
+		-- session_id -> { committed?, waiters = senders to wake once the in-flight `end` write lands }
 		local end_writing = {}
 		local rendered_end_entries = {}
 		local function supersede_watcher(session_id)
@@ -284,14 +284,14 @@ return {
 				return
 			end
 			ended_recorded[session_id] = true
-			local waiters = {}
-			end_writing[session_id] = waiters
+			local writing = { waiters = {} }
+			end_writing[session_id] = writing
 			local written <close> = setmetatable({}, {
 				__close = function()
-					if end_writing[session_id] == waiters then
+					if end_writing[session_id] == writing then
 						end_writing[session_id] = nil
 					end
-					for _, tx in ipairs(waiters) do
+					for _, tx in ipairs(writing.waiters) do
 						tx:send(true)
 					end
 				end,
@@ -342,6 +342,20 @@ return {
 				suppress_summary = suppress_summary or nil,
 			}, owner)
 		end
+		-- `add_record` dispatches `session/recorded` before it returns. Wake `end` waiters as soon as
+		-- the entry is committed, so a later listener that waits on this subagent cannot deadlock.
+		ctx:on("session/recorded", function(ev)
+			local entry = type(ev) == "table" and type(ev.entry) == "table" and ev.entry or nil
+			local d = entry and entry.kind == "subagent" and type(entry.data) == "table" and entry.data or nil
+			local writing = d and d.event == "end" and end_writing[d.subagent_id] or nil
+			if writing and not writing.committed then
+				writing.committed = true
+				for _, tx in ipairs(writing.waiters) do
+					tx:send(true)
+				end
+				writing.waiters = {}
+			end
+		end, { prepend = true })
 		local function render_subagent_entry(entry, expanded)
 			local d = type(entry) == "table" and type(entry.data) == "table" and entry.data or nil
 			if not d or d.event ~= "end" or d.suppress_summary == true then
@@ -1342,8 +1356,11 @@ return {
 		local function flush_terminal_watcher(session_id, res)
 			local writing = end_writing[session_id]
 			if writing then
+				if writing.committed then
+					return
+				end
 				local tx, rx = mare.task.channel()
-				writing[#writing + 1] = tx
+				writing.waiters[#writing.waiters + 1] = tx
 				rx:recv()
 				return
 			end
@@ -1475,8 +1492,11 @@ return {
 			if existing and existing.status ~= "running" then
 				local sid = existing.subagent_id
 				if needs_end_flush(sid) then
-					local wok, res = pcall(mare.subagent.wait, sid, { timeout_ms = 0 })
-					if wok and type(res) == "table" and not res.cancelled and not res.timed_out then
+					local wok, res = pcall(mare.subagent.wait, sid, { cancel = cancel })
+					if (wok and type(res) == "table" and res.cancelled) or (cancel and cancel:is_cancelled()) then
+						lib.fail("cancelled", "subagent preparation was cancelled")
+					end
+					if wok and type(res) == "table" and not res.timed_out then
 						flush_terminal_watcher(sid, res)
 					end
 				end
