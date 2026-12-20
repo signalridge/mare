@@ -807,8 +807,6 @@ local function resolveWith(self, value)
   end
   if isFuture(value) then
     self._locked = true
-    self._handled = true
-    value._handled = true
     if value._state == PENDING then
       addWaitDep(self, value)
       subscribe(value, self, ADOPT)
@@ -830,7 +828,6 @@ local function resolveWith(self, value)
     if rawequal(fut, self) then
       return settle(self, REJECTED, "cannot resolve a future with itself")
     end
-    fut._handled = true
     if fut._state == PENDING then
       addWaitDep(self, fut)
       subscribe(fut, self, ADOPT)
@@ -993,7 +990,6 @@ end
 -- `next` without capturing: for the library's own bookkeeping reactions
 function Future:_next(onFulfilled, onRejected)
   local f = create(self._host)
-  self._handled = true
   if self._state == PENDING then
     addWaitDep(f, self)
     subscribe(self, f, onFulfilled, onRejected)
@@ -1009,7 +1005,6 @@ function Future:next(onFulfilled, onRejected)
   local host = self._host
   local scope = M.capture(host)
   local f = create(host)
-  self._handled = true
   if self._state == PENDING then
     addWaitDep(f, self)
     subscribe(self, f, onFulfilled, onRejected, scope)
@@ -1095,7 +1090,6 @@ end
 ---Block the current host task until the future settles. Returns the value, or
 ---raises the rejection reason. A settled future returns immediately.
 function Future:await()
-  self._handled = true
   if self._state == PENDING then
     local co = coroutine.running()
     while self._state == PENDING do
@@ -1108,7 +1102,7 @@ function Future:await()
       if cycleErr then
         error(
           type(cycleErr) == "table" and cycleErr
-            or require("cordis.error").Error.new("cannot await a re-entrant isolate update while notifying"),
+            or require("cordis.error").Error.new("cannot await a future that waits on the awaiting task"),
           0
         )
       end

@@ -164,6 +164,8 @@ return {
 			end
 		end
 		local ended_recorded = {}
+		-- session_id -> { committed?, waiters = senders to wake once the in-flight `end` write lands }
+		local end_writing = {}
 		local rendered_end_entries = {}
 		local function supersede_watcher(session_id)
 			watcher_gen[session_id] = (watcher_gen[session_id] or 0) + 1
@@ -282,6 +284,18 @@ return {
 				return
 			end
 			ended_recorded[session_id] = true
+			local writing = { waiters = {} }
+			end_writing[session_id] = writing
+			local written <close> = setmetatable({}, {
+				__close = function()
+					if end_writing[session_id] == writing then
+						end_writing[session_id] = nil
+					end
+					for _, tx in ipairs(writing.waiters) do
+						tx:send(true)
+					end
+				end,
+			})
 			local tasks_svc = svc.tasks
 			local task = tasks_svc and tasks_svc.by_subagent and tasks_svc:by_subagent(session_id) or nil
 			local suppress_summary = tasks_svc
@@ -328,6 +342,20 @@ return {
 				suppress_summary = suppress_summary or nil,
 			}, owner)
 		end
+		-- `add_record` dispatches `session/recorded` before it returns. Wake `end` waiters as soon as
+		-- the entry is committed, so a later listener that waits on this subagent cannot deadlock.
+		ctx:on("session/recorded", function(ev)
+			local entry = type(ev) == "table" and type(ev.entry) == "table" and ev.entry or nil
+			local d = entry and entry.kind == "subagent" and type(entry.data) == "table" and entry.data or nil
+			local writing = d and d.event == "end" and end_writing[d.subagent_id] or nil
+			if writing and not writing.committed then
+				writing.committed = true
+				for _, tx in ipairs(writing.waiters) do
+					tx:send(true)
+				end
+				writing.waiters = {}
+			end
+		end, { prepend = true })
 		local function render_subagent_entry(entry, expanded)
 			local d = type(entry) == "table" and type(entry.data) == "table" and entry.data or nil
 			if not d or d.event ~= "end" or d.suppress_summary == true then
@@ -1318,6 +1346,31 @@ return {
 			return nil
 		end
 
+		-- Make sure a finished run's `end` record is written before returning: wait for the
+		-- background watcher's in-flight write, or write it now if the watcher has not started.
+		-- A resume right after a wait would otherwise supersede that watcher and drop the record.
+		local function needs_end_flush(session_id)
+			return end_writing[session_id] ~= nil
+				or (active_watchers[session_id] ~= nil and not ended_recorded[session_id])
+		end
+		local function flush_terminal_watcher(session_id, res)
+			local writing = end_writing[session_id]
+			if writing then
+				if writing.committed then
+					return
+				end
+				local tx, rx = mare.task.channel()
+				writing.waiters[#writing.waiters + 1] = tx
+				rx:recv()
+				return
+			end
+			local w = active_watchers[session_id]
+			if not w or ended_recorded[session_id] then
+				return
+			end
+			finish_subagent_record(session_id, w.name, w.label, w.agent_type, w.started_at_ms, res, nil, w.owner)
+		end
+
 		---@param id_or_name string
 		---@param prompt string
 		---@param tool_context? mare.ToolContext
@@ -1435,6 +1488,18 @@ return {
 			local run_cancel = tool_context and (tool_context --[[@as table]]).run_cancel
 			if (cancel and cancel:is_cancelled()) or (run_cancel and run_cancel:is_cancelled()) then
 				lib.fail("cancelled", "subagent preparation was cancelled")
+			end
+			if existing and existing.status ~= "running" then
+				local sid = existing.subagent_id
+				if needs_end_flush(sid) then
+					local wok, res = pcall(mare.subagent.wait, sid, { cancel = cancel })
+					if (wok and type(res) == "table" and res.cancelled) or (cancel and cancel:is_cancelled()) then
+						lib.fail("cancelled", "subagent preparation was cancelled")
+					end
+					if wok and type(res) == "table" and not res.timed_out then
+						flush_terminal_watcher(sid, res)
+					end
+				end
 			end
 			local ok, handle_or_err = pcall(mare.subagent.resume, id_or_name, resume_opts)
 			if not ok then
@@ -1701,6 +1766,9 @@ return {
 					end
 					mare.log("debug", ("subagent wait failed: %s"):format(tostring(res)))
 					error(msg ~= "" and msg or res, 0)
+				end
+				if type(res) == "table" and not res.cancelled and not res.timed_out then
+					flush_terminal_watcher(res.subagent_id, res)
 				end
 				return res
 			end,

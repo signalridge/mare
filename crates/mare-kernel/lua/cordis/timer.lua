@@ -140,19 +140,19 @@ function TimerService:timeout(...)
         dispose()
         callback()
       end, delay)
-      return function()
+      return future.internal(function()
         clear(timer)
-      end
+      end)
     end, "ctx.timeout()")
     return dispose
   else
     local promise, resolve, reject = Future.withResolvers(host)
     local dispose = self.ctx:effect(function()
       local timer = setTimeout(self.ctx, resolve, delay)
-      return function()
+      return future.internal(function()
         clear(timer)
         reject(disposedError())
-      end
+      end)
     end, "ctx.timeout()")
     return promise:finally(function()
       return dispose()
@@ -173,9 +173,9 @@ function TimerService:interval(...)
       local timer = setInterval(self.ctx, function()
         callback()
       end, delay)
-      return function()
+      return future.internal(function()
         clear(timer)
-      end
+      end)
     end, "ctx.interval()")
   end
 
@@ -211,7 +211,7 @@ function TimerService:interval(...)
         task.resolve({ done = false, value = nil })
       end
     end, delay)
-    return function()
+    return future.internal(function()
       clear(timer)
       if done then
         return
@@ -220,7 +220,7 @@ function TimerService:interval(...)
       drain(function(task)
         task.reject(done.reason)
       end)
-    end
+    end)
   end, "ctx.interval()")
 
   local iterator = {}
@@ -269,11 +269,11 @@ function TimerService:_schedule(label, trigger)
   local timer
   local isDisposed = false
   local dispose = self.ctx:effect(function()
-    return function()
+    return future.internal(function()
       isDisposed = true
       clear(timer)
       timer = nil
-    end
+    end)
   end, label)
   return setmetatable({
     dispose = dispose,

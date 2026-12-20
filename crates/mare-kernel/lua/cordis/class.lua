@@ -25,7 +25,6 @@ local classHasSetters = setmetatable({}, WEAK_KEYS)
 local classSuper = setmetatable({}, WEAK_KEYS)
 local classChildren = setmetatable({}, WEAK_KEYS)
 M._classes = classes
-M._getters = classGetters
 M._hasGetters = classHasGetters
 M._super = classSuper
 
