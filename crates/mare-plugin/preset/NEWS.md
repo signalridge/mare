@@ -5,7 +5,14 @@ version, `## <version>`.
 
 ## 1.2.2
 
+- Subagents: `wait()` reports host failures as `failed` rather than `cancelled`, a subagent resumed from disk keeps its type system prompt (with the read-only sandbox note once), and an in-memory resume right after `wait()` no longer drops the previous run's `end` record (`#1111`, `#1121`).
+- Fullscreen TUI: transcript search `n`/`N` steps through every match and restarts from the viewport after a reflow, drag selection keeps wide CJK/emoji glyphs whole at its edges, and Kitty images no longer leave ghosts on scroll or survive an image change (`#1112`, `#1113`, `#1114`).
+- Session search: title-only search honours `event_filters`, and `Updated` ordering pre-sorts sessions by modification time instead of sorting each 32 MiB batch on its own (`#1115`).
+- Spill storage reuses the shared session index and no longer silently resets a malformed `.ownership.json` (`#1116`).
+- `TaskHandle:cancel()` returns whether it cancelled, so a task cancelling itself no longer fails a running `apply()` (`#1117`).
 - WebSocket inbound-queue overload rejections now use JSON-RPC code `-32000` with `data.code = "overloaded"`, matching the protocol schema, instead of `-32001` (`#1118`).
+- Removed verified dead code and consolidated three drifted helpers (`#1119`).
+- Vendored cordis-lua v1.0.3: fixes unload state ordering, cancelled effect setup hanging `dispose()`, update supersession, logger redaction on formatter errors, stale proto watch masks, and component disposer ordering (cordis-lua `#54`–`#61`).
 
 ## 1.2.1
 
