@@ -247,15 +247,9 @@ pub(crate) enum EventSource {
 }
 
 impl EventSource {
+    #[cfg(any(test, feature = "test-support"))]
     fn is_channel(&self) -> bool {
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            matches!(self, Self::Channel { .. })
-        }
-        #[cfg(not(any(test, feature = "test-support")))]
-        {
-            false
-        }
+        matches!(self, Self::Channel { .. })
     }
 
     fn pause(&mut self) {
@@ -318,6 +312,7 @@ pub(crate) struct LoopState {
     events: Option<EventSource>,
     #[cfg(unix)]
     suspend_signal: Option<tokio::signal::unix::Signal>,
+    #[cfg(any(test, feature = "test-support"))]
     esc_join: mare_tui::term_input::EscJoin,
     bg_query: Option<tokio::task::JoinHandle<ProbeReply>>,
     /// Single source of truth for cadence (`last_anim_tick`, `last_activity`, `focused`);
@@ -347,6 +342,7 @@ impl LoopState {
             events: Some(EventSource::Channel { rx: event_rx, retained: std::collections::VecDeque::new() }),
             #[cfg(unix)]
             suspend_signal: None,
+            #[cfg(any(test, feature = "test-support"))]
             esc_join: mare_tui::term_input::EscJoin::default(),
             bg_query: None,
             sched: mare_tui::schedule::Schedule::new(now),
@@ -366,6 +362,39 @@ impl LoopState {
     }
 }
 
+impl LoopState {
+    /// Settle any pending split-escape keys (only synthetic `EventSource::Channel` input uses
+    /// `EscJoin`; live TTY input is decoded by `LiveDecoder` in `tty`).
+    fn esc_join_flush(&mut self) -> Vec<tty::KeyEvent> {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.esc_join.flush()
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            Vec::new()
+        }
+    }
+
+    fn esc_join_deadline(&self) -> Option<std::time::Instant> {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.esc_join.deadline()
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            None
+        }
+    }
+
+    fn esc_join_reset(&mut self) {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.esc_join = mare_tui::term_input::EscJoin::default();
+        }
+    }
+}
+
 fn drain_tty_events(
     app: &mut App,
     guard: Option<&TermGuard>,
@@ -374,9 +403,6 @@ fn drain_tty_events(
 ) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     let mut ev = first_ev;
-    // Live TTY input (`EventSource::Tty`) already runs through `LiveDecoder` in `tty`, so only
-    // synthetic `EventSource::Channel` batches need `EscJoin` disambiguation here.
-    let use_esc_join = state.events.as_ref().is_some_and(EventSource::is_channel);
     // handle every input event that is already available before the next frame,
     // so a burst of keys costs one redraw, not one per key
     loop {
@@ -391,7 +417,10 @@ fn drain_tty_events(
                 state.sched.activity(now);
                 state.urgent = true;
                 state.gc_done = false;
-                if use_esc_join {
+                #[cfg(any(test, feature = "test-support"))]
+                if state.events.as_ref().is_some_and(EventSource::is_channel) {
+                    // Live TTY input already runs through `LiveDecoder` in `tty`; only synthetic
+                    // `EventSource::Channel` batches need `EscJoin` disambiguation here.
                     let joined = state.esc_join.push_with_replies(k, at);
                     for reply in joined.reply_bytes {
                         super::term::probe::apply_inband_reply_bytes(app, guard, &reply);
@@ -402,6 +431,8 @@ fn drain_tty_events(
                 } else {
                     app.handle_key_at(k, at);
                 }
+                #[cfg(not(any(test, feature = "test-support")))]
+                app.handle_key_at(k, at);
             }
             // Late or re-probed terminal capability / OSC 11 / CPR replies route in-band.
             // Consume CPR replies once via `handle_cpr_reply` so a rejected stale reply cannot
@@ -438,7 +469,7 @@ fn drain_tty_events(
                 state.sched.activity(now);
                 state.urgent = true;
                 state.gc_done = false;
-                for k in state.esc_join.flush() {
+                for k in state.esc_join_flush() {
                     app.handle_key_at(k, at);
                 }
                 app.flush_pending_burst_at(at);
@@ -451,7 +482,7 @@ fn drain_tty_events(
                 state.sched.activity(now);
                 state.urgent = true;
                 state.gc_done = false;
-                for k in state.esc_join.flush() {
+                for k in state.esc_join_flush() {
                     app.handle_key_at(k, at);
                 }
                 app.handle_mouse(m);
@@ -461,13 +492,13 @@ fn drain_tty_events(
                 state.sched.activity(now);
                 state.urgent = true;
                 state.gc_done = false;
-                for k in state.esc_join.flush() {
+                for k in state.esc_join_flush() {
                     app.handle_key_at(k, at);
                 }
                 handle_event(app, &app.ui.clone(), Event::WindowResized(size));
             }
             Some(Ok(tty::TimedEvent { event: other, at })) => {
-                for k in state.esc_join.flush() {
+                for k in state.esc_join_flush() {
                     app.handle_key_at(k, at);
                 }
                 handle_event(app, &app.ui.clone(), other);
@@ -653,7 +684,7 @@ pub(crate) async fn step_loop(
     if app.suspend_requested {
         app.suspend_requested = false;
         app.flush_pending_burst_at(loop_now());
-        state.esc_join = mare_tui::term_input::EscJoin::default();
+        state.esc_join_reset();
         if let Some(es) = state.events.as_mut() {
             es.pause();
         }
@@ -680,7 +711,7 @@ pub(crate) async fn step_loop(
         app.external_editor_requested = false;
         if app.external_editor.is_none() {
             app.flush_pending_burst_at(loop_now());
-            state.esc_join = mare_tui::term_input::EscJoin::default();
+            state.esc_join_reset();
             if let Some(es) = state.events.as_mut() {
                 es.pause();
             }
@@ -718,7 +749,7 @@ pub(crate) async fn step_loop(
     let reflow_next = if !editor_open && !app.transcript.is_open() { app.reflow.next() } else { None };
     let reflow_pending = reflow_next.is_some();
     let reflow_at = reflow_next.unwrap_or(now);
-    let esc_at = if editor_open { None } else { state.esc_join.deadline() };
+    let esc_at = if editor_open { None } else { state.esc_join_deadline() };
     let burst_at = if editor_open { None } else { app.pending_burst_deadline() };
     let hold_at = image_hold_select_deadline(editor_open, state.dirty, app.image_hold_deadline());
     let delayed_prompt_at = if editor_open { None } else { app.delayed_prompt_deadline(now) };
@@ -870,7 +901,7 @@ pub(crate) async fn step_loop(
                 state.dirty = true;
             }
             if esc_at.is_some_and(|at| now >= at) {
-                for k in state.esc_join.flush() {
+                for k in state.esc_join_flush() {
                     app.handle_key(k);
                 }
                 state.urgent = true;
@@ -1010,6 +1041,7 @@ pub async fn run(
         events: None,
         #[cfg(unix)]
         suspend_signal: Some(suspend_signal),
+        #[cfg(any(test, feature = "test-support"))]
         esc_join: mare_tui::term_input::EscJoin::default(),
         bg_query: None,
         sched: mare_tui::schedule::Schedule::new(loop_t0),

@@ -437,12 +437,6 @@ impl WebRegistry {
         self.last_panels_change.borrow().clone()
     }
 
-    /// Whether any declarative or runtime panel is currently registered.
-    pub fn has_any_panels(&self) -> bool {
-        self.assets.borrow().iter().any(|a| a.integrity_error.is_none() && !a.panels.is_empty())
-            || self.runtime_panels.borrow().iter().any(|p| p.active)
-    }
-
     /// Whether an active non-errored asset mount or `GET`/`ANY` route serves `"/"`.
     pub fn has_root_mount(&self) -> bool {
         self.assets.borrow().iter().any(|a| a.integrity_error.is_none() && a.prefix == "/")
@@ -1178,12 +1172,6 @@ impl WebRegistry {
         let mut out: Vec<WebPanelInfo> = by_key.into_values().collect();
         out.sort_by(|a, b| (a.order, &a.plugin, &a.panel_id).cmp(&(b.order, &b.plugin, &b.panel_id)));
         out
-    }
-
-    /// Deterministic readiness snapshot `(plugin, panel_id, ready, unavailable_reason)` used to
-    /// detect availability changes driven by Cordis service changes or session switches.
-    pub fn panel_readiness_fingerprint(&self, kernel: Option<&Kernel>) -> Vec<(String, String, bool, Option<String>)> {
-        self.list_panels(kernel).into_iter().map(|p| (p.plugin, p.panel_id, p.ready, p.unavailable_reason)).collect()
     }
 
     /// Service/method pair gating RPC panel-list queries and `webserver/panels-changed` delivery.

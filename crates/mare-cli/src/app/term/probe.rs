@@ -329,6 +329,7 @@ pub(in crate::app) fn apply_inband_escape(app: &mut App, guard: Option<&TermGuar
     true
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// Route a split in-band terminal reply reassembled by `EscJoin` (`OSC 11`, `DCS`, `APC`, `CSI`
 /// probe replies, and `CSI row;col R` cursor-position reports).
 pub(in crate::app) fn apply_inband_reply_bytes(app: &mut App, guard: Option<&TermGuard>, bytes: &[u8]) {
@@ -376,7 +377,7 @@ pub(in crate::app) fn maybe_reprobe_inband(app: &mut App) {
 /// Send one nonblocking in-band OSC 11 background query (and `CSI ?996n` when `include_scheme_query`
 /// is true inside a color-scheme-owning multiplexer), or read the Windows console color table on
 /// legacy conhost, honoring probe and `flavor = "auto"` settings.
-/// Replies route through [`apply_inband_escape`] / [`apply_inband_reply_bytes`] -> `ui/background`.
+/// Replies route through [`apply_inband_escape`] / `apply_inband_reply_bytes` -> `ui/background`.
 pub(in crate::app) fn refresh_background_inband(app: &mut App, include_scheme_query: bool) {
     if mare_tui::modes::handed_off() {
         return;

@@ -753,11 +753,6 @@ pub fn validate_options_fn(lua: &Lua) -> mlua::Result<Function> {
     state(lua)?.raw_get("validate_options")
 }
 
-/// Deep-copy a Lua config value (used by `options.set` rollback).
-pub fn deepcopy_fn(lua: &Lua) -> mlua::Result<Function> {
-    state(lua)?.raw_get("deepcopy")
-}
-
 /// Run the transactional `plugins.*` config write helper returning `(ok, msg, info)` without raising.
 pub fn opt_config_write_detailed_fn(lua: &Lua) -> mlua::Result<Option<Function>> {
     state(lua)?.raw_get::<Option<Function>>("config_write_detailed")
@@ -823,14 +818,6 @@ pub fn set_announce_option_changed(lua: &Lua, f: Function) -> mlua::Result<()> {
 
 pub fn opt_announce_option_changed(lua: &Lua) -> mlua::Result<Option<Function>> {
     state(lua)?.raw_get::<Option<Function>>("announce_option_changed")
-}
-
-pub fn set_sync_kernel_option(lua: &Lua, f: Function) -> mlua::Result<()> {
-    state(lua)?.raw_set("sync_kernel_option", f)
-}
-
-pub fn opt_sync_kernel_option(lua: &Lua) -> mlua::Result<Option<Function>> {
-    state(lua)?.raw_get::<Option<Function>>("sync_kernel_option")
 }
 
 pub fn set_build_option_changed_payload(lua: &Lua, f: Function) -> mlua::Result<()> {

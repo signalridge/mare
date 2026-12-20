@@ -10,7 +10,7 @@ use crate::tty::Event;
 /// Maximum bytes buffered for one in-progress CSI sequence before passing through unchanged.
 const MAX_CSI_LEN: usize = 64;
 /// Maximum bytes buffered for one in-progress control string (`OSC`, `DCS`, `APC`) before dropping.
-const MAX_CONTROL_LEN: usize = crate::term_input::EscJoin::MAX_SEQ_LEN;
+const MAX_CONTROL_LEN: usize = crate::term_input::MAX_SEQ_LEN;
 /// Bounded time budget for a split control string (`OSC`, `DCS`, `APC`) to terminate.
 const CONTROL_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -80,20 +80,17 @@ impl LiveDecoder {
 
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn esc_deadline(&self) -> Option<std::time::Instant> {
-        let esc = self.pending_esc.map(|(at, _)| at + crate::term_input::EscJoin::ESC_TIMEOUT);
-        let ss3_single = self.pending_ss3.map(|at| at + crate::term_input::EscJoin::ESC_TIMEOUT);
-        let ss3 = self.pending_ss3_alt.map(|at| at + crate::term_input::EscJoin::ESC_TIMEOUT);
-        let ctrl = self
-            .pending_control
-            .as_ref()
-            .and_then(|c| c.trailing_esc)
-            .map(|at| at + crate::term_input::EscJoin::ESC_TIMEOUT);
+        let esc = self.pending_esc.map(|(at, _)| at + crate::term_input::ESC_TIMEOUT);
+        let ss3_single = self.pending_ss3.map(|at| at + crate::term_input::ESC_TIMEOUT);
+        let ss3 = self.pending_ss3_alt.map(|at| at + crate::term_input::ESC_TIMEOUT);
+        let ctrl =
+            self.pending_control.as_ref().and_then(|c| c.trailing_esc).map(|at| at + crate::term_input::ESC_TIMEOUT);
         [esc, ss3_single, ss3, ctrl].into_iter().flatten().min()
     }
 
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn csi_deadline(&self) -> Option<std::time::Instant> {
-        self.pending_csi_at.map(|at| at + crate::term_input::EscJoin::SEQ_TIMEOUT)
+        self.pending_csi_at.map(|at| at + crate::term_input::SEQ_TIMEOUT)
     }
 
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -222,13 +219,13 @@ impl LiveDecoder {
         now: std::time::Instant,
         out: &mut Vec<Event>,
     ) -> Option<std::time::Instant> {
-        if self.pending_esc.is_some_and(|(at, _)| now >= at + crate::term_input::EscJoin::ESC_TIMEOUT)
-            || self.pending_ss3.is_some_and(|at| now >= at + crate::term_input::EscJoin::ESC_TIMEOUT)
-            || self.pending_ss3_alt.is_some_and(|at| now >= at + crate::term_input::EscJoin::ESC_TIMEOUT)
+        if self.pending_esc.is_some_and(|(at, _)| now >= at + crate::term_input::ESC_TIMEOUT)
+            || self.pending_ss3.is_some_and(|at| now >= at + crate::term_input::ESC_TIMEOUT)
+            || self.pending_ss3_alt.is_some_and(|at| now >= at + crate::term_input::ESC_TIMEOUT)
         {
             return self.flush_esc(out);
         }
-        if self.pending_csi_at.is_some_and(|at| now >= at + crate::term_input::EscJoin::SEQ_TIMEOUT) {
+        if self.pending_csi_at.is_some_and(|at| now >= at + crate::term_input::SEQ_TIMEOUT) {
             return self.flush_incomplete_csi(out);
         }
         if self.pending_control.as_ref().is_some_and(|c| now >= c.started_at + CONTROL_REPLY_TIMEOUT) {
@@ -236,7 +233,7 @@ impl LiveDecoder {
         }
         if let Some(ctrl) = self.pending_control.as_mut()
             && let Some(at) = ctrl.trailing_esc
-            && now >= at + crate::term_input::EscJoin::ESC_TIMEOUT
+            && now >= at + crate::term_input::ESC_TIMEOUT
         {
             ctrl.trailing_esc = None;
             if !ctrl.overflowed && ctrl.buf.ends_with(b"\x1b") {
@@ -270,19 +267,19 @@ impl LiveDecoder {
     }
 
     pub(crate) fn feed_at(&mut self, bytes: &[u8], more: bool, now: std::time::Instant, out: &mut Vec<Event>) {
-        if self.pending_esc.is_some_and(|(at, _)| now >= at + crate::term_input::EscJoin::ESC_TIMEOUT)
-            || self.pending_ss3.is_some_and(|at| now >= at + crate::term_input::EscJoin::ESC_TIMEOUT)
-            || self.pending_ss3_alt.is_some_and(|at| now >= at + crate::term_input::EscJoin::ESC_TIMEOUT)
+        if self.pending_esc.is_some_and(|(at, _)| now >= at + crate::term_input::ESC_TIMEOUT)
+            || self.pending_ss3.is_some_and(|at| now >= at + crate::term_input::ESC_TIMEOUT)
+            || self.pending_ss3_alt.is_some_and(|at| now >= at + crate::term_input::ESC_TIMEOUT)
         {
             self.flush_esc(out);
         }
-        if self.pending_csi_at.is_some_and(|at| now >= at + crate::term_input::EscJoin::SEQ_TIMEOUT) {
+        if self.pending_csi_at.is_some_and(|at| now >= at + crate::term_input::SEQ_TIMEOUT) {
             self.flush_incomplete_csi(out);
         }
         if self.pending_control.as_ref().is_some_and(|c| now >= c.started_at + CONTROL_REPLY_TIMEOUT) {
             self.expire_control(out);
         } else if let Some(ctrl) = self.pending_control.as_mut()
-            && ctrl.trailing_esc.is_some_and(|at| now >= at + crate::term_input::EscJoin::ESC_TIMEOUT)
+            && ctrl.trailing_esc.is_some_and(|at| now >= at + crate::term_input::ESC_TIMEOUT)
         {
             ctrl.trailing_esc = None;
             if !ctrl.overflowed && ctrl.buf.ends_with(b"\x1b") {
@@ -731,14 +728,14 @@ mod tests {
         assert!(out.is_empty());
         assert!(dec.flush_expired_esc(t0 + std::time::Duration::from_millis(5), &mut out).is_none());
         assert!(out.is_empty());
-        assert_eq!(dec.flush_expired_esc(t0 + crate::term_input::EscJoin::ESC_TIMEOUT, &mut out), Some(t0));
+        assert_eq!(dec.flush_expired_esc(t0 + crate::term_input::ESC_TIMEOUT, &mut out), Some(t0));
         assert_eq!(out.len(), 1);
         assert!(matches!(out[0], Event::Key(k) if k.code == KeyCode::Escape));
 
         // Follow-up arriving after ESC_TIMEOUT flushes via `flush_expired_esc` with the original
         // `ESC` arrival timestamp before decoding the subsequent bytes.
         out.clear();
-        let late = t0 + crate::term_input::EscJoin::ESC_TIMEOUT + std::time::Duration::from_millis(1);
+        let late = t0 + crate::term_input::ESC_TIMEOUT + std::time::Duration::from_millis(1);
         dec.feed_at(b"\x1b", false, t0, &mut out);
         assert_eq!(dec.flush_expired_esc(late, &mut out), Some(t0));
         dec.feed_at(b"[200~text\x1b[201~", false, late, &mut out);
@@ -767,7 +764,7 @@ mod tests {
         assert!(dec.esc_deadline().is_some());
 
         out.clear();
-        let expired = t0 + crate::term_input::EscJoin::ESC_TIMEOUT;
+        let expired = t0 + crate::term_input::ESC_TIMEOUT;
         assert_eq!(dec.flush_expired_esc(expired, &mut out), Some(t0));
         assert!(out.is_empty(), "incomplete OSC trailing ESC must not emit key: {out:?}");
         assert!(dec.esc_deadline().is_none());
@@ -928,7 +925,7 @@ mod tests {
         let mut out = Vec::new();
         let t0 = std::time::Instant::now();
         dec.feed_at(b"\x1b", false, t0, &mut out);
-        let expired = t0 + crate::term_input::EscJoin::ESC_TIMEOUT;
+        let expired = t0 + crate::term_input::ESC_TIMEOUT;
         assert_eq!(dec.flush_expired_esc(expired, &mut out), Some(t0));
         dec.feed_at(b"\x1b[D", false, expired + std::time::Duration::from_millis(1), &mut out);
         assert_eq!(
@@ -1146,7 +1143,7 @@ mod tests {
         let mut dec_esc = LiveDecoder::default();
         let mut out_esc = Vec::new();
         dec_esc.feed_at(b"\x1b]11;rgb:0/0/0\x1b", false, t0, &mut out_esc);
-        let esc_expired = t0 + crate::term_input::EscJoin::ESC_TIMEOUT;
+        let esc_expired = t0 + crate::term_input::ESC_TIMEOUT;
         assert_eq!(dec_esc.flush_expired_esc(esc_expired, &mut out_esc), Some(t0));
         assert!(out_esc.is_empty());
         dec_esc.feed_at(b"\\late", false, esc_expired + std::time::Duration::from_millis(5), &mut out_esc);
@@ -1172,8 +1169,8 @@ mod tests {
         dec.feed_at(b"\x1b[", false, t0, &mut out);
         assert!(out.is_empty());
         assert!(dec.csi_deadline().is_some());
-        assert!(dec.flush_expired_esc(t0 + crate::term_input::EscJoin::ESC_TIMEOUT, &mut out).is_none());
-        let expired = t0 + crate::term_input::EscJoin::SEQ_TIMEOUT;
+        assert!(dec.flush_expired_esc(t0 + crate::term_input::ESC_TIMEOUT, &mut out).is_none());
+        let expired = t0 + crate::term_input::SEQ_TIMEOUT;
         assert_eq!(dec.flush_expired_esc(expired, &mut out), Some(t0));
         assert_eq!(
             out,
@@ -1244,7 +1241,7 @@ mod tests {
     #[test]
     fn incomplete_ss3_prefixes_recover_under_esc_timeout() {
         let t0 = std::time::Instant::now();
-        let expired = t0 + crate::term_input::EscJoin::ESC_TIMEOUT;
+        let expired = t0 + crate::term_input::ESC_TIMEOUT;
 
         // 1) Direct `\x1bO` without trailing byte sets `esc_deadline` and flushes on timeout.
         let mut dec1 = LiveDecoder::default();

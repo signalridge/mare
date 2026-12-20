@@ -3,8 +3,15 @@
 
 use crate::tty::{KeyCode, KeyEvent, KeyEventKind, Modifiers};
 
+/// How long a lone ESC waits for the rest of a sequence.
+pub const ESC_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
+/// How long a started sequence (`ESC [` / `ESC ]` / `ESC P` / `ESC _`…) waits for its end.
+pub const SEQ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
+/// Maximum bytes buffered for one split sequence before dropping a malformed/unterminated reply.
+pub const MAX_SEQ_LEN: usize = 1024;
+
 /// Maximum unfinished escape tail carried across the startup probe handoff.
-pub const MAX_PROBE_HANDOFF_BYTES: usize = EscJoin::MAX_SEQ_LEN;
+pub const MAX_PROBE_HANDOFF_BYTES: usize = MAX_SEQ_LEN;
 
 /// Split raw startup probe bytes into `(typed_bytes, unfinished_tail)`: strips complete terminal
 /// replies (`OSC`, `DCS`, `APC`, `DA1`, `DECRPM`, kitty flags, cell size, DEC 2031, `CPR`),
@@ -610,6 +617,7 @@ pub fn decode_keys(bytes: &[u8]) -> Vec<KeyEvent> {
     out
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// Output of [`EscJoin::push_with_replies`]: settled key events plus any reassembled
 /// in-band terminal replies (`OSC`, `DCS`, `APC`, or `CSI` probe/CPR replies) that must
 /// route to the terminal reply parser instead of key handling.
@@ -619,6 +627,7 @@ pub struct EscJoinOutput {
     pub reply_bytes: Vec<Vec<u8>>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// A lone ESC waits briefly before it counts as the Esc key (MIT:
 /// 10 ms escape timeout, longer once a sequence has started). termina decodes each read on
 /// its own, so an escape sequence split across two reads arrives as Esc followed by plain
@@ -633,13 +642,11 @@ pub struct EscJoin {
     overflowed: bool,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl EscJoin {
-    /// How long a lone ESC waits for the rest of a sequence.
-    pub const ESC_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
-    /// How long a started sequence (`ESC [` / `ESC ]` / `ESC P` / `ESC _`…) waits for its end.
-    pub const SEQ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
-    /// Maximum bytes buffered for one split sequence before dropping a malformed/unterminated reply.
-    pub const MAX_SEQ_LEN: usize = 1024;
+    pub const ESC_TIMEOUT: std::time::Duration = crate::term_input::ESC_TIMEOUT;
+    pub const SEQ_TIMEOUT: std::time::Duration = crate::term_input::SEQ_TIMEOUT;
+    pub const MAX_SEQ_LEN: usize = crate::term_input::MAX_SEQ_LEN;
 
     /// Feed one key event; returns the key events that are now settled, in order.
     pub fn push(&mut self, ev: KeyEvent, now: std::time::Instant) -> Vec<KeyEvent> {
