@@ -312,6 +312,7 @@ struct ValidatedSearch {
     title_filter: Option<String>,
     filters: Filters,
     event_filters: crate::session_filters::EventFilters,
+    has_event_filters: bool,
     order: SortOrder,
     sort_key_name: &'static str,
     sort_dir_name: &'static str,
@@ -344,23 +345,56 @@ fn validate_search_args(args: &Search) -> mlua::Result<ValidatedSearch> {
 
     let filters = args.filters.clone().unwrap_or_default();
     filters.validate()?;
+    let has_event_filters = args.event_filters.is_some();
     let event_filters = args.event_filters.clone().unwrap_or_default();
     event_filters.validate()?;
     let (order, sort_key_name, sort_dir_name) =
         parse_sort_order(args.sort_key.as_deref(), args.sort_direction.as_deref(), has_query)?;
 
-    Ok(ValidatedSearch { q, has_query, title_filter, filters, event_filters, order, sort_key_name, sort_dir_name })
+    Ok(ValidatedSearch {
+        q,
+        has_query,
+        title_filter,
+        filters,
+        event_filters,
+        has_event_filters,
+        order,
+        sort_key_name,
+        sort_dir_name,
+    })
 }
 
-fn sort_eligible_by_created(eligible: &mut [EligibleSource], events: bool, order: SortOrder) {
-    if !events && matches!(order, SortOrder::CreatedAsc | SortOrder::CreatedDesc) {
-        eligible.sort_by(|a, b| {
-            let ca = a.header["created_at_ms"].as_i64().unwrap_or(0);
-            let cb = b.header["created_at_ms"].as_i64().unwrap_or(0);
-            let cmp = if order == SortOrder::CreatedDesc { cb.cmp(&ca) } else { ca.cmp(&cb) };
-            cmp.then_with(|| a.id.cmp(&b.id))
-        });
+/// Cheap per-session `updated_at_ms` estimate used to order sessions before batching: the exact
+/// value (the newest entry timestamp) for live sources, and the file mtime (the last append) for
+/// persisted ones, never earlier than the header's creation time.
+fn approx_updated_at(src: &EligibleSource) -> i64 {
+    let created = src.header["created_at_ms"].as_i64().unwrap_or(0);
+    match &src.kind {
+        SourceKind::Live(entries) => session_timestamps(entries).1,
+        SourceKind::Disk(_, stamp) => i64::try_from(stamp.mtime_ns / 1_000_000).unwrap_or(i64::MAX).max(created),
     }
+}
+
+/// Order eligible sessions by the requested created/updated sort before they are split into
+/// `TOTAL_BYTES` batches, so paging across batches follows the global order instead of path order.
+///
+/// `Relevance` keeps catalogue order: relevance ranking is batch-local, scoped to each
+/// `TOTAL_BYTES` batch, and pages walk batches one after another.
+pub(super) fn sort_eligible_for_batching(eligible: &mut [EligibleSource], events: bool, order: SortOrder) {
+    if events {
+        return;
+    }
+    let key: fn(&EligibleSource) -> i64 = match order {
+        SortOrder::CreatedAsc | SortOrder::CreatedDesc => |s| s.header["created_at_ms"].as_i64().unwrap_or(0),
+        SortOrder::UpdatedAsc | SortOrder::UpdatedDesc => approx_updated_at,
+        SortOrder::Relevance => return,
+    };
+    let desc = matches!(order, SortOrder::CreatedDesc | SortOrder::UpdatedDesc);
+    eligible.sort_by(|a, b| {
+        let (ka, kb) = (key(a), key(b));
+        let cmp = if desc { kb.cmp(&ka) } else { ka.cmp(&kb) };
+        cmp.then_with(|| a.id.cmp(&b.id))
+    });
 }
 
 fn resolve_cursor(
@@ -441,15 +475,18 @@ fn search_title_only(
         let (created_at, updated_at) = session_timestamps(&entries);
         let proj = crate::session_surface::project(&entries)?;
         let (by_seq, all_item_ids) = build_seq_item_ids(&entries);
-        let chosen_seq = (1..entries.len())
-            .rev()
-            .find(|&seq| {
-                validated
-                    .event_filters
-                    .accepts_with_surface(&entries[seq], seq, Some(proj.surfaces[seq].as_str()))
-                    .unwrap_or(false)
-            })
-            .unwrap_or_else(|| entries.len().saturating_sub(1));
+        let matched_seq = (1..entries.len()).rev().find(|&seq| {
+            validated
+                .event_filters
+                .accepts_with_surface(&entries[seq], seq, Some(proj.surfaces[seq].as_str()))
+                .unwrap_or(false)
+        });
+        let chosen_seq = match matched_seq {
+            Some(seq) => seq,
+            // Explicit event filters with no matching event exclude the session.
+            None if validated.has_event_filters => continue,
+            None => entries.len().saturating_sub(1),
+        };
         let p = Position { generation: session_digest, session_id: src.id.clone(), seq: chosen_seq };
         let chosen_surface = proj.surfaces.get(chosen_seq).copied().unwrap_or(crate::session_surface::Surface::LogOnly);
         let chosen_entry = entries.get(chosen_seq);
@@ -723,7 +760,7 @@ pub(super) fn search_sources(
         return Err(super::coded_err("unavailable", "session unavailable in this workspace"));
     }
 
-    sort_eligible_by_created(&mut eligible, events, validated.order);
+    sort_eligible_for_batching(&mut eligible, events, validated.order);
 
     let projection_key = projector.cache_key();
     let stamp_keys: Vec<(&str, bool, &str)> =
