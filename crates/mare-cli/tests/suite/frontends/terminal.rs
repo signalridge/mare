@@ -330,7 +330,12 @@ fn terminal_kitty_idle_and_hostile_output_under_a_pty() {
         assert!(contains(&out, b"VISIBLE-TEXT"), "the text itself is still shown");
         assert!(!contains(&out, b"\x1b]52"), "clipboard write reached the terminal");
         assert!(!contains(&out, b"\x1b]0;pwned") && !contains(&out, b"\x1b]2;pwned"), "title changed");
-        assert!(!contains(&out, b"\x1b[2J"), "screen cleared by tool output");
+        // the only clear allowed is the alternate screen's own full redraw (`CSI H`, reset, `CSI 2J`)
+        assert_eq!(
+            count_subseq(&out, b"\x1b[2J"),
+            count_subseq(&out, b"\x1b[H\x1b[0m\x1b[2J"),
+            "screen cleared by tool output"
+        );
     };
 
     let extension_points = || {
@@ -391,7 +396,12 @@ fn terminal_kitty_idle_and_hostile_output_under_a_pty() {
         assert!(contains(&out, b"FRAME-"), "notice not drawn");
         assert!(!contains(&out, b"\x1b]52"), "clipboard write reached the terminal");
         assert!(!contains(&out, b"\x1b]2;pwned"), "nested title reached the terminal");
-        assert!(!contains(&out, b"\x1b[2J"), "screen clear reached the terminal");
+        // the only clear allowed is the alternate screen's own full redraw (`CSI H`, reset, `CSI 2J`)
+        assert_eq!(
+            count_subseq(&out, b"\x1b[2J"),
+            count_subseq(&out, b"\x1b[H\x1b[0m\x1b[2J"),
+            "screen clear reached the terminal"
+        );
     };
 
     let osc52_copy_goes_through_the_write_exit = || {

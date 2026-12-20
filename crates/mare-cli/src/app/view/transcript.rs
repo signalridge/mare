@@ -1252,19 +1252,8 @@ impl App {
             self.overlay_notices(&mut screen, bounds, self.width, &theme, set, &mut no_cursor);
         }
         let frame: Vec<String> = screen.iter().map(|l| line_to_ansi(l, self.width, color)).collect();
-        let full = self.transcript.frame.len() != frame.len() || self.transcript.frame_width != self.width;
-        let mut s = String::new();
-        for (i, row) in frame.iter().enumerate() {
-            if !full && self.transcript.frame.get(i) == Some(row) {
-                continue;
-            }
-            // erase after an SGR reset, so no leftover background paints the cleared cells
-            let _ = std::fmt::Write::write_fmt(&mut s, format_args!("\x1b[{};1H\x1b[0m\x1b[2K", i + 1));
-            s.push_str(row);
-        }
-        if full {
-            s.insert_str(0, "\x1b[H\x1b[0m\x1b[2J");
-        }
+        let (mut s, full) =
+            super::alt_diff::diff(&self.transcript.frame, self.transcript.frame_width, &frame, self.width);
         self.transcript.frame = frame;
         self.transcript.frame_width = self.width;
         // an input modal's or composer's cursor: parked after the rows are written, hidden again

@@ -1,5 +1,6 @@
 //! Drawing and what is drawn: blocks, modals, notices, the transcript, scrollback, UI commands.
 
+mod alt_diff;
 pub(in crate::app) mod block;
 pub(in crate::app) mod fullscreen;
 pub(in crate::app) mod lua_components;
