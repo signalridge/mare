@@ -642,6 +642,10 @@ async fn transcript_lua_updates_projected_view_after_last_presenter_removed() {
     let replay_chunk = lua.load(replay_src).set_name("@preset/ui/replay_path.lua").into_function().unwrap();
     lua.globals().set("LOAD_REPLAY_PATH", replay_chunk).unwrap();
 
+    let earlier_src = include_str!("../../../mare-plugin/preset/plugins/lua/ui/earlier.lua");
+    let earlier_chunk = lua.load(earlier_src).set_name("@preset/ui/earlier.lua").into_function().unwrap();
+    lua.globals().set("LOAD_EARLIER", earlier_chunk).unwrap();
+
     let tr_src = include_str!("../../../mare-plugin/preset/plugins/lua/ui/transcript.lua");
     let tr_loader: mlua::Function = lua.load(tr_src).set_name("@preset/ui/transcript.lua").eval().unwrap();
     lua.globals().set("LOAD_TRANSCRIPT", tr_loader).unwrap();
@@ -665,6 +669,7 @@ async fn transcript_lua_updates_projected_view_after_last_presenter_removed() {
                 end
                 loaded["mare_lib.transcript_projector"] = LOAD_PROJECTOR()
                 loaded["ui.replay_path"] = LOAD_REPLAY_PATH()
+                loaded["ui.earlier"] = LOAD_EARLIER()
 
                 local U = mare.ui
                 U.AssistantMessage = U.AssistantMessage or { marker = function() return "● " end }

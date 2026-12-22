@@ -1527,8 +1527,9 @@ return function(D)
 		errors().turn_end()
 	end)
 
-	-- replay history after resume / tree navigation
-	on("session/loaded", function(ev)
+	-- replay history after resume / tree navigation: the last `limit` messages (ui.earlier
+	-- picks the window); returns how many earlier messages stay hidden
+	local function replay(ev, limit)
 		presentation_views, turn_documents = {}, {}
 		cur.last_reasoning = nil
 		U.clear()
@@ -1538,10 +1539,9 @@ return function(D)
 		push_done("info", { node = ui.Line({ ui.Span("⎯ " .. title .. " ⎯"):hl("MareDim") }) })
 		local pending = {}
 		-- render only the most recent messages; start at a user message so
-		-- tool results never lose their calls; older ones stay in the session / Ctrl+T
+		-- tool results never lose their calls; /earlier draws older ones
 		local all_msgs = ev.messages or {}
 		local first = 1
-		local limit = 30
 		if #all_msgs > limit then
 			first = #all_msgs - limit + 1
 			while first > 1 and all_msgs[first].role ~= "user" do
@@ -1549,7 +1549,7 @@ return function(D)
 			end
 			push_done("info", {
 				node = ui.Line({
-					ui.Span(("… %d earlier messages (/tree to browse)"):format(first - 1)):hl("MareDim"),
+					ui.Span(("… %d earlier messages (/earlier to show them)"):format(first - 1)):hl("MareDim"),
 				}),
 			})
 		end
@@ -1746,9 +1746,13 @@ return function(D)
 		flush_custom_until(nil)
 		close_group()
 		emit_cards(tail_cards)
-	end)
+		return first - 1
+	end
+	local earlier = require("ui.earlier")(ctx, replay, 30)
+	on("session/loaded", earlier.loaded)
 
 	on("session/new", function()
+		earlier.reset()
 		presentation_views, turn_documents = {}, {}
 		cur.last_reasoning = nil
 		U.clear()
@@ -1760,5 +1764,5 @@ return function(D)
 		})
 	end)
 
-	return { push_done = push_done, dispatch = dispatch }
+	return { push_done = push_done, dispatch = dispatch, earlier = earlier.run }
 end

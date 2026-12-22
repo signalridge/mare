@@ -22,6 +22,7 @@
 | `/delete [path]` | Delete this session, or delete a session file by path |  |
 | `/diff` | File changes by turn |  |
 | `/doctor` | Check the installation, credentials, plugins and MCP servers |  |
+| `/earlier` | Show earlier messages of a resumed conversation (TUI only) |  |
 | `/effort [level]` | Set reasoning effort (/effort [level] [--session]; lists the model's levels) |  |
 | `/exit` | Exit mare | `/q`, `/quit` |
 | `/export [path]` | Export the conversation as Markdown (/export [path]) | `/export-md` |

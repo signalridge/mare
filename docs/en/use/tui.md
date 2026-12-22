@@ -127,7 +127,7 @@ You can keep typing while the agent works.
 
 ## Transcript view
 
-`Ctrl+T` opens the full transcript in an overlay with tool output and thinking expanded. Keys follow `less` and Vim:
+`Ctrl+T` opens the transcript shown in the TUI in an overlay with tool output and thinking expanded. A resumed session replays only its last 30 messages; `/earlier` shows 30 more each time, in the main view and in this overlay. Keys follow `less` and Vim:
 
 | Key | Action |
 | --- | --- |

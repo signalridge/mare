@@ -35,6 +35,7 @@ mod onboarding_extras;
 mod overlays;
 mod questions_native;
 mod resume;
+mod resume_earlier;
 mod screen;
 mod side;
 mod startup;
