@@ -760,7 +760,8 @@ return function(D)
 	--- "git push" — the command prefix offered for "always allow" rules (after normalizing the
 	--- executable without peeling wrappers). nil when the command is too general to become a
 	--- rule: wrappers (`seg.wrapped` from `shell_parse`), shells, interpreters, and a bare
-	--- `git`/`npm`… cover anything.
+	--- `git`/`npm`… cover anything. Matches Codex's banned prefix suggestions
+	--- (codex-rs/core/src/exec_policy.rs:64-153).
 	local NEVER_RULE = {}
 	for _, w in ipairs({
 		"bash",
@@ -797,9 +798,21 @@ return function(D)
 		"nsenter",
 		"rlwrap",
 		"expect",
+		"rm",
+		"Rscript",
+		"julia",
+		"nodejs",
+		"py",
+		"pypy",
+		"pypy3",
+		"pythonw",
+		"pyw",
 	}) do
 		NEVER_RULE[w] = true
+		NEVER_RULE[w:lower()] = true -- `exe_key` folds case on macOS/Windows (`Rscript`)
 	end
+	-- `npm run` runs any package script: the rule keeps the script name
+	local NEEDS_THIRD = { npm = "run", pnpm = "run", yarn = "run" }
 	local NEEDS_SUBCOMMAND = {}
 	for _, w in ipairs({
 		"git",
@@ -1180,6 +1193,12 @@ return function(D)
 			out[2] = argv[2]
 		elseif NEEDS_SUBCOMMAND[key] then
 			return nil -- `git -c x status`: no safe prefix
+		end
+		if NEEDS_THIRD[key] and out[2] == NEEDS_THIRD[key] then
+			if not argv[3] or tostring(argv[3]):match("^%-") then
+				return nil
+			end
+			out[3] = argv[3]
 		end
 		return out
 	end
