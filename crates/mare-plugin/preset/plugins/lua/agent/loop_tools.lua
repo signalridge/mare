@@ -30,8 +30,6 @@ return function(D)
 				is_error = true,
 				error_code = A.persist_error and "persist_failed" or nil,
 			}
-		elseif #A.steer > 0 then
-			return { content = "Skipped: the user sent a new message.", is_error = true }
 		end
 		return run_tool(call, token, declared_tools, {
 			step_id = step_id,

@@ -28,6 +28,18 @@ return function(D)
 	ctx:on("session/changed", function()
 		observed = {}
 	end)
+	-- after compaction the content a read showed may be gone from context: a full-file write
+	-- would rewrite it from memory, so it needs a new read (edit's exact old text still proves
+	-- the model has the content). dim write.rs:303-307 (`WriteBinding::Compacted`)
+	ctx:on("compact/completed", function(ev)
+		if ev.changed then
+			for _, obs in pairs(observed) do
+				if obs.kind == "present" then
+					obs.compacted = true
+				end
+			end
+		end
+	end)
 
 	--- version_of(path, data?, max_bytes?) -> version, data | nil, nil, err, kind
 	local function version_of(path, data, max_bytes)
@@ -163,6 +175,13 @@ return function(D)
 				if prior.kind ~= "present" or prior.hash ~= cur.hash then
 					return nil,
 						("%s %s: the file changed since you read it — read it again before editing (stale)"):format(
+							tool,
+							short_path(path)
+						)
+				end
+				if verb == "write" and prior.compacted then
+					return nil,
+						("%s %s: what you read of this file was compacted out of context — read it again (a part is enough) or use edit (compacted)"):format(
 							tool,
 							short_path(path)
 						)

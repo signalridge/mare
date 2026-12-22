@@ -305,7 +305,7 @@ Public stream and protocol events are generated from the registry in [Event refe
 | `tool/after` | waterfall | Runs after the tool executes (`result.sandbox_denials` lists refusals), before `tool/result`. |
 | `tool/result` | waterfall checked | Runs after `tool/after` and before default truncation; an error in a listener produces an error tool result. |
 | `provider/request` | waterfall | `{ provider, url, headers, body, model }` before it is sent. |
-| `llm/usage` | notify | Usage after every provider request (`usage.cache_write_1h?` subset of `cache_write`, `usage.cost?`). |
+| `llm/usage` | notify | Usage after every provider request (`usage.cache_write_1h?` subset of `cache_write`, `usage.cost?`); `detached = true` marks a conversation (`purpose = "agent"`) attempt that no kept assistant message carries. |
 | `compact/before` | bail | `false` cancels a compaction. |
 | `option/changed` | notify | `{ name, value?, redacted? }` after `mare.o.<name> = value` or a reload; `redacted = true` indicates sensitive values were replaced and the flag is omitted for ordinary updates. |
 | `option/apply` | checked | `{ name = "plugins.<p>.<path>", value }` for a runtime plugin option write, before it is announced: the owner applies it, and an error fails the write and puts everything back. |

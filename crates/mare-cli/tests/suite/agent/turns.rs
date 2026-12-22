@@ -575,6 +575,46 @@ async fn truncated_response_fails_its_tool_calls_without_running_them() {
     .await
 }
 
+/// #1132: a model that keeps hitting the output limit with tool calls must not be retried
+/// until max_turns; after a small fixed number of consecutive truncated steps the run ends,
+/// completed with the output-limit (`truncated`) outcome rather than failed — dim
+/// docs/requirements/context-compaction-and-prompts.md:69 (`output_limit_reached` ends the turn
+/// completed), Codex codex-rs/core/src/responses_retry.rs:67-80 (`ResponseIncomplete` is terminal).
+/// The first cut is still retried, as Claude Code continues after an output-limit cut.
+#[tokio::test]
+async fn repeated_truncated_tool_steps_end_the_run() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut steps: Vec<_> = (1..=8)
+            .map(|i| {
+                json!({ "stop": "length", "tool_calls": [{ "name": "write",
+                    "arguments": { "path": format!("cut{i}.txt"), "content": format!("half {i}") } }] })
+            })
+            .collect();
+        steps.push(json!({ "text": "reached after eight truncated steps" }));
+        let h = env.host().builtins(&["compact", "repeat-guard", "copy"]).faux(json!(steps)).no_session().build().await;
+        expose(&h);
+        let res = h.prompt("write it", json!({})).await.unwrap();
+        let truncated = res["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "assistant" && m["stop_reason"] == "length")
+            .count();
+        assert!(
+            (2..=3).contains(&truncated),
+            "the run went through {truncated} consecutive truncated tool steps; termination_reason={} text={}",
+            res["termination_reason"],
+            res["text"]
+        );
+        assert_ne!(res["text"], "reached after eight truncated steps", "{res}");
+        assert_eq!(res["termination_reason"], "completed", "{res}");
+        assert_eq!(res["truncated"], true, "{res}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn parallel_safe_calls_respect_max_parallel_and_keep_model_order() {
     local(async {
@@ -2327,4 +2367,67 @@ async fn reload_during_active_turn_cancels_cleanly_and_allows_subsequent_turn() 
         h.shutdown().await;
     })
     .await;
+}
+
+/// A steer only adds input to the running turn (docs/en/get-started/workflows.md): the calls of the
+/// current response that had not started yet still run, serial and parallel alike, and the steer
+/// reaches the next request. Esc / "interrupt and send" are the stopping actions (#1133).
+/// Ported from pi-mono packages/agent/test/agent-loop.test.ts:815 and Codex
+/// codex-rs/core/tests/suite/pending_input.rs:2077 (a steer keeps the tool output it arrived during).
+#[tokio::test]
+async fn steer_during_a_tool_call_still_runs_the_remaining_calls_of_the_response() {
+    local(async {
+        let env = TestEnv::new().await;
+        let calls: Vec<_> = (1..=4).map(|i| json!({ "name": "probe", "arguments": { "i": i } })).collect();
+        let script = json!([{ "tool_calls": calls }, { "text": "done" }]);
+        let h = env
+            .host()
+            .builtins(&["compact", "repeat-guard", "copy"])
+            .faux(script)
+            .no_session()
+            .config(json!({ "plugins": { "agent": { "max_parallel": 1 } } }))
+            .build()
+            .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"RUNNING, GO, STARTED, RESULTS, REQS = 0, false, {}, {}, {}
+            T:register("probe", { description = "x", parameters = { type = "object", properties = {} },
+                concurrency_safe = function(args) return args.i >= 3 end,
+                execute = function(args)
+                    STARTED[#STARTED + 1] = args.i
+                    if args.i == 1 then
+                        RUNNING = 1
+                        while not GO do mare.task.sleep(5) end
+                    end
+                    return "r" .. args.i
+                end })
+            C.cordis:on("item/completed", function(ev)
+                local m = ev.item and ev.item.message
+                if m and m.role == "tool_result" then RESULTS[#RESULTS + 1] = (m.content[1] or {}).text or "" end
+            end)
+            C.cordis:on("request/build", function(req, next) REQS[#REQS + 1] = mare.json.encode(req.messages) return next() end)"#,
+        )
+        .await;
+        let run = {
+            let h = h.clone();
+            tokio::task::spawn_local(async move { h.prompt("go", json!({})).await.unwrap() })
+        };
+        wait_until(WAIT_SECS, "the first call to run", || {
+            let h = h.clone();
+            async move { eval::<i64>(&h, "return RUNNING").await == 1 }
+        })
+        .await;
+        h.steer("also check the docs").await.unwrap();
+        exec(&h, "GO = true").await;
+        let res = tokio::time::timeout(std::time::Duration::from_secs(10), run).await.unwrap().unwrap();
+        let (started, results, second): (Vec<i64>, Vec<String>, String) =
+            eval(&h, "return STARTED, RESULTS, REQS[2] or ''").await;
+        h.shutdown().await;
+        assert_eq!(res["text"], "done", "{res}");
+        assert!(second.contains("also check the docs"), "steer missing from the next request: {second}");
+        assert_eq!(results, ["r1", "r2", "r3", "r4"], "a steer must not skip the response's remaining calls");
+        assert_eq!(started, [1, 2, 3, 4], "every call of the response runs: {started:?}");
+    })
+    .await
 }

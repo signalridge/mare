@@ -54,7 +54,8 @@ end
 ---     extension blocks (`<wire>.<name>`) to plain `text` when `b.text` is non-empty else drop
 ---   - tool call ids normalized for the target provider (calls and results together)
 ---   - calls to tools that are no longer offered → "called X(args)" text, and their results → text
----   - images → "Attachment: <path>" text when the model takes no images
+---   - images → "Attachment: <path>" text when the model takes no images, or an `img:<sha256
+---     prefix>` reference when the image has no path
 local function strip_native(b)
 	if type(b) ~= "table" or b.native == nil then
 		return b
@@ -83,11 +84,30 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 	local no_images = lib.model_images(model) == false or force_no_images == true
 	local call_map, result_map = assign_call_ids(messages, id_policy or {})
 	local textified = {} -- unique tool call ids turned into text
+	--- a stable content reference for an image without a path (a pasted image): `img:` and the
+	--- first 16 hex digits of the SHA-256 of its bytes, the prefix of its session attachment name
+	--- (dim crates/dim-agent-capabilities/src/images.rs:49-61)
+	local function image_ref(b)
+		if type(b.data) ~= "string" or b.data == "" then
+			return nil
+		end
+		local ok, bytes = pcall(mare.crypto.base64_decode, b.data)
+		return ok and type(bytes) == "string" and ("img:" .. mare.crypto.sha256(bytes):sub(1, 16)) or nil
+	end
 	local function image_text(b)
-		return {
-			type = "text",
-			text = b.path and ("Attachment: " .. b.path) or "(image omitted: model does not support images)",
-		}
+		local text
+		if b.path then
+			text = "Attachment: " .. b.path
+		else
+			local ref = image_ref(b)
+			text = ref
+					and ("[image %s%s omitted: model does not support images]"):format(
+						ref,
+						b.mime and (" (" .. b.mime .. ")") or ""
+					)
+				or "(image omitted: model does not support images)"
+		end
+		return { type = "text", text = text }
 	end
 	local out = {}
 	local deferred_text_results = {}

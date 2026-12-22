@@ -96,9 +96,10 @@
 -- usage/changed {input, output, cache_read, cache_write, cache_write_1h?, cost, cost_unknown?, requests, subscription_requests,
 --   side_requests, last_context, last_cache_read, rate_limits?},
 -- llm/usage {usage = {input, output, cache_read, cache_write, cache_write_1h?, reasoning?, cost?, cost_unknown?}, model_ref, provider_id,
---   subscription?, purpose, request_id?, session_id?, leaf_entry_id?} (after every provider request that reported usage, each
---   fallback attempt on its own; purpose "agent" = the conversation's requests, which also arrive
---   on their assistant message — usage plugins count the others from here),
+--   subscription?, purpose, request_id?, session_id?, leaf_entry_id?, detached?} (after every provider request that reported
+--   usage, each retry and fallback attempt on its own; purpose "agent" = the conversation's requests, which also arrive
+--   on their assistant message unless `detached` (a retried attempt, or a failure with nothing in it) — usage plugins
+--   count the others from here),
 -- tool/rewrite (strict chain, before voting: return new arguments or nil; see Ctx:rewrite),
 -- tool/snapshot-void {call, reason} (an approval was voided: the call changed before it ran),
 -- permission/parse (tighten only: listeners get a copy of the built-in shell_parse result and

@@ -85,7 +85,7 @@ mare -m sonnet                          # an alias
 mare.setup {
   model = "openai/gpt-6-luna",
   favorite_models = { "openai/gpt-6-luna", "anthropic/claude-sonnet-5-5" },
-  fallback_models = { "google/gemini-2.5-pro" },   -- tried when the current model is overloaded or out of quota
+  fallback_models = { "google/gemini-2.5-pro" },   -- tried when the current model fails after its retries (overloaded, quota, missing, rate limit, server or connection error)
 }
 ```
 

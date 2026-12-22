@@ -383,8 +383,15 @@ return function(D)
 		local reply_cap = nil
 		req.sse_max_line_bytes = req.sse_max_line_bytes or cfg.sse_max_line_bytes
 		req.sse_max_event_bytes = req.sse_max_event_bytes or cfg.sse_max_event_bytes
-		local function emit_usage(result)
+		--- `detached`: a conversation attempt whose usage no kept assistant message carries
+		local function emit_usage(result, detached)
 			if type(result) == "table" and type(result.usage) == "table" then
+				if detached and not usage_meta then
+					-- conversation requests belong to the session they run in, anchored at its leaf
+					local session = D.follow.session()
+					local info = session and session.info and session:info() or nil
+					usage_meta = info and { owner = info.session_id, at = info.leaf_entry_id } or nil
+				end
 				ctx.bus:emit("llm/usage", {
 					usage = result.usage,
 					model_ref = model.ref,
@@ -394,13 +401,18 @@ return function(D)
 					request_id = req.request_id,
 					session_id = usage_meta and usage_meta.owner or nil,
 					leaf_entry_id = usage_meta and usage_meta.at or nil,
+					detached = detached or nil,
 				})
 			end
 		end
-		local attempt, overloaded = 0, 0
+		local attempt, overloaded, empty = 0, 0, 0
 		local auth_refreshed = false
 		local reply_capped = false
 		local function before_retry(next_attempt_num, delay_ms, err_res, kind, reset, max_attempts)
+			-- the discarded conversation attempt was still billed (side attempts reported it already)
+			if (req.purpose or "other") == "agent" then
+				emit_usage(err_res, true)
+			end
 			-- the caller records the new attempt (request marker) before it is sent
 			local before_retry_cb = type(control) == "table" and control.before_retry or nil
 			if before_retry_cb then
@@ -658,11 +670,18 @@ return function(D)
 								message = "empty response from model (cut at max_tokens — thinking exhausted output budget; increase max_tokens or lower reasoning effort)",
 								kind = "invalid",
 								should_retry = false,
+								usage = res.usage,
 							}
 					else
 						-- a clean end with no content is transient;
 						-- an empty answer the content filter produced is not
-						ok, res = false, { message = "empty response from model", kind = "server" }
+						ok, res =
+							false, {
+								message = "empty response from model",
+								kind = "server",
+								empty_reply = true,
+								usage = res.usage,
+							}
 					end
 				end
 				if ok then
@@ -778,10 +797,16 @@ return function(D)
 				if kind == "overloaded" then
 					overloaded = overloaded + 1
 				end
+				-- an empty / reasoning-only reply is retried once: a second one fails (or falls back)
+				local empty_reply = type(res) == "table" and res.empty_reply == true
+				if empty_reply then
+					empty = empty + 1
+				end
 				if
 					not retryable
 					or attempt > retries
 					or (kind == "overloaded" and overloaded > (cfg.overloaded_retries or 3))
+					or empty > 1
 				then
 					return failed(res, kind)
 				end
@@ -822,6 +847,7 @@ return function(D)
 				end
 				local max_attempts = kind == "overloaded"
 						and math.min(retries, attempt - overloaded + (cfg.overloaded_retries or 3))
+					or empty_reply and math.min(retries, attempt - empty + 1)
 					or retries
 				local persist_err = before_retry(attempt, delay, res, kind, emitted, max_attempts)
 				if persist_err then
@@ -838,16 +864,17 @@ return function(D)
 			error(res, 0)
 		end
 		-- per-request token usage for usage / statusline plugins (each fallback attempt
-		-- reports its own); the conversation's requests carry purpose "agent"
+		-- reports its own); the conversation's requests carry purpose "agent". A failure with
+		-- nothing in it never becomes an assistant message (or is replaced by a fallback's).
 		if (req.purpose or "other") == "agent" then
-			emit_usage(res)
+			emit_usage(res, res.stop_reason == "error" and #(res.content or {}) == 0)
 		end
 		return res
 	end
 
-	--- fallback_models: when the request failed
-	--- because the model is overloaded, doesn't exist or its quota is used up — after its own
-	--- retries — the next of up to 3 fallbacks answers this request. The answer records the
+	--- fallback_models: when the request failed — after its own retries — because the model
+	--- is overloaded, out of quota or plan, doesn't exist, rate-limited, or hit a server error,
+	--- a transport error or a closed stream, the next of up to 3 fallbacks answers this request. The answer records the
 	--- model that produced it (`model` / `provider`) and `fallback_from`; `llm/fallback` and a
 	--- notification say what happened. The current model stays as it is.
 	local function fallback_worthy(res)

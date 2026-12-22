@@ -148,7 +148,7 @@ mare -c --all            # most recent session in any directory
 | 按键 | 智能体工作时的效果 |
 | --- | --- |
 | Enter | 把消息排入队列；这一轮结束后发送 |
-| `Ctrl+S` | 引导：把输入送入正在运行的这一轮 |
+| `Ctrl+S` | 引导：把输入送入正在运行的这一轮；当前的工具调用照常执行完后，模型才收到它 |
 | `Alt+Enter` | 明确地作为后续消息排队（不支持 Kitty keyboard 的终端为 `Ctrl+Q`） |
 | Esc | 中断这一轮 |
 | `Ctrl+C` | 中断，或清空输入；连按两次退出 |

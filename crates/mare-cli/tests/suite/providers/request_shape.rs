@@ -420,7 +420,7 @@ async fn anthropic_error_tool_result_without_images_and_non_vision_unchanged() {
                     { type = "tool_call", id = "call_err_img", name = "codemode", arguments = {} },
                 } },
                 { role = "tool_result", tool_call_id = "call_err_img", tool_name = "codemode", is_error = true,
-                  content = { { type = "image", data = "IMG1", mime = "image/png" } } },
+                  content = { { type = "image", data = "aGVsbG8=", mime = "image/png" } } },
             }
             LLM:stream({ model = no_img, system = "SYS", messages = img_history }, function() end)
         "#;
@@ -438,7 +438,14 @@ async fn anthropic_error_tool_result_without_images_and_non_vision_unchanged() {
         let b1 = reqs[1].json();
         let tr1 = b1["messages"][2]["content"].as_array().unwrap();
         assert_eq!(tr1.len(), 1, "no-image model must not emit trailing image blocks: {tr1:?}");
-        assert_eq!(tr1[0]["content"], "(image omitted: model does not support images)");
+        // A pathless (pasted) image reaches a text-only model as its content reference: `img:` and
+        // the first 16 hex digits of the SHA-256 of its bytes (here b"hello"), not a bare
+        // placeholder (#1138; dim crates/dim-agent-capabilities/src/images.rs:49-61,
+        // crates/dim-agent-aimux/src/request/tests.rs:815-840).
+        assert_eq!(
+            tr1[0]["content"],
+            "[image img:2cf24dba5fb0a30e (image/png) omitted: model does not support images]"
+        );
         h.shutdown().await;
     })
     .await

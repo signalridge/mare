@@ -238,9 +238,16 @@ return function(D)
 		ctx.bus:emit("mcp/error", { server = e.name, error = e.error })
 		mare.mcp.log(e.name, "error", e.error)
 		if not quiet and not e.told then
-			-- the model hears once that the server is gone
+			-- the model hears once that the server is gone; the server-supplied error is
+			-- third-party text, so it goes in a bounded data block like the server instructions
 			e.told = true
-			agent_notify(("MCP server %s is unavailable: %s"):format(e.name, e.error))
+			local text = ("MCP server %s is unavailable."):format(e.name)
+			local block = require("mare_lib").data_block("mcp-server-error", { server = e.name }, e.error, {
+				escape_tags = { "mcp" },
+				max_bytes = 512,
+				truncate_suffix = " ... (truncated)",
+			})
+			agent_notify(block and (text .. "\n" .. block) or text)
 		end
 	end
 

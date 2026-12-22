@@ -1,4 +1,9 @@
 -- agent.loop: the agent loop (run: requests, retries, tool dispatch, steering); part of the `agent` plugin (plugins/agent.lua), loaded at the start of its apply.
+-- Consecutive output-limit-truncated tool steps after which the run ends: the first two cuts are
+-- retried with a smaller step (Claude Code continues after an output-limit cut); the third
+-- consecutive cut ends the run.
+local MAX_TRUNCATED_TOOL_STEPS = 3
+
 return function(D)
 	local ctx, cfg, A = D.ctx, D.cfg, D.A
 	local preflight = require("agent.loop_preflight")(D)
@@ -172,6 +177,8 @@ return function(D)
 		})
 		local lease_state = { used_first = false }
 		local pending_turn_end = nil
+		-- consecutive steps cut at the output limit while calling tools (#1132)
+		local truncated_tool_steps = 0
 		while not S.run_error do
 			-- A step owns the reload gate across assembly, streaming, tool execution, and turn-end
 			-- checks. Closing the Lua scope (including cancellation/error) releases it.
@@ -362,6 +369,17 @@ return function(D)
 				usage = msg.usage,
 				will_retry = false,
 			})
+			truncated_tool_steps = (truncated and #calls > 0) and truncated_tool_steps + 1 or 0
+			if truncated_tool_steps >= MAX_TRUNCATED_TOOL_STEPS then
+				-- the model keeps emitting a call too large for its output limit: every retry would
+				-- bill the full prompt again, so end the turn (completed, `truncated`) instead.
+				local note = "Stopped: the model repeatedly hit the output token limit while calling tools."
+				ctx.bus:emit("host/notice", { level = "warning", text = note })
+				if mare.ui.connected() then
+					mare.ui.notify(note, "warning")
+				end
+				break
+			end
 			local cont, pending = handle_turn_end(S, msg, calls, terminate, opts)
 			if not cont then
 				break
