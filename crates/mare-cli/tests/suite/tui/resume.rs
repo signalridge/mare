@@ -682,6 +682,96 @@ async fn durable_ui_card_rewraps_on_resize_and_replays_in_causal_order_on_resume
     .await
 }
 
+/// Builds a branched session: `first` -> ALPHAREPLY, `second` -> BETAREPLY, then `/tree` back to
+/// ALPHAREPLY and `third` -> GAMMAREPLY, so `second`/BETAREPLY is an abandoned branch. `on_path`
+/// runs right after ALPHAREPLY (still on the final path); `off_path` runs right after BETAREPLY
+/// (only on the abandoned branch). Returns a fresh terminal that resumed the session file.
+async fn resume_branched_session(on_path: &str, off_path: &str) -> Term {
+    let mut t = Term::build(
+        json!([{ "text": "ALPHAREPLY" }, { "text": "BETAREPLY" }, { "text": "GAMMAREPLY" }]),
+        json!({}),
+        json!({}),
+        90,
+        40,
+        |env| {
+            let state = env.home.path().join("state");
+            std::fs::create_dir_all(&state).unwrap();
+            std::fs::write(state.join("state.json"), r#"{"version":1,"sandbox_setup_hint_shown":true}"#).unwrap();
+        },
+    )
+    .await;
+    global(&t.vt.host, "UI", t.vt.host.service_table("ui").unwrap());
+    global(&t.vt.host, "S", t.vt.host.service_table("session").unwrap());
+
+    t.submit("first").await;
+    t.idle().await;
+    exec(&t.vt.host, "ALPHA_LEAF = S:leaf()").await;
+    exec(&t.vt.host, on_path).await;
+
+    t.submit("second").await;
+    t.idle().await;
+    exec(&t.vt.host, off_path).await;
+
+    // /tree back to the ALPHAREPLY entry and continue on a new branch
+    exec(&t.vt.host, "assert(S:set_leaf(ALPHA_LEAF))").await;
+    t.submit("third").await;
+    t.idle().await;
+
+    let path: String = eval(&t.vt.host, "return S:info().path").await;
+    let VtResources { mut vt, _env } = t.owned.0.take().unwrap();
+    vt.shutdown().await;
+    drop(vt);
+
+    let mut rt = Term::in_env(_env, json!([]), json!({}), json!({}), 90, 40).await;
+    global(&rt.vt.host, "S", rt.vt.host.service_table("session").unwrap());
+    exec(&rt.vt.host, &format!("S:load({{ path = {path:?} }})")).await;
+    rt.until("resumed", |s| s.contains("GAMMAREPLY")).await;
+    rt
+}
+
+/// #1173: resuming a branched session must not draw subagent records written on the abandoned
+/// branch; records on the current path still replay.
+#[tokio::test]
+async fn resume_hides_subagent_records_from_abandoned_branch() {
+    local(async {
+        let mut rt = resume_branched_session(
+            r#"S:add_record("subagent", { event = "end", subagent_id = "sa-kept", label = "kepthelper", status = "completed" })"#,
+            r#"S:add_record("subagent", { event = "end", subagent_id = "sa-gone", label = "abandonedhelper", status = "completed" })"#,
+        )
+        .await;
+        let hist = rt.history();
+        assert!(!hist.contains("BETAREPLY"), "abandoned branch messages are not replayed:\n{hist}");
+        assert!(hist.contains("kepthelper"), "on-path subagent record replays:\n{hist}");
+        assert!(
+            !hist.contains("abandonedhelper"),
+            "subagent record from the abandoned branch must not replay:\n{hist}"
+        );
+    })
+    .await
+}
+
+/// #1173: on a branched session a durable ui/card written on the current path still replays in
+/// causal order (after ALPHAREPLY, before the `third` prompt), not after the last message.
+#[tokio::test]
+async fn resume_keeps_card_order_on_branched_session() {
+    local(async {
+        let mut rt = resume_branched_session(
+            r#"UI:card({ title = "Proposed Plan", persist = true, markdown = "cardbody" })"#,
+            "",
+        )
+        .await;
+        let hist = rt.history();
+        let pos_alpha = hist.find("ALPHAREPLY").expect("ALPHAREPLY in resumed history");
+        let pos_card = hist.find("Proposed Plan").expect("card in resumed history");
+        let pos_third = hist.find("third").expect("third prompt in resumed history");
+        let pos_gamma = hist.find("GAMMAREPLY").expect("GAMMAREPLY in resumed history");
+        assert!(
+            pos_alpha < pos_card && pos_card < pos_third && pos_card < pos_gamma,
+            "card must replay between ALPHAREPLY and the third prompt:\n{hist}"
+        );
+    })
+    .await
+}
 #[tokio::test]
 async fn persistent_ui_card_record_failure_does_not_publish_or_succeed() {
     local(async {

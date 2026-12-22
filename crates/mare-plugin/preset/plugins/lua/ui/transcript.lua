@@ -4,6 +4,7 @@ return function(D)
 	local ctx, cfg, U = D.ctx, D.cfg, D.U
 	local classify = D.classify.classify
 	local W = require("ui.working")
+	local replay_path = require("ui.replay_path")
 	local projector = require("mare_lib.transcript_projector")
 	local group_node, bash_node, tool_node, unwrap_call_tool, should_bypass_group =
 		D.tool_nodes.group_node,
@@ -1557,13 +1558,16 @@ return function(D)
 		local tail_cards = {}
 		local anchor_ids = {}
 		local session_service = ctx:get("session")
+		-- every branch is in the entry list; only the current path is replayed
+		local entries = session_service and session_service.entries and session_service:entries({ expand = false })
+			or {}
+		local path = replay_path(entries, session_service and session_service.leaf and session_service:leaf())
 		if session_service and session_service.list_records then
 			local cards = require("mare_lib").all_records(session_service, "ui/card", { loaded_only = true }) or {}
 			if #cards > 0 then
-				local entries = (session_service.entries and session_service:entries({ expand = false })) or {}
 				local start_idx = 1
 				for i, e in ipairs(entries) do
-					if e.type == "compaction" then
+					if e.type == "compaction" and path.on_path(e.entry_id) then
 						start_idx = i
 					end
 				end
@@ -1571,22 +1575,27 @@ return function(D)
 				local last_anchor
 				for i = start_idx, #entries do
 					local e = entries[i]
-					if e.type == "message" or e.type == "compaction" then
-						last_anchor = e.entry_id
-						anchor_ids[#anchor_ids + 1] = e.entry_id
-					end
-					if e.entry_id and last_anchor then
-						entry_anchor[e.entry_id] = last_anchor
+					if path.visible(e.entry_id) then
+						if e.type == "message" or e.type == "compaction" or e.type == "branch_summary" then
+							last_anchor = e.entry_id
+							anchor_ids[#anchor_ids + 1] = e.entry_id
+						end
+						if e.entry_id and last_anchor then
+							entry_anchor[e.entry_id] = last_anchor
+						end
 					end
 				end
 				local aligned = (#anchor_ids == #all_msgs)
 				for _, card in ipairs(cards) do
-					local aid = aligned and card.after_entry_id and entry_anchor[card.after_entry_id] or nil
-					if aid then
-						cards_after[aid] = cards_after[aid] or {}
-						cards_after[aid][#cards_after[aid] + 1] = card
-					else
-						tail_cards[#tail_cards + 1] = card
+					-- a card written on an abandoned branch is not redrawn
+					if path.visible(card.after_entry_id) then
+						local aid = aligned and card.after_entry_id and entry_anchor[card.after_entry_id] or nil
+						if aid then
+							cards_after[aid] = cards_after[aid] or {}
+							cards_after[aid][#cards_after[aid] + 1] = card
+						else
+							tail_cards[#tail_cards + 1] = card
+						end
 					end
 				end
 			end
@@ -1605,9 +1614,9 @@ return function(D)
 		end
 		local custom_entries, ce_idx = {}, 1
 		local subagent_records = {}
-		if session_service and session_service.entries then
+		do
 			local min_ts = first > 1 and all_msgs[first] and all_msgs[first].timestamp or nil
-			for _, e in ipairs(session_service:entries({ expand = false }) or {}) do
+			for _, e in ipairs(entries) do
 				if
 					e.type == "custom"
 					and e.kind == "subagent"
@@ -1616,7 +1625,7 @@ return function(D)
 				then
 					subagent_records[e.data.subagent_id] = true
 				end
-				if e.type == "custom" and U.get_entry_renderer(e.kind) then
+				if e.type == "custom" and U.get_entry_renderer(e.kind) and path.visible(e.at_entry_id) then
 					if not min_ts or not e.created_at_ms or e.created_at_ms >= min_ts then
 						custom_entries[#custom_entries + 1] = e
 					end

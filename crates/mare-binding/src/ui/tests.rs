@@ -638,6 +638,10 @@ async fn transcript_lua_updates_projected_view_after_last_presenter_removed() {
     let proj_chunk = lua.load(proj_src).set_name("@preset/mare_lib/transcript_projector.lua").into_function().unwrap();
     lua.globals().set("LOAD_PROJECTOR", proj_chunk).unwrap();
 
+    let replay_src = include_str!("../../../mare-plugin/preset/plugins/lua/ui/replay_path.lua");
+    let replay_chunk = lua.load(replay_src).set_name("@preset/ui/replay_path.lua").into_function().unwrap();
+    lua.globals().set("LOAD_REPLAY_PATH", replay_chunk).unwrap();
+
     let tr_src = include_str!("../../../mare-plugin/preset/plugins/lua/ui/transcript.lua");
     let tr_loader: mlua::Function = lua.load(tr_src).set_name("@preset/ui/transcript.lua").eval().unwrap();
     lua.globals().set("LOAD_TRANSCRIPT", tr_loader).unwrap();
@@ -660,6 +664,7 @@ async fn transcript_lua_updates_projected_view_after_last_presenter_removed() {
                     return { turn_start = function() end, turn_end = function() end, on_error = function() end }
                 end
                 loaded["mare_lib.transcript_projector"] = LOAD_PROJECTOR()
+                loaded["ui.replay_path"] = LOAD_REPLAY_PATH()
 
                 local U = mare.ui
                 U.AssistantMessage = U.AssistantMessage or { marker = function() return "● " end }
