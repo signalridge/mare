@@ -8,10 +8,10 @@
 
 | 平台 | 目标 | 产物类型 |
 | --- | --- | --- |
-| macOS，Apple silicon | `aarch64-apple-darwin` | `.tar.gz`、Homebrew cask、Nix |
-| macOS，Intel | `x86_64-apple-darwin` | `.tar.gz`、Homebrew cask、Nix |
-| Linux，x86-64（静态 musl） | `x86_64-unknown-linux-musl` | `.tar.gz`、`.deb`、`.rpm`、Homebrew cask、AUR、Nix、GHCR 容器 |
-| Linux，ARM64（静态 musl） | `aarch64-unknown-linux-musl` | `.tar.gz`、`.deb`、`.rpm`、Homebrew cask、AUR、Nix、GHCR 容器 |
+| macOS，Apple silicon | `aarch64-apple-darwin` | `.tar.gz`、Homebrew formula、Nix |
+| macOS，Intel | `x86_64-apple-darwin` | `.tar.gz`、Homebrew formula、Nix |
+| Linux，x86-64（静态 musl） | `x86_64-unknown-linux-musl` | `.tar.gz`、`.deb`、`.rpm`、Homebrew formula、AUR、Nix、GHCR 容器 |
+| Linux，ARM64（静态 musl） | `aarch64-unknown-linux-musl` | `.tar.gz`、`.deb`、`.rpm`、Homebrew formula、AUR、Nix、GHCR 容器 |
 | Windows，x86-64 | `x86_64-pc-windows-msvc` | `.zip`、Scoop 清单 |
 | Windows，ARM64 | `aarch64-pc-windows-msvc` | `.zip`、Scoop 清单 |
 
@@ -187,12 +187,17 @@ Windows 还有一个可选的增强沙箱层级。`mare sandbox status` 会显�
 
 ## 容器镜像（Docker / GHCR）
 
-基于 Ubuntu 24.04 构建（内置作为 PID 1 init 回收僵尸进程的 `tini`、`git` 与 `bubblewrap`）、支持 `linux/amd64` 与 `linux/arm64` 多架构的容器镜像已发布至 GitHub Container Registry 并使用 Cosign 签名：
+基于 Ubuntu 构建（内置作为 PID 1 init 回收僵尸进程的 `tini`、`git` 与 `bubblewrap`）、支持 `linux/amd64` 与 `linux/arm64` 多架构的容器镜像已发布至 GitHub Container Registry 并使用 Cosign 签名：
 
 ```sh
 docker pull ghcr.io/signalridge/mare:latest
-docker run --rm -it -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:latest
+docker run --rm -it --user "$(id -u):$(id -g)" -e HOME=/tmp/mare-home \
+  -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:latest
 ```
+
+镜像默认用户是 `nonroot`（uid 65532），它能读取绑定挂载的项目，但无法写入属于宿主用户的文件。`--user "$(id -u):$(id -g)"` 让 mare 以宿主用户身份运行。该 uid 在镜像的 `/etc/passwd` 中没有条目，因此必须把 `HOME` 指向一个可写目录。
+
+使用 `--rm` 时，`$HOME` 下的所有内容（登录信息、会话、已保存的信任决定）都会在容器退出时丢弃。因此每个新容器都会把项目视为未信任，并以 `read-only` 预设启动；在信任项目之前，mare 无法编辑文件：如果出现信任提示请作出选择，或在镜像名之后加上 `--trust`，仅对本次运行信任该项目。若要在多次运行之间保留这些状态，请在 `$HOME` 挂载一个卷，或用 `-e` 传入提供商 API 密钥。
 
 ## Release 产物与校验说明
 
@@ -201,6 +206,32 @@ docker run --rm -it -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:
 - 各目标的 `.tar.gz`（macOS / Linux）与 `.zip`（Windows）压缩包及对应 `.sha256` 文件；
 - Linux 的 `.deb` 与 `.rpm` 安装包（`amd64` 与 `arm64`）；
 - `checksums.txt`、Cosign 签名包（`checksums.txt.sigstore.json`）、SPDX SBOM（`*.sbom.spdx.json`）以及 SLSA 构建溯源证明（`multiple.intoto.jsonl`）。
+
+安装脚本和 `mare update` 只核对同一 Release 中 `checksums.txt` 列出的 SHA-256。若还要确认某个 Release 确实由本仓库的发布工作流构建，请使用 [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) v3 或更新版本。把 `vX.Y.Z` 换成 Release 标签，`<archive>` 换成你下载的文件：
+
+```sh
+# 先校验 checksums.txt 的签名，再校验压缩包的校验和
+cosign verify-blob checksums.txt \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/signalridge/mare/.github/workflows/release.yaml@refs/tags/vX.Y.Z
+sha256sum --ignore-missing -c checksums.txt   # macOS：shasum -a 256 --ignore-missing -c checksums.txt
+
+# 压缩包或安装包的 SLSA 构建溯源证明
+cosign verify-blob-attestation <archive> \
+  --bundle multiple.intoto.jsonl --type slsaprovenance \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/slsa-framework/slsa-github-generator/\.github/workflows/generator_generic_slsa3\.yml@' \
+  --certificate-github-workflow-repository signalridge/mare \
+  --certificate-github-workflow-ref refs/tags/vX.Y.Z
+
+# 容器镜像（镜像标签没有前导 "v"）
+cosign verify ghcr.io/signalridge/mare:X.Y.Z \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/signalridge/mare/.github/workflows/release.yaml@refs/tags/vX.Y.Z
+```
+
+`slsa-verifier` 目前无法校验这份溯源证明：发布工作流按提交固定 SLSA generator，而 `slsa-verifier` 只接受以标签引用的 generator。Release 不附带 GitHub artifact attestation，因此 `gh attestation verify` 不适用。
 
 每个压缩包里有一个与压缩包同名（不含扩展名）的目录，其中包含 `mare` 二进制文件（Windows 上为 `mare.exe`）、带有 Lua 类型定义的 `types/` 目录、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`licenses/cordis-LICENSE`、`licenses/RUST-THIRD-PARTY-NOTICES.txt` 以及 `README.md`。
 

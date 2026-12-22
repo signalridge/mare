@@ -10,7 +10,7 @@ Rust コアは OS サンドボックス、永続ストレージ、Lua ランタ�
 
 | レイヤー | 記述言語 | 役割 |
 | --- | --- | --- |
-| コア | Rust | プラグインカーネル (イベント・サービス・ライフサイクル・ウォッチドッグ)、Lua ランタイム、OS サンドボックス、セッション保存、ファイルスナップショット、プロジェクト信頼、TUI レンダラー (`mare-tui`)、mare RPC 3.0 (JSON-RPC 2.0) |
+| コア | Rust | プラグインカーネル (イベント・サービス・ライフサイクル・ウォッチドッグ)、Lua ランタイム、OS サンドボックス、セッション保存、ファイルスナップショット、プロジェクト信頼、TUI レンダラー (`mare-tui`)、mare RPC 3.2 (JSON-RPC 2.0) |
 | 組み込みプラグイン | Lua 5.5 | エージェントループ、ツール、プロバイダー、コンパクション、権限、承認、セッション、スラッシュコマンド、UI コンポーネント、テーマ、ステータスライン、レビュー、バックグラウンドジョブ、MCP クライアント |
 | あなたのプラグイン | Lua 5.5 | `init.lua`、`~/.config/mare/plugins/`、`.mare/plugins/`、またはパッケージからの追加・上書き |
 
@@ -34,7 +34,7 @@ Rust コアは OS サンドボックス、永続ストレージ、Lua ランタ�
 | --- | --- | --- |
 | ターミナル UI | `mare` | 対話型ターミナルセッション (`mare-tui` / `mare-cli`) |
 | ヘッドレス | `mare -p "prompt"` / `mare --json "prompt"` | スクリプト・CI 向けの単発実行と JSON ストリーム |
-| stdio RPC | `mare --rpc` | mare RPC 3.0 (JSON-RPC 2.0) による任意言語からの制御 (`mare rpc schema`) |
+| stdio RPC | `mare --rpc` | mare RPC 3.2 (JSON-RPC 2.0) による任意言語からの制御 (`mare rpc schema`) |
 | HTTP / WebSocket リスナー | `mare --web` | 認証付き HTTP ルートと WebSocket RPC (Web UI はプラグインが提供) |
 | ACP | `mare acp` | エディター連携 (Agent Client Protocol) |
 

@@ -8,10 +8,10 @@
 
 | プラットフォーム | ターゲット | 配布形式 |
 | --- | --- | --- |
-| macOS、Apple シリコン | `aarch64-apple-darwin` | `.tar.gz`、Homebrew cask、Nix |
-| macOS、Intel | `x86_64-apple-darwin` | `.tar.gz`、Homebrew cask、Nix |
-| Linux、x86-64 (静的 musl) | `x86_64-unknown-linux-musl` | `.tar.gz`、`.deb`、`.rpm`、Homebrew cask、AUR、Nix、GHCR コンテナ |
-| Linux、ARM64 (静的 musl) | `aarch64-unknown-linux-musl` | `.tar.gz`、`.deb`、`.rpm`、Homebrew cask、AUR、Nix、GHCR コンテナ |
+| macOS、Apple シリコン | `aarch64-apple-darwin` | `.tar.gz`、Homebrew formula、Nix |
+| macOS、Intel | `x86_64-apple-darwin` | `.tar.gz`、Homebrew formula、Nix |
+| Linux、x86-64 (静的 musl) | `x86_64-unknown-linux-musl` | `.tar.gz`、`.deb`、`.rpm`、Homebrew formula、AUR、Nix、GHCR コンテナ |
+| Linux、ARM64 (静的 musl) | `aarch64-unknown-linux-musl` | `.tar.gz`、`.deb`、`.rpm`、Homebrew formula、AUR、Nix、GHCR コンテナ |
 | Windows、x86-64 | `x86_64-pc-windows-msvc` | `.zip`、Scoop マニフェスト |
 | Windows、ARM64 | `aarch64-pc-windows-msvc` | `.zip`、Scoop マニフェスト |
 
@@ -187,12 +187,17 @@ Windows には、オプションの拡張サンドボックス層もあります
 
 ## コンテナ (Docker / GHCR)
 
-Ubuntu 24.04 ベースで、PID 1 init としてゾンビプロセスを回収する `tini` と `git`、`bubblewrap` を同梱したマルチアーキテクチャ (`linux/amd64`、`linux/arm64`) イメージを GitHub Container Registry へ公開し、Cosign で署名しています:
+Ubuntu ベースで、PID 1 init としてゾンビプロセスを回収する `tini` と `git`、`bubblewrap` を同梱したマルチアーキテクチャ (`linux/amd64`、`linux/arm64`) イメージを GitHub Container Registry へ公開し、Cosign で署名しています:
 
 ```sh
 docker pull ghcr.io/signalridge/mare:latest
-docker run --rm -it -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:latest
+docker run --rm -it --user "$(id -u):$(id -g)" -e HOME=/tmp/mare-home \
+  -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:latest
 ```
+
+イメージの既定ユーザーは `nonroot` (uid 65532) で、バインドマウントしたプロジェクトを読み取れますが、ホストユーザーが所有するファイルには書き込めません。`--user "$(id -u):$(id -g)"` を付けると mare をホストユーザーとして実行します。この uid はイメージの `/etc/passwd` に存在しないため、`HOME` を書き込み可能なディレクトリに設定する必要があります。
+
+`--rm` を使うと、`$HOME` 配下のすべて (ログイン情報、セッション、保存済みの信頼の決定) はコンテナ終了時に破棄されます。そのため新しいコンテナは毎回プロジェクトを未信頼として扱い、`read-only` プリセットで起動するので、プロジェクトを信頼するまで mare はファイルを編集できません。信頼のプロンプトが表示されたら選択するか、イメージ名の後に `--trust` を付けてその実行だけ信頼してください。実行をまたいでこの状態を残すには `$HOME` にボリュームをマウントするか、プロバイダーの API キーを `-e` で渡してください。
 
 ## リリース成果物と検証
 
@@ -201,6 +206,32 @@ docker run --rm -it -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:
 - 各ターゲット向けの `.tar.gz` (macOS・Linux) および `.zip` (Windows) アーカイブと `.sha256` ファイル
 - Linux 向けの `.deb` / `.rpm` パッケージ (`amd64` / `arm64`)
 - `checksums.txt`、Cosign 署名バンドル (`checksums.txt.sigstore.json`)、SPDX SBOM (`*.sbom.spdx.json`)、および SLSA provenance (`multiple.intoto.jsonl`)
+
+インストーラーと `mare update` が確認するのは、同じリリースの `checksums.txt` に記載された SHA-256 だけです。リリースがこのリポジトリのリリースワークフローでビルドされたことも確認するには、[Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) v3 以降を使います。`vX.Y.Z` はリリースタグに、`<archive>` はダウンロードしたファイルに置き換えてください:
+
+```sh
+# checksums.txt の署名を検証してから、アーカイブのチェックサムを確認
+cosign verify-blob checksums.txt \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/signalridge/mare/.github/workflows/release.yaml@refs/tags/vX.Y.Z
+sha256sum --ignore-missing -c checksums.txt   # macOS: shasum -a 256 --ignore-missing -c checksums.txt
+
+# アーカイブまたはパッケージの SLSA provenance
+cosign verify-blob-attestation <archive> \
+  --bundle multiple.intoto.jsonl --type slsaprovenance \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/slsa-framework/slsa-github-generator/\.github/workflows/generator_generic_slsa3\.yml@' \
+  --certificate-github-workflow-repository signalridge/mare \
+  --certificate-github-workflow-ref refs/tags/vX.Y.Z
+
+# コンテナイメージ (イメージタグには先頭の "v" が付きません)
+cosign verify ghcr.io/signalridge/mare:X.Y.Z \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/signalridge/mare/.github/workflows/release.yaml@refs/tags/vX.Y.Z
+```
+
+現時点では `slsa-verifier` はこの provenance を受け付けません。リリースワークフローが SLSA generator をコミットで固定しており、`slsa-verifier` はタグで参照された generator しか受け付けないためです。リリースには GitHub artifact attestation が付かないため、`gh attestation verify` は使えません。
 
 各アーカイブには、アーカイブと同じ名前 (拡張子なし) のディレクトリが 1 つ入っています。その中に `mare` バイナリ (Windows では `mare.exe`)、Lua 型定義の `types/` ディレクトリ、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`licenses/cordis-LICENSE`、`licenses/RUST-THIRD-PARTY-NOTICES.txt`、および `README.md` が含まれています。
 

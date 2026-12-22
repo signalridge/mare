@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="568" viewBox="0 0 960 568" class="mare-svg mare-svg-arch" role="img" aria-labelledby="arch-title arch-desc">
   <title id="arch-title">mare layered architecture</title>
-  <desc id="arch-desc">Four-layer architecture of mare: Front ends (TUI via mare-cli and mare-tui, Headless, mare RPC 3.0 over JSON-RPC 2.0, HTTP/WS listener, ACP) over Plugins (Built-in Lua 5.5, User and project config, Packages), Public Lua API (Cordis services, Event and policy bus, UI components), and the Rust core kernel (OS sandbox, Durable JSONL appends, File snapshots, Lua watchdog, Runtime and TUI).</desc>
+  <desc id="arch-desc">Four-layer architecture of mare: Front ends (TUI via mare-cli and mare-tui, Headless, mare RPC 3.2 over JSON-RPC 2.0, HTTP/WS listener, ACP) over Plugins (Built-in Lua 5.5, User and project config, Packages), Public Lua API (Cordis services, Event and policy bus, UI components), and the Rust core kernel (OS sandbox, Durable JSONL appends, File snapshots, Lua watchdog, Runtime and TUI).</desc>
   <defs>
     <style>
       .mare-svg-arch {
@@ -84,7 +84,7 @@
     <text x="231" y="98" class="arch-card-s">-p · --json</text>
 
     <rect x="396" y="58" width="168" height="54" rx="8" fill="var(--card)" stroke="var(--line)"/>
-    <text x="408" y="79" class="arch-card-t">mare RPC 3.0</text>
+    <text x="408" y="79" class="arch-card-t">mare RPC 3.2</text>
     <text x="408" y="98" class="arch-card-s">--rpc (JSON-RPC 2.0)</text>
 
     <rect x="575" y="58" width="166" height="54" rx="8" fill="var(--card)" stroke="var(--line)"/>

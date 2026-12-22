@@ -85,7 +85,7 @@ mare --approval-policy never    # reject every request without prompting
 
 ### 危险命令
 
-有些命令在所有预设下都会询问，包括 `full-access`：静态扫描脚本任意位置或经过受支持执行包装器（`timeout`、`time`、`nice`、`nohup`、`stdbuf`、`command`、`builtin`、`exec`、`eval`、`xargs`、`sudo`、`doas`、`env` 含 `env -S`、`su`、`chroot`、`setsid`、`ionice`、`watch`、`flock`、`busybox`、`chronic`，以及 `sh` / `bash -c`）识别到的 `rm -f` / `--force`（包括 GNU 唯一前缀缩写，如 `--rec --forc`）和 `find -delete`，以及跨平台 / Windows 上的 `pwsh` / `powershell` `Remove-Item -Force`（包括嵌套 `-Command` / `-c` 与 Unicode 短横线参数前缀）、`del /f` 和 `rd /s /q`。
+有些命令在所有预设下都会询问，包括 `full-access`：静态扫描脚本任意位置或经过受支持执行包装器（`timeout`、`time`、`nice`、`nohup`、`stdbuf`、`command`、`builtin`、`exec`、`eval`、`xargs`、`sudo`、`doas`、`env` 含 `env -S`、`su`、`chroot`、`setsid`、`ionice`、`watch`、`flock`、`busybox`、`chronic`、`strace`、`ltrace`、`nsenter`、`unshare`、`taskset`、`rlwrap`，以及 `sh` / `bash -c`）识别到的 `rm -f` / `--force`（包括 GNU 唯一前缀缩写，如 `--rec --forc`）和 `find -delete`，以及跨平台 / Windows 上的 `pwsh` / `powershell` `Remove-Item -Force`（包括嵌套 `-Command` / `-c` 与 Unicode 短横线参数前缀）、`del /f` 和 `rd /s /q`。
 
 静态危险命令与参数匹配只覆盖字面量命令及上述常见包装器，**不跟踪**以下类别：
 - 开发执行器（`npx`、`uv run`、`poetry run`、`mise exec`、`direnv exec` 等）；

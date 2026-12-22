@@ -563,12 +563,12 @@ pub mod cache {
     }
 
     /// Markdown nodes by content hash (tool results, notices, plugin panels; the streaming answer
-    /// has its own block cache): 128 renders, 20,000 lines in all. `perf.markdown_cache`.
+    /// has its own block cache): 128 renders, 20,000 lines in all.
     pub static MARKDOWN: Lru = Lru::new("markdown", 128, 20_000);
-    /// Wrapped paragraphs by (content, width): 1024 paragraphs, 20,000 lines. `perf.wrap_cache`.
+    /// Wrapped paragraphs by (content, width): 1024 paragraphs, 20,000 lines.
     pub static WRAP: Lru = Lru::new("wrap", 1024, 20_000);
     /// Tool-output previews (the clipped compact view of a tool's output): 256 previews, 4,096
-    /// lines. `perf.preview_cache`.
+    /// lines.
     pub static PREVIEW: Lru = Lru::new("preview", 256, 4_096);
     /// Syntax-highlighted code blocks and rendered diffs (`Node::Code`, `Node::Diff`, `Node::Unified`).
     pub static CODE_DIFF: Lru = Lru::new("code_diff", 512, 40_000);
@@ -587,7 +587,7 @@ pub mod cache {
             self.inner.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |(c, _)| c.len())
         }
 
-        /// Change the entry cap (`perf.*_cache` in init.lua); 0 turns the cache off.
+        /// Change the entry cap; 0 turns the cache off.
         pub fn set_capacity(&self, n: usize) {
             self.cap.store(n, Ordering::Relaxed);
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());

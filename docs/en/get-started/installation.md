@@ -8,10 +8,10 @@ Release artifacts are built for six targets (`.github/workflows/release.yaml`):
 
 | Platform | Target | Artifacts |
 | --- | --- | --- |
-| macOS, Apple silicon | `aarch64-apple-darwin` | `.tar.gz`, Homebrew cask, Nix |
-| macOS, Intel | `x86_64-apple-darwin` | `.tar.gz`, Homebrew cask, Nix |
-| Linux, x86-64 (static musl) | `x86_64-unknown-linux-musl` | `.tar.gz`, `.deb`, `.rpm`, Homebrew cask, AUR, Nix, GHCR container |
-| Linux, ARM64 (static musl) | `aarch64-unknown-linux-musl` | `.tar.gz`, `.deb`, `.rpm`, Homebrew cask, AUR, Nix, GHCR container |
+| macOS, Apple silicon | `aarch64-apple-darwin` | `.tar.gz`, Homebrew formula, Nix |
+| macOS, Intel | `x86_64-apple-darwin` | `.tar.gz`, Homebrew formula, Nix |
+| Linux, x86-64 (static musl) | `x86_64-unknown-linux-musl` | `.tar.gz`, `.deb`, `.rpm`, Homebrew formula, AUR, Nix, GHCR container |
+| Linux, ARM64 (static musl) | `aarch64-unknown-linux-musl` | `.tar.gz`, `.deb`, `.rpm`, Homebrew formula, AUR, Nix, GHCR container |
 | Windows, x86-64 | `x86_64-pc-windows-msvc` | `.zip`, Scoop manifest |
 | Windows, ARM64 | `aarch64-pc-windows-msvc` | `.zip`, Scoop manifest |
 
@@ -187,12 +187,17 @@ Windows also provides an optional enhanced sandbox tier. `mare sandbox status` s
 
 ## Container (Docker / GHCR)
 
-Multi-architecture (`linux/amd64`, `linux/arm64`) images based on Ubuntu 24.04 (including `tini` as PID 1 init for zombie reaping, `git`, and `bubblewrap`) are published to GitHub Container Registry and signed with Cosign:
+Multi-architecture (`linux/amd64`, `linux/arm64`) images based on Ubuntu (including `tini` as PID 1 init for zombie reaping, `git`, and `bubblewrap`) are published to GitHub Container Registry and signed with Cosign:
 
 ```sh
 docker pull ghcr.io/signalridge/mare:latest
-docker run --rm -it -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:latest
+docker run --rm -it --user "$(id -u):$(id -g)" -e HOME=/tmp/mare-home \
+  -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:latest
 ```
+
+The image's default user is `nonroot` (uid 65532), which can read a bind-mounted project but cannot write files owned by your host user. `--user "$(id -u):$(id -g)"` runs mare as your host user instead. That uid has no entry in the image's `/etc/passwd`, so `HOME` must point at a writable directory.
+
+With `--rm`, everything under `$HOME` (logins, sessions, saved trust decisions) is discarded when the container exits. Each new container therefore treats the project as untrusted and starts in the `read-only` preset, so mare cannot edit files until you trust the project: answer the trust prompt if one appears, or add `--trust` after the image name to trust it for that run. Mount a volume at `$HOME` to keep this state between runs, or pass provider API keys with `-e`.
 
 ## Release artifacts and verification
 
@@ -201,6 +206,32 @@ Releases are published on GitHub at [`signalridge/mare`](https://github.com/sign
 - `.tar.gz` archives (macOS and Linux) and `.zip` archives (Windows) with per-archive `.sha256` files;
 - `.deb` and `.rpm` packages for Linux (`amd64` and `arm64`);
 - `checksums.txt`, its Cosign signature bundle (`checksums.txt.sigstore.json`), SPDX SBOMs (`*.sbom.spdx.json`), and SLSA provenance (`multiple.intoto.jsonl`).
+
+The installers and `mare update` check only the SHA-256 listed in `checksums.txt` from the same release. To also check that a release was built by this repository's release workflow, use [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) v3 or newer. Replace `vX.Y.Z` with the release tag and `<archive>` with the file you downloaded:
+
+```sh
+# Signature on checksums.txt, then the archive's checksum
+cosign verify-blob checksums.txt \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/signalridge/mare/.github/workflows/release.yaml@refs/tags/vX.Y.Z
+sha256sum --ignore-missing -c checksums.txt   # macOS: shasum -a 256 --ignore-missing -c checksums.txt
+
+# SLSA provenance for an archive or package
+cosign verify-blob-attestation <archive> \
+  --bundle multiple.intoto.jsonl --type slsaprovenance \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/slsa-framework/slsa-github-generator/\.github/workflows/generator_generic_slsa3\.yml@' \
+  --certificate-github-workflow-repository signalridge/mare \
+  --certificate-github-workflow-ref refs/tags/vX.Y.Z
+
+# Container image (image tags have no leading "v")
+cosign verify ghcr.io/signalridge/mare:X.Y.Z \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/signalridge/mare/.github/workflows/release.yaml@refs/tags/vX.Y.Z
+```
+
+`slsa-verifier` rejects this provenance for now, because the release workflow pins the SLSA generator by commit and `slsa-verifier` accepts only tagged generator references. Releases do not carry GitHub artifact attestations, so `gh attestation verify` does not apply.
 
 Each archive unpacks into a single directory of the same base name containing the `mare` binary (`mare.exe` on Windows), a `types/` directory with Lua type definitions, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses/cordis-LICENSE`, `licenses/RUST-THIRD-PARTY-NOTICES.txt`, and `README.md`.
 

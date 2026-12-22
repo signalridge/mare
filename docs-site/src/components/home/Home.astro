@@ -89,7 +89,7 @@ const INTEGRATE_SAMPLE = `<span class="c"># one-shot, for scripts</span>
 <span class="p">$</span> mare --json <span class="s">"fix the failing test"</span> | jq -c .
 <span class="c"># editors (Agent Client Protocol)</span>
 <span class="p">$</span> mare acp
-<span class="c"># mare RPC 3.0 (JSON-RPC 2.0) on stdio, or HTTP + WebSocket</span>
+<span class="c"># mare RPC 3.2 (JSON-RPC 2.0) on stdio, or HTTP + WebSocket</span>
 <span class="p">$</span> mare --rpc
 <span class="p">$</span> mare --web`;
 
@@ -139,7 +139,10 @@ const OSES = [
 		methods: [
 			{
 				name: 'GHCR',
-				lines: ['docker run --rm -it -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:latest'],
+				lines: [
+					'docker run --rm -it --user "$(id -u):$(id -g)" -e HOME=/tmp/mare-home \\',
+					'  -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:latest',
+				],
 			},
 		],
 	},

@@ -178,7 +178,7 @@
 
   <rect x="346" y="440" width="296" height="66" rx="8" fill="var(--card)" stroke="var(--ok-line)"/>
   <text x="360" y="460" class="turn-t">External subscribers &amp; front ends</text>
-  <text x="360" y="478" class="turn-s">TUI · RPC 3.0 · --web (via turn/completed)</text>
+  <text x="360" y="478" class="turn-s">TUI · RPC 3.2 · --web (via turn/completed)</text>
   <text x="360" y="494" class="turn-m">--json final: type="settled" · ACP: mapped</text>
 
   <rect x="658" y="440" width="256" height="66" rx="8" fill="var(--card)" stroke="var(--coral-line)"/>

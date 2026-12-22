@@ -10,7 +10,7 @@ The Rust core provides OS confinement, durable storage, the Lua runtime, and the
 
 | Layer | Written in | What it does |
 | --- | --- | --- |
-| Core | Rust | Plugin kernel (events, services, lifecycle, watchdog), Lua runtime, OS sandbox, session storage, file snapshots, project trust, terminal renderer (`mare-tui`), mare RPC 3.0 (JSON-RPC 2.0) |
+| Core | Rust | Plugin kernel (events, services, lifecycle, watchdog), Lua runtime, OS sandbox, session storage, file snapshots, project trust, terminal renderer (`mare-tui`), mare RPC 3.2 (JSON-RPC 2.0) |
 | Built-in plugins | Lua 5.5 | Agent loop, tools, providers, compaction, permissions, approvals, sessions, slash commands, UI components, themes, statusline, review, background jobs, MCP client |
 | Your plugins | Lua 5.5 | Additions or overrides from `init.lua`, `~/.config/mare/plugins/`, `.mare/plugins/`, or installed packages |
 
@@ -34,7 +34,7 @@ Core boundaries:
 | --- | --- | --- |
 | Terminal UI | `mare` | Interactive terminal sessions (`mare-tui` + `mare-cli`) |
 | Headless | `mare -p "prompt"` or `mare --json "prompt"` | One-shot prompts and JSON streams for scripts and CI |
-| stdio RPC | `mare --rpc` | Drive sessions over mare RPC 3.0 (JSON-RPC 2.0; `mare rpc schema`) |
+| stdio RPC | `mare --rpc` | Drive sessions over mare RPC 3.2 (JSON-RPC 2.0; `mare rpc schema`) |
 | HTTP / WebSocket | `mare --web` | Authenticated HTTP routes and WebSocket RPC (web UI provided by plugins) |
 | ACP | `mare acp` | Editor integration (Agent Client Protocol) |
 

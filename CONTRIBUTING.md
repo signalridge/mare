@@ -25,6 +25,10 @@ cd docs-site && npm ci && npm run build
 ## Guidelines
 
 - Keep process sandboxing, trust checks, session persistence, and credential isolation in Rust; keep high-level agent, tool, provider, and UI behavior in built-in Lua plugins (`crates/mare-plugin/preset/`) using public `mare.*` and service APIs.
+- **Plugins first.** Features ship as plugins (built-in Lua plugins or user plugins) that can be disabled or replaced. The core (kernel, host, bindings, TUI, CLI, store, protocol) only gains generic primitives and events, never feature-specific code. A pull request that changes the core says why the change cannot be a plugin.
+- **One file, one job.** Put new code in the module it belongs to, or add a focused module. A Rust file over about 1000 lines or a Lua file over about 800 lines needs a stated reason, or a split. A split does not change behavior or tests.
+- **Lua uses only the public API, including in tests.** Plugins and the fixture plugins written inside tests use only the public `mare.*` and service APIs: no `require("mare_kernel.*")`, no private fields, and no new public API added only so a test can reach a value. `scripts/check_lua_public_api.py` (run by `just check` and CI) checks the built-in plugins and `crates/mare-plugin/preset/tests/` specs; reviewers check fixtures embedded in Rust tests.
+- **Test scope.** Tests cover behavior contracts, safety and permission guarantees, persistence and crash correctness, wire and protocol shapes, and regressions of real bugs. Do not add a test per config value or option; an option is covered once through the generic mechanism it goes through. A new test fails without the change it covers.
 - Regenerate schemas/docs (`python3 scripts/gen_options.py`, `python3 scripts/gen_docs.py`) whenever options, CLI flags, RPC methods, or public Lua APIs change.
 - Run `cargo fmt` and `stylua crates/mare-plugin/preset` before committing.
 

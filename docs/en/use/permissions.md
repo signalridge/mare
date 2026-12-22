@@ -85,7 +85,7 @@ Set it with `mare.plugin("approvals", { policy = "never" })` (RPC `options.set {
 
 ### Dangerous commands
 
-Some commands ask in every preset, including `full-access`: `rm -f` / `--force` (including GNU unambiguous prefixes such as `--rec --forc`) and `find -delete` found statically anywhere in the script or through supported execution wrappers (`timeout`, `time`, `nice`, `nohup`, `stdbuf`, `command`, `builtin`, `exec`, `eval`, `xargs`, `sudo`, `doas`, `env` including `env -S`, `su`, `chroot`, `setsid`, `ionice`, `watch`, `flock`, `busybox`, `chronic`, and `sh` / `bash -c`), as well as cross-platform / Windows `pwsh` / `powershell` `Remove-Item -Force` (including nested `-Command` / `-c` and Unicode dash parameter prefixes), `del /f`, and `rd /s /q`.
+Some commands ask in every preset, including `full-access`: `rm -f` / `--force` (including GNU unambiguous prefixes such as `--rec --forc`) and `find -delete` found statically anywhere in the script or through supported execution wrappers (`timeout`, `time`, `nice`, `nohup`, `stdbuf`, `command`, `builtin`, `exec`, `eval`, `xargs`, `sudo`, `doas`, `env` including `env -S`, `su`, `chroot`, `setsid`, `ionice`, `watch`, `flock`, `busybox`, `chronic`, `strace`, `ltrace`, `nsenter`, `unshare`, `taskset`, `rlwrap`, and `sh` / `bash -c`), as well as cross-platform / Windows `pwsh` / `powershell` `Remove-Item -Force` (including nested `-Command` / `-c` and Unicode dash parameter prefixes), `del /f`, and `rd /s /q`.
 
 Static dangerous-command and argv matching intentionally covers only literal commands and those standard wrappers. It does **not** track:
 - development runners (`npx`, `uv run`, `poetry run`, `mise exec`, `direnv exec`, etc.);

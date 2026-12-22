@@ -14,7 +14,7 @@ Documentation is organized by audience and available in English, Simplified Chin
 |---|---|---|---|
 | Install & setup | [Installation](en/get-started/installation.md) | [安装](zh/get-started/installation.md) | [インストール](ja/get-started/installation.md) |
 | Workflows & troubleshooting | [Workflows](en/get-started/workflows.md) · [Troubleshooting](en/get-started/troubleshooting.md) | [工作流](zh/get-started/workflows.md) · [故障排查](zh/get-started/troubleshooting.md) | [ワークフロー](ja/get-started/workflows.md) · [トラブルシューティング](ja/get-started/troubleshooting.md) |
-| Terminal UI & sessions | [TUI](en/use/tui.md) · [Sessions](en/use/sessions.md) | [终端界面](zh/use/tui.md) · [会话](zh/use/sessions.md) | [ターミナル UI](ja/use/tui.md) · [セッション](ja/use/sessions.md) |
+| Terminal UI & sessions | [TUI](en/use/tui.md) · [Slash commands](en/reference/slash-commands.md) · [Sessions](en/use/sessions.md) | [终端界面](zh/use/tui.md) · [斜杠命令](zh/reference/slash-commands.md) · [会话](zh/use/sessions.md) | [ターミナル UI](ja/use/tui.md) · [スラッシュコマンド](ja/reference/slash-commands.md) · [セッション](ja/use/sessions.md) |
 | Tools, shell & jobs | [Tools and shell mode](en/use/tools.md) | [内置工具与 Shell](zh/use/tools.md) | [ツールとシェルモード](ja/use/tools.md) |
 | Skills & prompt templates | [Skills & templates](en/use/skills.md) | [技能与提示词模板](zh/use/skills.md) | [スキルとテンプレート](ja/use/skills.md) |
 | Subagents & side threads | [Subagents & `/side`](en/use/subagents.md) | [子代理与旁路对话](zh/use/subagents.md) | [サブエージェントとサイドスレッド](ja/use/subagents.md) |
