@@ -145,10 +145,7 @@ async fn builtin_slots_can_be_closed_and_replaced_without_breaking_the_rest() {
         let h = setup(&mut env).await;
         let names = h.kernel.def_names();
         assert!(!names.iter().any(|n| n == "usage" || n == "file-ref"), "{names:?}");
-        assert!(
-            eval::<bool>(&h, "return mare._my_notify == true").await,
-            "the user plugin replaces the built-in with override = true"
-        );
+        assert!(eval::<bool>(&h, "return mare._my_notify == true").await, "the user plugin replaces the built-in");
         let res = h.prompt("hello", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
         h.shutdown().await;

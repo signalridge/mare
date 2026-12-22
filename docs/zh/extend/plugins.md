@@ -65,7 +65,6 @@ mare 按以下顺序收集插件来源。靠后的来源优先级更高。
 | `config_api` | 表 | 在 `init.lua` 中成为 `mare.<name>` 的函数。见下文。 |
 | `apply` | 函数 | `apply(ctx, cfg)`。在启动时和每次重新加载后运行。可以 yield。 |
 | `required` | 布尔值 | 如果启动失败，所有模型请求都会被拒绝，直到完整的 `/reload` 成功。 |
-| `override` | 布尔值 | 可以替换来自更早来源的同名插件。 |
 | `tags` | 字符串列表 | 插件的种类，无需运行即可读取。`"provider"` 标记模型 provider。 |
 | `wires` | 字符串列表 | 它向 `llm` 服务注册的协议格式。 |
 | `providers` | 字符串列表 | 它向 `llm` 服务注册的模型 provider 名称（即使插件被禁用也会被读取，用于状态展示与归因）。 |

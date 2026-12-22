@@ -71,7 +71,7 @@ async fn dispose_reclaims_everything_inner() {
 // semantics.rs: a_second_provider_of_a_name_is_refused_naming_both_files,
 // a_taken_slot_refuses_a_second_provide_and_nothing_falls_back,
 // a_plugin_cannot_take_a_builtins_service_without_turning_it_off,
-// a_dependency_cycle_waits_and_the_rest_starts; `override = true` stays in plugins/overrides.rs.
+// a_dependency_cycle_waits_and_the_rest_starts; same-name replacement stays in plugins/overrides.rs.
 
 fn file_src(dir: &std::path::Path, name: &str, code: &str) -> PluginSource {
     let p = dir.join(format!("{name}.lua"));

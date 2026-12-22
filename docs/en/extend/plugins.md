@@ -65,7 +65,6 @@ Every plugin — built-in and third-party alike — uses the same open `require`
 | `config_api` | table | Functions that become `mare.<name>` in `init.lua`. See below. |
 | `apply` | function | `apply(ctx, cfg)`. Runs at start and after each reload. May yield. |
 | `required` | boolean | If it fails to start, every model request is refused until a full `/reload` succeeds. |
-| `override` | boolean | May replace a same-name plugin from an earlier source. |
 | `tags` | string list | Kind of plugin, read without running it. `"provider"` marks a model provider. |
 | `wires` | string list | The wire formats it registers with the `llm` service. |
 | `providers` | string list | The LLM provider names it registers with the `llm` service (read even when disabled, for status and attribution). |

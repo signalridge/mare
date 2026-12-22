@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="560" viewBox="0 0 960 560" class="mare-svg mare-svg-plg" role="img" aria-labelledby="plg-title plg-desc">
   <title id="plg-title">mare plugin lifecycle, override, and reload flow</title>
-  <desc id="plg-desc">Plugin loading precedence from builtin, package, user, to trusted project; cross-origin override=true vs same-origin collision refusal; Cordis dependency graph and apply(ctx, cfg); /reload, /reload config, and /reload name paths guarded by request lease with rollback and failure containment.</desc>
+  <desc id="plg-desc">Plugin loading precedence from builtin, package, user, to trusted project; a higher origin replaces a same-name definition, a same-origin duplicate refuses both; Cordis dependency graph and apply(ctx, cfg); /reload, /reload config, and /reload name paths guarded by request lease with rollback and failure containment.</desc>
   <defs>
     <style>
       .mare-svg-plg {
@@ -118,10 +118,9 @@
   <!-- Collision & Override Gate (cross-origin vs same-origin) -->
   <rect x="632" y="54" width="286" height="106" rx="9" fill="var(--card)" stroke="var(--violet-line)" stroke-width="1.3"/>
   <text x="646" y="74" class="plg-t" style="fill: var(--violet);">Same plugin name?</text>
-  <text x="646" y="93" class="plg-s" style="fill: var(--ok);">higher origin + override = true → replace</text>
-  <text x="646" y="111" class="plg-s" style="fill: var(--coral);">higher origin, no override      → refuse</text>
-  <text x="646" y="129" class="plg-s" style="fill: var(--coral);">same origin duplicate → refuse both</text>
-  <text x="646" y="146" class="plg-m">(lower origin stays; override cannot fix)</text>
+  <text x="646" y="96" class="plg-s" style="fill: var(--ok);">higher origin         → replace</text>
+  <text x="646" y="118" class="plg-s" style="fill: var(--coral);">same origin duplicate → refuse both</text>
+  <text x="646" y="140" class="plg-m">(inherits services; lower stays if refused)</text>
 
   <text x="42" y="150" class="plg-m">Top-level runs in pure stdlib sandbox (locals/helpers ok; no non-stdlib globals; returns table)</text>
 

@@ -7,7 +7,7 @@ return function(ctx)
 			ui.Span(("%-24s"):format(p.name)),
 			ui.Span(p.origin):hl("MareMuted"),
 		})
-		-- `override = true` replaced a same-name definition
+		-- a higher-origin plugin replaced a same-name definition
 		if p.overrides then
 			local what = p.overrides == "builtin" and "built-in" or (p.overrides .. " plugin")
 			lines[#lines]:push(ui.Span(("  overrides %s %s"):format(what, p.name)):hl("MareWarning"))

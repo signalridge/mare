@@ -511,7 +511,7 @@ const MY_USAGE: &str = r#"return { name = "my-usage", provide = { "usage" }, app
   ctx:plugin(Usage)
 end }"#;
 
-/// The two ways to replace a built-in service: `override = true` (kept by
+/// The two ways to replace a built-in service: a same-name plugin of a higher origin (kept by
 /// plugins/overrides.rs) and turning the built-in off, then providing the name yourself. This is
 /// the second; it holds before and after the switch.
 #[tokio::test]
@@ -667,7 +667,7 @@ async fn a_removed_pending_row_drops_its_module_dir() {
     .await
 }
 
-/// A user plugin that replaces a built-in (`override = true`) leaves the
+/// A user plugin that replaces a built-in (same name, higher origin) leaves the
 /// built-in's declaration as a refused row of the same name in the loader's dump. That row has no
 /// state and must not erase the running row's: when an edit of the replacement fails, the reload
 /// puts its previous definition back.

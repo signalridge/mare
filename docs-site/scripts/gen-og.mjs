@@ -140,7 +140,7 @@ function renderCardSvg(card) {
 
     <rect x="232" y="0" width="232" height="52" rx="10" fill="#171927" stroke="#a5a9ff" stroke-opacity="0.45" stroke-width="1.2" />
     <text x="250" y="22" font-family="DejaVu Sans, sans-serif" font-size="15" font-weight="700" fill="#a5a9ff">Lua 5.5 Plugins</text>
-    <text x="250" y="40" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#8d92b0">Cordis · override = true</text>
+    <text x="250" y="40" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#8d92b0">Cordis · /reload</text>
 
     <rect x="484" y="0" width="236" height="52" rx="10" fill="#171927" stroke="#2e3250" stroke-width="1.2" />
     <text x="502" y="22" font-family="DejaVu Sans, sans-serif" font-size="15" font-weight="700" fill="#f3f4fb">Five Frontends</text>

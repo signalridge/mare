@@ -365,7 +365,6 @@ const DEF_FIELDS: &[&str] = &[
     "flags",
     mare_shared::WEB_ASSETS_DEF_FIELD,
     "required",
-    "override",
     "config_api",
     "config_schema",
     "apply",
@@ -798,7 +797,7 @@ impl Kernel {
         out
     }
 
-    /// The plugins that replaced a same-name definition (`override = true`): (name, the origin
+    /// The plugins that replaced a same-name definition of a lower origin: (name, the origin
     /// they replaced), for `/plugins` and `mare doctor`.
     pub fn plugin_overrides(&self) -> Vec<(String, Origin)> {
         self.st().defs.iter().filter_map(|d| d.replaced.map(|o| (d.name.clone(), o))).collect()
