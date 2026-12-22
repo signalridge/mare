@@ -3,6 +3,7 @@
 
 mod approvals;
 pub(crate) mod inheritance;
+mod resume_narrowing;
 mod runtime;
 
 use std::path::PathBuf;
@@ -1518,7 +1519,7 @@ async fn start_prepared(
         caller.exec_cancel.as_ref(),
         caller.run_cancel.as_ref(),
     )?;
-    let prepared_transcript = match &parent_session {
+    let mut prepared_transcript = match &parent_session {
         Some(parent) if parent.children_dir.is_some() => Some(crate::child_transcript::Transcript::prepare(
             parent.children_dir.as_deref().unwrap(),
             &parent.id,
@@ -1529,6 +1530,14 @@ async fn start_prepared(
         )?),
         _ => None,
     };
+    if let Some(prepared) = prepared_transcript.as_mut()
+        && let Some(mut narrowing) = resume_narrowing::capture(&raw_spec)
+    {
+        if let Some(p) = active_projector.as_ref() {
+            p.project_json_with_keys(&mut narrowing);
+        }
+        prepared.set_resume_narrowing(narrowing);
+    }
     let _ = seed.take();
     // Materialize the child transcript off-reactor BEFORE emitting ChildEvent::Start or
     // spawning the child thread so listeners (`subagent/started`) and immediate cancellations
@@ -2057,6 +2066,9 @@ async fn resume_prepared(
                     crate::child_transcript::ReopenTranscriptError::Io(m) => StartError::Other(rt_err(m)),
                 })?;
             let mut raw = serde_json::json!({});
+            if let Some(saved) = &reopened.narrowing {
+                resume_narrowing::restore(&mut raw, saved);
+            }
             if let Some(obj) = raw.as_object_mut() {
                 if let Some(t) = reopened.agent_type {
                     obj.insert("type".into(), serde_json::Value::String(t.clone()));

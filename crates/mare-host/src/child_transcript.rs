@@ -101,6 +101,17 @@ pub struct ReopenedTranscript {
     pub seq: Option<u64>,
     pub last_model: Option<String>,
     pub last_effort: Option<String>,
+    /// The start-time narrowing saved by [`PreparedTranscript::set_resume_narrowing`].
+    pub narrowing: Option<Json>,
+}
+
+impl PreparedTranscript {
+    /// Save the child's start-time narrowing in its header, for a resume from disk.
+    pub(crate) fn set_resume_narrowing(&mut self, narrowing: Json) {
+        if let Some(meta) = self.entries.first_mut().and_then(|h| h.get_mut("meta")).and_then(Json::as_object_mut) {
+            meta.insert("narrowing".into(), narrowing);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -583,6 +594,7 @@ impl Transcript {
         let label = header.get("label").and_then(Json::as_str).map(str::to_owned);
         let run_id = header.get("run_id").and_then(Json::as_str).map(str::to_owned);
         let seq = header.get("seq").and_then(Json::as_u64);
+        let narrowing = header.pointer("/meta/narrowing").filter(|v| v.is_object()).cloned();
 
         let transcript = Self {
             id: expected_id.to_owned(),
@@ -608,6 +620,7 @@ impl Transcript {
             seq,
             last_model,
             last_effort,
+            narrowing,
         })
     }
 }

@@ -82,6 +82,7 @@ fn rules_file(env: &TestEnv) -> Value {
 
 mod context_inheritance;
 mod contract;
+mod disk_resume_narrowing;
 mod identity;
 mod lifecycle;
 mod permissions;

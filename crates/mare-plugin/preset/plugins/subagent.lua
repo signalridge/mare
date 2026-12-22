@@ -1397,7 +1397,11 @@ return {
 			local disk_resume = false
 			if not existing then
 				local disk = resolve_disk_resume_target(id_or_name)
-				if disk then
+				-- a label resolves only on disk; a child still in memory resumes from its start spec
+				local live = disk and mare.subagent.get(disk.session_id) or nil
+				if live then
+					existing, id_or_name, target_type = live, disk.session_id, live.type
+				elseif disk then
 					disk_resume = true
 					resume_opts.transcript_path = disk.path
 					resume_opts.subagent_id = disk.session_id
