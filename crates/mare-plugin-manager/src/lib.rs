@@ -69,6 +69,7 @@ pub use git::{DEFAULT_TIMEOUT, cancelled, with_cancel};
 pub use source::{DEFAULT_URL_FORMAT, checkout_dir};
 
 pub use effective::contents::{CONTENT_KINDS, content_dirs, package_dirs, refresh_types, resource_dirs, types_dir};
+pub use effective::entries::{PluginEntry, plugin_entries};
 pub use effective::health::{diagnostics, installed, needs_install, problems, unavailable};
 pub use effective::specs::{DependencyIssues, dependency_issues, disabled_specs, specs};
 pub use extras::catalog::{CatalogEntry, catalog, catalog_for, fetch_catalog, fetch_catalog_for};

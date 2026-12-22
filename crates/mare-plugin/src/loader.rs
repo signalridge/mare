@@ -217,36 +217,10 @@ pub fn builtin_sources() -> Vec<PluginSource> {
 
 /// Plugins in a directory: `name.lua` files or `name/init.lua` directories.
 pub fn dir_sources(dir: &Path, origin: Origin, only: Option<&[String]>) -> Vec<PluginSource> {
-    let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return out;
-    };
-    let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for p in entries {
-        let name = if p.is_dir() {
-            if !p.join("init.lua").exists() {
-                continue;
-            }
-            p.file_name().and_then(|s| s.to_str()).map(str::to_string)
-        } else {
-            match p.extension().and_then(|s| s.to_str()) {
-                Some("lua") => p.file_stem().and_then(|s| s.to_str()).map(str::to_string),
-                _ => None,
-            }
-        };
-        let Some(name) = name else { continue };
-        if name.starts_with('_') || name.starts_with('.') {
-            continue;
-        }
-        if let Some(only) = only
-            && !only.iter().any(|o| o == &name)
-        {
-            continue;
-        }
-        out.push(PluginSource { name_hint: name, origin, path: Some(p), code: None });
-    }
-    out
+    mare_plugin_manager::plugin_entries(dir, only)
+        .into_iter()
+        .map(|entry| PluginSource { name_hint: entry.name, origin, path: Some(entry.path), code: None })
+        .collect()
 }
 
 /// Collect every plugin source in precedence order.
