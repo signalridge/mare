@@ -85,8 +85,8 @@ ctx.tools:register("text_stats", {
 | `summary(args)` | 对话记录中显示的标题，如 `Read(src/main.rs)`。 |
 | `render(args, result, expanded)` | 结果的自定义节点。 |
 | `readonly` | 无副作用。连续的只读调用并行运行。 |
-| `side_effect` | `"read"`、`"write"`（仅限本地文件）或 `"external"`。`readonly` 时默认为 `"read"`，否则为 `"external"`。 |
-| `idempotent` | 重复运行是安全的。运行到一半崩溃的非幂等调用，恢复时视为结果未知，绝不会重放。 |
+| `side_effect` | `"read"`、`"write"`（仅限本地文件）或 `"external"`。`readonly` 时默认为 `"read"`，否则为 `"external"`。副作用不是 `"read"` 的调用若在开始后崩溃，无论 `idempotent` 如何，恢复时都视为结果未知，绝不会重放。 |
+| `idempotent` | 重复运行是安全的。 |
 | `unconfined` | 在本进程之外运行，因此本地沙箱无法约束它。 |
 | `enabled(model, edit_mode)` | 返回 `false` 则对某个模型隐藏该工具。 |
 | `timeout_ms` | 调用的时间限制。 |

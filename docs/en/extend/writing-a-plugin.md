@@ -85,8 +85,8 @@ Fields of a tool definition:
 | `summary(args)` | The header shown in the transcript, such as `Read(src/main.rs)`. |
 | `render(args, result, expanded)` | A custom node for the result. |
 | `readonly` | No side effects. Consecutive read-only calls run in parallel. |
-| `side_effect` | `"read"`, `"write"` (local files only) or `"external"`. Defaults to `"read"` when `readonly`, else `"external"`. |
-| `idempotent` | Safe to run twice. A non-idempotent call that crashed mid-way resumes as outcome unknown, never replayed. |
+| `side_effect` | `"read"`, `"write"` (local files only) or `"external"`. Defaults to `"read"` when `readonly`, else `"external"`. A call with a side effect other than `"read"` that crashed after starting resumes as outcome unknown and is never replayed, whatever `idempotent` says. |
+| `idempotent` | Safe to run twice. |
 | `unconfined` | Runs outside this process, so the local sandbox cannot confine it. |
 | `enabled(model, edit_mode)` | Return `false` to hide the tool for a model. |
 | `timeout_ms` | Time limit for the call. |

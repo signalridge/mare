@@ -19,6 +19,7 @@ See [Files](../reference/files.md) for the full file layout.
 - A line that ends in a newline but does not parse is treated as corruption. mare never opens such a file for writing or rewrites it; you can view it read-only or fork from a stable snapshot.
 - One process writes a session at a time, enforced with a lock file next to the session. If another process has it open, mare offers a read-only view or a fork instead.
 - mare records a `running` marker when it opens a session and a `closed` marker on a clean exit. A session whose last marker is `running` was interrupted. It shows as crashed in the `/resume` picker; resuming within 10 minutes automatically retries the interrupted request once in the TUI, and older, repeated, or non-TUI interruptions can be resumed manually with `/continue`.
+- A tool call that was running at the crash is never re-run when the session is resumed or forked; it gets a result instead. A call that never started is `interrupted` (safe to run again). A call that started and has no saved result is `outcome_unknown` unless its tool has `side_effect = "read"`, and the model is told to check the actual state before running it again. An unfinished read-only call is `interrupted`.
 
 ## Resume and continue
 
