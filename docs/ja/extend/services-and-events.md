@@ -305,7 +305,7 @@ end)
 | `tool/after` | waterfall | ツールの実行後、`tool/result` の前に結果を変更します。`result.sandbox_denials` は拒否の一覧です。 |
 | `tool/result` | waterfall checked | `tool/after` の後、既定の切り詰めの前に結果を変更します。リスナーが失敗するとエラーツール結果になります。 |
 | `provider/request` | waterfall | 送信前の `{ provider, url, headers, body, model }`。 |
-| `llm/usage` | notify | プロバイダーへのリクエストごとの使用量（`usage.cache_write_1h?` は `cache_write` の内数、`usage.cost?`）。 |
+| `llm/usage` | notify | プロバイダーへのリクエストごとの使用量（`usage.cache_write_1h?` は `cache_write` の内数、`usage.cost?`）。`detached = true` は、残るアシスタントメッセージに載らない会話（`purpose = "agent"`）の試行を示します。 |
 | `compact/before` | bail | `false` でコンパクションを取り消します。 |
 | `option/changed` | notify | `mare.o.<name> = value` または再読み込みの後の `{ name, value?, redacted? }`。`redacted = true` は機密値が置換されたことを示し、通常の更新ではフラグは省略されます。 |
 | `option/apply` | checked | 実行時のプラグインオプション書き込みで、通知の前に送られる `{ name = "plugins.<p>.<path>", value }`。所有プラグインがここで適用し、エラーなら書き込みは失敗してすべて元に戻ります。 |

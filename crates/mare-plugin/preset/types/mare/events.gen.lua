@@ -551,6 +551,7 @@
 --- Token usage reported from a completed model request.
 --- `llm/usage` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.llm__usage
+---@field detached? boolean
 ---@field leaf_entry_id? string
 ---@field model_ref string
 ---@field provider_id string

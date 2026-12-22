@@ -1370,6 +1370,7 @@ return {
 					request_id = string,
 					session_id = string,
 					leaf_entry_id = string,
+					detached = boolean,
 				}, { "usage", "model_ref", "provider_id", "purpose" }, true),
 			},
 		},

@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::common::*;
 
 mod usage;
+mod usage_agent_attempts;
 
 /// Capture notices and overlays (rendered to text) and make the UI look connected.
 async fn fake_ui(h: &mare_host::Host) {

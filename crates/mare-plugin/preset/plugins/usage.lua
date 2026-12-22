@@ -4,8 +4,10 @@
 -- The totals belong to the session: a new session starts at 0; resuming one (in-process
 -- /resume, `-c`, `-r`, a fork) recounts them from every assistant message in its file, so
 -- nothing carries over from the session before. Requests outside the conversation (compaction
--- summaries, /btw) are added when the llm service reports them with `llm/usage` and are
--- recorded as custom entries in the originating session, so a resume recounts them too.
+-- summaries, /btw) and conversation attempts no kept assistant message carries (retried, empty,
+-- or replaced by a fallback; `detached`) are added when the llm service reports them with
+-- `llm/usage` and are recorded as custom entries in the originating session, so a resume
+-- recounts them too.
 return {
 	name = "usage",
 	inject = { "llm", "bus" },
@@ -172,11 +174,13 @@ return {
 			end
 			emit_changed()
 		end)
-		-- requests outside the conversation (llm reports them; compaction summaries, /btw)
+		-- requests outside the conversation (llm reports them; compaction summaries, /btw) and
+		-- detached conversation attempts
 		ctx:on("llm/usage", function(ev)
-			if type(ev) ~= "table" or type(ev.usage) ~= "table" or ev.purpose == "agent" then
+			if type(ev) ~= "table" or type(ev.usage) ~= "table" or (ev.purpose == "agent" and not ev.detached) then
 				return
 			end
+			local side = ev.purpose ~= "agent"
 			local info = session() and session().info and session():info() or nil
 			if ev.session_id and (not info or ev.session_id ~= info.session_id) then
 				unassigned[#unassigned + 1] = table.copy(ev)
@@ -184,7 +188,7 @@ return {
 				return
 			end
 			local model = ev.model_ref and ctx.llm:resolve(ev.model_ref) or ctx.llm:current()
-			add(ev.usage, model, ev.subscription, true)
+			add(ev.usage, model, ev.subscription, side)
 			if not info or not ev.session_id then
 				warn_unsaved("the originating session is unknown")
 			elseif not info.ephemeral and not info.readonly then
@@ -262,7 +266,7 @@ return {
 				if session() and session().list_records then
 					for _, side in ipairs(require("mare_lib").all_records(session(), "usage/side-v1") or {}) do
 						if type(side) == "table" and type(side.usage) == "table" then
-							add(side.usage, model_of(side), side.subscription, true)
+							add(side.usage, model_of(side), side.subscription, side.purpose ~= "agent")
 						end
 					end
 				end
