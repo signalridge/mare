@@ -1,12 +1,15 @@
-//! Resize reflow. The in-memory records are the source of truth: after
+//! Inline-mode resize reflow. The in-memory records are the source of truth: after
 //! the terminal width settles, mare rebuilds what it committed at the new width.
 //!
 //! - 75 ms trailing debounce: a drag
 //!   rebuilds once, at the final width; one more repaint follows another 75 ms later, because
 //!   tmux and VS Code may draw a frame or two at a wrong size first;
-//! - every rebuild clears the screen and the terminal's whole scrollback (CSI 3J) and replays
-//!   the conversation at the new width. The old "visible" mode (clear only the screen,
-//!   replay the recent part) left a duplicate screenful in scrollback per resize and is gone;
+//! - `terminal.reflow.mode` ([`ReflowMode`]) decides what a rebuild clears: `full` clears the
+//!   screen and the terminal's whole scrollback (CSI 3J) and replays the conversation at the new
+//!   width; `preserve` clears only the screen and replays the visible tail; `auto` (default) does
+//!   a full replay when history fits the row cap and a visible-tail replay when it doesn't;
+//! - an explicit view toggle ([`RebuildTrigger::Force`]: `Ctrl+O`, `/show-reasoning`) always does
+//!   a full replay, whatever the mode;
 //! - replayed rows are capped per terminal: replaying more rows
 //!   than the terminal keeps is wasted work.
 //!

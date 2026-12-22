@@ -1,8 +1,8 @@
 # Interactive interface
 
-How the mare terminal UI works: the input editor, key bindings, slash commands, file mentions, shell commands, queued messages, transcript and notifications.
+How the mare terminal UI works: fullscreen and inline modes, the input editor, key bindings, slash commands, file mentions, shell commands, queued messages, transcript and notifications.
 
-mare runs in the terminal's main screen, not in an alternate screen. Finished output (messages, tool calls, diffs) is written to your terminal's normal scrollback, so you scroll, search and copy with your terminal's own tools. Only the bottom of the screen is live: the streaming reply, widgets, the input box and the status bar. Start it with:
+By default mare runs fullscreen in the terminal's alternate screen: the conversation scrolls above an input box and status bar pinned to the bottom, and mare handles scrolling, the mouse and copying itself. With `--no-alt-screen`, or on a terminal that can't host fullscreen, it runs inline in the main screen instead: finished output (messages, tool calls, diffs) is written to your terminal's normal scrollback and only the bottom of the screen is live. See [Fullscreen and inline modes](#fullscreen-and-inline-modes). Start it with:
 
 ```sh
 mare                       # new session
@@ -124,6 +124,41 @@ You can keep typing while the agent works.
 - `Esc` interrupts the turn. `Esc` twice on an idle, empty input opens the `/undo` picker. Pressing `Esc` while a `!cmd` runs aborts only that command.
 
 `/btw <question>` asks a side question that is answered in a widget above the editor and not added to the conversation.
+
+## Fullscreen and inline modes
+
+`terminal.alternate_screen` picks the mode:
+
+| Value | Mode |
+| --- | --- |
+| `"auto"` (default) | Fullscreen, except inline when `TERM=dumb` or in Warp (`TERM_PROGRAM=WarpTerminal`). |
+| `"always"` | Always fullscreen. |
+| `"never"` | Always inline. |
+
+`mare --no-alt-screen` runs inline for one session; to make it permanent, set `mare.o.terminal.alternate_screen = "never"` in `init.lua`.
+
+### Fullscreen
+
+| Key | Action |
+| --- | --- |
+| `PageUp` / `PageDown`, `Shift+PageUp` / `Shift+PageDown` | Scroll the conversation a page. |
+| `Ctrl+Home` / `Ctrl+End`, `Alt+<` / `Alt+>` | Top / bottom. |
+
+The mouse wheel scrolls the conversation. Drag with the left button to select text; releasing copies it to the clipboard (through OSC 52 over SSH). While you are scrolled up, new output does not move the view, and a pill on the bottom row (`↓ Back to bottom`, or `↓ New output` once something new arrived) shows that you are not following it; click it or press `Ctrl+End` to jump back to the bottom.
+
+Quitting restores the terminal as it was before mare started, so the conversation is not left in its scrollback; mare prints only the command to resume the session (`mare -r <id>`). Reopen it with that command or `mare -c`, or run `/export` before quitting to keep a Markdown copy.
+
+### Inline
+
+Finished output goes to the terminal's scrollback, so you scroll, search and copy with the terminal's own tools; the mouse belongs to the terminal until `Alt+S` turns on select mode. When the terminal width changes, mare re-renders what it has written at the new width. `terminal.reflow` controls how:
+
+| `mode` | Behaviour |
+| --- | --- |
+| `"auto"` (default) | Clear the scrollback and replay the conversation when it fits within `max_rows`; when it is longer, redraw only the visible screen and leave older scrollback as it was. |
+| `"full"` | Always clear the scrollback and replay up to `max_rows` rows. |
+| `"preserve"` | Never clear the scrollback; redraw only the visible screen. |
+
+`max_rows` caps the replayed rows: `0` is unlimited, and when unset mare uses a per-terminal default that matches the terminal's own scrollback size (1000 rows when unknown). `Ctrl+O` and `/show-reasoning` change how blocks already written look, so they always clear and replay, whatever `mode` says.
 
 ## Transcript view
 
