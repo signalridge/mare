@@ -175,6 +175,7 @@ In `auto`, `network = true` leaves the network open for sandboxed commands (the 
 
 - Reads are open by default: under `auto` and `read-only`, a confined command can read any file your user can, except the default credential stores above and paths listed in `deny_read`. Under Landlock alone and the Windows default tier, the credential stores are readable too. Anything read can be sent to the model provider.
 - `auto` allows outbound network unless you change `network`.
+- With the network open (the `auto` default), a confined command can connect to host Unix sockets it can reach, such as the user D-Bus/systemd bus under `/run/user/<uid>/` or the Docker socket. The services behind them act with your rights outside the sandbox. Setting `network = false` or an `allow` / `deny` table blocks Unix sockets.
 - `full-access` and approved unconfined tool calls run without a sandbox. Under `auto`, tools outside the local sandbox (such as MCP tools) ask before running.
 - Landlock and the Windows default tier do not protect `.git` or `.mare`; the Windows default tier does not control reads or network.
 - The sandbox is not a VM: it shares your kernel, user, and home directory. Approving `write:.git` lets a command edit git hooks that execute outside the sandbox.

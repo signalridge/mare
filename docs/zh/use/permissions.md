@@ -175,6 +175,7 @@ mare.plugin("permissions", { accept_partial = { "network" } })
 
 - 读取默认开放：在 `auto` 和 `read-only` 下，受限命令可读取当前用户有权限读取的任意文件，上文的默认凭据存储和 `deny_read` 中的路径除外。仅有 Landlock 时以及 Windows 默认层级下，凭据存储同样可读。读到的内容可能被发给模型 provider。
 - `auto` 默认允许出站网络，除非修改 `network`。
+- 网络开放时（`auto` 默认），受限命令可以连接它能访问到的宿主机 Unix 套接字，例如 `/run/user/<uid>/` 下的用户 D-Bus/systemd 总线或 Docker 套接字。这些套接字背后的服务以你的权限在沙箱外执行操作。设置 `network = false` 或 `allow` / `deny` 表会阻止 Unix 套接字。
 - `full-access` 以及经批准的非受限工具调用不经过沙箱。在 `auto` 下，运行在本地沙箱外的工具（如 MCP 工具）执行前会询问。
 - Landlock 和 Windows 默认层级不保护 `.git` 与 `.mare`；Windows 默认层级不控制读取和网络。
 - 沙箱不是虚拟机：它共享宿主机内核、用户与主目录。批准 `write:.git` 允许命令修改会在沙箱外执行的 git hooks。
