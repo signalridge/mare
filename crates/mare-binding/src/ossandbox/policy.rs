@@ -49,7 +49,15 @@ fn push_root_protected(out: &mut Vec<PathBuf>, root: &Path) -> std::io::Result<(
         push_with_target(out, git)?;
     }
     push_with_target(out, root.join(".mare"))?;
+    // `.agents/skills` loads only in a trusted project, like `.mare/skills`, so creating
+    // `.agents` is protected too (Codex adds `.agents` as a project-root read-only carveout).
+    push_with_target(out, root.join(".agents"))?;
     Ok(())
+}
+
+/// Protected directories that stay protected before they exist (bwrap mounts a synthetic target).
+pub(super) fn protected_when_missing(p: &Path) -> bool {
+    p.file_name().is_some_and(|n| n == ".mare" || n == ".agents")
 }
 
 fn project_resource_protected(root: &Path) -> std::io::Result<Vec<PathBuf>> {
@@ -64,7 +72,7 @@ fn project_resource_protected(root: &Path) -> std::io::Result<Vec<PathBuf>> {
             Ok(_) => push_with_target(&mut v, mcp)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // A missing `<root>/.mcp.json` is not protected because bwrap only
-                // synthesizes a missing `.mare`; MCP project servers still need their own
+                // synthesizes a missing `.mare` or `.agents`; MCP project servers still need their own
                 // approval.
             }
             Err(_) => v.push(mcp),
@@ -73,7 +81,8 @@ fn project_resource_protected(root: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(v)
 }
 
-/// Protected subpaths inside `root` (`.mare`, `.git` + worktree gitdir, resource root `.mare`, `.mcp.json`).
+/// Protected subpaths inside `root` (`.mare`, `.agents`, `.git` + worktree gitdir, resource root
+/// `.mare`, `.mcp.json`).
 pub(crate) fn root_protected_subpaths(root: &Path) -> std::io::Result<Vec<PathBuf>> {
     let root = resolve(root)?;
     let mut out = vec![];
@@ -342,7 +351,8 @@ impl Policy {
     }
 
     /// Read-only subpaths inside workspace roots: an existing `<root>/.git` (including a
-    /// worktree pointer's gitdir) and `<root>/.mare`, including before it exists.
+    /// worktree pointer's gitdir), `<root>/.mare` and `<root>/.agents`, including before they
+    /// exist.
     pub fn protected_subpaths(&self) -> Vec<PathBuf> {
         let mut out = vec![];
         for root in self.workspace_roots() {

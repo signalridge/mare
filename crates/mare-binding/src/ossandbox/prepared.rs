@@ -821,7 +821,9 @@ mod snapshot_tests {
         let lua = Lua::new();
         assert_eq!(prepared.report(&lua).unwrap().get::<String>("enforcement").unwrap(), "partial");
         assert!(prepared.bwrap_protection.masks.is_empty());
-        std::fs::create_dir(dir.path().join(".mare")).unwrap();
+        for metadata in [".mare", ".agents"] {
+            std::fs::create_dir(dir.path().join(metadata)).unwrap();
+        }
         let existing = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
         let existing = Prepared::from_policy(existing, dir.path()).expect("existing paths need no synthetic registry");
         assert_eq!(existing.report(&lua).unwrap().get::<String>("enforcement").unwrap(), "full");
@@ -967,6 +969,7 @@ mod snapshot_tests {
         }
         for accepted in [false, true] {
             let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir(dir.path().join(".agents")).unwrap();
             let path = dir.path().join(".mare");
             let old = dir.path().join("old-target");
             let destination = dir.path().join("destination");

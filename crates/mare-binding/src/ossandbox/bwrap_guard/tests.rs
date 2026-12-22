@@ -631,6 +631,7 @@ fn stale_leases_preserve_targets_as_existing_paths() {
 #[test]
 fn orphan_record_survives_other_live_holders() {
     let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".agents")).unwrap();
     let p = policy(dir.path());
     let guard = prepare(&p).unwrap();
     let target = dir.path().join(".mare");

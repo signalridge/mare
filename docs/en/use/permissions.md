@@ -146,7 +146,7 @@ Trust only covers loading project files. MCP servers from the project have their
 
 ## The operating-system sandbox
 
-The sandbox confines the processes mare starts for tools (the `bash` tool, other command tools) and file access made by mare's own file primitives, using the session's current preset. There are three levels: `read-only`, `workspace-write` and `danger-full-access`. Inside `workspace-write` the writable roots are the working directory, extra workspace directories added with `--add-dir` or `/add-dir` (existing absolute physical directories that do not overlap host-protected or project-protected paths), the platform temp areas and `writable`. Inside the workspace, `.git` and `.mare` stay read-only for confined processes when the backend reports `fs_protect`; Landlock and the Windows tiers do not.
+The sandbox confines the processes mare starts for tools (the `bash` tool, other command tools) and file access made by mare's own file primitives, using the session's current preset. There are three levels: `read-only`, `workspace-write` and `danger-full-access`. Inside `workspace-write` the writable roots are the working directory, extra workspace directories added with `--add-dir` or `/add-dir` (existing absolute physical directories that do not overlap host-protected or project-protected paths), the platform temp areas and `writable`. Inside the workspace, `.git`, `.mare` and `.agents` stay read-only for confined processes, and a missing `.mare` or `.agents` cannot be created when the backend reports `fs_protect`; Landlock and the Windows tiers do not.
 
 ![Three-platform OS sandbox backends and probed capabilities](../../assets/diagrams/sandbox-backends.svg)
 

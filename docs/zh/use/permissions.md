@@ -146,7 +146,7 @@ mare --no-trust       # distrust it for this run, whatever was saved
 
 ## 操作系统沙箱
 
-沙箱使用会话当前的预设，限制 mare 为工具启动的进程（`bash` 工具、其他命令工具），以及 mare 自身文件原语发起的文件访问。有三个级别：`read-only`、`workspace-write` 和 `danger-full-access`。在 `workspace-write` 中，可写根目录是工作目录、通过 `--add-dir` 或 `/add-dir` 追加的工作区目录（须为已存在、无符号链接且不与宿主或项目受保护路径重叠的绝对物理目录）、平台的临时区域以及 `writable`。在工作区内，当后端报告 `fs_protect` 时，`.git` 和 `.mare` 对受限制的进程保持只读；Landlock 和 Windows 层级没有这项能力。
+沙箱使用会话当前的预设，限制 mare 为工具启动的进程（`bash` 工具、其他命令工具），以及 mare 自身文件原语发起的文件访问。有三个级别：`read-only`、`workspace-write` 和 `danger-full-access`。在 `workspace-write` 中，可写根目录是工作目录、通过 `--add-dir` 或 `/add-dir` 追加的工作区目录（须为已存在、无符号链接且不与宿主或项目受保护路径重叠的绝对物理目录）、平台的临时区域以及 `writable`。在工作区内，当后端报告 `fs_protect` 时，`.git`、`.mare` 和 `.agents` 对受限制的进程保持只读，不存在的 `.mare` 或 `.agents` 也无法被创建；Landlock 和 Windows 层级没有这项能力。
 
 ![三平台操作系统沙箱后端与探测能力对照](../../assets/diagrams/sandbox-backends.svg)
 

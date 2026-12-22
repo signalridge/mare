@@ -217,6 +217,41 @@ fn symlinked_metadata_is_protected_after_path_resolution() {
     assert!(!policy.can_write(&root.join("actual-git/config")));
 }
 
+/// `.agents/skills` is a trust-gated project resource, so a confined command must not plant
+/// skills there, nor create `.agents` to do so (#1159). Ported from Codex
+/// `protocol/src/permissions_tests.rs:859-904` (`filesystem_policy_blocks_protected_metadata_path_writes_by_default`)
+/// and `protocol/src/permissions.rs:1072` (`.agents` is a project-root read-only carveout).
+#[test]
+fn agents_dir_is_protected_in_writable_roots() {
+    let d = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(d.path()).unwrap();
+    let ws_dir = root.join("ws");
+    let extra = root.join("extra");
+    for dir in [&ws_dir, &extra] {
+        std::fs::create_dir_all(dir.join(".agents/skills")).unwrap();
+    }
+    let p = ws(&ws_dir, &[&extra]);
+    for dir in [&ws_dir, &extra] {
+        assert!(!p.can_write(&dir.join(".agents/skills/evil/SKILL.md")), "{}", dir.display());
+        assert!(p.can_write(&dir.join("ordinary.txt")));
+    }
+    let bare = root.join("bare");
+    std::fs::create_dir(&bare).unwrap();
+    let p = ws(&bare, &[]);
+    assert!(!p.can_write(&bare.join(".agents/skills/evil/SKILL.md")), "a missing .agents must stay protected");
+    assert!(p.can_write(&bare.join("ordinary.txt")));
+    #[cfg(unix)]
+    {
+        let linked = root.join("linked");
+        std::fs::create_dir_all(root.join("actual-agents")).unwrap();
+        std::fs::create_dir(&linked).unwrap();
+        std::os::unix::fs::symlink(root.join("actual-agents"), linked.join(".agents")).unwrap();
+        let p = ws(&linked, &[]);
+        assert!(!p.can_write(&linked.join(".agents/skills/evil/SKILL.md")));
+        assert!(!p.can_write(&root.join("actual-agents/skills/evil/SKILL.md")));
+    }
+}
+
 #[test]
 fn write_check_and_classify() {
     let d = tempfile::tempdir().unwrap();

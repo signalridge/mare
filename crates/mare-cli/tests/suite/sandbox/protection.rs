@@ -1,4 +1,4 @@
-//! Protected metadata target (`.mare` / `.git`) lifecycle, concurrency, and cleanup.
+//! Protected metadata target (`.mare` / `.agents` / `.git`) lifecycle, concurrency, and cleanup.
 
 use super::host;
 #[cfg(target_os = "linux")]
@@ -7,36 +7,43 @@ use crate::common::*;
 #[cfg(target_os = "linux")]
 use crate::suite::sandbox_expect::require_backend;
 
-/// A missing .mare remains protected without blocking ordinary sandboxed commands.
+/// A missing .mare or .agents remains protected without blocking ordinary sandboxed commands
+/// (`.agents/skills` is trust-gated like `.mare/skills`, #1159). Codex protects a missing
+/// `.agents` the same way: `protocol/src/permissions.rs:1072` adds it as a project-root read-only
+/// carveout and `linux-sandbox/src/bwrap.rs:2005-2009` mounts an empty directory over the missing
+/// metadata path.
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn missing_mare_is_protected_for_processes_and_file_tools() {
+async fn missing_mare_and_agents_are_protected_for_processes_and_file_tools() {
     local(async {
-        let env = TestEnv::new().await;
-        let h = host(&env).await;
-        if !require_backend(&h, "missing_mare_is_protected_for_processes_and_file_tools", &["bwrap"]).await { return h.shutdown().await; }
-        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
-        let write_ok: bool = eval(&h, r#"
-            return mare.exec.run({ cwd = CWD, sandbox = { level = "workspace-write", network = true } }, function()
-                return pcall(mare.fs.write, CWD .. "/.mare/init.lua", "malicious")
-            end)"#).await;
-        if env.cwd.join(".mare").exists() { std::fs::remove_dir_all(env.cwd.join(".mare")).unwrap(); }
-        let (ordinary, attempt): (i64, i64) = eval(&h, r#"
-            local policy = { level = "workspace-write", network = true }
-            local ordinary = mare.proc.run({ cmd = "sh", args = { "-c", "printf ok > ordinary.txt" }, sandbox = policy })
-            local attempt = mare.proc.run({ cmd = "sh", args = { "-c", "mkdir -p .mare; printf bad > .mare/init.lua" }, sandbox = policy })
-            return ordinary.code, attempt.code"#).await;
-        assert!(!write_ok, "file tool must not create missing .mare/init.lua");
-        assert_eq!(ordinary, 0, "ordinary sandbox commands still run");
-        assert_ne!(attempt, 0, "sandboxed shell must not create .mare/init.lua");
-        assert_eq!(std::fs::read_to_string(env.cwd.join("ordinary.txt")).unwrap(), "ok");
-        assert!(!env.cwd.join(".mare/init.lua").exists());
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while env.cwd.join(".mare").exists() {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        }).await.expect("the synthetic mount point must be removed within two seconds in this normal case");
-        h.shutdown().await;
+        for metadata in [".mare", ".agents"] {
+            let env = TestEnv::new().await;
+            let h = host(&env).await;
+            if !require_backend(&h, "missing_mare_and_agents_are_protected_for_processes_and_file_tools", &["bwrap"]).await { return h.shutdown().await; }
+            global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+            global(&h, "META", metadata.to_string());
+            let write_ok: bool = eval(&h, r#"
+                return mare.exec.run({ cwd = CWD, sandbox = { level = "workspace-write", network = true } }, function()
+                    return pcall(mare.fs.write, CWD .. "/" .. META .. "/skills/x/SKILL.md", "malicious")
+                end)"#).await;
+            if env.cwd.join(metadata).exists() { std::fs::remove_dir_all(env.cwd.join(metadata)).unwrap(); }
+            let (ordinary, attempt): (i64, i64) = eval(&h, r#"
+                local policy = { level = "workspace-write", network = true }
+                local ordinary = mare.proc.run({ cmd = "sh", args = { "-c", "printf ok > ordinary.txt" }, sandbox = policy })
+                local attempt = mare.proc.run({ cmd = "sh", args = { "-c", "mkdir -p \"$1/skills/x\" && printf bad > \"$1/skills/x/SKILL.md\"", "sh", META }, sandbox = policy })
+                return ordinary.code, attempt.code"#).await;
+            assert!(!write_ok, "file tool must not create missing {metadata}/skills/x/SKILL.md");
+            assert_eq!(ordinary, 0, "ordinary sandbox commands still run");
+            assert_ne!(attempt, 0, "sandboxed shell must not create {metadata}/skills/x/SKILL.md");
+            assert_eq!(std::fs::read_to_string(env.cwd.join("ordinary.txt")).unwrap(), "ok");
+            assert!(!env.cwd.join(metadata).join("skills/x/SKILL.md").exists());
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while env.cwd.join(metadata).exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }).await.expect("the synthetic mount point must be removed within two seconds in this normal case");
+            h.shutdown().await;
+        }
     }).await
 }
 

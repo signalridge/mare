@@ -146,7 +146,7 @@ mare --no-trust       # distrust it for this run, whatever was saved
 
 ## オペレーティングシステムのサンドボックス
 
-サンドボックスは、ツールのために mare が起動するプロセス (`bash` ツールやその他のコマンドツール) と、mare 自身のファイルプリミティブによるファイルアクセスを、セッションの現在のプリセットで制限します。レベルは `read-only`、`workspace-write`、`danger-full-access` の 3 つです。`workspace-write` では、書き込み可能なルートは、作業ディレクトリ、`--add-dir` または `/add-dir` で追加したディレクトリ (シンボリックリンクを含まず、ホスト保護パス・プロジェクト保護パスと重ならない既存の物理絶対ディレクトリ)、プラットフォームの一時領域、`writable` です。ワークスペース内でも、バックエンドが `fs_protect` を報告する場合は、制限されたプロセスにとって `.git` と `.mare` は読み取り専用のままです (Landlock と Windows の各層は報告しません)。
+サンドボックスは、ツールのために mare が起動するプロセス (`bash` ツールやその他のコマンドツール) と、mare 自身のファイルプリミティブによるファイルアクセスを、セッションの現在のプリセットで制限します。レベルは `read-only`、`workspace-write`、`danger-full-access` の 3 つです。`workspace-write` では、書き込み可能なルートは、作業ディレクトリ、`--add-dir` または `/add-dir` で追加したディレクトリ (シンボリックリンクを含まず、ホスト保護パス・プロジェクト保護パスと重ならない既存の物理絶対ディレクトリ)、プラットフォームの一時領域、`writable` です。ワークスペース内でも、バックエンドが `fs_protect` を報告する場合は、制限されたプロセスにとって `.git`、`.mare`、`.agents` は読み取り専用のままで、存在しない `.mare` や `.agents` も作成できません (Landlock と Windows の各層は報告しません)。
 
 ![3 プラットフォームの OS サンドボックスバックエンドとプローブ能力の比較](../../assets/diagrams/sandbox-backends.svg)
 
