@@ -146,6 +146,12 @@ fn push_lines(lines: Vec<String>) {
     notify().notify_one();
 }
 
+/// Queue lines as if fds 1/2 had captured them (tests can't redirect the process's stdio).
+#[cfg(any(test, feature = "test-support"))]
+pub fn push_captured(lines: &[&str]) {
+    push_lines(lines.iter().map(|l| (*l).to_string()).collect());
+}
+
 /// Lines for the next frame (at most [`PER_FRAME`]).
 pub fn take_frame() -> Vec<String> {
     QUEUE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|q| q.take(PER_FRAME)).unwrap_or_default()

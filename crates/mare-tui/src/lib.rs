@@ -1,5 +1,7 @@
-//! Main-screen TUI: finished content goes to native scrollback, a live area at the bottom
-//! (streaming message, widgets, editor, status bar) is diff-rendered with synchronized output.
+//! Terminal UI. Inline mode: finished content goes to native scrollback, a live area at the
+//! bottom (streaming message, widgets, editor, status bar) is diff-rendered with synchronized
+//! output. The default fullscreen mode draws into the alternate screen with mouse capture
+//! ([`modes`]); `terminal.alternate_screen` picks between them.
 
 pub mod diff;
 pub mod editor;

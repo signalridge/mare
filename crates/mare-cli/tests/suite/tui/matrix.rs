@@ -87,6 +87,7 @@ const INFO_AND_PICKER_COMMANDS: &[&str] = &[
     "/approval",
     "/notifications",
     "/copy",
+    "/earlier",
 ];
 const AGENTS_COMMAND: &str = "/agents";
 const ARCHIVE_COMMAND: &str = "/archive";
@@ -461,6 +462,8 @@ fn command_settled(cmd: &str, state: SessionState, snap: &CommandSnapshot, t: &m
         }
         "/statusline" | "/permission" => t.vt.has_modal(),
         "/approval" => has_notice_matching("Approval policy: "),
+        // every matrix session fits in the replayed window
+        "/earlier" => has_notice_matching("Beginning of conversation"),
         _ => false,
     }
 }

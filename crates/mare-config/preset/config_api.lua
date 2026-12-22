@@ -455,7 +455,7 @@ mare.options = mare.options
 					desc = "scrollback resize reflow behavior and row cap",
 				},
 			},
-			desc = "terminal capability, probing, reflow, clipboard, and ambiwidth configuration (`terminal.{ambiwidth,clipboard,color,probe.{enabled,background},reflow.{mode,max_rows}}`)",
+			desc = "fullscreen mode, terminal capability, probing, reflow, clipboard, and ambiwidth configuration (`terminal.{alternate_screen,ambiwidth,clipboard,color,probe.{enabled,background},reflow.{mode,max_rows}}`)",
 		},
 		ui = {
 			type = "table",

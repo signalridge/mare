@@ -27,8 +27,8 @@ return {
 			{ "editor", mare.os == "windows" and "<M-v>" or "<C-v>", "paste-image" },
 			{ "editor", "<Tab>", "complete" },
 			{ "editor", "<C-l>", "redraw" },
-			-- the mouse is the terminal's until asked; then a drag selects live-area text and
-			-- releasing copies it (OSC 52 over SSH)
+			-- inline mode: the mouse is the terminal's until asked; then a drag selects live-area
+			-- text and releasing copies it (OSC 52 over SSH). Fullscreen captures the mouse itself.
 			{ "editor", "<M-s>", "select-mode" },
 			-- "? for shortcuts": only on an empty input, so `?` still types into a draft, a
 			-- completion query and a fast unbracketed paste

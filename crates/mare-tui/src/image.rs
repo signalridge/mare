@@ -1114,6 +1114,7 @@ thread_local! {
     static BASE_ROW:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};
     static SUPPRESSED:std::cell::Cell<u64>=const {std::cell::Cell::new(0)};
     static VIEWPORT_ROWS:std::cell::Cell<Option<usize>>=const {std::cell::Cell::new(None)};
+    static VIEWPORT_READS:std::cell::Cell<u64>=const {std::cell::Cell::new(0)};
 }
 pub fn layout_pass_active() -> bool {
     MEASURE_ONLY.with(|v| v.get()) || WINDOW.with(|v| v.get().is_some())
@@ -1135,6 +1136,11 @@ impl Drop for Window {
 pub fn viewport_rows(rows: usize) -> ViewportRows {
     ViewportRows(VIEWPORT_ROWS.with(|v| v.replace(Some(rows.max(1)))))
 }
+/// Count of image layouts on this thread that read the [`viewport_rows`] clamp; a caller caching
+/// rendered lines compares it before/after a render to know whether the output depends on it.
+pub fn viewport_reads() -> u64 {
+    VIEWPORT_READS.with(|v| v.get())
+}
 pub struct ViewportRows(Option<usize>);
 impl Drop for ViewportRows {
     fn drop(&mut self) {
@@ -1145,6 +1151,7 @@ fn clamped_rows(max_rows: usize, with_caption: bool) -> (usize, bool) {
     let m = max_rows.max(1);
     match VIEWPORT_ROWS.with(|v| v.get()) {
         Some(vp) => {
+            VIEWPORT_READS.with(|v| v.set(v.get().wrapping_add(1)));
             let vp = vp.max(1);
             if with_caption && vp >= 2 {
                 (m.min(vp - 1).max(1), true)

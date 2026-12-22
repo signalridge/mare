@@ -116,5 +116,17 @@ return {
 			end)
 		end
 		require("ui.input")(D)
+		-- /earlier: a resumed transcript replays its last messages; this draws one page more
+		ctx:inject({ "commands" }, function(sub)
+			sub.commands:register("earlier", {
+				availability = "tui",
+				acp_args = false,
+				auto_execute = true,
+				description = "Show earlier messages of a resumed conversation",
+				run = function()
+					ensure_transcript().earlier()
+				end,
+			})
+		end)
 	end,
 }
