@@ -405,7 +405,7 @@ return function(D)
 				})
 			end
 		end
-		local attempt, overloaded = 0, 0
+		local attempt, overloaded, empty = 0, 0, 0
 		local auth_refreshed = false
 		local reply_capped = false
 		local function before_retry(next_attempt_num, delay_ms, err_res, kind, reset, max_attempts)
@@ -675,7 +675,13 @@ return function(D)
 					else
 						-- a clean end with no content is transient;
 						-- an empty answer the content filter produced is not
-						ok, res = false, { message = "empty response from model", kind = "server", usage = res.usage }
+						ok, res =
+							false, {
+								message = "empty response from model",
+								kind = "server",
+								empty_reply = true,
+								usage = res.usage,
+							}
 					end
 				end
 				if ok then
@@ -791,10 +797,16 @@ return function(D)
 				if kind == "overloaded" then
 					overloaded = overloaded + 1
 				end
+				-- an empty / reasoning-only reply is retried once: a second one fails (or falls back)
+				local empty_reply = type(res) == "table" and res.empty_reply == true
+				if empty_reply then
+					empty = empty + 1
+				end
 				if
 					not retryable
 					or attempt > retries
 					or (kind == "overloaded" and overloaded > (cfg.overloaded_retries or 3))
+					or empty > 1
 				then
 					return failed(res, kind)
 				end
@@ -835,6 +847,7 @@ return function(D)
 				end
 				local max_attempts = kind == "overloaded"
 						and math.min(retries, attempt - overloaded + (cfg.overloaded_retries or 3))
+					or empty_reply and math.min(retries, attempt - empty + 1)
 					or retries
 				local persist_err = before_retry(attempt, delay, res, kind, emitted, max_attempts)
 				if persist_err then

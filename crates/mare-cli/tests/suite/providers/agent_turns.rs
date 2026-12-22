@@ -136,6 +136,29 @@ async fn an_injected_empty_response_is_retried(wire: Wire) {
     .await
 }
 
+/// Issue #1131: a second empty reply fails the turn without a third attempt, even with the
+/// default 5-retry budget. Ported from dim
+/// `crates/dim-agent-aimux/tests/model_flow/native.rs:2349`
+/// (`an_empty_reply_twice_fails_the_turn_without_a_third_attempt`).
+#[tokio::test]
+async fn a_second_empty_reply_fails_without_a_third_attempt() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("ANTHROPIC_API_KEY", "test-anthropic");
+        let mock = ScriptedModel::start(Wire::Anthropic, vec![Step::Empty, Step::Empty]).await;
+        let mut cfg = mock.host_config();
+        merge(&mut cfg, json!({ "plugins": { "llm": { "retry_base_ms": 1, "retry_max_ms": 2 } } }));
+        let h = env.host().config(cfg).build().await;
+        let res = h.prompt("hi", json!({})).await.unwrap();
+        assert_eq!(res["status"], "failed", "{res}");
+        assert!(res["error"]["message"].as_str().is_some_and(|e| e.contains("empty response")), "{res}");
+        h.shutdown().await;
+        assert_eq!(mock.requests().len(), 2, "the empty reply and one retry, no third attempt");
+        mock.finish();
+    })
+    .await
+}
+
 macro_rules! per_wire {
     ($scenario:ident: $($fn_name:ident => $wire:expr),+) => {
         mod $scenario {
