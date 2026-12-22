@@ -223,11 +223,12 @@ async fn terminal_503_after_earlier_429_preserves_final_status_and_kind() {
 }
 
 /// Steer insertion semantics: when two sequential (non-readonly)
-/// tool calls `[t1, t2]` are returned and a `steer` arrives while `t1` is running, `t2` is
-/// skipped without executing and the steer message is injected after the tool results before
-/// the next LLM request.
+/// tool calls `[t1, t2]` are returned and a `steer` arrives while `t1` is running, `t2` still
+/// runs and the steer message is injected after both tool results before the next LLM request
+/// (#1133). Ported from pi-mono packages/agent/test/agent-loop.test.ts:815 ("should inject queued
+/// messages after all tool calls complete").
 #[tokio::test]
-async fn steer_mid_tool_batch_skips_remaining_tools_and_injects_before_next_request() {
+async fn steer_mid_tool_batch_runs_remaining_tools_and_injects_before_next_request() {
     local(async {
         let mut env = TestEnv::new().await;
         let mock = ScriptedModel::start(
@@ -281,14 +282,14 @@ async fn steer_mid_tool_batch_skips_remaining_tools_and_injects_before_next_requ
         exec(&h, "RELEASE_T1:send(true)").await;
         let res = run.await.unwrap();
         assert_eq!(res["text"], "steered pivot", "{res}");
-        assert_eq!(eval::<i64>(&h, "return T2_RUNS").await, 0, "t2 must be skipped after steer");
+        assert_eq!(eval::<i64>(&h, "return T2_RUNS").await, 1, "t2 must still run after a steer");
         h.shutdown().await;
 
         let turns = mock.turns();
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[1].results.len(), 2);
         assert_eq!(turns[1].results[0].1, "t1 ok");
-        assert!(turns[1].results[1].1.contains("Skipped"), "{:?}", turns[1].results);
+        assert_eq!(turns[1].results[1].1, "t2 ok", "{:?}", turns[1].results);
         assert!(turns[1].text.iter().any(|t| t == "stop and pivot"), "{:?}", turns[1].text);
         mock.finish();
     })

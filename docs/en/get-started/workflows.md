@@ -148,7 +148,7 @@ You do not have to wait for a turn to end.
 | Key | Effect while the agent works |
 | --- | --- |
 | Enter | Queue the message; it is sent when the turn finishes |
-| `Ctrl+S` | Steer: send the input into the running turn |
+| `Ctrl+S` | Steer: send the input into the running turn; the model gets it once the current tool calls finish, and those calls still run |
 | `Alt+Enter` | Queue it explicitly as a follow-up (`Ctrl+Q` on terminals without Kitty keyboard support) |
 | Esc | Interrupt the turn |
 | `Ctrl+C` | Interrupt, or clear the input; twice to exit |
