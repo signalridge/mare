@@ -166,7 +166,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 ### フック
 
-`hooks.subscribe {event, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` の購読には `capabilities.callbacks: true` が必要で、`{registration_id}` を返します（`registrations.release` で解除します）。`prepend: true` は先に登録されたリスナーより前に置きます。`hooks.subscribe` に `mode` パラメーターは渡しません。カーネルが `event` からディスパッチモード（`queue/changed` と `status/changed` は `emit`、`request/prepare` は `serial`、`request/build`・`tool/result`・`tool/rewrite` は `waterfall`、`request/ready`・`tool/before`・`tool/approval`・`net/approval` などの判断点は `policy`）を判定し、`callback.call`（`callback: "handle"`、`arguments: {event, mode, args}`）で配送します。リモート参加を許可する宣言済みプロトコル/コントラクトイベントのみ購読できます（`agent/queue` などのプロセスローカルイベントは `-32602` で拒否されます）。
+`hooks.subscribe {event, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` の購読には `capabilities.callbacks: true` が必要で、`{registration_id}` を返します（`registrations.release` で解除します）。`prepend: true` は先に登録されたリスナーより前に置きます。`hooks.subscribe` に `mode` パラメーターは渡しません。カーネルが `event` からディスパッチモード（`queue/changed` と `status/changed` は `emit`、`request/prepare` は `serial`、`request/build`・`tool/result`・`tool/rewrite` は `waterfall`、`request/ready`・`tool/before`・`tool/approval`・`net/approval` などの判断点は `policy`）を判定し、`callback.call`（`callback: "handle"`、`arguments: {event, mode, args}`）で配送します。リモート参加を許可する宣言済みプロトコル/コントラクトイベントのみ購読できます（`agent/queue` などのプロセスローカルイベントは `-32602` で拒否されます）。`emit` モードのフックは、クライアントが `callback.call` に応答するか `timeout_ms`（既定値と上限は `policy_timeout_ms`、既定 30 秒）が切れるまで、イベントを発行した側を待たせます。`emit` コールバックにはすぐに応答してください。
 
 ### サービスと出力の復元
 

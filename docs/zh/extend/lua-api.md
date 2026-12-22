@@ -86,8 +86,8 @@
 
 | | |
 |---|---|
-| `ctx.bus:emit(event, ...)` | Notify every listener in order; a failing one is reported and the rest still run. |
-| `ctx.bus:emit_checked(event, ...)` | Like `emit`, but the first failing listener (or one past its timeout_ms) raises. |
+| `ctx.bus:emit(event, ...)` | Notify every listener in order; a failing one is reported and the rest still run. Each listener, including any part that yields, finishes before the next one starts and before `emit` returns: put long work in `ctx:spawn`. |
+| `ctx.bus:emit_checked(event, ...)` | Like `emit` (each listener awaited, yields included), but the first failing listener (or one past its timeout_ms) raises. |
 | `ctx.bus:bail(event, ...)` | The first listener's non-nil answer (`false` included), or nil. |
 | `ctx.bus:waterfall(event, value, ...)` | `value` through the listeners in order (each may pass on a replacement); a failure keeps `value`. |
 | `ctx.bus:waterfall_checked(event, value, ...)` | Like `waterfall`, but a failing listener raises instead of keeping `value`. |
