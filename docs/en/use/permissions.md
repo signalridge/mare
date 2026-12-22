@@ -56,7 +56,7 @@ When a tool call needs your decision, mare shows a dialog titled `Allow <tool>?`
 | --- | --- | --- |
 | Allow once | `y` | Run this call. |
 | Allow for this session | `a` | Run this call, and the same call again without asking, for the rest of the session. For shell commands "the same" means the same command, directory and requested scope: approving `git push` does not approve `git push --force`. |
-| Allow and remember | `A` | Save a rule and allow. For shell commands the rule is an argv prefix such as `git push`, saved in the rules file and used by every session. For other tools it allows all calls to that tool for this session. |
+| Allow and remember | `A` | Save a rule and allow. For shell commands the rule is an argv prefix such as `git push`, saved in the rules file and used by every session. For tools that run outside the sandbox (such as MCP tools) it saves a rule in the rules file that allows every call to that tool in all projects and later sessions. For other tools it allows all calls to that tool for this session. |
 | Deny | `n` | Refuse this call. You are asked for an optional reason, which the model reads in the tool result. |
 | Deny and stop | `Ctrl+C` | Refuse and end the turn. |
 

@@ -56,7 +56,7 @@ mare.plugin("permissions", {
 | --- | --- | --- |
 | Allow once | `y` | 运行这次调用。 |
 | Allow for this session | `a` | 运行这次调用，并在本会话剩余时间内对相同的调用不再询问。对于 shell 命令，“相同”指相同的命令、目录和请求的范围：批准 `git push` 并不批准 `git push --force`。 |
-| Allow and remember | `A` | 保存一条规则并允许。对于 shell 命令，规则是形如 `git push` 的 argv 前缀，保存在规则文件中，所有会话共用。对于其他工具，则在本会话内允许对该工具的所有调用。 |
+| Allow and remember | `A` | 保存一条规则并允许。对于 shell 命令，规则是形如 `git push` 的 argv 前缀，保存在规则文件中，所有会话共用。对于在沙箱之外运行的工具（例如 MCP 工具），会在规则文件中保存一条规则，在所有项目和之后的会话中允许对该工具的所有调用。对于其他工具，则在本会话内允许对该工具的所有调用。 |
 | Deny | `n` | 拒绝这次调用。系统会让你填写可选的原因，模型会在工具结果中读到它。 |
 | Deny and stop | `Ctrl+C` | 拒绝并结束这一轮。 |
 
