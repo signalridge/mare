@@ -201,11 +201,11 @@ pub(super) fn connect(db: &Path) -> std::result::Result<(Connection, bool, Strin
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             fresh = true;
         } else if v != SCHEMA_VERSION {
-            return Err(OpenError::Unsupported(format!("schema version {v}, expected {SCHEMA_VERSION}")));
+            return Err(version_mismatch(v));
         }
         tx.commit()?;
     } else if version != SCHEMA_VERSION {
-        return Err(OpenError::Unsupported(format!("schema version {version}, expected {SCHEMA_VERSION}")));
+        return Err(version_mismatch(version));
     } else {
         let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
         if check != "ok" {
@@ -213,6 +213,18 @@ pub(super) fn connect(db: &Path) -> std::result::Result<(Connection, bool, Strin
         }
     }
     Ok((conn, fresh, journal))
+}
+
+/// An older schema is ours to discard and rebuild; a newer one belongs to a newer mare sharing
+/// this directory, so leave it alone and run without the index (switching back needs no rebuild).
+fn version_mismatch(v: i64) -> OpenError {
+    if v > SCHEMA_VERSION {
+        OpenError::Other(anyhow::anyhow!(
+            "session index has schema version {v}, newer than this mare's {SCHEMA_VERSION}; leaving it untouched"
+        ))
+    } else {
+        OpenError::Unsupported(format!("schema version {v}, expected {SCHEMA_VERSION}"))
+    }
 }
 
 /// Remove derived index files only while holding the exclusive index lock.

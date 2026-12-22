@@ -14,8 +14,9 @@
 //! * one connection per process and database (`shared`), WAL (DELETE where WAL can't be
 //!   enabled, e.g. a network file system), `synchronous = NORMAL`, `busy_timeout = 5000`, writes
 //!   in `BEGIN IMMEDIATE`; several mare processes share the file safely
-//! * unsupported `user_version`: discard the derived index under an exclusive lock and rebuild
-//!   from session files; corruption is set aside as `index.sqlite.bad-<unix ts>`
+//! * older `user_version`: discard the derived index under an exclusive lock and rebuild
+//!   from session files; a newer one (a newer mare sharing the directory) is left untouched and
+//!   this process runs without the index; corruption is set aside as `index.sqlite.bad-<unix ts>`
 //! * old JSONL indexes are not imported or modified
 //! * resume checkpoints are the `verified_len` / `verified_mtime` columns
 
