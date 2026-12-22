@@ -229,7 +229,7 @@ mare.options = mare.options
 			max_items = 3,
 			on_invalid = "error",
 			luals_type = "string[]",
-			desc = "up to 3 models (provider/id or alias) tried in order when the current one is overloaded, missing or out of quota",
+			desc = "up to 3 models (provider/id or alias) tried in order when the current one, after its own retries, is overloaded, out of quota or plan, missing, rate-limited, or fails with a server error, transport error or closed stream",
 		},
 		peer = {
 			type = { "boolean", "table" },

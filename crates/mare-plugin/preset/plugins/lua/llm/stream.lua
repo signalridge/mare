@@ -872,9 +872,9 @@ return function(D)
 		return res
 	end
 
-	--- fallback_models: when the request failed
-	--- because the model is overloaded, doesn't exist or its quota is used up — after its own
-	--- retries — the next of up to 3 fallbacks answers this request. The answer records the
+	--- fallback_models: when the request failed — after its own retries — because the model
+	--- is overloaded, out of quota or plan, doesn't exist, rate-limited, or hit a server error,
+	--- a transport error or a closed stream, the next of up to 3 fallbacks answers this request. The answer records the
 	--- model that produced it (`model` / `provider`) and `fallback_from`; `llm/fallback` and a
 	--- notification say what happened. The current model stays as it is.
 	local function fallback_worthy(res)

@@ -14,7 +14,7 @@
 ---@field copy? table /copy: { always_full = true } skips the code-block picker and copies the whole response
 ---@field editor? string editor for Ctrl+G (default $VISUAL / $EDITOR)
 ---@field effort? string invocation-only model effort override
----@field fallback_models? string[] up to 3 models (provider/id or alias) tried in order when the current one is overloaded, missing or out of quota
+---@field fallback_models? string[] up to 3 models (provider/id or alias) tried in order when the current one, after its own retries, is overloaded, out of quota or plan, missing, rate-limited, or fails with a server error, transport error or closed stream
 ---@field favorite_models? table models (provider/id or alias) the model-cycle key steps through; without it, the recently used models
 ---@field flavor? string theme flavor: auto (OSC 11 background query)|dark|light|installed name
 ---@field flavor_dark? string flavor selected by auto on a dark or unknown terminal background
