@@ -89,15 +89,22 @@ pub(crate) fn scan_catalog(cfg: &serde_json::Value) -> Result<(Vec<CatalogEntry>
                 });
                 continue;
             }
-            let name = m
-                .name
-                .clone()
-                .filter(|name| !name.is_empty() && !name.contains('.'))
-                .with_context(|| format!("{} needs a short plugin name without dots", d.display()))?;
-            if !source_names.insert(name.clone()) {
-                bail!("duplicate plugin name {name:?} in source {repo}");
-            }
-            out.push(CatalogEntry { name, repo: repo.clone(), dir: d, manifest: m });
+            // A nameless or duplicate entry is skipped and diagnosed like a bad manifest, so the
+            // rest of every catalog still loads (#1149).
+            let message = match m.name.clone().filter(|name| !name.is_empty() && !name.contains('.')) {
+                Some(name) if source_names.insert(name.clone()) => {
+                    out.push(CatalogEntry { name, repo: repo.clone(), dir: d, manifest: m });
+                    continue;
+                }
+                Some(name) => format!("duplicate plugin name {name:?} in source {repo}"),
+                None => format!("{} needs a short plugin name without dots", d.display()),
+            };
+            diagnostics.push(ManifestDiagnostic {
+                plugin: m.name.clone().unwrap_or(hint),
+                path: d.join("mare-plugin.toml").to_string_lossy().into_owned(),
+                constraint: None,
+                message,
+            });
         }
     }
     Ok((out, diagnostics))

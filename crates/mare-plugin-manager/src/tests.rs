@@ -38,7 +38,7 @@ fn catalog_uses_manifest_short_names_and_category_is_optional() {
 }
 
 #[test]
-fn catalog_rejects_duplicate_names_from_one_source() {
+fn catalog_skips_and_diagnoses_duplicate_names_from_one_source() {
     let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
     unsafe { std::env::set_var("MARE_HOME", home.path()) };
@@ -47,9 +47,15 @@ fn catalog_rejects_duplicate_names_from_one_source() {
         std::fs::create_dir_all(root.join(dir)).unwrap();
         std::fs::write(root.join(dir).join("mare-plugin.toml"), "name = 'same'\ncategory = 'agent'\n").unwrap();
     }
-    let err = extras_for(home.path(), &serde_json::json!({})).unwrap_err().to_string();
-    assert!(err.contains("same"), "{err}");
-    assert!(err.contains("duplicate"), "{err}");
+    let cfg = serde_json::json!({});
+    let items = extras_for(home.path(), &cfg).unwrap();
+    let plugins: Vec<_> = items.iter().map(|item| item.plugin.as_str()).collect();
+    assert_eq!(plugins, ["first"], "the first entry is kept, the duplicate skipped");
+    let diagnostics = diagnostics(&cfg);
+    assert!(
+        diagnostics.iter().any(|d| d.path.contains("second") && d.message.contains("duplicate plugin name \"same\"")),
+        "{diagnostics:?}"
+    );
 }
 
 #[test]
