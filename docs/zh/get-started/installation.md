@@ -202,6 +202,32 @@ docker run --rm -it -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:
 - Linux 的 `.deb` 与 `.rpm` 安装包（`amd64` 与 `arm64`）；
 - `checksums.txt`、Cosign 签名包（`checksums.txt.sigstore.json`）、SPDX SBOM（`*.sbom.spdx.json`）以及 SLSA 构建溯源证明（`multiple.intoto.jsonl`）。
 
+安装脚本和 `mare update` 只核对同一 Release 中 `checksums.txt` 列出的 SHA-256。若还要确认某个 Release 确实由本仓库的发布工作流构建，请使用 [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) v3 或更新版本。把 `vX.Y.Z` 换成 Release 标签，`<archive>` 换成你下载的文件：
+
+```sh
+# 先校验 checksums.txt 的签名，再校验压缩包的校验和
+cosign verify-blob checksums.txt \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/signalridge/mare/.github/workflows/release.yaml@refs/tags/vX.Y.Z
+sha256sum --ignore-missing -c checksums.txt   # macOS：shasum -a 256 --ignore-missing -c checksums.txt
+
+# 压缩包或安装包的 SLSA 构建溯源证明
+cosign verify-blob-attestation <archive> \
+  --bundle multiple.intoto.jsonl --type slsaprovenance \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/slsa-framework/slsa-github-generator/\.github/workflows/generator_generic_slsa3\.yml@' \
+  --certificate-github-workflow-repository signalridge/mare \
+  --certificate-github-workflow-ref refs/tags/vX.Y.Z
+
+# 容器镜像（镜像标签没有前导 "v"）
+cosign verify ghcr.io/signalridge/mare:X.Y.Z \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/signalridge/mare/.github/workflows/release.yaml@refs/tags/vX.Y.Z
+```
+
+`slsa-verifier` 目前无法校验这份溯源证明：发布工作流按提交固定 SLSA generator，而 `slsa-verifier` 只接受以标签引用的 generator。Release 不附带 GitHub artifact attestation，因此 `gh attestation verify` 不适用。
+
 每个压缩包里有一个与压缩包同名（不含扩展名）的目录，其中包含 `mare` 二进制文件（Windows 上为 `mare.exe`）、带有 Lua 类型定义的 `types/` 目录、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`licenses/cordis-LICENSE`、`licenses/RUST-THIRD-PARTY-NOTICES.txt` 以及 `README.md`。
 
 ## 从源码构建

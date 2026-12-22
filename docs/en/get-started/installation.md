@@ -202,6 +202,32 @@ Releases are published on GitHub at [`signalridge/mare`](https://github.com/sign
 - `.deb` and `.rpm` packages for Linux (`amd64` and `arm64`);
 - `checksums.txt`, its Cosign signature bundle (`checksums.txt.sigstore.json`), SPDX SBOMs (`*.sbom.spdx.json`), and SLSA provenance (`multiple.intoto.jsonl`).
 
+The installers and `mare update` check only the SHA-256 listed in `checksums.txt` from the same release. To also check that a release was built by this repository's release workflow, use [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) v3 or newer. Replace `vX.Y.Z` with the release tag and `<archive>` with the file you downloaded:
+
+```sh
+# Signature on checksums.txt, then the archive's checksum
+cosign verify-blob checksums.txt \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/signalridge/mare/.github/workflows/release.yaml@refs/tags/vX.Y.Z
+sha256sum --ignore-missing -c checksums.txt   # macOS: shasum -a 256 --ignore-missing -c checksums.txt
+
+# SLSA provenance for an archive or package
+cosign verify-blob-attestation <archive> \
+  --bundle multiple.intoto.jsonl --type slsaprovenance \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/slsa-framework/slsa-github-generator/\.github/workflows/generator_generic_slsa3\.yml@' \
+  --certificate-github-workflow-repository signalridge/mare \
+  --certificate-github-workflow-ref refs/tags/vX.Y.Z
+
+# Container image (image tags have no leading "v")
+cosign verify ghcr.io/signalridge/mare:X.Y.Z \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/signalridge/mare/.github/workflows/release.yaml@refs/tags/vX.Y.Z
+```
+
+`slsa-verifier` rejects this provenance for now, because the release workflow pins the SLSA generator by commit and `slsa-verifier` accepts only tagged generator references. Releases do not carry GitHub artifact attestations, so `gh attestation verify` does not apply.
+
 Each archive unpacks into a single directory of the same base name containing the `mare` binary (`mare.exe` on Windows), a `types/` directory with Lua type definitions, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses/cordis-LICENSE`, `licenses/RUST-THIRD-PARTY-NOTICES.txt`, and `README.md`.
 
 ## Build from source

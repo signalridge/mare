@@ -202,6 +202,32 @@ docker run --rm -it -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:
 - Linux 向けの `.deb` / `.rpm` パッケージ (`amd64` / `arm64`)
 - `checksums.txt`、Cosign 署名バンドル (`checksums.txt.sigstore.json`)、SPDX SBOM (`*.sbom.spdx.json`)、および SLSA provenance (`multiple.intoto.jsonl`)
 
+インストーラーと `mare update` が確認するのは、同じリリースの `checksums.txt` に記載された SHA-256 だけです。リリースがこのリポジトリのリリースワークフローでビルドされたことも確認するには、[Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) v3 以降を使います。`vX.Y.Z` はリリースタグに、`<archive>` はダウンロードしたファイルに置き換えてください:
+
+```sh
+# checksums.txt の署名を検証してから、アーカイブのチェックサムを確認
+cosign verify-blob checksums.txt \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/signalridge/mare/.github/workflows/release.yaml@refs/tags/vX.Y.Z
+sha256sum --ignore-missing -c checksums.txt   # macOS: shasum -a 256 --ignore-missing -c checksums.txt
+
+# アーカイブまたはパッケージの SLSA provenance
+cosign verify-blob-attestation <archive> \
+  --bundle multiple.intoto.jsonl --type slsaprovenance \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/slsa-framework/slsa-github-generator/\.github/workflows/generator_generic_slsa3\.yml@' \
+  --certificate-github-workflow-repository signalridge/mare \
+  --certificate-github-workflow-ref refs/tags/vX.Y.Z
+
+# コンテナイメージ (イメージタグには先頭の "v" が付きません)
+cosign verify ghcr.io/signalridge/mare:X.Y.Z \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/signalridge/mare/.github/workflows/release.yaml@refs/tags/vX.Y.Z
+```
+
+現時点では `slsa-verifier` はこの provenance を受け付けません。リリースワークフローが SLSA generator をコミットで固定しており、`slsa-verifier` はタグで参照された generator しか受け付けないためです。リリースには GitHub artifact attestation が付かないため、`gh attestation verify` は使えません。
+
 各アーカイブには、アーカイブと同じ名前 (拡張子なし) のディレクトリが 1 つ入っています。その中に `mare` バイナリ (Windows では `mare.exe`)、Lua 型定義の `types/` ディレクトリ、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`licenses/cordis-LICENSE`、`licenses/RUST-THIRD-PARTY-NOTICES.txt`、および `README.md` が含まれています。
 
 ## ソースからビルドする
