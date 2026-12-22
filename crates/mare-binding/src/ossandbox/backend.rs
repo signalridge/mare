@@ -351,7 +351,7 @@ impl Policy {
                         false
                     }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && p.file_name().is_some_and(|n| n == ".mare") => {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && super::policy::protected_when_missing(p) => {
                     #[cfg(target_os = "linux")]
                     {
                         !super::bwrap_guard::registry_usable(self) || !super::bwrap_guard::can_inspect_lifecycle()

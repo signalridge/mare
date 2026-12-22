@@ -38,13 +38,15 @@ Windows の既定層はネットワークを制御できず、mare はこの不�
 mare.plugin("permissions", {
   preset = "auto",
   writable = { "~/.cache/pip", "/data/scratch" },   -- extra writable directories (must exist; use physical paths, not symlinks)
-  deny_read = { "/home/alice/.ssh" },               -- literal absolute paths the sandbox hides from reads
+  deny_read = { "/home/alice/secrets" },            -- literal absolute paths the sandbox hides from reads
   accept_partial = { "fs_deny_read" },              -- required for deny_read; merges with default partial acceptances
   network = { default = "deny", allow = { "github.com", "*.npmjs.org" } },
 })
 ```
 
 追加の書き込み可能ディレクトリの相対パスは、作業ディレクトリを基準に解決されます。存在しないディレクトリやディレクトリでないものは通知付きでスキップされ、`mare doctor` が警告します。存在してもシンボリックリンクであるもの、またはシンボリックリンクの先にあるものは、スキップされずにサンドボックスのポリシーによって拒否されます。その物理パスを使ってください。`deny_read` を設定する場合は、バックエンドがパスのエイリアスや特殊マウントを完全には検証しないため、`accept_partial = { "fs_deny_read" }` が必要です (Windows では `mare sandbox setup` を実行して拡張層 ACL にも反映してください)。`network` は `true` (開放)、`false` (ブロック)、または `allow`、`deny`、`default`、`allow_local` を持つテーブルです。テーブルはローカルのフィルタリングプロキシを通じて強制されます。後述のネットワークポリシーを参照してください。
+
+Linux (bubblewrap) と macOS (Seatbelt) では、制限下のコマンドは標準の認証情報ストアを読み取れません: `~/.ssh`、`~/.aws`、`~/.azure`、`~/.gnupg`、`~/.kube`、`~/.docker`、`~/.netrc`、`~/.git-credentials`、`~/.config/gcloud`、`~/.config/gh`、および mare 自身の認証情報ファイル (`auth.json`、その復旧用コピー `auth.json.bak`、状態ディレクトリ内の `mcp-oauth` にある MCP OAuth トークン)。Windows 拡張層も同じパスを隠します (`mare sandbox setup --no-default-deny-read` で無効化できます)。Linux と macOS にはこれをまとめて無効にするスイッチはなく、ストアを 1 つずつ再び開きます。ストアをコマンドに使わせるには、たとえば SSH 経由の `git push` に必要な `~/.ssh` のように、そのパスを `readable` に追加してください。ストア内の任意のパス (`~/.ssh/known_hosts` など) を指定すると、秘密鍵を含むストア全体が再び開きます。書き込み可能ディレクトリがストアの内側にある場合も、そのストアは読み取り可能のままです。セッション中に読み取りを承認してもストアは再び開かず、開くのは `readable` だけです。Landlock のみの環境と Windows 既定層では隠せません。
 
 ## 承認
 
@@ -54,7 +56,7 @@ mare.plugin("permissions", {
 | --- | --- | --- |
 | Allow once | `y` | この呼び出しを実行します。 |
 | Allow for this session | `a` | この呼び出しを実行し、セッションの残りの間、同じ呼び出しは確認なしで実行します。シェルコマンドでの「同じ」とは、同じコマンド、ディレクトリ、要求されたスコープを指します。`git push` を承認しても `git push --force` は承認されません。 |
-| Allow and remember | `A` | ルールを保存して許可します。シェルコマンドでは、ルールは `git push` のような argv のプレフィックスで、ルールファイルに保存されてすべてのセッションで使われます。それ以外のツールでは、このセッションの間そのツールへのすべての呼び出しを許可します。 |
+| Allow and remember | `A` | ルールを保存して許可します。シェルコマンドでは、ルールは `git push` のような argv のプレフィックスで、ルールファイルに保存されてすべてのセッションで使われます。サンドボックスの外で実行されるツール (MCP ツールなど) では、ルールファイルにルールを保存し、すべてのプロジェクトと以降のセッションでそのツールへのすべての呼び出しを許可します。それ以外のツールでは、このセッションの間そのツールへのすべての呼び出しを許可します。 |
 | Deny | `n` | この呼び出しを拒否します。任意で理由を尋ねられ、モデルはツールの結果でそれを読みます。 |
 | Deny and stop | `Ctrl+C` | 拒否してターンを終了します。 |
 
@@ -144,7 +146,7 @@ mare --no-trust       # distrust it for this run, whatever was saved
 
 ## オペレーティングシステムのサンドボックス
 
-サンドボックスは、ツールのために mare が起動するプロセス (`bash` ツールやその他のコマンドツール) と、mare 自身のファイルプリミティブによるファイルアクセスを、セッションの現在のプリセットで制限します。レベルは `read-only`、`workspace-write`、`danger-full-access` の 3 つです。`workspace-write` では、書き込み可能なルートは、作業ディレクトリ、`--add-dir` または `/add-dir` で追加したディレクトリ (シンボリックリンクを含まず、ホスト保護パス・プロジェクト保護パスと重ならない既存の物理絶対ディレクトリ)、プラットフォームの一時領域、`writable` です。ワークスペース内でも、バックエンドが `fs_protect` を報告する場合は、制限されたプロセスにとって `.git` と `.mare` は読み取り専用のままです (Landlock と Windows の各層は報告しません)。
+サンドボックスは、ツールのために mare が起動するプロセス (`bash` ツールやその他のコマンドツール) と、mare 自身のファイルプリミティブによるファイルアクセスを、セッションの現在のプリセットで制限します。レベルは `read-only`、`workspace-write`、`danger-full-access` の 3 つです。`workspace-write` では、書き込み可能なルートは、作業ディレクトリ、`--add-dir` または `/add-dir` で追加したディレクトリ (シンボリックリンクを含まず、ホスト保護パス・プロジェクト保護パスと重ならない既存の物理絶対ディレクトリ)、プラットフォームの一時領域、`writable` です。ワークスペース内でも、バックエンドが `fs_protect` を報告する場合は、制限されたプロセスにとって `.git`、`.mare`、`.agents` は読み取り専用のままで、存在しない `.mare` や `.agents` も作成できません (Landlock と Windows の各層は報告しません)。
 
 ![3 プラットフォームの OS サンドボックスバックエンドとプローブ能力の比較](../../assets/diagrams/sandbox-backends.svg)
 
@@ -171,8 +173,9 @@ mare.plugin("permissions", { accept_partial = { "network" } })
 
 ## 保護されないもの
 
-- 読み取りは既定で開放: `auto` と `read-only` では、`deny_read` または Windows 拡張層の既定対象でない限り、`~/.ssh` を含めユーザーが読めるファイルを参照でき、その内容はモデルプロバイダーへ送信され得ます。
+- 読み取りは既定で開放: `auto` と `read-only` では、上記の既定の認証情報ストアと `deny_read` のパスを除き、ユーザーが読めるファイルを参照でき、その内容はモデルプロバイダーへ送信され得ます。Landlock のみの環境と Windows 既定層では、認証情報ストアも読み取れます。
 - `network` を変更しない限り、`auto` では外向きネットワークが許可されます。
+- ネットワークが開放されている間 (`auto` の既定)、制限下のコマンドは到達できるホストの Unix ソケット (`/run/user/<uid>/` 配下のユーザー D-Bus/systemd バスや Docker ソケットなど) に接続できます。その背後のサービスはサンドボックス外であなたの権限で動作します。`network = false` または `allow` / `deny` テーブルを設定すると Unix ソケットはブロックされます。
 - `full-access` と承認済みの非制限ツール呼び出しはサンドボックス外で実行されます。`auto` ではローカルサンドボックス外のツール (MCP など) は実行前に確認します。
 - Landlock と Windows 既定層は `.git`・`.mare` を保護しません。Windows 既定層は読み取りとネットワークも制御しません。
 - サンドボックスは仮想マシンではありません。カーネル・ユーザー・ホームディレクトリを共有するため、`write:.git` の許可はサンドボックス外で実行される git フック変更を可能にします。

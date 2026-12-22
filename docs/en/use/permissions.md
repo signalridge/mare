@@ -38,13 +38,15 @@ The default Windows tier cannot control the network, and mare accepts that gap w
 mare.plugin("permissions", {
   preset = "auto",
   writable = { "~/.cache/pip", "/data/scratch" },   -- extra writable directories (must exist; use physical paths, not symlinks)
-  deny_read = { "/home/alice/.ssh" },               -- literal absolute paths the sandbox hides from reads
+  deny_read = { "/home/alice/secrets" },            -- literal absolute paths the sandbox hides from reads
   accept_partial = { "fs_deny_read" },              -- required for deny_read; merges with default partial acceptances
   network = { default = "deny", allow = { "github.com", "*.npmjs.org" } },
 })
 ```
 
 Relative extra writable directories are resolved against the working directory. A directory that does not exist, or is not a directory, is skipped with a notice and flagged by `mare doctor`. A directory that exists but is a symlink, or lies behind one, is refused by the sandbox policy instead of being skipped; use its physical path. Setting `deny_read` requires `accept_partial = { "fs_deny_read" }` because backends do not yet verify path changes, aliases, or special mounts for per-policy deny rules (and on Windows, run `mare sandbox setup` to enforce `plugins.permissions.deny_read` via enhanced-tier ACLs). `network` is `true` (open), `false` (blocked) or a table with `allow`, `deny`, `default` and `allow_local`. A table is enforced through a local filtering proxy; see network policy below.
+
+On Linux (bubblewrap) and macOS (Seatbelt), confined commands cannot read the standard credential stores: `~/.ssh`, `~/.aws`, `~/.azure`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.netrc`, `~/.git-credentials`, `~/.config/gcloud`, `~/.config/gh`, and mare's own credential files (`auth.json`, its `auth.json.bak` recovery copy and the MCP OAuth tokens in `mcp-oauth` under the state directory). The Windows enhanced tier hides the same paths (opt out with `mare sandbox setup --no-default-deny-read`). Linux and macOS have no switch to turn this off; you re-open one store at a time. To let commands use a store, for example `~/.ssh` for `git push` over SSH, list that path in `readable`. Naming any path inside a store, such as `~/.ssh/known_hosts`, re-opens the whole store, private keys included. A store also stays readable when a writable directory lies inside it. Approving a read during a session does not re-open a store; only `readable` does. Landlock alone and the Windows default tier cannot hide them.
 
 ## Approvals
 
@@ -54,7 +56,7 @@ When a tool call needs your decision, mare shows a dialog titled `Allow <tool>?`
 | --- | --- | --- |
 | Allow once | `y` | Run this call. |
 | Allow for this session | `a` | Run this call, and the same call again without asking, for the rest of the session. For shell commands "the same" means the same command, directory and requested scope: approving `git push` does not approve `git push --force`. |
-| Allow and remember | `A` | Save a rule and allow. For shell commands the rule is an argv prefix such as `git push`, saved in the rules file and used by every session. For other tools it allows all calls to that tool for this session. |
+| Allow and remember | `A` | Save a rule and allow. For shell commands the rule is an argv prefix such as `git push`, saved in the rules file and used by every session. For tools that run outside the sandbox (such as MCP tools) it saves a rule in the rules file that allows every call to that tool in all projects and later sessions. For other tools it allows all calls to that tool for this session. |
 | Deny | `n` | Refuse this call. You are asked for an optional reason, which the model reads in the tool result. |
 | Deny and stop | `Ctrl+C` | Refuse and end the turn. |
 
@@ -144,7 +146,7 @@ Trust only covers loading project files. MCP servers from the project have their
 
 ## The operating-system sandbox
 
-The sandbox confines the processes mare starts for tools (the `bash` tool, other command tools) and file access made by mare's own file primitives, using the session's current preset. There are three levels: `read-only`, `workspace-write` and `danger-full-access`. Inside `workspace-write` the writable roots are the working directory, extra workspace directories added with `--add-dir` or `/add-dir` (existing absolute physical directories that do not overlap host-protected or project-protected paths), the platform temp areas and `writable`. Inside the workspace, `.git` and `.mare` stay read-only for confined processes when the backend reports `fs_protect`; Landlock and the Windows tiers do not.
+The sandbox confines the processes mare starts for tools (the `bash` tool, other command tools) and file access made by mare's own file primitives, using the session's current preset. There are three levels: `read-only`, `workspace-write` and `danger-full-access`. Inside `workspace-write` the writable roots are the working directory, extra workspace directories added with `--add-dir` or `/add-dir` (existing absolute physical directories that do not overlap host-protected or project-protected paths), the platform temp areas and `writable`. Inside the workspace, `.git`, `.mare` and `.agents` stay read-only for confined processes, and a missing `.mare` or `.agents` cannot be created when the backend reports `fs_protect`; Landlock and the Windows tiers do not.
 
 ![Three-platform OS sandbox backends and probed capabilities](../../assets/diagrams/sandbox-backends.svg)
 
@@ -171,8 +173,9 @@ In `auto`, `network = true` leaves the network open for sandboxed commands (the 
 
 ## What is not protected
 
-- Reads are open by default: under `auto` and `read-only`, a confined command can read any file your user can (including `~/.ssh`) unless listed in `deny_read` or hidden by the Windows enhanced tier's defaults. Anything read can be sent to the model provider.
+- Reads are open by default: under `auto` and `read-only`, a confined command can read any file your user can, except the default credential stores above and paths listed in `deny_read`. Under Landlock alone and the Windows default tier, the credential stores are readable too. Anything read can be sent to the model provider.
 - `auto` allows outbound network unless you change `network`.
+- With the network open (the `auto` default), a confined command can connect to host Unix sockets it can reach, such as the user D-Bus/systemd bus under `/run/user/<uid>/` or the Docker socket. The services behind them act with your rights outside the sandbox. Setting `network = false` or an `allow` / `deny` table blocks Unix sockets.
 - `full-access` and approved unconfined tool calls run without a sandbox. Under `auto`, tools outside the local sandbox (such as MCP tools) ask before running.
 - Landlock and the Windows default tier do not protect `.git` or `.mare`; the Windows default tier does not control reads or network.
 - The sandbox is not a VM: it shares your kernel, user, and home directory. Approving `write:.git` lets a command edit git hooks that execute outside the sandbox.

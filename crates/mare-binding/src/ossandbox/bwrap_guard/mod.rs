@@ -619,7 +619,7 @@ pub(super) fn prepare_paths(policy: &Policy, paths: &[PathBuf]) -> Result<Vec<Sy
     let candidates: Vec<_> = paths
         .iter()
         .filter(|p| {
-            if p.file_name().is_none_or(|name| name != ".mare") || grants.iter().any(|g| p.starts_with(g)) {
+            if !super::policy::protected_when_missing(p) || grants.iter().any(|g| p.starts_with(g)) {
                 return false;
             }
             match std::fs::symlink_metadata(p) {
