@@ -103,6 +103,61 @@ async fn edit_after_the_file_changed_on_disk_is_refused() {
     .await
 }
 
+/// #1136: a full-file `write` over an existing file needs the read in context; after compaction
+/// summarizes that read away, the overwrite is refused until the file is read again.
+/// Ported from dim `crates/dim-agent-capabilities/src/workspace_tools/files/write.rs:303-307`
+/// (`WriteBinding::Compacted`) and `docs/requirements/context-compaction-and-prompts.md:26`.
+#[tokio::test]
+async fn write_after_the_read_was_compacted_out_of_context_is_refused_until_read_again() {
+    local(async {
+        let env = TestEnv::new().await;
+        let f = env.cwd.join("big.rs");
+        let original: String = (0..300).map(|i| format!("fn keep_{i}() {{ /* original code */ }}\n")).collect();
+        std::fs::write(&f, &original).unwrap();
+        let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
+        let script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "big.rs" } }] },
+            { "text": "read it" },
+            { "text": "## Summary\nThe user asked to look at big.rs; it was read." }
+        ]);
+        let h = env
+            .host()
+            .builtins(&["compact", "usage", "tools-apply-patch"])
+            .faux(script)
+            .config(cfg)
+            .no_session()
+            .build_exposed()
+            .await;
+        // the model reads the file in a real turn
+        let res = h.prompt("look at big.rs", json!({})).await.unwrap();
+        assert_eq!(res["text"], "read it", "{res}");
+        let before: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
+        assert!(before.contains("keep_299"), "the read result is in context before compaction");
+        // compaction summarizes the read away
+        global(&h, "K", h.service_table("compact").unwrap());
+        assert!(eval::<bool>(&h, "return K:run().status == 'compacted'").await, "compaction ran");
+        let after: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
+        assert!(!after.contains("keep_299"), "the read result is gone from context: {after}");
+        // a rewrite from memory: the file on disk is unchanged since the read
+        let w = call(&h, "write", json!({ "path": "big.rs", "content": "fn keep_0() {}\n" })).await;
+        let on_disk = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(
+            w["is_error"],
+            true,
+            "write over a file whose read was compacted out must be refused; got {w}; file now has {} bytes (was {})",
+            on_disk.len(),
+            original.len()
+        );
+        assert_eq!(on_disk, original, "the refused write changes nothing");
+        // reading again makes the overwrite allowed
+        call(&h, "read", json!({ "path": "big.rs" })).await;
+        let ok = call(&h, "write", json!({ "path": "big.rs", "content": "fn keep_0() {}\n" })).await;
+        assert!(ok["is_error"] != true, "{ok}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn edits_are_atomic_and_keep_crlf_and_permissions() {
     local(async {

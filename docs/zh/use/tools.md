@@ -22,7 +22,7 @@ mare 的全部内置工具都由 Lua 插件（`tools`、`tools-apply-patch`、`j
 
 ### 先读后改与编辑模式
 
-`tools` 插件默认开启 `read_before_edit = true`：`edit`、`apply_patch` 和覆盖已有文件的 `write` 要求当前会话先读过该文件，并且若磁盘文件自读取后发生变化就会拒绝写入。
+`tools` 插件默认开启 `read_before_edit = true`：`edit`、`apply_patch` 和覆盖已有文件的 `write` 要求当前会话先读过该文件，并且若磁盘文件自读取后发生变化就会拒绝写入。压缩之后，之前的读取可能已不在上下文中，因此覆盖写的 `write` 需要重新读取该文件（读一部分即可）；`edit` 和 `apply_patch` 仍然允许，因为它们精确匹配的旧文本已能说明模型掌握当前内容。
 
 在 `init.lua` 中调整编辑模式与超时参数：
 
