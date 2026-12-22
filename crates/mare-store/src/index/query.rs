@@ -34,6 +34,8 @@ pub struct Query {
     pub path: Option<String>,
     /// sessions whose parent (fork origin / sub-agent owner) is this id
     pub parent_session_id: Option<String>,
+    /// only sessions whose header `origin` is one of these; `""` stands for a header without one
+    pub origins: Option<Vec<String>>,
     pub limit: Option<i64>,
     pub offset: i64,
 }
@@ -87,6 +89,12 @@ impl Query {
         if self.nonempty {
             w.push_str(" AND message_count > 0");
         }
+        if let Some(origins) = &self.origins {
+            w.push_str(" AND COALESCE(origin, '') IN (");
+            w.push_str(&vec!["?"; origins.len()].join(", "));
+            w.push(')');
+            p.extend(origins.iter().cloned().map(Sql::Text));
+        }
         (w, p)
     }
 
@@ -120,6 +128,7 @@ impl Query {
             && self.session_id_prefix.as_deref().is_none_or(|p| r.session_id.starts_with(p))
             && path_ok
             && (!self.nonempty || r.message_count > 0)
+            && self.origins.as_ref().is_none_or(|o| o.iter().any(|x| x == r.origin.as_deref().unwrap_or("")))
     }
 }
 

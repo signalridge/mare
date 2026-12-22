@@ -2871,7 +2871,10 @@ async fn context_basis_invalidates_measured_usage_on_model_switch_and_restores_o
 async fn session_resume_marks_trailing_empty_usage_turn_as_estimated() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).build().await;
+        // seed a session started in the TUI: `-c` there skips headless sessions (#1164)
+        let mut seed = env.host().builtins(&["compact", "usage"]).faux(json!([]));
+        seed.opts.mode = Mode::Tui;
+        let h = seed.build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         global(&h, "K", h.service_table("compact").unwrap());

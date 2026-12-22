@@ -19,6 +19,7 @@
 - 以换行符结尾但无法解析的行被视为损坏。mare 绝不会以写入方式打开这样的文件，也不会重写它；你可以只读查看，或从稳定的快照分叉。
 - 同一时间只有一个进程写入某个会话，通过会话旁边的锁文件强制保证。如果另一个进程已将其打开，mare 会提供只读视图或分叉。
 - mare 打开会话时记录一个 `running` 标记，正常退出时记录一个 `closed` 标记。最后一个标记是 `running` 的会话是被中断的。它在 `/resume` 选择器中显示为已崩溃；10 分钟内在 TUI 中恢复会自动重放该被中断的请求一次，更早、已重试过或非 TUI 下的中断可通过 `/continue` 手动恢复。
+- 崩溃时正在运行的工具调用，在恢复或分叉会话时绝不会被重新运行，而是记录一个结果。尚未开始的调用为 `interrupted`（可以安全地再次运行）。已开始但没有保存结果的调用，除非其工具为 `side_effect = "read"`，否则为 `outcome_unknown`，并提示模型在再次运行前先检查实际状态。未完成的只读调用为 `interrupted`。
 
 ## 恢复与继续
 
@@ -43,6 +44,8 @@ mare -r ./some/session.jsonl # by file path
 | `--no-session` | 不保存会话。mare 仍可能写入运行时文件和每次运行的快照，工具也可以写文件。该会话无法恢复，并且与 `-c` 或 `-r` 一起使用会报错。 |
 
 在交互式 UI 中，`-r <text>` 如果不是完整的 id、`-N` 或文件路径，就会打开选择器并把该文本作为搜索词。在无界面运行中，匹配多个会话的名称或前缀会报错并列出候选项；mare 从不替你选择“最新的”。找不到的会话是错误（退出码 1），绝不会悄悄新建会话。
+
+每个会话都会记录它的创建者：TUI、无界面运行（`mare -p`）、`mare acp` 或 `mare rpc`。在 TUI 中，`-c`、`-r -N` 和选择器只看在 TUI 中开始的会话（以及 mare 开始记录这一信息之前保存的会话），因此脚本运行不会成为 `mare -c` 要继续的会话。通过 ACP 连接的编辑器（如 Zed）以及以 RPC 模式运行的 `mare --web` 中的会话也不算 TUI 会话。在选择器中按 `Ctrl+B` 会把其他会话也列出来，`-r <id>` 或 `/resume <id 或名称>` 可以恢复任何会话。无界面运行的 `-c` 和 `-r -N` 会考虑所有会话。
 
 如果你恢复的会话记录于另一个目录，TUI 会询问使用哪个目录。`session` 插件的选项 `resume_cwd` 接受 `"ask"`（默认）、`"current"` 或 `"session"`。
 
@@ -78,7 +81,7 @@ mare -p --resume "$id" "now rank them by risk"
 | `/archive` | 将会话标记为已归档并开始新会话。文件保留。 |
 | `/delete` | 确认后删除此会话。 |
 
-选择器按键：`Ctrl+D` 删除、`Ctrl+R` 重命名、`Ctrl+S` 按创建时间或更新时间排序、`Ctrl+F` 只显示已命名的、`Ctrl+A` 显示已归档的、`Ctrl+X` 归档、`Ctrl+E` 展开、`Ctrl+T` 对话记录、`Ctrl+L` 更改布局。`session` 插件的选项 `picker_style` 可选 `"comfortable"`（默认）、`"dense"` 或 `"cards"`。
+选择器按键：`Ctrl+D` 删除、`Ctrl+R` 重命名、`Ctrl+S` 按创建时间或更新时间排序、`Ctrl+F` 只显示已命名的、`Ctrl+A` 显示已归档的、`Ctrl+B` 同时显示无界面、ACP 和 RPC 会话、`Ctrl+X` 归档、`Ctrl+E` 展开、`Ctrl+T` 对话记录、`Ctrl+L` 更改布局。`session` 插件的选项 `picker_style` 可选 `"comfortable"`（默认）、`"dense"` 或 `"cards"`。
 
 ### 撤销与回退
 

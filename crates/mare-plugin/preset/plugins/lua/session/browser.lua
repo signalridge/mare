@@ -49,12 +49,14 @@ return function(deps)
 	--- (`any`: empty and archived ones too — resolving an id or a name), one page
 	--- of `limit` rows (nil: all). A row whose file is gone (deleted behind the index's back,
 	--- until the next reconcile) is skipped, never resumed as a new empty session. Returns the
-	--- rows and how many the index holds in all.
-	local function index_rows(all, include_current, any, limit, project)
+	--- rows and how many the index holds in all. In the TUI a listing (not `any`) holds the
+	--- sessions started interactively unless `all_origins` (session.origin).
+	local function index_rows(all, include_current, any, limit, project, all_origins)
 		local rows, total, unsupported = mare.store.index_read({
 			scope = all and "all" or (project and "project" or "cwd"),
 			archived = any and "any" or false,
 			nonempty = not any,
+			origin = not any and require("session.origin").filter(all_origins) or nil,
 			limit = limit,
 		})
 		refresh.warn_unsupported(unsupported)
@@ -345,6 +347,10 @@ return function(deps)
 		opt("all", not st.named)
 		spans[#spans + 1] = ui.Span(" ")
 		opt("named", st.named)
+		if st.all_origins then
+			spans[#spans + 1] = ui.Span(" · "):hl("MareSubtle")
+			opt("non-interactive", true)
+		end
 		return ui.Line(spans)
 	end
 

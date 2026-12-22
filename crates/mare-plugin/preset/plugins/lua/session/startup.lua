@@ -181,9 +181,20 @@ return function(D)
 			local list = index_list(args.all, nil, nil, 20)
 			if not list[1] then
 				-- not indexed yet (the index line is written in the background): the newest
-				-- session file here that has more than its header
+				-- session file here that has more than its header. An archived one is never
+				-- continued (as `-r` refuses it): the scan doesn't read the archive record, the
+				-- index row does.
+				local function archived(f)
+					local sid = f.header.session_id
+					if type(sid) ~= "string" then
+						return false
+					end
+					local rows = mare.store.index_read({ session_id = sid, kind = "any", archived = "any" })
+					return rows[1] ~= nil and rows[1].archived == true
+				end
+				local origin = require("session.origin")
 				for _, f in ipairs(mare.store.list(dir)) do
-					if f.header and f.size > 0 and f.path ~= S.path then
+					if f.header and f.size > 0 and f.path ~= S.path and origin.listed(f.header) and not archived(f) then
 						local ok, tail = pcall(mare.store.read_tail, f.path, 2)
 						if ok and #tail > 1 then
 							list[1] = { path = f.path }

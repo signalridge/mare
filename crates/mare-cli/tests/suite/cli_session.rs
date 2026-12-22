@@ -336,3 +336,38 @@ fn session_usage_errors_and_corrupt_state_exit_2() {
         String::from_utf8_lossy(&corrupt.stderr)
     );
 }
+
+/// Issue #1161: `-c` must not continue a session the user archived. With the only session
+/// of the directory archived, the index path finds nothing, and the "not indexed yet"
+/// directory-scan fallback must not pick the archived file either. Codex's latest-session
+/// lookup (`--last`) asks for `archived: Some(false)` (codex-rs/tui/src/lib.rs:937) and keeps
+/// archived rollouts in their own directory (codex-rs/rollout/src/lib.rs:99-100); no reference
+/// has a test for this case.
+#[test]
+fn cli_continue_does_not_resume_archived_session() {
+    let s = Sessions::new();
+    let id = s.create(&s.work, "archived only");
+    s.turn(&s.work, &id);
+    // control: before archiving, `-c` continues it
+    s.ok(&s.work, &["-c", "-p", "--model", "faux/echo", "--yolo", "control"]);
+    s.ok(&s.work, &["session", "archive", &id]);
+    // `-r <id>` already refuses the archived session
+    let by_id = s.run(&s.work, &["--resume", &id, "-p", "--model", "faux/echo", "--yolo", "x"]);
+    assert!(!by_id.status.success(), "-r on an archived session must be refused");
+    let path = s.list(&s.work, &["--archived"]).into_iter().find(|r| r["session_id"] == id.as_str()).unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before = std::fs::read_to_string(&path).unwrap();
+
+    let out = s.run(&s.work, &["-c", "-p", "--model", "faux/echo", "--yolo", "after archive"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !out.status.success() && stderr.contains("no session to continue"),
+        "-c must refuse when the only session here is archived (archived id {id}); status={:?} stderr={stderr} stdout={}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(before, after, "the archived session file must not receive new turns");
+}

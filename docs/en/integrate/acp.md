@@ -52,11 +52,12 @@ The server implements these messages:
 
 | Message | Kind | Behavior |
 |---|---|---|
-| `initialize` | request | Returns the lower of the client's requested protocol version and the server's `ProtocolVersion::LATEST`; advertises HTTP MCP, image and embedded-context prompts, `loadSession`, and session list, resume and close. |
+| `initialize` | request | Returns the lower of the client's requested protocol version and the server's `ProtocolVersion::LATEST`; advertises HTTP MCP, image and embedded-context prompts, `loadSession`, and session list, resume, close and fork. |
 | `authenticate` | request | The server does not require authentication and returns an empty success response. |
 | `session/new` | request | Starts a new mare session in the `cwd` the client sends and returns its id. |
 | `session/load` | request | Reopens a saved, inactive session in its original `cwd` and replays its history via `session/update` before responding. For compacted sessions, only the compacted context is replayed. |
 | `session/resume` | request | Reopens a saved, inactive session in its original `cwd`. |
+| `session/fork` | request | Starts a new session in the source session's `cwd` from the history of a session that is active in this server or saved and inactive, and returns the new id. The source session does not change. The history is not replayed; close the fork and call `session/load` to see it. This method is still marked unstable in ACP. |
 | `session/list` | request | Lists saved, inactive sessions, optionally filtered by `cwd`. |
 | `session/close` | request | Closes an active session. |
 | `session/set_config_option` | request | Changes a session's model or reasoning effort. |
@@ -66,7 +67,7 @@ The server implements these messages:
 
 Each `session/new` creates a separate mare host for the given `cwd`, so several sessions in different folders can run side by side. Project trust is decided per session workspace: ACP honors explicit `--trust` and `--no-trust` flags first, then falls back to the saved decision in `trust.json` or `MARE_TRUST_DEFAULT` (see [Permissions](../use/permissions.md)). ACP never prompts interactively for project trust. Until a folder is trusted, its project plugins, skills and prompts do not load. Record a decision once with `mare trust` in that folder, or pass `--trust` / `--no-trust` explicitly.
 
-The `mcpServers` supplied with `session/new`, `session/load`, or `session/resume` are accepted for HTTP(S) and stdio transports; stdio commands must be absolute paths. SSE transport is not supported. See [MCP](../use/mcp.md) for mare's own MCP configuration.
+The `mcpServers` supplied with `session/new`, `session/load`, `session/resume`, or `session/fork` are accepted for HTTP(S) and stdio transports; stdio commands must be absolute paths. SSE transport is not supported. See [MCP](../use/mcp.md) for mare's own MCP configuration.
 
 ### Prompts
 

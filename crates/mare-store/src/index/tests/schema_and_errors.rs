@@ -155,7 +155,8 @@ fn project_scope_includes_subdirectories_of_the_repository() {
 #[test]
 fn unknown_schema_is_discarded_and_rebuilt_from_sessions_without_backup() {
     let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-    for version in [0, 1, 99] {
+    // only older (or unstamped) versions: a newer one is left alone, see the next test
+    for version in [0, 1] {
         let dir = OwnedTempDir::new();
         let root = dir.path();
         let session = root.join("--w--/s.jsonl");
@@ -171,6 +172,36 @@ fn unknown_schema_is_discarded_and_rebuilt_from_sessions_without_backup() {
         assert_eq!(std::fs::read(&session).unwrap(), before);
         assert!(!std::fs::read_dir(root).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".bad-")));
     }
+}
+
+/// #1148: an index written by a newer mare (`user_version` above ours) is left alone: this
+/// process runs degraded (open fails, sessions are listed by scanning the files) and the newer
+/// index keeps its rows and version, so switching back to the newer mare needs no rebuild.
+/// Same edge as Codex `open_state_sqlite_tolerates_newer_applied_migrations`
+/// (codex-rs/state/src/runtime.rs:736; rationale codex-rs/state/src/migrations.rs:20-25).
+#[test]
+fn a_newer_schema_index_survives_open_and_the_open_reports_degraded() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = OwnedTempDir::new();
+    let root = dir.path();
+    let session = root.join("--w--/s.jsonl");
+    append(&session, &[header("s", "/w"), user("m", "hello", 1)]);
+    let mut ix = Index::open(root).unwrap();
+    ix.ensure_built().unwrap();
+    drop(ix);
+    let newer = SCHEMA_VERSION + 1;
+    let db = root.join(DB_NAME);
+    Connection::open(&db).unwrap().execute_batch(&format!("PRAGMA user_version = {newer};")).unwrap();
+
+    let opened = Index::open(root);
+    let status = opened.as_ref().map(|ix| format!("{:?}", ix.status())).map_err(|e| format!("{e:#}"));
+    drop(opened);
+
+    let c = Connection::open(&db).unwrap();
+    let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    let rows: i64 = c.query_row("SELECT count(*) FROM sessions", [], |r| r.get(0)).unwrap_or(-1);
+    assert_eq!((version, rows), (newer, 1), "the newer index must keep its version and rows; open returned {status:?}");
+    assert!(status.is_err(), "the older process must run degraded, got {status:?}");
 }
 
 #[test]
@@ -294,13 +325,13 @@ fn a_live_index_guard_prevents_replacing_an_unsupported_schema() {
     let session = root.join("--w--/s.jsonl");
     append(&session, &[header("s", "/w")]);
     let ix = Index::open(root).unwrap();
-    ix.conn.pragma_update(None, "user_version", 99).unwrap();
+    ix.conn.pragma_update(None, "user_version", 1).unwrap();
     let err = match Index::open(root) {
         Ok(_) => panic!("live index was replaced"),
         Err(e) => e.to_string(),
     };
     assert!(err.contains("in use") && err.contains("cannot rebuild"), "{err}");
-    assert_eq!(ix.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 99);
+    assert_eq!(ix.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
     drop(ix);
     let mut rebuilt = Index::open(root).unwrap();
     rebuilt.ensure_built().unwrap();
@@ -317,14 +348,14 @@ fn schema_version_committed_in_wal_is_detected() {
     std::fs::create_dir_all(&snapshot).unwrap();
     let db = live.join(DB_NAME);
     let c = Connection::open(&db).unwrap();
-    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE x(a); PRAGMA user_version=99;")
+    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE x(a); PRAGMA user_version=1;")
         .unwrap();
     std::fs::copy(&db, snapshot.join(DB_NAME)).unwrap();
     std::fs::copy(live.join("index.sqlite-wal"), snapshot.join("index.sqlite-wal")).unwrap();
     drop(c);
     append(&snapshot.join("--w--/s.jsonl"), &[header("s", "/w")]);
     let mut ix = Index::open(&snapshot).unwrap();
-    assert!(matches!(ix.status(), Status::Rebuilt(why) if why.contains("schema version 99")));
+    assert!(matches!(ix.status(), Status::Rebuilt(why) if why.contains("schema version 1,")));
     ix.ensure_built().unwrap();
     assert_eq!(ids(&all(&ix)), ["s"]);
 }
@@ -341,7 +372,7 @@ fn inaccessible_index_directory_reports_error_and_preserves_session() {
     let before = std::fs::read(&session).unwrap();
     let db = root.join(DB_NAME);
     let c = Connection::open(&db).unwrap();
-    c.execute_batch("CREATE TABLE old(x); PRAGMA user_version=99;").unwrap();
+    c.execute_batch("CREATE TABLE old(x); PRAGMA user_version=1;").unwrap();
     drop(c);
     std::fs::write(root.join("index.sqlite.lock"), "").unwrap();
     std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o500)).unwrap();

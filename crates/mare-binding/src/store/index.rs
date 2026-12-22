@@ -34,7 +34,8 @@ fn ready_index(root: &Path) -> anyhow::Result<mare_store::index::Shared> {
 /// `index_read` options: scope = "all" | "cwd" | "project" (default "all"; `cwd` defaults to
 /// `mare.cwd`), archived = false | true | "any" (default false), kind = "session" | "main" |
 /// "fork" | "agent" | "any" (default "session": main sessions and forks), nonempty, session_id,
-/// session_id_prefix, path, parent_session_id, limit, offset.
+/// session_id_prefix, path, parent_session_id, origin (a list of header origins; `""` matches a
+/// header without one), limit, offset.
 fn query_of(lua: &Lua, opts: Option<Table>) -> mlua::Result<Query> {
     let mut q = Query { archived: Some(false), ..Default::default() };
     let Some(o) = opts else { return Ok(q) };
@@ -66,6 +67,7 @@ fn query_of(lua: &Lua, opts: Option<Table>) -> mlua::Result<Query> {
     q.nonempty = o.get::<Option<bool>>("nonempty")?.unwrap_or(false);
     (q.session_id, q.session_id_prefix, q.path, q.parent_session_id) =
         (s("session_id")?, s("session_id_prefix")?, s("path")?, s("parent_session_id")?);
+    q.origins = o.get::<Option<Vec<String>>>("origin")?;
     q.limit = o.get::<Option<i64>>("limit")?;
     q.offset = o.get::<Option<i64>>("offset")?.unwrap_or(0);
     Ok(q)

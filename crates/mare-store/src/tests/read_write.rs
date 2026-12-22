@@ -591,7 +591,7 @@ fn a_create_new_session_file_can_be_opened_written_and_reopened() {
 #[test]
 fn format_v3_rejects_v2_and_normalizes_header_and_index_vocabulary() {
     assert_eq!(CURRENT_VERSION, 3, "session journal format version must be 3");
-    assert_eq!(crate::index::SCHEMA_VERSION, 7, "session index schema version must be 7");
+    assert_eq!(crate::index::SCHEMA_VERSION, 8, "session index schema version must be 8");
 
     let v2_header = json!({
         "type": "session",

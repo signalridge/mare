@@ -85,12 +85,15 @@ mare が書き込む実行時状態です。再構築できるセッションイ
 | パス | 用途 |
 |---|---|
 | `<time>_<id8>.jsonl` | 1 つのセッション。エントリの追記専用のログで、これが唯一の情報源です。名前は、開始時刻 (`2026-11-14T09-30-00`) と ID の末尾 8 文字です。 |
-| `<time>_<id8>.jsonl.lock` | 唯一のライターのロック。その隣の `.lock.rollback` と `.lock.commit` ファイルは、クラッシュ復旧用のデータを保持します。 |
-| `<time>_<id8>.jsonl.v<N>` | セッションファイルを書き換える前に作られるバックアップ。 |
+| `<time>_<id8>.jsonl.gz` | しばらく使われていないセッションログを、データを失わずに圧縮したもの。mare はそのまま読み、セッションに再び書き込むときに `.jsonl` に戻します。`compress_cold_logs` で無効にできます ([オプション](../configure/options.md) を参照)。 |
+| `<time>_<id8>.jsonl.lock` | 唯一のライターのロック。その隣の `.lock.commit` は、ログのうち確実にディスクに書かれた長さを記録し、フォークがロックを取らずにセッションを読めるようにします。なくなった場合は mare が作り直します。 |
 | `<time>_<id8>.attachments/` | セッションとともに保存される画像。 |
 | `<time>_<id8>.jsonl.snapshots/` | セッションのファイルスナップショットのジャーナル。 |
-| `agents/<run>/<seq>-<label>.jsonl` | サブエージェントのセッション。親にリンクされています。 |
+| `agents/<run>/<seq>-<label>.jsonl` | サブエージェントのセッション。親にリンクされています。同じく `.gz`、`.lock`、`.lock.commit` の関連ファイルを持ちます。 |
 | `index.sqlite` (`sessions/` 内) | `/resume`、`-c`、ID 検索向けの再構築可能な SQLite インデックス。セッションのメタデータと 1 行のユーザー入力サマリー (最初の対象メッセージが `preview`、最新が `last_input`) を保存します。完全なメッセージは JSONL ファイルに保存されます。削除するとセッションファイルから再構築されます。 |
+| `index.sqlite.lock`、`index.sqlite-wal`、`index.sqlite-shm`、`index.sqlite-journal` (`sessions/` 内) | インデックスのロックと SQLite の作業ファイル。`index.sqlite` と一緒に削除し、mare の実行中に単独で削除しないでください。 |
+| `index.sqlite.bad-<time>` (`sessions/` 内) | 新しいインデックスを作る前に mare が退避した、読めないインデックス。削除してかまいません。 |
+| `compression.lock` (`sessions/` 内) | 前回のバックグラウンド圧縮の実行を記録し、実行の間隔を空けます。削除してかまいません。 |
 
 ## データディレクトリ
 

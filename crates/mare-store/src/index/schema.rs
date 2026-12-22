@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   indexed_dev INTEGER NOT NULL, indexed_ino INTEGER NOT NULL,
   indexed_lock_dev INTEGER NOT NULL, indexed_lock_ino INTEGER NOT NULL, indexed_lock_len INTEGER NOT NULL,
   verified_len INTEGER, verified_mtime INTEGER,
-  last_input TEXT
+  last_input TEXT,
+  origin TEXT
 );
 CREATE INDEX IF NOT EXISTS sessions_list ON sessions(kind, archived_at_ms, seq DESC);
 CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_root, seq DESC);
@@ -35,7 +36,7 @@ INSERT OR IGNORE INTO kv (k, v) VALUES ('seq', 0);
 pub(super) const COLS: &str = "session_id, path, kind, parent_session_id, run_id, cwd, project_root, title, preview, labels, archived_at_ms, \
     model, provider, git_branch, created_at_ms, updated_at_ms, seq, message_count, tokens_in, tokens_out, \
     format_version, indexed_len, indexed_mtime, verified_len, verified_mtime, last_input, indexed_dev, indexed_ino, \
-    indexed_lock_dev, indexed_lock_ino, indexed_lock_len";
+    indexed_lock_dev, indexed_lock_ino, indexed_lock_len, origin";
 
 /// How the database was opened in this process.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +82,7 @@ pub(super) fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         indexed_lock_dev: r.get(28)?,
         indexed_lock_ino: r.get(29)?,
         indexed_lock_len: r.get(30)?,
+        origin: r.get(31)?,
     })
 }
 
@@ -89,7 +91,7 @@ pub(super) fn write_row(c: &Connection, r: &Row) -> rusqlite::Result<()> {
         &format!(
             "INSERT OR REPLACE INTO sessions ({COLS}) VALUES \
              (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, \
-              ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)"
+              ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)"
         ),
         params![
             r.session_id,
@@ -123,6 +125,7 @@ pub(super) fn write_row(c: &Connection, r: &Row) -> rusqlite::Result<()> {
             r.indexed_lock_dev,
             r.indexed_lock_ino,
             r.indexed_lock_len,
+            r.origin,
         ],
     )?;
     Ok(())
@@ -201,11 +204,11 @@ pub(super) fn connect(db: &Path) -> std::result::Result<(Connection, bool, Strin
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             fresh = true;
         } else if v != SCHEMA_VERSION {
-            return Err(OpenError::Unsupported(format!("schema version {v}, expected {SCHEMA_VERSION}")));
+            return Err(version_mismatch(v));
         }
         tx.commit()?;
     } else if version != SCHEMA_VERSION {
-        return Err(OpenError::Unsupported(format!("schema version {version}, expected {SCHEMA_VERSION}")));
+        return Err(version_mismatch(version));
     } else {
         let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
         if check != "ok" {
@@ -213,6 +216,18 @@ pub(super) fn connect(db: &Path) -> std::result::Result<(Connection, bool, Strin
         }
     }
     Ok((conn, fresh, journal))
+}
+
+/// An older schema is ours to discard and rebuild; a newer one belongs to a newer mare sharing
+/// this directory, so leave it alone and run without the index (switching back needs no rebuild).
+fn version_mismatch(v: i64) -> OpenError {
+    if v > SCHEMA_VERSION {
+        OpenError::Other(anyhow::anyhow!(
+            "session index has schema version {v}, newer than this mare's {SCHEMA_VERSION}; leaving it untouched"
+        ))
+    } else {
+        OpenError::Unsupported(format!("schema version {v}, expected {SCHEMA_VERSION}"))
+    }
 }
 
 /// Remove derived index files only while holding the exclusive index lock.

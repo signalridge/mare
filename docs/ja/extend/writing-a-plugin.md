@@ -85,8 +85,8 @@ ctx.tools:register("text_stats", {
 | `summary(args)` | トランスクリプトに表示されるヘッダー。例: `Read(src/main.rs)`。 |
 | `render(args, result, expanded)` | 結果のためのカスタムノード。 |
 | `readonly` | 副作用がありません。連続する読み取り専用の呼び出しは並列に実行されます。 |
-| `side_effect` | `"read"`、`"write"` (ローカルファイルのみ)、`"external"`。`readonly` の場合の既定は `"read"`、それ以外は `"external"`。 |
-| `idempotent` | 2 回実行しても安全です。冪等でない呼び出しが途中でクラッシュした場合、結果不明として再開され、再実行されることはありません。 |
+| `side_effect` | `"read"`、`"write"` (ローカルファイルのみ)、`"external"`。`readonly` の場合の既定は `"read"`、それ以外は `"external"`。`"read"` 以外の副作用を持つ呼び出しが開始後にクラッシュした場合、`idempotent` の値にかかわらず結果不明として再開され、再実行されることはありません。 |
+| `idempotent` | 2 回実行しても安全です。 |
 | `unconfined` | この外部プロセスで実行されるため、ローカルのサンドボックスでは制限できません。 |
 | `enabled(model, edit_mode)` | `false` を返すと、そのモデルに対してツールを隠します。 |
 | `timeout_ms` | 呼び出しの制限時間。 |

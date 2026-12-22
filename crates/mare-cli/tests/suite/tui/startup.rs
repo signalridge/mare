@@ -355,7 +355,10 @@ async fn new_session_respects_logo_config_and_lifts_resumed_compact_mode() {
     local(async {
         let mut env = TestEnv::new().await;
         env.color_terminal();
-        let h = env.host().faux(json!([{ "text": "saved reply" }])).build().await;
+        // seed a session started in the TUI: `-c` there skips headless sessions (#1164)
+        let mut seed = env.host().faux(json!([{ "text": "saved reply" }]));
+        seed.opts.mode = Mode::Tui;
+        let h = seed.build().await;
         h.prompt("saved prompt", json!({})).await.unwrap();
         h.shutdown().await;
 

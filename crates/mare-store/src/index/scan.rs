@@ -23,6 +23,9 @@ pub struct Row {
     pub path: String,
     /// "main" | "fork" | "agent"
     pub kind: String,
+    /// the header's `origin`: what created the session ("tui", "headless", "acp", "rpc", or a
+    /// plugin's own value); `None` for a header without one
+    pub origin: Option<String>,
     pub parent_session_id: Option<String>,
     pub run_id: Option<String>,
     pub cwd: String,
@@ -92,6 +95,7 @@ impl Row {
         opt("model", &self.model);
         opt("provider", &self.provider);
         opt("git_branch", &self.git_branch);
+        opt("origin", &self.origin);
         if !self.labels.is_empty() {
             m.insert("labels".into(), json!(self.labels));
         }
@@ -380,7 +384,8 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
             row.created_at_ms = l.created_at_ms.unwrap_or(0);
             row.parent_session_id = l.parent_session_id;
             row.run_id = l.run_id;
-            if l.extra.get("origin").and_then(Value::as_str) == Some("subagent") {
+            row.origin = l.extra.get("origin").and_then(Value::as_str).map(str::to_owned);
+            if row.origin.as_deref() == Some("subagent") {
                 row.kind = "agent".into();
             }
             if row.kind == "agent" {

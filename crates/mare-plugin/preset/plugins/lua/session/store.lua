@@ -485,6 +485,7 @@ return function(D)
 				cwd = S.cwd or mare.cwd,
 				created_at_ms = lib.to_epoch_ms(S.created_at_ms or mare.task.now()),
 				parent_session_id = S.parent_session_id,
+				origin = require("session.origin").current(),
 			},
 		}
 		for _, e in ipairs(S.list) do
@@ -650,6 +651,7 @@ return function(D)
 				cwd = snapshot.cwd or mare.cwd,
 				created_at_ms = lib.to_epoch_ms(snapshot.created_at_ms or mare.task.now()),
 				parent_session_id = snapshot.parent_session_id,
+				origin = require("session.origin").current(),
 			},
 		}
 		for _, e in ipairs(snapshot.list) do

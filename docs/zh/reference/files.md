@@ -85,12 +85,15 @@ mare 写入的运行时状态。可重建的会话索引在下表单独标明；
 | 路径 | 用途 |
 |---|---|
 | `<time>_<id8>.jsonl` | 一个会话，只追加的记录日志。这是事实来源。名称是开始时间（`2026-11-14T09-30-00`）和 id 的最后八个字符。 |
-| `<time>_<id8>.jsonl.lock` | 唯一写入方的锁。旁边的 `.lock.rollback` 和 `.lock.commit` 文件保存崩溃恢复数据。 |
-| `<time>_<id8>.jsonl.v<N>` | 重写会话文件之前制作的备份。 |
+| `<time>_<id8>.jsonl.gz` | 闲置一段时间后被无损压缩的会话日志。mare 直接读取它，会话再次写入时会把它还原为 `.jsonl`。可用 `compress_cold_logs` 关闭（见[选项](../configure/options.md)）。 |
+| `<time>_<id8>.jsonl.lock` | 唯一写入方的锁。旁边的 `.lock.commit` 记录日志中已安全落盘的长度，使分叉无需获取锁即可读取会话。缺失时 mare 会重建它。 |
 | `<time>_<id8>.attachments/` | 与会话一起存储的图片。 |
 | `<time>_<id8>.jsonl.snapshots/` | 会话的文件快照日志。 |
-| `agents/<run>/<seq>-<label>.jsonl` | 子智能体会话，链接到它们的父会话。 |
+| `agents/<run>/<seq>-<label>.jsonl` | 子智能体会话，链接到它们的父会话。它们同样带有 `.gz`、`.lock` 和 `.lock.commit` 伴随文件。 |
 | `index.sqlite`（在 `sessions/` 中） | 可重建的 SQLite 会话索引，供 `/resume`、`-c` 和 id 查找使用。索引保存会话元数据和单行用户输入摘要（首次符合条件的用户消息写入 `preview`，最近一次写入 `last_input`）；完整消息保存在 JSONL 文件中。删除后 mare 会根据会话文件重建它。 |
+| `index.sqlite.lock`、`index.sqlite-wal`、`index.sqlite-shm`、`index.sqlite-journal`（在 `sessions/` 中） | 索引的锁和 SQLite 工作文件。应与 `index.sqlite` 一起删除，不要在 mare 运行时单独删除。 |
+| `index.sqlite.bad-<time>`（在 `sessions/` 中） | mare 在新建索引前移到一旁的不可读索引。可以安全删除。 |
+| `compression.lock`（在 `sessions/` 中） | 记录上次后台压缩的时间，用来拉开压缩间隔。可以安全删除。 |
 
 ## 数据目录
 
