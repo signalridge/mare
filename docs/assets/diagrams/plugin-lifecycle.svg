@@ -176,7 +176,7 @@
 
   <rect x="352" y="396" width="268" height="126" rx="8" fill="var(--card)" stroke="var(--line)"/>
   <text x="366" y="417" class="plg-t">Lease guard, dispose &amp; swap</text>
-  <text x="366" y="437" class="plg-s" style="fill: var(--coral);">active stream lease → refused</text>
+  <text x="366" y="437" class="plg-s" style="fill: var(--coral);">active step lease → refused</text>
   <text x="366" y="456" class="plg-s">1. withdraw old fiber effects</text>
   <text x="366" y="474" class="plg-s">2. evict provider require cache</text>
   <text x="366" y="492" class="plg-s">3. apply new definition</text>

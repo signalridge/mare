@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540" class="mare-svg mare-svg-turn" role="img" aria-labelledby="turn-title turn-desc">
   <title id="turn-title">mare single turn data flow</title>
-  <desc id="turn-desc">Data flow of one turn in mare: per-prompt preflight (turn/started, input/transform, request/ready), per-step assembly and pre-I/O persistence (agent/step-ready, step/started, request/build, compact:prepare_request, mare-store commit), provider streaming under reload lease (llm:stream, item/delta), direct settle when no tools are called or tool execution (tool/rewrite, tool/before, tool/approval, OS sandbox or file snapshot), Lua tool result pipeline (tool/after, tool/result checked waterfall, truncation) with loop back, and final settle separating public turn/completed from in-process agent/settled.</desc>
+  <desc id="turn-desc">Data flow of one turn in mare: per-prompt preflight (turn/started, input/transform, request/ready), per-step assembly and pre-I/O persistence (agent/step-ready, step/started, request/build, compact:prepare_request, mare-store commit), provider streaming (llm:stream, item/delta) under a per-step reload lease held from assembly through tool execution and turn-end checks, direct settle when no tools are called or tool execution (tool/rewrite, tool/before, tool/approval, OS sandbox or file snapshot), Lua tool result pipeline (tool/after, tool/result checked waterfall, truncation) with loop back, and final settle separating public turn/completed from in-process agent/settled.</desc>
   <defs>
     <style>
       .mare-svg-turn {
@@ -111,9 +111,9 @@
   <rect x="660" y="54" width="272" height="134" rx="11" fill="var(--panel)" stroke="var(--line)" stroke-width="1.2"/>
   <text x="674" y="75" class="turn-n">03 · PROVIDER STREAM</text>
   <text x="674" y="95" class="turn-t">Model call under reload lease</text>
-  <text x="674" y="114" class="turn-s">agent acquires lease → llm:stream</text>
+  <text x="674" y="114" class="turn-s">lease (taken at assembly) → llm:stream</text>
   <text x="674" y="131" class="turn-s">item/started · item/delta (in-mem)</text>
-  <text x="674" y="148" class="turn-s">release lease · llm/usage</text>
+  <text x="674" y="148" class="turn-s">llm/usage · lease held to step end</text>
   <text x="674" y="165" class="turn-s" style="fill: var(--coral);">persist final msg (mare-store)</text>
   <text x="674" y="180" class="turn-m">deltas are not written per-chunk</text>
 
@@ -158,11 +158,11 @@
 
   <!-- Loopback arrow: 06 -> 02 for next tool step -->
   <path d="M 164 230 L 164 209 L 480 209 L 480 192" fill="none" stroke="var(--violet)" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#turn-arr)"/>
-  <text x="322" y="203" text-anchor="middle" class="turn-m">tool results appended → next step</text>
+  <text x="322" y="203" text-anchor="middle" class="turn-m">results appended · lease released → next step</text>
 
   <!-- Vertical drop: 06 -> 07 Settle (e.g. max turns / abort) -->
   <path d="M 164 366 L 164 402" fill="none" stroke="var(--ok)" stroke-width="1.6" marker-end="url(#turn-arr-g)"/>
-  <text x="178" y="389" class="turn-m">turn ends (or agent/turn-stopping continues loop)</text>
+  <text x="178" y="389" class="turn-m">lease released · turn ends (or agent/turn-stopping continues loop)</text>
 
   <!-- Row 3: 07 Settle & Event Visibility Boundary -->
   <rect x="28" y="406" width="904" height="114" rx="12" fill="var(--ok-bg)" stroke="var(--ok-line)" stroke-width="1.3"/>

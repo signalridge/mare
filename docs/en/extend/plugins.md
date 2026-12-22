@@ -196,7 +196,7 @@ The built-in plugins, by area:
 | `/reload config` | Re-runs `init.lua`, resets runtime `mare.o` / `options.set` overrides back to configured layers (and clears host `session.create` defaults on the RPC anchor session), diffs plugin options, syncs enable/disable state, and retries pending items. |
 | `/reload <name>` | Replaces the named plugin definition in place (keeps the old definition if the new one fails to load). |
 
-A model request holds a lease from assembly to the end of streaming, so a reload cannot replace plugins under it. It is refused while a request is active; run it again afterwards. A plugin whose new definition fails to load keeps running on the old one.
+Each model step holds a lease from assembly through streaming, tool execution and turn-end checks, so a reload cannot replace plugins under it. It is refused until the step ends; run it again afterwards. A plugin whose new definition fails to load keeps running on the old one.
 
 In a debug build, built-in plugin sources are read from `crates/mare-plugin/preset/plugins/` on every start, so editing one and running `/reload` is enough. In a release build, `MARE_DEV_PLUGINS=<dir>` makes mare read each built-in from `<dir>/<name>.lua` when that file exists.
 
