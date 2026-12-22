@@ -10,7 +10,7 @@ Rust 核心负责操作系统沙箱、持久存储、Lua 运行时以及终端�
 
 | 层 | 使用语言 | 作用 |
 | --- | --- | --- |
-| 核心 | Rust | 插件内核（事件、服务、生命周期、看门狗）、Lua 运行时、OS 沙箱、会话存储、文件快照、项目信任、终端渲染器（`mare-tui`）、mare RPC 3.0（JSON-RPC 2.0） |
+| 核心 | Rust | 插件内核（事件、服务、生命周期、看门狗）、Lua 运行时、OS 沙箱、会话存储、文件快照、项目信任、终端渲染器（`mare-tui`）、mare RPC 3.2（JSON-RPC 2.0） |
 | 内置插件 | Lua 5.5 | agent 循环、工具、provider、压缩、权限、审批、会话、斜杠命令、UI 组件、主题、状态栏、审阅、后台任务、MCP 客户端 |
 | 你的插件 | Lua 5.5 | 来自 `init.lua`、`~/.config/mare/plugins/`、`.mare/plugins/` 或已安装包的扩展与覆盖 |
 
@@ -34,7 +34,7 @@ Rust 核心负责操作系统沙箱、持久存储、Lua 运行时以及终端�
 | --- | --- | --- |
 | 终端 UI | `mare` | 交互式终端会话（`mare-tui` 与 `mare-cli`） |
 | 无界面模式 | `mare -p "prompt"` 或 `mare --json "prompt"` | 面向脚本与 CI 的单次运行和 JSON 事件流 |
-| stdio RPC | `mare --rpc` | 通过 mare RPC 3.0（JSON-RPC 2.0）驱动会话（`mare rpc schema`） |
+| stdio RPC | `mare --rpc` | 通过 mare RPC 3.2（JSON-RPC 2.0）驱动会话（`mare rpc schema`） |
 | HTTP / WebSocket 监听器 | `mare --web` | 带认证的 HTTP 路由与 WebSocket RPC（Web UI 由插件提供） |
 | ACP | `mare acp` | 编辑器接入（Agent Client Protocol） |
 

@@ -8,10 +8,10 @@
 
 | 平台 | 目标 | 产物类型 |
 | --- | --- | --- |
-| macOS，Apple silicon | `aarch64-apple-darwin` | `.tar.gz`、Homebrew cask、Nix |
-| macOS，Intel | `x86_64-apple-darwin` | `.tar.gz`、Homebrew cask、Nix |
-| Linux，x86-64（静态 musl） | `x86_64-unknown-linux-musl` | `.tar.gz`、`.deb`、`.rpm`、Homebrew cask、AUR、Nix、GHCR 容器 |
-| Linux，ARM64（静态 musl） | `aarch64-unknown-linux-musl` | `.tar.gz`、`.deb`、`.rpm`、Homebrew cask、AUR、Nix、GHCR 容器 |
+| macOS，Apple silicon | `aarch64-apple-darwin` | `.tar.gz`、Homebrew formula、Nix |
+| macOS，Intel | `x86_64-apple-darwin` | `.tar.gz`、Homebrew formula、Nix |
+| Linux，x86-64（静态 musl） | `x86_64-unknown-linux-musl` | `.tar.gz`、`.deb`、`.rpm`、Homebrew formula、AUR、Nix、GHCR 容器 |
+| Linux，ARM64（静态 musl） | `aarch64-unknown-linux-musl` | `.tar.gz`、`.deb`、`.rpm`、Homebrew formula、AUR、Nix、GHCR 容器 |
 | Windows，x86-64 | `x86_64-pc-windows-msvc` | `.zip`、Scoop 清单 |
 | Windows，ARM64 | `aarch64-pc-windows-msvc` | `.zip`、Scoop 清单 |
 

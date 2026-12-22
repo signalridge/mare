@@ -85,7 +85,7 @@ mare --approval-policy never    # reject every request without prompting
 
 ### 危険なコマンド
 
-一部のコマンドは `full-access` を含むすべてのプリセットで確認されます。スクリプト内の任意の位置または対応する実行ラッパー (`timeout`、`time`、`nice`、`nohup`、`stdbuf`、`command`、`builtin`、`exec`、`eval`、`xargs`、`sudo`、`doas`、`env -S` を含む `env`、`su`、`chroot`、`setsid`、`ionice`、`watch`、`flock`、`busybox`、`chronic`、および `sh` / `bash -c`) 経由で静的に検出された `rm -f` / `--force` (`--rec --forc` のような GNU の一意な前方一致省略形を含む) と `find -delete`、およびクロスプラットフォーム / Windows の `pwsh` / `powershell` `Remove-Item -Force` (入れ子の `-Command` / `-c` や Unicode ダッシュのパラメーター接頭辞を含む)、`del /f`、`rd /s /q` です。
+一部のコマンドは `full-access` を含むすべてのプリセットで確認されます。スクリプト内の任意の位置または対応する実行ラッパー (`timeout`、`time`、`nice`、`nohup`、`stdbuf`、`command`、`builtin`、`exec`、`eval`、`xargs`、`sudo`、`doas`、`env -S` を含む `env`、`su`、`chroot`、`setsid`、`ionice`、`watch`、`flock`、`busybox`、`chronic`、`strace`、`ltrace`、`nsenter`、`unshare`、`taskset`、`rlwrap`、および `sh` / `bash -c`) 経由で静的に検出された `rm -f` / `--force` (`--rec --forc` のような GNU の一意な前方一致省略形を含む) と `find -delete`、およびクロスプラットフォーム / Windows の `pwsh` / `powershell` `Remove-Item -Force` (入れ子の `-Command` / `-c` や Unicode ダッシュのパラメーター接頭辞を含む)、`del /f`、`rd /s /q` です。
 
 静的な危険コマンドおよび引数マッチングの対象はリテラルコマンドと上記ラッパーに限定され、次のカテゴリは**追跡しません**：
 - 開発用ランナー (`npx`、`uv run`、`poetry run`、`mise exec`、`direnv exec` など)

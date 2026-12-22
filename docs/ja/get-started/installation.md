@@ -8,10 +8,10 @@
 
 | プラットフォーム | ターゲット | 配布形式 |
 | --- | --- | --- |
-| macOS、Apple シリコン | `aarch64-apple-darwin` | `.tar.gz`、Homebrew cask、Nix |
-| macOS、Intel | `x86_64-apple-darwin` | `.tar.gz`、Homebrew cask、Nix |
-| Linux、x86-64 (静的 musl) | `x86_64-unknown-linux-musl` | `.tar.gz`、`.deb`、`.rpm`、Homebrew cask、AUR、Nix、GHCR コンテナ |
-| Linux、ARM64 (静的 musl) | `aarch64-unknown-linux-musl` | `.tar.gz`、`.deb`、`.rpm`、Homebrew cask、AUR、Nix、GHCR コンテナ |
+| macOS、Apple シリコン | `aarch64-apple-darwin` | `.tar.gz`、Homebrew formula、Nix |
+| macOS、Intel | `x86_64-apple-darwin` | `.tar.gz`、Homebrew formula、Nix |
+| Linux、x86-64 (静的 musl) | `x86_64-unknown-linux-musl` | `.tar.gz`、`.deb`、`.rpm`、Homebrew formula、AUR、Nix、GHCR コンテナ |
+| Linux、ARM64 (静的 musl) | `aarch64-unknown-linux-musl` | `.tar.gz`、`.deb`、`.rpm`、Homebrew formula、AUR、Nix、GHCR コンテナ |
 | Windows、x86-64 | `x86_64-pc-windows-msvc` | `.zip`、Scoop マニフェスト |
 | Windows、ARM64 | `aarch64-pc-windows-msvc` | `.zip`、Scoop マニフェスト |
 

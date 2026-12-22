@@ -8,10 +8,10 @@ Release artifacts are built for six targets (`.github/workflows/release.yaml`):
 
 | Platform | Target | Artifacts |
 | --- | --- | --- |
-| macOS, Apple silicon | `aarch64-apple-darwin` | `.tar.gz`, Homebrew cask, Nix |
-| macOS, Intel | `x86_64-apple-darwin` | `.tar.gz`, Homebrew cask, Nix |
-| Linux, x86-64 (static musl) | `x86_64-unknown-linux-musl` | `.tar.gz`, `.deb`, `.rpm`, Homebrew cask, AUR, Nix, GHCR container |
-| Linux, ARM64 (static musl) | `aarch64-unknown-linux-musl` | `.tar.gz`, `.deb`, `.rpm`, Homebrew cask, AUR, Nix, GHCR container |
+| macOS, Apple silicon | `aarch64-apple-darwin` | `.tar.gz`, Homebrew formula, Nix |
+| macOS, Intel | `x86_64-apple-darwin` | `.tar.gz`, Homebrew formula, Nix |
+| Linux, x86-64 (static musl) | `x86_64-unknown-linux-musl` | `.tar.gz`, `.deb`, `.rpm`, Homebrew formula, AUR, Nix, GHCR container |
+| Linux, ARM64 (static musl) | `aarch64-unknown-linux-musl` | `.tar.gz`, `.deb`, `.rpm`, Homebrew formula, AUR, Nix, GHCR container |
 | Windows, x86-64 | `x86_64-pc-windows-msvc` | `.zip`, Scoop manifest |
 | Windows, ARM64 | `aarch64-pc-windows-msvc` | `.zip`, Scoop manifest |
 

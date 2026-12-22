@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Security fixes target the latest `1.0.x` release line.
+Security fixes target the latest release.
 
 ## Reporting a Vulnerability
 

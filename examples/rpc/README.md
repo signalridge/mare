@@ -2,7 +2,7 @@
 
 [`minimal_client.py`](minimal_client.py) is a self-contained Python 3 script (standard library only) that spawns `mare --rpc` over stdio and runs a complete JSON-RPC 2.0 round trip:
 
-1. `initialize` (protocol `3.0`)
+1. `initialize` (protocol `3.2`)
 2. `events.subscribe` for the active session
 3. `agent.prompt` followed by `agent.wait` while handling incoming `event` notifications and `approval.request` callbacks
 4. `shutdown`
