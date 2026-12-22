@@ -3,6 +3,8 @@
 //! on the main LocalSet (actor model) and are driven through channels.
 
 mod approvals;
+mod created;
+mod fork;
 mod helpers;
 mod turns;
 mod wire;
@@ -19,11 +21,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthenticateRequest, AuthenticateResponse, CancelNotification, CloseSessionRequest,
-    CloseSessionResponse, Implementation, InitializeRequest, InitializeResponse, ListSessionsRequest,
-    ListSessionsResponse, LoadSessionRequest, LoadSessionResponse, McpCapabilities, McpServer, NewSessionRequest,
-    NewSessionResponse, PromptCapabilities, PromptRequest, PromptResponse, ResumeSessionRequest, ResumeSessionResponse,
-    SessionAdditionalDirectoriesCapabilities, SessionCapabilities, SessionCloseCapabilities, SessionConfigOption,
-    SessionConfigOptionValue, SessionListCapabilities, SessionResumeCapabilities, SetSessionConfigOptionRequest,
+    CloseSessionResponse, ForkSessionRequest, ForkSessionResponse, Implementation, InitializeRequest,
+    InitializeResponse, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
+    McpCapabilities, McpServer, NewSessionRequest, NewSessionResponse, PromptCapabilities, PromptRequest,
+    PromptResponse, ResumeSessionRequest, ResumeSessionResponse, SessionAdditionalDirectoriesCapabilities,
+    SessionCapabilities, SessionCloseCapabilities, SessionConfigOption, SessionConfigOptionValue,
+    SessionForkCapabilities, SessionListCapabilities, SessionResumeCapabilities, SetSessionConfigOptionRequest,
     SetSessionConfigOptionResponse, StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
@@ -42,6 +45,7 @@ use mare_shared::ui::Mode;
 
 use crate::rpc::call_service;
 use crate::session_addr::{SelectorError, resolve_session};
+use created::{NewSessionReply, register_new_host, reply_created, spawn_created_reply};
 use helpers::{
     available_commands, available_commands_update, command_result_text, config_options, extract_prompt, find_session,
     image_refusal, list_sessions, resolve_available_command, resolve_cwd, same_directory, set_config_option,
@@ -221,19 +225,18 @@ struct RestoredSession {
     replay_done: Option<oneshot::Sender<()>>,
 }
 
-struct CreatedSession {
-    id: String,
-    config_options: Vec<SessionConfigOption>,
-    commands_update: J,
-    projector: Option<WireProjector>,
-    ready: oneshot::Sender<()>,
-}
-
-type NewSessionReply = Result<CreatedSession, AcpErr>;
 type ConfigReply = Result<(Vec<SessionConfigOption>, Option<WireProjector>), AcpErr>;
 
 enum Req {
     NewSession {
+        cwd: PathBuf,
+        additional_directories: Vec<PathBuf>,
+        mcp_servers: Vec<McpServer>,
+        conn: ConnectionTo<Client>,
+        reply: oneshot::Sender<NewSessionReply>,
+    },
+    ForkSession {
+        session_id: String,
         cwd: PathBuf,
         additional_directories: Vec<PathBuf>,
         mcp_servers: Vec<McpServer>,
@@ -397,6 +400,7 @@ async fn serve(
 ) -> agent_client_protocol::Result<()> {
     let prompt_cancels = cancels.clone();
     let tx_new = tx.clone();
+    let tx_fork = tx.clone();
     let tx_load = tx.clone();
     let tx_resume = tx.clone();
     let tx_list = tx.clone();
@@ -421,6 +425,7 @@ async fn serve(
                             .list(SessionListCapabilities::new())
                             .resume(SessionResumeCapabilities::new())
                             .close(SessionCloseCapabilities::new())
+                            .fork(SessionForkCapabilities::new())
                             .additional_directories(SessionAdditionalDirectoriesCapabilities::new()),
                     );
                 responder.respond(
@@ -452,26 +457,33 @@ async fn serve(
                 ) else {
                     return Ok(());
                 };
-                // the connection dispatches one handler at a time: answer from a task, so a
-                // busy session actor never holds up later messages (other requests, cancels).
-                // Publish `available_commands_update` immediately after `NewSessionResponse` so
-                // the client already knows `sessionId` and receives the command list before live
-                // forwarder updates begin.
-                tokio::spawn(async move {
-                    let _ = match rrx.await {
-                        Ok(Ok(created)) => {
-                            let CreatedSession { id, config_options, commands_update, projector, ready } = created;
-                            let resp = NewSessionResponse::new(id.clone()).config_options(config_options);
-                            let sent = send_reply(responder, Ok(resp), projector.as_slice());
-                            if sent.is_ok() {
-                                let _ = send_update(&conn_reply, &id, commands_update, projector.as_slice());
-                            }
-                            let _ = ready.send(());
-                            sent
-                        }
-                        Ok(Err(e)) => send_reply(responder, Err(e), &[]),
-                        Err(_) => channel_closed(responder),
-                    };
+                spawn_created_reply(rrx, responder, conn_reply, |id, opts| {
+                    NewSessionResponse::new(id).config_options(opts)
+                });
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: ForkSessionRequest, responder, conn| {
+                let (rtx, rrx) = oneshot::channel();
+                let conn_reply = conn.clone();
+                let Some(responder) = try_enqueue_req(
+                    &tx_fork,
+                    Req::ForkSession {
+                        session_id: req.session_id.to_string(),
+                        cwd: req.cwd,
+                        additional_directories: req.additional_directories,
+                        mcp_servers: req.mcp_servers,
+                        conn,
+                        reply: rtx,
+                    },
+                    responder,
+                ) else {
+                    return Ok(());
+                };
+                spawn_created_reply(rrx, responder, conn_reply, |id, opts| {
+                    ForkSessionResponse::new(id).config_options(opts)
                 });
                 Ok(())
             },
@@ -697,9 +709,26 @@ async fn start_host(
     strict_config: bool,
     orchestrator: Rc<mare_host::SessionOrchestrator>,
 ) -> Result<Arc<Host>, AcpErr> {
+    let o = session_host_options(base_opts, cwd, mcp_servers, resume.map(|(_, path)| path));
+    let host = Host::new_with_orchestrator(o, orchestrator).await.map_err(|e| AcpErr::Internal(e.to_string()))?;
+    if let Err(err) = check_started_host(&host, strict_config, resume.map(|(sid, _)| sid)).await {
+        host.shutdown().await;
+        return Err(err);
+    }
+    Ok(host)
+}
+
+/// Host options for one ACP session in `cwd`: its own workspace trust and the client's
+/// `mcpServers` layered over the server's config.
+fn session_host_options(
+    base_opts: &HostOptions,
+    cwd: PathBuf,
+    mcp_servers: Map<String, J>,
+    resume: Option<&str>,
+) -> HostOptions {
     let trusted = session_trust(base_opts, &cwd);
-    let args = session_args(base_opts, &cwd, trusted, resume.map(|(_, path)| path));
-    let o = HostOptions {
+    let args = session_args(base_opts, &cwd, trusted, resume);
+    HostOptions {
         cwd,
         mode: Mode::Acp,
         config: build_session_config(base_opts.config.clone(), mcp_servers),
@@ -707,50 +736,43 @@ async fn start_host(
         project_trusted: trusted,
         args,
         no_user_plugins: base_opts.no_user_plugins,
-    };
-    let host = Host::new_with_orchestrator(o, orchestrator).await.map_err(|e| AcpErr::Internal(e.to_string()))?;
+    }
+}
+
+/// The startup checks every ACP session host passes before the client gets its id: config
+/// errors and warnings, headless trust settling, and (for a host opened from `resumed`'s file)
+/// the session plugin's resume error. The caller disposes of the host on error.
+async fn check_started_host(host: &Arc<Host>, strict_config: bool, resumed: Option<&str>) -> Result<(), AcpErr> {
     if strict_config {
-        if let Some(msg) = crate::strict_startup_error(&host).await {
-            let err = AcpErr::InvalidParams(msg).with_projector(&host);
-            host.shutdown().await;
-            return Err(err);
+        if let Some(msg) = crate::strict_startup_error(host).await {
+            return Err(AcpErr::InvalidParams(msg).with_projector(host));
         }
     } else {
-        if let Err(msg) = crate::report_config_warnings(&host, false).await {
-            let err = AcpErr::InvalidParams(msg).with_projector(&host);
-            host.shutdown().await;
-            return Err(err);
+        if let Err(msg) = crate::report_config_warnings(host, false).await {
+            return Err(AcpErr::InvalidParams(msg).with_projector(host));
         }
         if let Some(msg) = host.config_error() {
-            let err = AcpErr::Internal(msg).with_projector(&host);
-            host.shutdown().await;
-            return Err(err);
+            return Err(AcpErr::Internal(msg).with_projector(host));
         }
-        crate::report_plugin_warnings(&host);
+        crate::report_plugin_warnings(host);
     }
-    if let Err(e) = crate::settle_headless_trust(&host).await {
-        let err = AcpErr::Internal(format!("{e:#}")).with_projector(&host);
-        host.shutdown().await;
-        return Err(err);
+    if let Err(e) = crate::settle_headless_trust(host).await {
+        return Err(AcpErr::Internal(format!("{e:#}")).with_projector(host));
     }
-    if strict_config && let Some(msg) = crate::strict_startup_error(&host).await {
-        let err = AcpErr::InvalidParams(msg).with_projector(&host);
-        host.shutdown().await;
-        return Err(err);
+    if strict_config && let Some(msg) = crate::strict_startup_error(host).await {
+        return Err(AcpErr::InvalidParams(msg).with_projector(host));
     }
-    if let Some((session_id, _)) = resume
-        && let Some((err, code)) = crate::headless::resume_error_details(&host).await
+    if let Some(session_id) = resumed
+        && let Some((err, code)) = crate::headless::resume_error_details(host).await
     {
         let err = if code.as_deref() == Some("busy") {
             AcpErr::SessionBusy { session_id: session_id.to_string(), reason: "locked", message: err }
         } else {
             AcpErr::InvalidParams(err)
-        }
-        .with_projector(&host);
-        host.shutdown().await;
-        return Err(err);
+        };
+        return Err(err.with_projector(host));
     }
-    Ok(host)
+    Ok(())
 }
 
 fn map_additional_directories_error(err: anyhow::Error) -> AcpErr {
@@ -1115,45 +1137,31 @@ pub async fn run(opts: HostOptions, strict_config: bool, startuptime: Option<std
                             let _ = reply.send(Err(err));
                             continue;
                         }
-                        let projector = mare_shared::wire_projection::hook(host.lua());
-                        let rt = match manager.register_host(host, None, false).await {
+                        let rt = match register_new_host(&manager, host).await {
                             Ok(rt) => rt,
-                            Err(SessionError::MissingSessionId) => {
-                                let _ = reply
-                                    .send(Err(AcpErr::Internal("session service did not return a session id".into())
-                                        .with_hook(projector.clone())));
-                                continue;
-                            }
-                            Err(e) => {
-                                let _ = reply.send(Err(AcpErr::Internal(e.to_string()).with_hook(projector.clone())));
+                            Err(err) => {
+                                let _ = reply.send(Err(err));
                                 continue;
                             }
                         };
                         let compaction_updates = client_compaction.load(Ordering::Relaxed);
-                        let (ready_tx, start_after) = oneshot::channel();
-                        let res = finish_acp_session(
-                            &manager,
-                            &rt,
-                            &conn,
-                            &cancels,
-                            &forwarders,
-                            Some(start_after),
-                            compaction_updates,
-                        )
-                        .await
-                        .map(|(cfg_opts, cmds_update)| CreatedSession {
-                            id: rt.session_id.clone(),
-                            config_options: cfg_opts,
-                            commands_update: cmds_update,
-                            projector: mare_shared::wire_projection::hook(rt.host.lua()),
-                            ready: ready_tx,
-                        });
-                        if reply.is_closed() || reply.send(res).is_err() {
-                            let ext_sid = aliases.borrow_mut().remove_by_internal(&rt.session_id);
-                            forwarders.close(&ext_sid);
-                            cancels.close(&ext_sid);
-                            let _ = manager.close_session(&rt.session_id).await;
-                        }
+                        reply_created(&manager, &rt, &conn, &cancels, &forwarders, &aliases, compaction_updates, reply)
+                            .await;
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                    }
+                }
+            }
+            Req::ForkSession { session_id, cwd, additional_directories, mcp_servers, conn, reply } => {
+                *active_conn.borrow_mut() = Some(conn.clone());
+                let source = aliases.borrow().resolve_internal(&session_id);
+                let request = fork::ForkRequest { session_id, source, cwd, additional_directories, mcp_servers };
+                match fork::open(&manager, &opts, strict_config, request).await {
+                    Ok(rt) => {
+                        let compaction_updates = client_compaction.load(Ordering::Relaxed);
+                        reply_created(&manager, &rt, &conn, &cancels, &forwarders, &aliases, compaction_updates, reply)
+                            .await;
                     }
                     Err(e) => {
                         let _ = reply.send(Err(e));

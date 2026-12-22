@@ -54,6 +54,7 @@ mod additional_dirs;
 mod cancel_and_validation;
 mod concurrent_sessions;
 mod core_and_media;
+mod fork;
 mod lifecycle;
 mod permissions_and_config;
 mod session_updates;

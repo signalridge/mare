@@ -13,6 +13,7 @@ fn acp_requests_for_an_unknown_session_are_resource_not_found() {
     for (method, params) in [
         ("session/resume", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] })),
         ("session/load", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] })),
+        ("session/fork", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] })),
         ("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "x" }] })),
         ("session/set_config_option", json!({ "sessionId": sid, "configId": "model", "value": "faux/echo" })),
         ("session/close", json!({ "sessionId": sid })),

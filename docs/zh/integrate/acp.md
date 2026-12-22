@@ -52,11 +52,12 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 
 | 消息 | 类型 | 行为 |
 |---|---|---|
-| `initialize` | 请求 | 返回客户端请求版本与服务端 `ProtocolVersion::LATEST` 中的较低值；声明 HTTP MCP、图片和嵌入上下文提示词、`loadSession`，以及会话列表、恢复和关闭能力。 |
+| `initialize` | 请求 | 返回客户端请求版本与服务端 `ProtocolVersion::LATEST` 中的较低值；声明 HTTP MCP、图片和嵌入上下文提示词、`loadSession`，以及会话列表、恢复、关闭和分叉能力。 |
 | `authenticate` | 请求 | 服务端不要求认证，收到 `authenticate` 时返回空成功响应。 |
 | `session/new` | 请求 | 在客户端发送的 `cwd` 中启动一个新的 mare 会话并返回其 id。 |
 | `session/load` | 请求 | 在原来的 `cwd` 中重新打开已保存且未活动的会话，并在返回前通过 `session/update` 回放历史；对于已压缩的会话，仅回放压缩后的上下文。 |
 | `session/resume` | 请求 | 在原来的 `cwd` 中重新打开已保存且未活动的会话。 |
+| `session/fork` | 请求 | 以源会话的历史在其 `cwd` 中启动一个新会话并返回新 id；源会话可以是当前服务端中的活动会话，也可以是已保存且未活动的会话。源会话保持不变。不会回放历史；要查看历史，先关闭分叉再调用 `session/load`。该方法在 ACP 中仍标记为不稳定。 |
 | `session/list` | 请求 | 列出已保存且未活动的会话，可按 `cwd` 筛选。 |
 | `session/close` | 请求 | 关闭活动会话。 |
 | `session/set_config_option` | 请求 | 更改会话的模型或推理强度。 |
@@ -66,7 +67,7 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 
 每个 `session/new` 都会为给定的 `cwd` 创建单独的 mare 宿主，所以不同文件夹中的多个会话可以并行运行。项目信任按各会话工作区判定：ACP 会优先尊重显式传入的 `--trust` 和 `--no-trust`，其次再读取 `trust.json` 中保存的决定或 `MARE_TRUST_DEFAULT`（见[权限](../use/permissions.md)）。ACP 从不交互式询问项目信任。在文件夹受信任之前，它的项目插件、技能和提示词都不会加载。可以在该文件夹运行一次 `mare trust` 记录决定，或显式传入 `--trust` / `--no-trust`。
 
-`session/new`、`session/load` 或 `session/resume` 中提供的 `mcpServers` 接受 HTTP(S) 和 stdio 传输；stdio 命令必须使用绝对路径。不支持 SSE 传输。mare 自身的 MCP 配置见 [MCP](../use/mcp.md)。
+`session/new`、`session/load`、`session/resume` 或 `session/fork` 中提供的 `mcpServers` 接受 HTTP(S) 和 stdio 传输；stdio 命令必须使用绝对路径。不支持 SSE 传输。mare 自身的 MCP 配置见 [MCP](../use/mcp.md)。
 
 ### 提示词
 
