@@ -187,12 +187,17 @@ Windows には、オプションの拡張サンドボックス層もあります
 
 ## コンテナ (Docker / GHCR)
 
-Ubuntu 24.04 ベースで、PID 1 init としてゾンビプロセスを回収する `tini` と `git`、`bubblewrap` を同梱したマルチアーキテクチャ (`linux/amd64`、`linux/arm64`) イメージを GitHub Container Registry へ公開し、Cosign で署名しています:
+Ubuntu ベースで、PID 1 init としてゾンビプロセスを回収する `tini` と `git`、`bubblewrap` を同梱したマルチアーキテクチャ (`linux/amd64`、`linux/arm64`) イメージを GitHub Container Registry へ公開し、Cosign で署名しています:
 
 ```sh
 docker pull ghcr.io/signalridge/mare:latest
-docker run --rm -it -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:latest
+docker run --rm -it --user "$(id -u):$(id -g)" -e HOME=/tmp/mare-home \
+  -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:latest
 ```
+
+イメージの既定ユーザーは `nonroot` (uid 65532) で、バインドマウントしたプロジェクトを読み取れますが、ホストユーザーが所有するファイルには書き込めません。`--user "$(id -u):$(id -g)"` を付けると mare をホストユーザーとして実行します。この uid はイメージの `/etc/passwd` に存在しないため、`HOME` を書き込み可能なディレクトリに設定する必要があります。
+
+`--rm` を使うと、`$HOME` 配下のすべて (ログイン情報、セッション、保存済みの信頼の決定) はコンテナ終了時に破棄されます。そのため新しいコンテナは毎回プロジェクトを未信頼として扱い、`read-only` プリセットで起動するので、プロジェクトを信頼するまで mare はファイルを編集できません。信頼のプロンプトが表示されたら選択するか、イメージ名の後に `--trust` を付けてその実行だけ信頼してください。実行をまたいでこの状態を残すには `$HOME` にボリュームをマウントするか、プロバイダーの API キーを `-e` で渡してください。
 
 ## リリース成果物と検証
 

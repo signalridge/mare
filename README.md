@@ -51,7 +51,8 @@ nix profile install github:signalridge/nur-packages#mare
 
 # Arch Linux (AUR) & Container (GHCR)
 yay -S mare-bin
-docker run --rm -it -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:latest
+docker run --rm -it --user "$(id -u):$(id -g)" -e HOME=/tmp/mare-home \
+  -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:latest
 ```
 
 ```powershell

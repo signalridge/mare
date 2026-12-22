@@ -187,12 +187,17 @@ Windows 还有一个可选的增强沙箱层级。`mare sandbox status` 会显�
 
 ## 容器镜像（Docker / GHCR）
 
-基于 Ubuntu 24.04 构建（内置作为 PID 1 init 回收僵尸进程的 `tini`、`git` 与 `bubblewrap`）、支持 `linux/amd64` 与 `linux/arm64` 多架构的容器镜像已发布至 GitHub Container Registry 并使用 Cosign 签名：
+基于 Ubuntu 构建（内置作为 PID 1 init 回收僵尸进程的 `tini`、`git` 与 `bubblewrap`）、支持 `linux/amd64` 与 `linux/arm64` 多架构的容器镜像已发布至 GitHub Container Registry 并使用 Cosign 签名：
 
 ```sh
 docker pull ghcr.io/signalridge/mare:latest
-docker run --rm -it -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:latest
+docker run --rm -it --user "$(id -u):$(id -g)" -e HOME=/tmp/mare-home \
+  -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:latest
 ```
+
+镜像默认用户是 `nonroot`（uid 65532），它能读取绑定挂载的项目，但无法写入属于宿主用户的文件。`--user "$(id -u):$(id -g)"` 让 mare 以宿主用户身份运行。该 uid 在镜像的 `/etc/passwd` 中没有条目，因此必须把 `HOME` 指向一个可写目录。
+
+使用 `--rm` 时，`$HOME` 下的所有内容（登录信息、会话、已保存的信任决定）都会在容器退出时丢弃。因此每个新容器都会把项目视为未信任，并以 `read-only` 预设启动；在信任项目之前，mare 无法编辑文件：如果出现信任提示请作出选择，或在镜像名之后加上 `--trust`，仅对本次运行信任该项目。若要在多次运行之间保留这些状态，请在 `$HOME` 挂载一个卷，或用 `-e` 传入提供商 API 密钥。
 
 ## Release 产物与校验说明
 

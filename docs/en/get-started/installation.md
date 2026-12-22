@@ -187,12 +187,17 @@ Windows also provides an optional enhanced sandbox tier. `mare sandbox status` s
 
 ## Container (Docker / GHCR)
 
-Multi-architecture (`linux/amd64`, `linux/arm64`) images based on Ubuntu 24.04 (including `tini` as PID 1 init for zombie reaping, `git`, and `bubblewrap`) are published to GitHub Container Registry and signed with Cosign:
+Multi-architecture (`linux/amd64`, `linux/arm64`) images based on Ubuntu (including `tini` as PID 1 init for zombie reaping, `git`, and `bubblewrap`) are published to GitHub Container Registry and signed with Cosign:
 
 ```sh
 docker pull ghcr.io/signalridge/mare:latest
-docker run --rm -it -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:latest
+docker run --rm -it --user "$(id -u):$(id -g)" -e HOME=/tmp/mare-home \
+  -v "$PWD:/workspace" -w /workspace ghcr.io/signalridge/mare:latest
 ```
+
+The image's default user is `nonroot` (uid 65532), which can read a bind-mounted project but cannot write files owned by your host user. `--user "$(id -u):$(id -g)"` runs mare as your host user instead. That uid has no entry in the image's `/etc/passwd`, so `HOME` must point at a writable directory.
+
+With `--rm`, everything under `$HOME` (logins, sessions, saved trust decisions) is discarded when the container exits. Each new container therefore treats the project as untrusted and starts in the `read-only` preset, so mare cannot edit files until you trust the project: answer the trust prompt if one appears, or add `--trust` after the image name to trust it for that run. Mount a volume at `$HOME` to keep this state between runs, or pass provider API keys with `-e`.
 
 ## Release artifacts and verification
 
