@@ -29,7 +29,7 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 
 | 変数 | 効果 |
 |---|---|
-| `MARE_<OPTION>` | 同じ名前のコアオプションを、大文字にした名前で設定します: `MARE_THEME`、`MARE_BORDER`、`MARE_REDUCE_MOTION`、`MARE_UPDATE_CHECK` など。すべてのコアオプションに対応する変数があります ([オプション](../configure/options.md) を参照)。値は JSON として解析され、JSON でない場合は文字列として使われます: `MARE_REDUCE_MOTION=true`、`MARE_PERF='{"highlight_cache":64}'`。`{`、`[`、`"` で始まるのに解析できない値は、警告付きで無視されます。 |
+| `MARE_<OPTION>` | 同じ名前のコアオプションを、大文字にした名前で設定します: `MARE_THEME`、`MARE_BORDER`、`MARE_REDUCE_MOTION`、`MARE_UPDATE_CHECK` など。すべてのコアオプションに対応する変数があります ([オプション](../configure/options.md) を参照)。値は JSON として解析され、JSON でない場合は文字列として使われます: `MARE_REDUCE_MOTION=true`、`MARE_COPY='{"always_full":true}'`。`{`、`[`、`"` で始まるのに解析できない値は、警告付きで無視されます。 |
 | `MARE_MODEL`、`MARE_EFFORT` | 今回の起動に使うモデルと推論の強度。`MARE_EFFORT` は今回の起動にのみ適用されます。 |
 | `MARE_TRUST_DEFAULT` | 何も記録されていない場合の、プロジェクトの信頼の既定値: `ask`、`trust`、`distrust` (`always` と `never` も受け付けます)。 |
 | `MARE_WATCHDOG_MS` | yield しない Lua コードに対する、コールバックごとのミリ秒単位の上限。既定は 10000。ウォッチドッグは `init.lua` の前に起動するため、ここか `--set watchdog_ms=...` でしか設定できません。 |

@@ -420,21 +420,8 @@ fn plain_lines(code: &str, theme: &Theme) -> Vec<Line> {
 /// every frame, and syntect is the expensive part. A full cache evicts only its least recently
 /// used entry — never everything at once.
 static CACHE: std::sync::Mutex<Option<lru::LruCache<u64, std::sync::Arc<Vec<Line>>>>> = std::sync::Mutex::new(None);
-static CACHE_CAP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(DEFAULT_CACHE_CAP);
-/// Default highlight cache size (code blocks); `perf.highlight_cache` overrides it.
-pub const DEFAULT_CACHE_CAP: usize = 256;
-
-fn cache_cap() -> std::num::NonZeroUsize {
-    std::num::NonZeroUsize::new(CACHE_CAP.load(std::sync::atomic::Ordering::Relaxed).max(1)).unwrap()
-}
-
-/// Set the LRU capacity (blocks); configurable from init.lua via `perf.highlight_cache`.
-pub fn set_cache_capacity(n: usize) {
-    CACHE_CAP.store(n.max(1), std::sync::atomic::Ordering::Relaxed);
-    if let Some(c) = CACHE.lock().unwrap().as_mut() {
-        c.resize(cache_cap());
-    }
-}
+/// Highlight cache size (code blocks).
+const CACHE_CAP: std::num::NonZeroUsize = std::num::NonZeroUsize::new(256).unwrap();
 
 /// Skip syntect highlighting for inputs larger than 512 KiB.
 pub(crate) const MAX_HIGHLIGHT_BYTES: usize = 512 * 1024;
@@ -478,7 +465,7 @@ pub fn highlight(code: &str, lang: &str, theme: &Theme) -> Vec<Line> {
     }
     let lines = highlight_uncached(code, lang, theme, light);
     let mut g = CACHE.lock().unwrap();
-    g.get_or_insert_with(|| lru::LruCache::new(cache_cap())).put(key, std::sync::Arc::new(lines.clone()));
+    g.get_or_insert_with(|| lru::LruCache::new(CACHE_CAP)).put(key, std::sync::Arc::new(lines.clone()));
     lines
 }
 

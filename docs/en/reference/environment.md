@@ -31,7 +31,7 @@ Config layers apply in this order, later ones winning: option defaults, `state.j
 
 | Variable | Effect |
 |---|---|
-| `MARE_<OPTION>` | Sets the core option of the same name, upper-cased: `MARE_THEME`, `MARE_BORDER`, `MARE_REDUCE_MOTION`, `MARE_UPDATE_CHECK`, and so on. Every core option has one (see [Options](../configure/options.md)). The value is parsed as JSON and used as a string when it is not JSON: `MARE_REDUCE_MOTION=true`, `MARE_PERF='{"highlight_cache":64}'`. A value that starts with `{`, `[` or `"` but does not parse is ignored with a warning. |
+| `MARE_<OPTION>` | Sets the core option of the same name, upper-cased: `MARE_THEME`, `MARE_BORDER`, `MARE_REDUCE_MOTION`, `MARE_UPDATE_CHECK`, and so on. Every core option has one (see [Options](../configure/options.md)). The value is parsed as JSON and used as a string when it is not JSON: `MARE_REDUCE_MOTION=true`, `MARE_COPY='{"always_full":true}'`. A value that starts with `{`, `[` or `"` but does not parse is ignored with a warning. |
 | `MARE_MODEL`, `MARE_EFFORT` | The model and reasoning effort for this invocation. `MARE_EFFORT` applies to this invocation only. |
 | `MARE_TRUST_DEFAULT` | Default project trust when nothing is recorded: `ask`, `trust` or `distrust` (`always` and `never` are accepted too). |
 | `MARE_WATCHDOG_MS` | Per-callback limit in milliseconds for Lua code that never yields. Default 10000. The watchdog starts before `init.lua`, so it can only be set here or with `--set watchdog_ms=...`. |

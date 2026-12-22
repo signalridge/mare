@@ -29,7 +29,7 @@ mare 在所有平台（包括 Windows 和 macOS）上都使用 XDG 风格的位�
 
 | 变量 | 效果 |
 |---|---|
-| `MARE_<OPTION>` | 设置同名的核心选项（大写）：`MARE_THEME`、`MARE_BORDER`、`MARE_REDUCE_MOTION`、`MARE_UPDATE_CHECK` 等。每个核心选项都有一个（见[选项](../configure/options.md)）。值按 JSON 解析，不是 JSON 时作为字符串使用：`MARE_REDUCE_MOTION=true`、`MARE_PERF='{"highlight_cache":64}'`。以 `{`、`[` 或 `"` 开头但无法解析的值会被忽略并给出警告。 |
+| `MARE_<OPTION>` | 设置同名的核心选项（大写）：`MARE_THEME`、`MARE_BORDER`、`MARE_REDUCE_MOTION`、`MARE_UPDATE_CHECK` 等。每个核心选项都有一个（见[选项](../configure/options.md)）。值按 JSON 解析，不是 JSON 时作为字符串使用：`MARE_REDUCE_MOTION=true`、`MARE_COPY='{"always_full":true}'`。以 `{`、`[` 或 `"` 开头但无法解析的值会被忽略并给出警告。 |
 | `MARE_MODEL`、`MARE_EFFORT` | 本次调用的模型和推理强度。`MARE_EFFORT` 仅适用于本次调用。 |
 | `MARE_TRUST_DEFAULT` | 没有任何记录时的默认项目信任：`ask`、`trust` 或 `distrust`（也接受 `always` 和 `never`）。 |
 | `MARE_WATCHDOG_MS` | 从不 yield 的 Lua 代码的单个回调时间限制，单位为毫秒。默认 10000。看门狗在 `init.lua` 之前启动，所以只能在这里或用 `--set watchdog_ms=...` 设置。 |
