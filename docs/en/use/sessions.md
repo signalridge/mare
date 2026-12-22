@@ -44,6 +44,8 @@ mare -r ./some/session.jsonl # by file path
 
 In the interactive UI, `-r <text>` that is not a full id, a `-N` or a file path opens the picker with the text as the search. In headless runs a name or prefix that matches several sessions is an error that lists the candidates; mare never picks "the newest" for you. A session that cannot be found is an error (exit code 1), never a silent new session.
 
+Each session records what created it: the TUI, a headless run (`mare -p`), `mare acp` or `mare rpc`. In the TUI, `-c`, `-r -N` and the picker look only at sessions started in the TUI (and sessions saved before mare recorded this), so a scripted run does not become the session `mare -c` continues. Sessions from editors over ACP (such as Zed) and from `mare --web`, which runs in RPC mode, are not TUI sessions either. `Ctrl+B` in the picker lists the others too, and `-r <id>` or `/resume <id or name>` resumes any session. Headless `-c` and `-r -N` consider every session.
+
 If you resume a session that was recorded in another directory, the TUI asks which directory to use. The `session` plugin option `resume_cwd` takes `"ask"` (default), `"current"` or `"session"`.
 
 ```lua
@@ -78,7 +80,7 @@ mare -p --resume "$id" "now rank them by risk"
 | `/archive` | Mark the session archived and start a new one. The file stays. |
 | `/delete` | Delete this session after a confirmation. |
 
-Picker keys: `Ctrl+D` delete, `Ctrl+R` rename, `Ctrl+S` sort by created or updated, `Ctrl+F` named only, `Ctrl+A` show archived, `Ctrl+X` archive, `Ctrl+E` expand, `Ctrl+T` transcript, `Ctrl+L` change layout. The `session` plugin option `picker_style` selects `"comfortable"` (default), `"dense"` or `"cards"`.
+Picker keys: `Ctrl+D` delete, `Ctrl+R` rename, `Ctrl+S` sort by created or updated, `Ctrl+F` named only, `Ctrl+A` show archived, `Ctrl+B` show headless, ACP and RPC sessions too, `Ctrl+X` archive, `Ctrl+E` expand, `Ctrl+T` transcript, `Ctrl+L` change layout. The `session` plugin option `picker_style` selects `"comfortable"` (default), `"dense"` or `"cards"`.
 
 ### Undo and rewind
 

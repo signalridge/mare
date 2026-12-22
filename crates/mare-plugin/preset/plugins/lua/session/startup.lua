@@ -192,8 +192,9 @@ return function(D)
 					local rows = mare.store.index_read({ session_id = sid, kind = "any", archived = "any" })
 					return rows[1] ~= nil and rows[1].archived == true
 				end
+				local origin = require("session.origin")
 				for _, f in ipairs(mare.store.list(dir)) do
-					if f.header and f.size > 0 and f.path ~= S.path and not archived(f) then
+					if f.header and f.size > 0 and f.path ~= S.path and origin.listed(f.header) and not archived(f) then
 						local ok, tail = pcall(mare.store.read_tail, f.path, 2)
 						if ok and #tail > 1 then
 							list[1] = { path = f.path }

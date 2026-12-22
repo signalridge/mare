@@ -44,6 +44,8 @@ mare -r ./some/session.jsonl # by file path
 
 在交互式 UI 中，`-r <text>` 如果不是完整的 id、`-N` 或文件路径，就会打开选择器并把该文本作为搜索词。在无界面运行中，匹配多个会话的名称或前缀会报错并列出候选项；mare 从不替你选择“最新的”。找不到的会话是错误（退出码 1），绝不会悄悄新建会话。
 
+每个会话都会记录它的创建者：TUI、无界面运行（`mare -p`）、`mare acp` 或 `mare rpc`。在 TUI 中，`-c`、`-r -N` 和选择器只看在 TUI 中开始的会话（以及 mare 开始记录这一信息之前保存的会话），因此脚本运行不会成为 `mare -c` 要继续的会话。通过 ACP 连接的编辑器（如 Zed）以及以 RPC 模式运行的 `mare --web` 中的会话也不算 TUI 会话。在选择器中按 `Ctrl+B` 会把其他会话也列出来，`-r <id>` 或 `/resume <id 或名称>` 可以恢复任何会话。无界面运行的 `-c` 和 `-r -N` 会考虑所有会话。
+
 如果你恢复的会话记录于另一个目录，TUI 会询问使用哪个目录。`session` 插件的选项 `resume_cwd` 接受 `"ask"`（默认）、`"current"` 或 `"session"`。
 
 ```lua
@@ -78,7 +80,7 @@ mare -p --resume "$id" "now rank them by risk"
 | `/archive` | 将会话标记为已归档并开始新会话。文件保留。 |
 | `/delete` | 确认后删除此会话。 |
 
-选择器按键：`Ctrl+D` 删除、`Ctrl+R` 重命名、`Ctrl+S` 按创建时间或更新时间排序、`Ctrl+F` 只显示已命名的、`Ctrl+A` 显示已归档的、`Ctrl+X` 归档、`Ctrl+E` 展开、`Ctrl+T` 对话记录、`Ctrl+L` 更改布局。`session` 插件的选项 `picker_style` 可选 `"comfortable"`（默认）、`"dense"` 或 `"cards"`。
+选择器按键：`Ctrl+D` 删除、`Ctrl+R` 重命名、`Ctrl+S` 按创建时间或更新时间排序、`Ctrl+F` 只显示已命名的、`Ctrl+A` 显示已归档的、`Ctrl+B` 同时显示无界面、ACP 和 RPC 会话、`Ctrl+X` 归档、`Ctrl+E` 展开、`Ctrl+T` 对话记录、`Ctrl+L` 更改布局。`session` 插件的选项 `picker_style` 可选 `"comfortable"`（默认）、`"dense"` 或 `"cards"`。
 
 ### 撤销与回退
 

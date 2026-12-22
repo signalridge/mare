@@ -8,6 +8,7 @@ local PICK_KEYS = {
 	{ key = "ctrl+s", label = "sort by created / updated", allow_empty = true },
 	{ key = "ctrl+f", label = "named only", allow_empty = true },
 	{ key = "ctrl+a", label = "archived", allow_empty = true },
+	{ key = "ctrl+b", label = "non-interactive too (headless, ACP, RPC)", allow_empty = true },
 	{ key = "ctrl+x", label = "archive (asks first)" },
 	{ key = "ctrl+e", label = "expand" },
 	{ key = "ctrl+t", label = "transcript" },
@@ -51,7 +52,7 @@ function M.read_lists(P, st, opts)
 		lists[1], more[1], unsupported[1] = opts.fixed, 0, {}
 	else
 		for t, scope_all in ipairs({ false, true }) do
-			local l, total, invalid = P.index_rows(scope_all, true, false, st.limit, true)
+			local l, total, invalid = P.index_rows(scope_all, true, false, st.limit, true, st.all_origins)
 			lists[t], more[t], unsupported[t] = l, math.max(0, total - st.limit), invalid
 		end
 	end
@@ -217,6 +218,8 @@ function M.handle_choice(P, st, cur, opts, i, tab, key, filter)
 		st.sort = st.sort == "updated" and "created" or "updated"
 	elseif key == "ctrl+f" then
 		st.named = not st.named
+	elseif key == "ctrl+b" then
+		st.all_origins = not st.all_origins
 	elseif key == "ctrl+a" then
 		P.pick_archived(st.tab == 2)
 	elseif key == "ctrl+e" and a and a.session then

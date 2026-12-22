@@ -50,7 +50,7 @@ pub use search::{content_snippet, file_contains};
 
 /// The database file's name in the sessions directory.
 pub const DB_NAME: &str = "index.sqlite";
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 const SOURCE_CHECK_TRIES: usize = 2;
 
 #[cfg(test)]
