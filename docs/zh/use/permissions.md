@@ -38,13 +38,15 @@ mare.plugin("permissions", { preset = "auto" })
 mare.plugin("permissions", {
   preset = "auto",
   writable = { "~/.cache/pip", "/data/scratch" },   -- extra writable directories (must exist; use physical paths, not symlinks)
-  deny_read = { "/home/alice/.ssh" },               -- literal absolute paths the sandbox hides from reads
+  deny_read = { "/home/alice/secrets" },            -- literal absolute paths the sandbox hides from reads
   accept_partial = { "fs_deny_read" },              -- required for deny_read; merges with default partial acceptances
   network = { default = "deny", allow = { "github.com", "*.npmjs.org" } },
 })
 ```
 
 相对路径的额外可写目录会按工作目录解析。不存在或不是目录的会被跳过并给出提示，`mare doctor` 会标出。已存在但本身是符号链接、或位于符号链接之后的目录，会被沙箱策略拒绝而不是跳过；请使用它的物理路径。配置 `deny_read` 时需要同时设置 `accept_partial = { "fs_deny_read" }`，因为各后端尚未验证路径变更、别名或特殊挂载（在 Windows 上还需运行 `mare sandbox setup` 以通过增强层级 ACL 强制生效）。`network` 可以是 `true`（开放）、`false`（阻止），或包含 `allow`、`deny`、`default` 和 `allow_local` 的表。表会通过本地过滤代理强制执行；见下文的网络策略。
+
+在 Linux（bubblewrap）和 macOS（Seatbelt）上，受限命令无法读取标准凭据存储：`~/.ssh`、`~/.aws`、`~/.azure`、`~/.gnupg`、`~/.kube`、`~/.docker`、`~/.netrc`、`~/.git-credentials`、`~/.config/gcloud`、`~/.config/gh`，以及 mare 自己的凭据文件（`auth.json`、它的恢复副本 `auth.json.bak`，以及状态目录下 `mcp-oauth` 中的 MCP OAuth 令牌）。Windows 增强层级会隐藏同样的路径（可用 `mare sandbox setup --no-default-deny-read` 关闭）。Linux 和 macOS 上没有整体关闭的开关，只能逐个重新开放存储。若要让命令使用某个存储，例如通过 SSH 执行 `git push` 需要的 `~/.ssh`，把该路径加入 `readable`。在 `readable` 中写入存储内的任意路径（例如 `~/.ssh/known_hosts`）会重新开放整个存储，包括私钥。可写目录位于某个凭据存储内部时，该存储也保持可读。会话中批准的读取不会重新开放存储，只有 `readable` 可以。仅有 Landlock 时以及 Windows 默认层级无法隐藏这些路径。
 
 ## 审批
 
@@ -171,7 +173,7 @@ mare.plugin("permissions", { accept_partial = { "network" } })
 
 ## 哪些内容不受保护
 
-- 读取默认开放：在 `auto` 和 `read-only` 下，受限命令可读取当前用户有权限读取的任意文件（包括 `~/.ssh`），除非加入 `deny_read` 或启用 Windows 增强层级默认规则。读到的内容可能被发给模型 provider。
+- 读取默认开放：在 `auto` 和 `read-only` 下，受限命令可读取当前用户有权限读取的任意文件，上文的默认凭据存储和 `deny_read` 中的路径除外。仅有 Landlock 时以及 Windows 默认层级下，凭据存储同样可读。读到的内容可能被发给模型 provider。
 - `auto` 默认允许出站网络，除非修改 `network`。
 - `full-access` 以及经批准的非受限工具调用不经过沙箱。在 `auto` 下，运行在本地沙箱外的工具（如 MCP 工具）执行前会询问。
 - Landlock 和 Windows 默认层级不保护 `.git` 与 `.mare`；Windows 默认层级不控制读取和网络。

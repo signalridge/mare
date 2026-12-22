@@ -525,7 +525,7 @@ async fn sensitive_defaults_cover_windows_home_directory_set() {
         let paths: Vec<_> = mare_binding::winsandbox_user::default_deny_read(&home, None, None)
             .into_iter()
             .filter(|p| {
-                ![".netrc", ".git-credentials", "auth.json"]
+                ![".netrc", ".git-credentials", "auth.json", "auth.json.bak"]
                     .contains(&p.file_name().unwrap().to_string_lossy().as_ref())
             })
             .collect();

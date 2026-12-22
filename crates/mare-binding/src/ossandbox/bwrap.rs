@@ -263,11 +263,13 @@ impl Policy {
                 ro_bind(&mut a, p);
             }
         }
-        // Apply denies after every host bind and bridge mount. Also mask registered host secret
-        // paths from `protected::host_protected()` unconditionally so confined commands cannot
-        // read tokens even if generated after the sandbox starts.
+        // Apply denies (explicit and default credential stores) after every host bind and bridge
+        // mount. Also mask registered host secret paths from `protected::host_protected()`
+        // unconditionally so confined commands cannot read tokens even if generated after the
+        // sandbox starts.
         let mut covered: Vec<PathBuf> = Vec::new();
-        let mut entries: Vec<_> = self.deny_read.iter().collect();
+        let credentials = self.credential_masks();
+        let mut entries: Vec<_> = self.deny_read.iter().chain(&credentials).collect();
         entries.sort_by_key(|d| d.target.components().count());
         for d in entries {
             let p = d.target.as_path();

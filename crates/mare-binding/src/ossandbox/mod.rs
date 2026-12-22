@@ -43,6 +43,7 @@ mod bwrap_guard;
 mod bwrap_lifecycle;
 mod caps;
 mod classify;
+pub mod credentials;
 mod deny_path;
 pub mod deny_read;
 #[doc(hidden)]

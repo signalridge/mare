@@ -100,9 +100,11 @@ impl Policy {
         // pinning inside the reopened subtree.
         let mut ancestor_targets: Vec<PathBuf> =
             protected.into_iter().filter(|p| !granted.iter().any(|g| p.starts_with(g))).collect();
-        if self.deny_read.iter().any(|d| d.is_dir.is_some()) {
+        let credentials = self.credential_masks();
+        let denied: Vec<_> = self.deny_read.iter().chain(&credentials).filter(|d| d.is_dir.is_some()).collect();
+        if !denied.is_empty() {
             s.push_str("(deny file-read* file-write*\n");
-            for d in self.deny_read.iter().filter(|d| d.is_dir.is_some()) {
+            for d in denied {
                 let qt = q(&d.target);
                 let _ = writeln!(s, "  (literal \"{qt}\")");
                 let _ = writeln!(s, "  (subpath \"{qt}\")");

@@ -253,25 +253,12 @@ impl SetupState {
     }
 }
 
-/// Sensitive paths under `home` that get a deny-read ACE by default (only those that exist are
-/// applied: the sandbox accounts can't create files in the user's profile anyway).
+/// Sensitive paths that get a deny-read ACE by default: the shared credential stores
+/// ([`crate::ossandbox::credentials::stores`], including mare's own credential files wherever they live)
+/// and browser profiles (only those that exist are applied: the sandbox accounts can't create
+/// files in the user's profile anyway).
 pub fn default_deny_read(home: &Path, local_appdata: Option<&Path>, appdata: Option<&Path>) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = [
-        ".ssh",
-        ".aws",
-        ".azure",
-        ".gnupg",
-        ".kube",
-        ".docker",
-        ".netrc",
-        ".git-credentials",
-        ".config/gcloud",
-        ".config/gh",
-        ".config/mare/auth.json",
-    ]
-    .iter()
-    .map(|p| home.join(p))
-    .collect();
+    let mut v = crate::ossandbox::credentials::stores(home);
     if let Some(l) = local_appdata {
         for p in [r"Google\Chrome\User Data", r"Microsoft\Edge\User Data", r"BraveSoftware\Brave-Browser\User Data"] {
             v.push(l.join(p));

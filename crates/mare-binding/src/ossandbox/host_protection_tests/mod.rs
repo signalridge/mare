@@ -731,5 +731,6 @@ fn bwrap_refuses_restrict_read_when_mount_inspection_fails_with_alias() {
     );
 }
 
+mod credentials;
 mod host_protect;
 mod policy;
