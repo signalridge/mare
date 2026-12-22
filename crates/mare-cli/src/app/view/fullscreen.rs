@@ -30,7 +30,9 @@ struct FullscreenBlockCache {
     expand_all: bool,
     show_reasoning: bool,
     expand_key: Option<String>,
-    ext_len: usize,
+    /// First cached block whose render read the image viewport clamp, as `(block_idx, prefix_len,
+    /// ranges_len)` before it; a viewport height change re-renders only from there.
+    viewport_dep: Option<(usize, usize, usize)>,
     blocks: usize,
     prefix: std::sync::Arc<Vec<Line>>,
     ranges: std::sync::Arc<Vec<(usize, usize, usize)>>,
@@ -79,6 +81,11 @@ impl FullscreenState {
 
     pub(in crate::app) fn invalidate_cache(&mut self) {
         self.cache = None;
+    }
+
+    /// Rendered rows of the cached finished blocks.
+    pub(in crate::app) fn cached_prefix(&self) -> Option<std::sync::Arc<Vec<Line>>> {
+        self.cache.as_ref().map(|c| c.prefix.clone())
     }
 
     pub(in crate::app) fn invalidate_frame(&mut self) {
@@ -291,11 +298,13 @@ impl App {
             for line in ext {
                 fs.external_lines.push((anchor, line));
             }
+            // New lines anchor at or after every cached block, so they render outside the prefix;
+            // only dropping old lines can change cached rows.
             if fs.external_lines.len() > MAX_EXTERNAL_LINES {
                 let drop_n = fs.external_lines.len() - MAX_EXTERNAL_LINES;
                 fs.external_lines.drain(..drop_n);
+                fs.invalidate_cache();
             }
-            fs.invalidate_cache();
         }
 
         // 2. Advance `self.committed` on finished blocks so the prefix cache stays immutable.
@@ -392,17 +401,14 @@ impl App {
         let (prefix, suffix, total, top, unseen, scrolled_up) = {
             let _vp = mare_tui::image::viewport_rows(viewport_h.max(1));
             let fs = self.fullscreen.as_mut().expect("fullscreen active");
-            let ext_len = fs.external_lines.len();
             let stale = fs.cache.as_ref().is_none_or(|c| {
                 c.width != w
-                    || c.viewport_rows != viewport_h
                     || c.theme_gen != theme_gen
                     || c.image_gen != image_gen
                     || c.theme != **theme
                     || c.expand_all != self.expand_all
                     || c.show_reasoning != self.show_reasoning
                     || c.expand_key != expand_key
-                    || c.ext_len != ext_len
                     || c.blocks > committed
             });
             if stale {
@@ -415,13 +421,21 @@ impl App {
                     expand_all: self.expand_all,
                     show_reasoning: self.show_reasoning,
                     expand_key: expand_key.clone(),
-                    ext_len,
+                    viewport_dep: None,
                     blocks: 0,
                     prefix: Default::default(),
                     ranges: Default::default(),
                 });
             }
             let c = fs.cache.as_mut().expect("just set");
+            if c.viewport_rows != viewport_h {
+                if let Some((idx, prefix_len, ranges_len)) = c.viewport_dep.take() {
+                    std::sync::Arc::make_mut(&mut c.prefix).truncate(prefix_len);
+                    std::sync::Arc::make_mut(&mut c.ranges).truncate(ranges_len);
+                    c.blocks = idx;
+                }
+                c.viewport_rows = viewport_h;
+            }
             let ext_slice = &fs.external_lines;
             let push_ext = |out: &mut Vec<Line>, anchor: usize, at_end: bool| {
                 for (a, line) in ext_slice {
@@ -435,6 +449,7 @@ impl App {
                 let idx = c.blocks + offset;
                 let prefix = std::sync::Arc::make_mut(&mut c.prefix);
                 let ranges = std::sync::Arc::make_mut(&mut c.ranges);
+                let (block_begin, reads) = ((idx, prefix.len(), ranges.len()), mare_tui::image::viewport_reads());
                 push_ext(prefix, idx, false);
                 if !prefix.is_empty() {
                     prefix.push(Line::empty());
@@ -442,6 +457,9 @@ impl App {
                 let start = prefix.len();
                 prefix.extend(b.render(w, theme, frame, self.expand_all, self.show_reasoning, expand_key.as_deref()));
                 ranges.push((idx, start, prefix.len() - start));
+                if c.viewport_dep.is_none() && mare_tui::image::viewport_reads() != reads {
+                    c.viewport_dep = Some(block_begin);
+                }
             }
             c.blocks = committed;
             let prefix = c.prefix.clone();

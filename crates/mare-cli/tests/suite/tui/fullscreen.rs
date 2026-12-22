@@ -450,3 +450,35 @@ async fn inline_fallback_opt_out_stays_off_alternate_screen() {
     })
     .await;
 }
+
+/// #1175: the dock changing height (the `/` completion popup) and captured external output must
+/// reuse the rendered rows of finished blocks instead of re-rendering the whole session, while the
+/// transcript tail stays on the dock as it grows and shrinks (ported from dim
+/// `crates/dim-cli/src/ui/render/fullscreen.rs:3830` `a_dock_that_grows_or_shrinks_keeps_the_transcript_on_it`).
+#[tokio::test]
+async fn fullscreen_dock_height_change_and_external_output_reuse_finished_block_rows() {
+    local(async {
+        let mut t = Term::fullscreen(json!([{ "text": long_reply("cached", 30) }]), 80, 20).await;
+        t.submit("first").await;
+        t.idle().await;
+        t.until("reply tail visible", |s| s.contains("cached-line-30")).await;
+        t.step().await;
+        let before = t.vt.fullscreen_cached_prefix().expect("finished blocks cached");
+        assert!(before.iter().any(|l| l.plain().contains("cached-line-30")), "reply must be in the cached rows");
+
+        t.vt.type_str("/");
+        t.until("completion popup open", |s| s.contains("/agents")).await;
+        assert!(t.screen().contains("cached-line-30"), "tail must sit on the grown dock:\n{}", t.screen());
+        let after_popup = t.vt.fullscreen_cached_prefix().expect("finished blocks cached");
+        assert!(std::sync::Arc::ptr_eq(&before, &after_popup), "dock height change must not re-render finished blocks");
+
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.until("popup closed, tail on the shrunk dock", |s| !s.contains("/agents") && s.contains("cached-line-30"))
+            .await;
+        t.vt.capture_external_output(&["EXT_AFTER_CACHE_01"]);
+        t.until("external output visible", |s| s.contains("EXT_AFTER_CACHE_01")).await;
+        let after_ext = t.vt.fullscreen_cached_prefix().expect("finished blocks cached");
+        assert!(std::sync::Arc::ptr_eq(&before, &after_ext), "external output must not re-render finished blocks");
+    })
+    .await;
+}

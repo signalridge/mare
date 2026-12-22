@@ -605,14 +605,26 @@ impl Vt {
         self.app.renderer.pending_replay_trigger().is_some()
     }
 
-    /// Push captured external stdout/stderr lines into fullscreen state at the current block count.
+    /// Rendered rows of fullscreen's cached finished blocks; `Arc::ptr_eq` across frames tells
+    /// whether they were reused or rebuilt.
+    pub fn fullscreen_cached_prefix(&self) -> Option<std::sync::Arc<Vec<mare_shared::style::Line>>> {
+        self.app.fullscreen.as_ref().and_then(|fs| fs.cached_prefix())
+    }
+
+    /// Queue external stdout/stderr lines in the capture queue, so the next render takes them
+    /// through the production path (`take_external_output` in `render_fullscreen`).
+    pub fn capture_external_output(&mut self, lines: &[&str]) {
+        mare_tui::capture::push_captured(lines);
+    }
+
+    /// Push captured external stdout/stderr lines into fullscreen state at the current block count
+    /// (bypasses the capture step of `render_fullscreen`).
     pub fn push_fullscreen_external_lines(&mut self, lines: &[&str]) {
         if let Some(fs) = self.app.fullscreen.as_mut() {
             let anchor = self.app.blocks.len();
             for line in lines {
                 fs.external_lines.push((anchor, mare_shared::style::Line::raw(*line)));
             }
-            fs.invalidate_cache();
         }
     }
 
