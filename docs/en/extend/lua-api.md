@@ -1004,7 +1004,7 @@ Defined in `types/mare/fs.lua`.
 | `mare.fs.list(p, opts)` | List directory entries sorted by name. When `strict` is false/omitted, errors or policy-filtered entries yield an empty/partial list. When `strict` is true, failures return `nil, err, kind`. Active tool execution context policy refusals (`physical` path check) and malformed arguments raise a Lua error. |
 | `mare.fs.walk(dir, opts)` |  |
 | `mare.fs.index(dir, opts)` | An incrementally maintained, gitignore-aware file list (the `@` completion index). |
-| `mare.fs.watch(path, on_change)` | Watch `path` for policy-filtered filesystem changes, invoking `on_change({ changed_paths, truncated })`. |
+| `mare.fs.watch(path, on_change)` | Watch `path` for policy-filtered filesystem changes, invoking `on_change({ changed_paths, truncated })`. The caller owns the handle: a plugin should call `:stop()` from a ctx:effect cleanup, otherwise the watcher survives reloads. |
 
 ## mare.http
 
@@ -1444,7 +1444,7 @@ Defined in `types/mare/task.lua`.
 
 | | |
 |---|---|
-| `mare.task.spawn(fn, ...)` |  |
+| `mare.task.spawn(fn, ...)` | Not owned by the plugin; use `ctx:spawn` for a task cancelled on unload. |
 | `mare.task.spawn_detached(fn, ...)` | Like `mare.task.spawn`, but inside a tool `exec_ctx` detaches only per-invocation `cancel` and `run_cancel` tokens while keeping the frozen sandbox policy, cwd, and owner attribution intact. Raises inside `lifetime`-scoped execution contexts. |
 | `mare.task.sleep(ms, cancel)` |  |
 | `mare.task.channel(capacity)` |  |

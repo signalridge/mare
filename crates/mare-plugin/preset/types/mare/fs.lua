@@ -181,6 +181,8 @@ function FileIndex:files() end
 function mare.fs.index(dir, opts) end
 
 --- Watch `path` for policy-filtered filesystem changes, invoking `on_change({ changed_paths, truncated })`.
+--- The caller owns the handle: a plugin should call `:stop()` from a ctx:effect cleanup, otherwise
+--- the watcher survives reloads.
 ---@async
 ---@param path string
 ---@param on_change fun(ev: { changed_paths: string[], truncated: boolean })

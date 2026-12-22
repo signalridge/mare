@@ -1,4 +1,5 @@
-//! Connection/owner-scoped policy-filtered filesystem watcher backing `mare.fs.watch`.
+//! Policy-filtered filesystem watcher backing `mare.fs.watch`: connection-scoped over RPC,
+//! caller-owned in Lua.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BinaryHeap};
