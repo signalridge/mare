@@ -85,12 +85,15 @@ Sessions live under `sessions/<project>/`, where `<project>` is the working dire
 | Path | Purpose |
 |---|---|
 | `<time>_<id8>.jsonl` | One session, an append-only log of entries. This is the source of truth. The name is the start time (`2026-11-14T09-30-00`) and the last eight characters of the id. |
-| `<time>_<id8>.jsonl.lock` | The single writer's lock. Next to it, `.lock.rollback` and `.lock.commit` files hold crash-recovery data. |
-| `<time>_<id8>.jsonl.v<N>` | Backups made before a session file is rewritten. |
+| `<time>_<id8>.jsonl.gz` | A session log compressed after it has been inactive for a while, without losing data. mare reads it in place and turns it back into `.jsonl` when the session is written to again. Turn this off with `compress_cold_logs` (see [Options](../configure/options.md)). |
+| `<time>_<id8>.jsonl.lock` | The single writer's lock. Next to it, `.lock.commit` records how much of the log is safely on disk, so a fork can read the session without taking the lock. mare rebuilds it when it is missing. |
 | `<time>_<id8>.attachments/` | Images stored with the session. |
 | `<time>_<id8>.jsonl.snapshots/` | The file snapshot journal for the session. |
-| `agents/<run>/<seq>-<label>.jsonl` | Sub-agent sessions, linked to their parent. |
+| `agents/<run>/<seq>-<label>.jsonl` | Sub-agent sessions, linked to their parent. They have the same `.gz`, `.lock` and `.lock.commit` companions. |
 | `index.sqlite` (in `sessions/`) | Rebuildable SQLite index for `/resume`, `-c` and id lookups. Stores session metadata and single-line user input summaries (`preview` for the first qualifying user message and `last_input` for the latest); full messages live in the JSONL files. Delete it and mare rebuilds it from the session files. |
+| `index.sqlite.lock`, `index.sqlite-wal`, `index.sqlite-shm`, `index.sqlite-journal` (in `sessions/`) | Lock and SQLite working files of the index. Delete them together with `index.sqlite`, never on their own while mare runs. |
+| `index.sqlite.bad-<time>` (in `sessions/`) | An unreadable index that mare set aside before building a new one. Safe to delete. |
+| `compression.lock` (in `sessions/`) | Marks the last background compression run, so runs are spaced out. Safe to delete. |
 
 ## Data directory
 
