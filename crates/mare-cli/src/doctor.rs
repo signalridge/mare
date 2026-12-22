@@ -381,7 +381,7 @@ async fn check_plugins(r: &mut Report, cwd: &Path, trusted: bool) -> Result<()> 
     for (plugin, reporter, key, _kind, message) in host.kernel.declaration_problems() {
         r.check(false, true, "  declaration", &format!("[{reporter}] {plugin}: {message} ({key})"));
     }
-    // `override = true` replaced a same-name definition
+    // a higher-origin plugin replaced a same-name definition
     for (name, was) in host.kernel.plugin_overrides() {
         let what = if was == mare_kernel::Origin::Builtin {
             "built-in".to_string()

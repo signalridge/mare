@@ -236,11 +236,12 @@ return function(D)
 		-- Compile before changing the stack or generation; isolate the caller's table.
 		def = table.copy(def)
 		def.name = name
+		local fail = require("mare_lib").fail
+		-- The contract's name rule holds for every caller: providers reject other names on the wire.
+		if type(name) ~= "string" or not name:match("^[A-Za-z0-9_%-]+$") or #name > 64 then
+			fail("invalid_arguments", "tool name must be 1..64 characters matching ^[A-Za-z0-9_-]+$")
+		end
 		if is_rpc then
-			local fail = require("mare_lib").fail
-			if type(name) ~= "string" or not name:match("^[A-Za-z0-9_%-]+$") or #name > 64 then
-				fail("invalid_arguments", "tool name must be 1..64 characters matching ^[A-Za-z0-9_-]+$")
-			end
 			if def.replace ~= true and stacks[name] and #stacks[name] > 0 then
 				fail("invalid_arguments", ("tool `%s` already exists (pass replace = true to replace it)"):format(name))
 			end

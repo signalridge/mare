@@ -30,6 +30,7 @@ function Task:done() end
 --- without stopping an `every` timer (return `false` to stop it).
 ---@class mare.task
 mare.task = {}
+--- Not owned by the plugin; use `ctx:spawn` for a task cancelled on unload.
 ---@param fn async fun(...): any
 ---@return mare.Task
 function mare.task.spawn(fn, ...) end

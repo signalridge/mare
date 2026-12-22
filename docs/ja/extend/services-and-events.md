@@ -224,8 +224,8 @@ end)
 
 | 方式 | 発行側の呼び出し | リスナー | あなたの戻り値 |
 |---|---|---|---|
-| Notify | `ctx.bus:emit` | すべて、順番に。 | 無視されます。エラーは報告され、残りは引き続き実行されます。 |
-| Checked notify | `ctx.bus:emit_checked` | すべて、順番に。 | エラーでディスパッチが止まり、発行側に届きます。 |
+| Notify | `ctx.bus:emit` | すべて、順番に。発行側は各リスナーが（yield する部分も含めて）終わるまで待ってから次を実行します。時間のかかる処理は `ctx:spawn` に置いてください。 | 無視されます。エラーは報告され、残りは引き続き実行されます。 |
+| Checked notify | `ctx.bus:emit_checked` | すべて、順番に。各リスナーは `emit` と同様に待たれます。 | エラーでディスパッチが止まり、発行側に届きます。 |
 | Bail | `ctx.bus:bail` | `nil` 以外を返すものが現れるまで、順番に。 | 最初の `nil` 以外の値が結果になります。 |
 | Waterfall | `ctx.bus:waterfall`、`ctx.bus:waterfall_checked` | 最初に登録されたものが最も外側で、それぞれが `next` で残りを実行します。 | `next` に渡した値が先へ進みます。最も外側のリスナーの戻り値が結果です。`waterfall_checked` は、エラーを発生させたリスナーのエラーを発行側に渡します。 |
 | Policy | `ctx.policy:decide(point, args, opts)` | 投票者、順番に。 | 投票。後述。`opts.require_explicit_approval` を指定すると、投票者がいない場合やすべて `nil` の場合は `unavailable` の拒否になります。 |

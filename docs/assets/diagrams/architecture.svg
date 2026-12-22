@@ -107,7 +107,7 @@
   <g>
     <rect x="24" y="156" width="912" height="114" rx="12" fill="var(--panel)" stroke="var(--line)" stroke-width="1.2"/>
     <text x="42" y="181" class="arch-hd">Plugins</text>
-    <text x="918" y="181" text-anchor="end" class="arch-tag">Lua 5.5 · readable, replaceable (override = true)</text>
+    <text x="918" y="181" text-anchor="end" class="arch-tag">Lua 5.5 · readable, replaceable (same name, higher origin)</text>
 
     <rect x="42" y="194" width="330" height="62" rx="8" fill="var(--card)" stroke="var(--line)"/>
     <text x="56" y="216" class="arch-card-t">Built-in plugins</text>

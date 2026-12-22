@@ -86,8 +86,8 @@
 
 | | |
 |---|---|
-| `ctx.bus:emit(event, ...)` | Notify every listener in order; a failing one is reported and the rest still run. |
-| `ctx.bus:emit_checked(event, ...)` | Like `emit`, but the first failing listener (or one past its timeout_ms) raises. |
+| `ctx.bus:emit(event, ...)` | Notify every listener in order; a failing one is reported and the rest still run. Each listener, including any part that yields, finishes before the next one starts and before `emit` returns: put long work in `ctx:spawn`. |
+| `ctx.bus:emit_checked(event, ...)` | Like `emit` (each listener awaited, yields included), but the first failing listener (or one past its timeout_ms) raises. |
 | `ctx.bus:bail(event, ...)` | The first listener's non-nil answer (`false` included), or nil. |
 | `ctx.bus:waterfall(event, value, ...)` | `value` through the listeners in order (each may pass on a replacement); a failure keeps `value`. |
 | `ctx.bus:waterfall_checked(event, value, ...)` | Like `waterfall`, but a failing listener raises instead of keeping `value`. |
@@ -1004,7 +1004,7 @@
 | `mare.fs.list(p, opts)` | List directory entries sorted by name. When `strict` is false/omitted, errors or policy-filtered entries yield an empty/partial list. When `strict` is true, failures return `nil, err, kind`. Active tool execution context policy refusals (`physical` path check) and malformed arguments raise a Lua error. |
 | `mare.fs.walk(dir, opts)` |  |
 | `mare.fs.index(dir, opts)` | An incrementally maintained, gitignore-aware file list (the `@` completion index). |
-| `mare.fs.watch(path, on_change)` | Watch `path` for policy-filtered filesystem changes, invoking `on_change({ changed_paths, truncated })`. |
+| `mare.fs.watch(path, on_change)` | Watch `path` for policy-filtered filesystem changes, invoking `on_change({ changed_paths, truncated })`. The caller owns the handle: a plugin should call `:stop()` from a ctx:effect cleanup, otherwise the watcher survives reloads. |
 
 ## mare.http
 
@@ -1444,7 +1444,7 @@
 
 | | |
 |---|---|
-| `mare.task.spawn(fn, ...)` |  |
+| `mare.task.spawn(fn, ...)` | Not owned by the plugin; use `ctx:spawn` for a task cancelled on unload. |
 | `mare.task.spawn_detached(fn, ...)` | Like `mare.task.spawn`, but inside a tool `exec_ctx` detaches only per-invocation `cancel` and `run_cancel` tokens while keeping the frozen sandbox policy, cwd, and owner attribution intact. Raises inside `lifetime`-scoped execution contexts. |
 | `mare.task.sleep(ms, cancel)` |  |
 | `mare.task.channel(capacity)` |  |

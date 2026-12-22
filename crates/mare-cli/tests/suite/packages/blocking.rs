@@ -284,9 +284,9 @@ async fn required_and_essential_plugin_failures_block_requests_until_reload() {
 }
 
 /// Name slots: closing a core built-in's slot is a deliberate disable.
-/// No definition under the name loads — not the built-in, not a user replacement (which would
-/// need `override = true` anyway) — so nothing fails and nothing is blocked; a failing
-/// replacement that does load blocks (the `override = true` cases above).
+/// No definition under the name loads — not the built-in, not a user replacement — so nothing
+/// fails and nothing is blocked; a failing replacement that does load blocks (the replacement
+/// cases above).
 #[tokio::test]
 async fn closing_a_core_builtins_slot_loads_no_source_and_does_not_block() {
     local(async {
@@ -307,7 +307,7 @@ async fn closing_a_core_builtins_slot_loads_no_source_and_does_not_block() {
     .await
 }
 
-/// an `override = true` replacement of `permissions` that runs but provides no
+/// a user replacement of `permissions` that runs but provides no
 /// `permissions` service is exactly an explicit `mare.plugin("permissions", { enabled = false })`
 /// — the same "permissions
 /// service is off" notice (statusline.lua's `not ctx.permissions` branch, which also draws the
@@ -617,7 +617,7 @@ async fn readiness_reports_the_host_before_the_model() {
     .await
 }
 
-/// A replacement `llm` service owns its readiness: a user plugin named `llm` with `override = true`
+/// A replacement `llm` service owns its readiness: a user plugin named `llm`
 /// replaces the built-in one, so the built-in's readiness voter does not
 /// run (it would refuse with its own model, providers and credentials); the replacement's voter
 /// decides.

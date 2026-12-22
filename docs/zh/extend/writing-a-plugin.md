@@ -287,7 +287,7 @@ mare 内置了 `plugin-authoring` 技能（解压到 `~/.local/share/mare/runtim
    ```
 
 3. **加载并在下一轮调用**：执行 `/reload` 让 mare 发现新插件，然后在下一轮模型对话中调用 `tag_text`（返回 `"v1:hello"`）。
-4. **修改并重载**：把 `"v1:"` 改为 `"v2:"` 并执行 `/reload local_tagger`（`/reload <name>` 会重新读取插件入口文件；缓存的 `require(...)` 子模块会保留在 `package.loaded` 中，直到执行完整 `/reload`）。再次调用 `tag_text` 并观察到 `"v2:hello"`。
+4. **修改并重载**：把 `"v1:"` 改为 `"v2:"` 并执行 `/reload local_tagger`（`/reload <name>` 会重新读取插件入口文件，以及它从自身 `lua/` 中 `require` 的模块；`require` 了这些模块的插件会随后重载。只有核心模块会保留缓存）。再次调用 `tag_text` 并观察到 `"v2:hello"`。
 5. **验证重载失败回滚**：故意在 `local_tagger.lua` 中制造语法错误并执行 `/reload local_tagger`。mare 会在通知和 `/plugins` 中报告加载错误，同时保留先前正常工作的 `v2` 工具继续服务，后续请求仍可调用 `tag_text`，直到你修复文件并再次重载。
 
 ## 作为包发布

@@ -921,3 +921,54 @@ fn update_failure_on_fetch_preserves_existing_checkout_and_lock() {
     assert!(dir.join("plugins/v1.lua").exists());
     assert_eq!(mare_plugin_manager::read_lock(&serde_json::json!({})).unwrap().packages["me/gone"].commit, v1);
 }
+
+/// One bad entry in a third-party catalog must not drop the extras enabled from another catalog
+/// (#1149): `bad` is how the third-party catalog breaks after `foo` was enabled. The bad entry is
+/// skipped with a diagnostic, as Codex skips an invalid marketplace plugin and keeps the rest
+/// (codex-rs/core-plugins/src/marketplace.rs:1010-1020, :441-452; cases ported from
+/// codex-rs/core-plugins/src/marketplace_tests.rs:1593 and :1652).
+fn third_party_catalog_entry_keeps_official_extra(bad: impl FnOnce(&Path)) {
+    let _g = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _home = fresh_home();
+    let official = "signalridge/mare-plugins";
+    let third = "team/third";
+    catalog_manifest(&catalog_cache_dir_for(official), "foo", "");
+    catalog_manifest(&catalog_cache_dir_for(third), "good", "");
+    let cfg = serde_json::json!({ "plugins": { "sources": [third] } });
+    mare_plugin_manager::set_extra("foo", true, Some(official), &cfg).unwrap();
+    // control: with a clean third-party catalog the official extra yields its spec
+    let before = mare_plugin_manager::specs(&cfg);
+    assert!(before.iter().any(|spec| spec.name == official), "control: {before:?}");
+
+    let third_root = catalog_cache_dir_for(third);
+    bad(&third_root);
+    let specs = mare_plugin_manager::specs(&cfg);
+    let problems = mare_plugin_manager::problems(&cfg).join("\n");
+    assert!(
+        specs.iter().any(|spec| spec.name == official),
+        "official extra dropped by a bad third-party entry; specs: {specs:?}; problems: {problems}"
+    );
+    let diagnostics = mare_plugin_manager::diagnostics(&cfg);
+    assert!(
+        diagnostics.iter().any(|d| Path::new(&d.path).starts_with(&third_root)),
+        "the bad entry is diagnosed: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn nameless_third_party_catalog_entry_keeps_official_extras_enabled() {
+    third_party_catalog_entry_keeps_official_extra(|root| {
+        let dir = root.join("plugins").join("nameless");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mare-plugin.toml"), "description = 'no name'\n").unwrap();
+    });
+}
+
+#[test]
+fn duplicate_third_party_catalog_entry_keeps_official_extras_enabled() {
+    third_party_catalog_entry_keeps_official_extra(|root| {
+        let dir = root.join("plugins").join("zz-good-copy");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mare-plugin.toml"), "name = \"good\"\n").unwrap();
+    });
+}

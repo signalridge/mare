@@ -6,12 +6,15 @@
 ---@class mare.BusService
 local BusService = {}
 
---- Notify every listener in order; a failing one is reported and the rest still run.
+--- Notify every listener in order; a failing one is reported and the rest still run. Each listener,
+--- including any part that yields, finishes before the next one starts and before `emit` returns:
+--- put long work in `ctx:spawn`.
 ---@param event string
 ---@param ... any the event's arguments
 function BusService:emit(event, ...) end
 
---- Like `emit`, but the first failing listener (or one past its timeout_ms) raises.
+--- Like `emit` (each listener awaited, yields included), but the first failing listener (or one past
+--- its timeout_ms) raises.
 ---@param event string
 ---@param ... any
 function BusService:emit_checked(event, ...) end

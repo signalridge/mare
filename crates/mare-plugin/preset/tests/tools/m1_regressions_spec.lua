@@ -276,4 +276,40 @@ describe("tools and jobs M1 regressions", function()
 		expect.match(details_out, "%[full output:")
 		host:dispose()
 	end)
+
+	-- The wire rule: codex-rs/codex-mcp/src/mcp/mod.rs:660 (Responses API tool names match ^[a-zA-Z0-9_-]+$).
+	it("rejects tool names outside ^[A-Za-z0-9_-]+$ for Lua callers, as for RPC callers (#1150)", function()
+		local host = t.host({ builtins = { "tools" } })
+		expect.settled(host)
+		---@type mare.ToolsService
+		local tools = assert(host:get("tools"))
+		local function register(name)
+			return tools:register(name, {
+				description = "name probe",
+				parameters = { type = "object", properties = {} },
+				execute = function()
+					return { content = "ok" }
+				end,
+			})
+		end
+
+		-- control: a conforming name registers and is visible
+		local ok_valid, valid_err = pcall(function()
+			return register("valid_name-1150")
+		end)
+		expect.truthy(ok_valid, "valid name must register: " .. tostring(valid_err))
+		expect.truthy(tools:get("valid_name-1150"), "valid name must be listed")
+
+		local accepted = {}
+		for _, bad in ipairs({ "tag.text", "unsafe/name secret" }) do
+			local ok_bad = pcall(function()
+				return register(bad)
+			end)
+			if ok_bad or tools:get(bad) then
+				accepted[#accepted + 1] = bad
+			end
+		end
+		expect.eq(#accepted, 0, "tools.register accepted invalid names: " .. table.concat(accepted, ", "))
+		host:dispose()
+	end)
 end)

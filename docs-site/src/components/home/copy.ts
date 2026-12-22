@@ -166,7 +166,7 @@ export const COPY: Record<Lang, Copy> = {
 				{
 					name: 'Your plugins',
 					lang: 'Lua 5.5',
-					desc: 'Extend or replace any built-in with override = true from init.lua, user plugins, or packages.',
+					desc: 'Extend from init.lua, user plugins, or packages; a same-name definition in a higher-precedence source replaces any built-in.',
 				},
 			],
 			more: 'Architecture overview',
@@ -176,7 +176,7 @@ export const COPY: Record<Lang, Copy> = {
 			lede: 'Built-in and user plugins communicate through Cordis services and events.',
 			plugins: {
 				title: 'Inspect and replace built-in plugins.',
-				body: 'Inspect built-in sources with mare runtime, override any plugin by name with override = true, and apply changes live with /reload.',
+				body: 'Inspect built-in sources with mare runtime, replace any plugin with a same-name definition in a higher-precedence source, and apply changes live with /reload.',
 				link: 'en/extend/plugins/',
 				more: 'Plugin model',
 			},
@@ -314,7 +314,7 @@ export const COPY: Record<Lang, Copy> = {
 				{
 					name: '你的插件',
 					lang: 'Lua 5.5',
-					desc: '通过 init.lua、用户目录或插件包扩展，用 override = true 替换任意内置插件。',
+					desc: '通过 init.lua、用户目录或插件包扩展；在更高优先级的来源中提供同名定义即可替换任意内置插件。',
 				},
 			],
 			more: '架构概览',
@@ -324,7 +324,7 @@ export const COPY: Record<Lang, Copy> = {
 			lede: '内置插件和用户插件通过 Cordis 服务与事件通信。',
 			plugins: {
 				title: '查看和替换内置插件。',
-				body: '用 mare runtime 查看内置源码，用 override = true 按名称替换任意插件，再用 /reload 即时生效。',
+				body: '用 mare runtime 查看内置源码，在更高优先级的来源中提供同名定义来替换任意插件，再用 /reload 即时生效。',
 				link: 'zh/extend/plugins/',
 				more: '插件模型',
 			},
@@ -462,7 +462,7 @@ export const COPY: Record<Lang, Copy> = {
 				{
 					name: 'あなたのプラグイン',
 					lang: 'Lua 5.5',
-					desc: 'init.lua やパッケージから拡張し、override = true でどの組み込みも置き換え可能。',
+					desc: 'init.lua やパッケージから拡張し、優先度の高いソースに同名定義を置けばどの組み込みも置き換え可能。',
 				},
 			],
 			more: 'アーキテクチャ概要',
@@ -472,7 +472,7 @@ export const COPY: Record<Lang, Copy> = {
 			lede: '組み込みプラグインとユーザープラグインは Cordis のサービスとイベントで連携します。',
 			plugins: {
 				title: '組み込みプラグインの確認と置き換え。',
-				body: 'mare runtime で組み込みソースを確認し、override = true で名前指定の上書き、/reload で反映します。',
+				body: 'mare runtime で組み込みソースを確認し、優先度の高いソースの同名定義で置き換え、/reload で反映します。',
 				link: 'ja/extend/plugins/',
 				more: 'プラグインモデル',
 			},

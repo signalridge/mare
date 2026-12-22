@@ -71,29 +71,13 @@ pub(crate) fn checkout_matches_lock(o: &PkgOptions, spec: &PackageSpec, lock: &L
 fn subplugins(dir: &Path, only: Option<&[String]>) -> (Vec<String>, Vec<ManifestDiagnostic>) {
     let mut allowed = Vec::new();
     let mut diagnostics = Vec::new();
-    let mut paths: Vec<_> =
-        std::fs::read_dir(dir.join("plugins")).into_iter().flatten().flatten().map(|e| e.path()).collect();
-    paths.sort();
-    for path in paths {
-        let is_dir = path.is_dir();
-        let name = if is_dir && path.join("init.lua").exists() {
-            path.file_name().and_then(|name| name.to_str())
-        } else if !is_dir && path.extension().and_then(|ext| ext.to_str()) == Some("lua") {
-            path.file_stem().and_then(|name| name.to_str())
-        } else {
-            None
-        };
-        let Some(name) = name else { continue };
-        if name.starts_with('_')
-            || name.starts_with('.')
-            || only.is_some_and(|only| !only.iter().any(|item| item == name))
+    for entry in crate::plugin_entries(&dir.join("plugins"), only) {
+        if entry.is_dir
+            && let Some(diagnostic) = manifest_diagnostic(&entry.path, &entry.name)
         {
-            continue;
-        }
-        if is_dir && let Some(diagnostic) = manifest_diagnostic(&path, name) {
             diagnostics.push(diagnostic);
         } else {
-            allowed.push(name.to_string());
+            allowed.push(entry.name);
         }
     }
     (allowed, diagnostics)

@@ -311,7 +311,7 @@ async fn fs_contract_refuses_writes_to_cfg_root_protected_paths() {
         .await;
 }
 
-/// Trust boundary: an untrusted project's `.mare/plugins/fs.lua` (`override = true`) or
+/// Trust boundary: an untrusted project's `.mare/plugins/fs.lua` (a same-name replacement) or
 /// `.mare/init.lua` cannot hijack `fs` or widen permissions, and trusted projects under `auto`
 /// still protect `.mare/` and `.mcp.json`.
 #[tokio::test]

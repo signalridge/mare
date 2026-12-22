@@ -1,6 +1,6 @@
 //! Name slots and `plugins.preset`:
-//! `plugins.<name>.enabled` switches the whole slot (every source); replacing a definition always
-//! takes `override = true`; `plugins.preset = "minimal"` turns off built-ins tagged neither
+//! `plugins.<name>.enabled` switches the whole slot (every source); a same-name definition of a
+//! higher origin replaces the lower one; `plugins.preset = "minimal"` turns off built-ins tagged neither
 //! `minimal` nor `provider` as a preset default, which explicit `enabled` values beat.
 //!
 //! Sources: lazy.nvim `enabled` per spec (`folke/lazy.nvim/lua/lazy/types.lua:57`) and LazyVim's
@@ -81,7 +81,7 @@ async fn explicit_enabled_beats_preset_minimal() {
     .await
 }
 
-/// A slot whose effective definition replaced the built-in (`override = true`) is not a
+/// A slot whose effective definition replaced the built-in (same name, higher origin) is not a
 /// built-in any more: the preset leaves it alone. Turning the slot off removes every source.
 #[tokio::test]
 async fn preset_skips_an_override_and_enabled_false_closes_the_whole_slot() {
@@ -297,7 +297,7 @@ fn enabled_and_preset_across_user_project_and_command_line_layers() {
     assert!(!has(&["--clean", "--set", "plugins.preset=minimal"]), "--clean keeps --set plugins.preset");
 }
 
-/// A refused definition does not count for the slot: two `override = true` definitions of
+/// A refused definition does not count for the slot: two same-name definitions of
 /// `review` from one source both stay out, so the slot's effective definition is still the
 /// built-in, and `minimal` turns it off like any untagged built-in.
 #[tokio::test]
@@ -524,7 +524,7 @@ async fn preset_minimal_keeps_every_builtin_provider_by_name() {
 // ---- cfg-r2 ----
 
 /// Trusting a project whose config turns on `minimal` and whose plugin
-/// replaces `review` (`override = true`) really runs the project's plugin — the replacement is
+/// replaces `review` (same name) really runs the project's plugin — the replacement is
 /// reloaded inside the config reload that already holds the reload lock.
 #[tokio::test]
 async fn trusting_a_project_that_changes_the_preset_runs_its_replacement() {

@@ -992,13 +992,6 @@ async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
                             return { content = "ok" }
                         end,
                     })
-                    ctx.tools:register("unsafe/name secret", {
-                        description = "unsafe",
-                        parameters = { type = "object", properties = {} },
-                        side_effect = "read",
-                        idempotent = true,
-                        execute = function() return { content = "ok" } end,
-                    })
                     ctx:on("tool/after", function(data, ev)
                         if data.call.name == "probe_tool"
                             and type(data.call.arguments) == "table"
@@ -1033,7 +1026,7 @@ async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
                     local tools = C.cordis:get("tools")
                     local results = {}
                     local calls = {
-                        { id = "id META_SECRET_TOKEN_99 /bad", name = "unsafe/name secret", arguments = {} },
+                        { id = "id META_SECRET_TOKEN_99 /bad", name = "probe_tool", arguments = {} },
                         { id = "call_bad_res", name = "probe_tool", arguments = { mode = "bad_result_code" } },
                         { id = "call_lower_unknown", name = "probe_tool", arguments = { mode = "lower_unknown_code" } },
                         { id = "call_sandbox_unknown", name = "probe_tool", arguments = { mode = "sandbox_unknown_code" } },
@@ -1109,7 +1102,6 @@ async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
 
         for forbidden in [
             "META_SECRET_TOKEN_99",
-            "unsafe/name",
             "bad/tool",
             "sid=secret",
             "SECRET_UNLISTED_CODE",
@@ -1122,13 +1114,14 @@ async fn tool_and_exec_metadata_allowlist_and_error_code_vocabulary() {
             assert!(!log.contains(forbidden), "allowlist/projection must strip {forbidden}:\n{log}");
         }
 
-        // Disallowed tool name & projected call id normalize cleanly to "-".
+        // A projected call id normalizes cleanly to "-" (unsafe tool names are covered by `bad/tool` below:
+        // tools.register rejects them, #1150).
         assert!(
             exec_records.iter().any(|r| {
                 r.raw.contains("tool execution finished")
-                    && r.has(&[("phase", "finish"), ("tool", "-"), ("tool_call_id", "-"), ("outcome", "ok")])
+                    && r.has(&[("phase", "finish"), ("tool", "probe_tool"), ("tool_call_id", "-"), ("outcome", "ok")])
             }),
-            "expected allowlist-normalized tool='-' and tool_call_id='-':\n{log}"
+            "expected allowlist-normalized tool_call_id='-':\n{log}"
         );
 
         // Real binary read and apply_patch fs_guard keep caller-visible codes unqualified while trace qualifies them.

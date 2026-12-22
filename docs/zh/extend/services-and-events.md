@@ -224,8 +224,8 @@ end)
 
 | 风格 | 生产者调用 | 监听器 | 你的返回值 |
 |---|---|---|---|
-| 通知 | `ctx.bus:emit` | 全部，按顺序。 | 被忽略。错误会被报告，其余监听器仍会运行。 |
-| 受检通知 | `ctx.bus:emit_checked` | 全部，按顺序。 | 错误会停止分发并传回生产者。 |
+| 通知 | `ctx.bus:emit` | 全部，按顺序。生产者会等每个监听器执行完（包括其中让出等待的部分）再运行下一个；耗时工作请放进 `ctx:spawn`。 | 被忽略。错误会被报告，其余监听器仍会运行。 |
+| 受检通知 | `ctx.bus:emit_checked` | 全部，按顺序，每个都像 `emit` 一样被等待。 | 错误会停止分发并传回生产者。 |
 | bail | `ctx.bus:bail` | 按顺序，直到某个返回非 `nil`。 | 第一个非 `nil` 的值就是结果。 |
 | waterfall | `ctx.bus:waterfall`、`ctx.bus:waterfall_checked` | 先注册的在最外层；每个调用 `next` 让其余的运行。 | 传给 `next` 的值继续传下去；最外层监听器的返回值就是结果。`waterfall_checked` 把抛错的监听器的错误交给生产者。 |
 | 策略 | `ctx.policy:decide(point, args, opts)` | 投票者，按顺序。 | 一票。见下文。设了 `opts.require_explicit_approval` 时，没有投票者或全部投 `nil`，结果是 `unavailable` 的拒绝。 |

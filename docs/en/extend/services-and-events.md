@@ -224,8 +224,8 @@ The producer chooses the dispatch style. It decides what your return value means
 
 | Style | Producer calls | Listeners | Your return value |
 |---|---|---|---|
-| Notify | `ctx.bus:emit` | All, in order. | Ignored. An error is reported and the rest still run. |
-| Checked notify | `ctx.bus:emit_checked` | All, in order. | An error stops the dispatch and reaches the producer. |
+| Notify | `ctx.bus:emit` | All, in order. The producer waits for each listener to finish, including any part that yields, before it runs the next one; put long work in `ctx:spawn`. | Ignored. An error is reported and the rest still run. |
+| Checked notify | `ctx.bus:emit_checked` | All, in order, each awaited like `emit`. | An error stops the dispatch and reaches the producer. |
 | Bail | `ctx.bus:bail` | In order, until one returns non-`nil`. | The first non-`nil` value is the result. |
 | Waterfall | `ctx.bus:waterfall`, `ctx.bus:waterfall_checked` | The first registered is outermost; each calls `next` for the rest. | The value passed to `next` goes on; the outermost listener's return value is the result. `waterfall_checked` gives the producer the error of a listener that raised. |
 | Policy | `ctx.policy:decide(point, args, opts)` | Voters, in order. | A vote. See below. With `opts.require_explicit_approval`, no voters or only `nil` votes give an `unavailable` deny. |

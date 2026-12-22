@@ -166,7 +166,7 @@ proc.wait()
 
 ### 钩子
 
-`hooks.subscribe {event, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` 需要 `capabilities.callbacks: true`，并返回 `{registration_id}`（通过 `registrations.release` 释放）。`prepend: true` 让监听器排在先前注册的监听器之前。不要向 `hooks.subscribe` 传 `mode` 参数：内核会根据 `event` 推断分发模式（`queue/changed` 和 `status/changed` 为 `emit`；`request/prepare` 为 `serial`；`request/build`、`tool/result` 和 `tool/rewrite` 为 `waterfall`；`request/ready`、`tool/before`、`tool/approval` 和 `net/approval` 等决策点为 `policy`），并在 `callback.call`（`callback: "handle"`，`arguments: {event, mode, args}`）中传给回调。只能订阅已声明且允许远程参与的协议/契约事件（`agent/queue` 等进程本地事件会以 `-32602` 拒绝）。
+`hooks.subscribe {event, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` 需要 `capabilities.callbacks: true`，并返回 `{registration_id}`（通过 `registrations.release` 释放）。`prepend: true` 让监听器排在先前注册的监听器之前。不要向 `hooks.subscribe` 传 `mode` 参数：内核会根据 `event` 推断分发模式（`queue/changed` 和 `status/changed` 为 `emit`；`request/prepare` 为 `serial`；`request/build`、`tool/result` 和 `tool/rewrite` 为 `waterfall`；`request/ready`、`tool/before`、`tool/approval` 和 `net/approval` 等决策点为 `policy`），并在 `callback.call`（`callback: "handle"`，`arguments: {event, mode, args}`）中传给回调。只能订阅已声明且允许远程参与的协议/契约事件（`agent/queue` 等进程本地事件会以 `-32602` 拒绝）。`emit` 模式的钩子会让发出该事件的生产者一直等待，直到客户端回复 `callback.call` 或 `timeout_ms`（默认值和上限均为 `policy_timeout_ms`，默认 30 秒）到期，因此请尽快回复 `emit` 回调。
 
 ### 服务与输出恢复
 

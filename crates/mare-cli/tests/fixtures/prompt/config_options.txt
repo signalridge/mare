@@ -74,7 +74,7 @@
 -<available_skills>
 -  <skill>
 -    <name>plugin-authoring</name>
--    <description>Write a local Lua plugin tool for mare, register it in an approved local dev package, call it on the next model request, iterate with /reload, and verify failed-reload rollback. Use when asked to write, create, edit, load, or reload a local mare plugin or agent tool.</description>
+-    <description>Write a local Lua plugin tool for mare, register it in an approved local dev package, ask the user to run /reload, then call it on the next model request to verify each change. Use when asked to write, create, edit, load, or reload a local mare plugin or agent tool.</description>
 -    <location><HOME>/data/runtime/skills/plugin-authoring/SKILL.md</location>
 -  </skill>
 -</available_skills>
