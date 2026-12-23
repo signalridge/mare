@@ -1183,7 +1183,7 @@ return function(D)
 		revoke = revoke,
 		hosted_tools = OPENAI_HOSTED_TOOLS,
 		model_defaults = {
-			["*"] = { edit_tool = "apply_patch", gpt_rules = true },
+			["*"] = { edit_tool = "apply_patch", gpt_rules = true, full_context_window = cfg.full_context_window },
 			["gpt-5.4*"] = { tool_update = "addition_only" },
 			["gpt-5.5*"] = { tool_update = "addition_only" },
 			["gpt-5.6*"] = { tool_update = "addition_only" },

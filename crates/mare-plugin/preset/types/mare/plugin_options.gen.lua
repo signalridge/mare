@@ -235,6 +235,7 @@
 ---@field codex_base_url? string ChatGPT (Codex) endpoint root.
 ---@field compact_timeout_ms? integer Timeout for /responses/compact requests in ms (default 300000).
 ---@field device_code_timeout_ms? integer How long the device-code login waits (default 15 minutes).
+---@field full_context_window? boolean ChatGPT models use the largest window their list allows (max_context_window); false keeps the listed one.
 ---@field headers? table<string, any> Extra request headers, merged over the computed ones (e.g. a proxy's auth header).
 ---@field originator? string Originator reported to the API.
 ---@field reasoning_summary? string Reasoning summary mode sent with requests (default "auto").

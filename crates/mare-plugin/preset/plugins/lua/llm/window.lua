@@ -20,11 +20,19 @@ function M.merge_listed(m, base, l, src)
 	m.max_context_window = valid_window(l.max_context_window)
 end
 
---- After the user's override is applied to `m`: no window exceeds the maximum (Codex
---- `model_info.rs` with_config_overrides clamps a configured window the same way).
-function M.resolve(m)
+--- After the user's override `o` (nil = none) is applied to `m`: with no user window, a model
+--- whose provider declares `full_context_window` for it (`model_defaults`) uses its maximum; and
+--- no window exceeds the maximum (Codex `model_info.rs` with_config_overrides clamps a configured
+--- window the same way).
+function M.resolve(m, o, src, llm)
 	local most = valid_window(m.max_context_window)
-	if most and (tonumber(m.context_window) or 0) > most then
+	if not most then
+		return
+	end
+	if (o == nil or o.context_window == nil) and llm.model_default(llm, nil, m, "full_context_window") == true then
+		m.context_window = most
+		src.context_window = "server"
+	elseif (tonumber(m.context_window) or 0) > most then
 		m.context_window = most
 	end
 end

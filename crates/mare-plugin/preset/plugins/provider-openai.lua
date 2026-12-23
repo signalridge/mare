@@ -81,6 +81,13 @@ return {
 			choices = { "none", "short", "long" },
 			desc = 'Prompt cache retention tier: "none" | "short" | "long" (nil = global/short).',
 		},
+		-- ChatGPT's model list gives a listed context_window and max_context_window, the most the
+		-- backend takes (gpt-6-luna: 272000 and 872000); a per-model `context_window` still wins
+		full_context_window = {
+			type = "boolean",
+			default = true,
+			desc = "ChatGPT models use the largest window their list allows (max_context_window); false keeps the listed one.",
+		},
 	},
 	apply = function(ctx, cfg)
 		require("mare_lib").validate_cache_retention(cfg.cache_retention, "provider-openai")

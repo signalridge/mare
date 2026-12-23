@@ -319,6 +319,7 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | `codex_base_url` | string | `"https://chatgpt.com/backend-api"` | ChatGPT (Codex) endpoint root. |
 | `compact_timeout_ms` | integer |  | Timeout for /responses/compact requests in ms (default 300000). |
 | `device_code_timeout_ms` | integer |  | How long the device-code login waits (default 15 minutes). |
+| `full_context_window` | boolean | `true` | ChatGPT models use the largest window their list allows (max_context_window); false keeps the listed one. |
 | `headers` | map | `{}` | Extra request headers, merged over the computed ones (e.g. a proxy's auth header). |
 | `originator` | string | `"mare"` | Originator reported to the API. |
 | `reasoning_summary` | string |  | Reasoning summary mode sent with requests (default "auto"). |

@@ -123,6 +123,16 @@ This fetches the model lists of every provider that has credentials, plus the mo
 mare.plugin("llm", { models_dev = false, catalog_refresh_ms = 7 * 24 * 3600 * 1000 })
 ```
 
+## ChatGPT context window
+
+ChatGPT's model list gives many models two windows: the listed `context_window` and `max_context_window`, the most the backend accepts (for `gpt-6-luna`, 272,000 and 872,000). mare uses the larger one, so the status line, `/context` and [automatic compaction](usage-and-compaction.md) work from 872,000. A request that long takes noticeably longer to its first token and uses more of a ChatGPT plan's usage. To keep the listed window:
+
+```lua
+mare.plugin("provider-openai", { full_context_window = false })
+```
+
+A per-model `context_window` still wins, within the limits described under Per-model overrides below, which also names the case where the list's windows are not used. A `model_defaults` table given to `mare.provider("openai", ...)` replaces the provider's own, this setting included, so it also turns the larger window off. A model list cached by an older mare gets the larger window at its next refresh (daily, or `mare model refresh`).
+
 ## Per-model overrides
 
 `models` in `mare.setup` overrides fields of a model, or defines one the provider does not list. The key is the `provider/id` ref.

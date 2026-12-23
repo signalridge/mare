@@ -108,7 +108,7 @@ return function(D)
 			end
 		end
 		if m.max_context_window ~= nil then
-			require("llm.window").resolve(m)
+			require("llm.window").resolve(m, o, src, llm)
 		end
 		if m.tool_update == false then
 			m.tool_update = nil

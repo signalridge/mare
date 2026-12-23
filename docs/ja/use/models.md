@@ -123,6 +123,16 @@ mare model refresh
 mare.plugin("llm", { models_dev = false, catalog_refresh_ms = 7 * 24 * 3600 * 1000 })
 ```
 
+## ChatGPT のコンテキストウィンドウ
+
+ChatGPT のモデル一覧は、多くのモデルに 2 つのウィンドウを示します。一覧上の `context_window` と、バックエンドが受け付ける最大の `max_context_window` です (`gpt-6-luna` ではそれぞれ 272,000 と 872,000)。mare は大きい方を使うため、ステータスライン、`/context`、[自動コンパクション](usage-and-compaction.md) は 872,000 を基準にします。これほど長いリクエストは、最初のトークンまでの時間が目に見えて長くなり、ChatGPT プランの使用量も多く消費します。一覧上のウィンドウのままにするには次のようにします。
+
+```lua
+mare.plugin("provider-openai", { full_context_window = false })
+```
+
+モデルごとの `context_window` は引き続き優先されます。その上限と、一覧のウィンドウが使われない場合は、下記の「モデルごとの上書き」で説明します。`mare.provider("openai", ...)` に渡した `model_defaults` テーブルは、この設定を含めてプロバイダー自身のものを置き換えるため、大きい方のウィンドウも無効になります。古い mare がキャッシュしたモデル一覧は、次回の更新時 (1 日ごと、または `mare model refresh`) に大きい方のウィンドウになります。
+
 ## モデルごとの上書き
 
 `mare.setup` の `models` は、モデルのフィールドを上書きするか、プロバイダーが一覧に含めないモデルを定義します。キーは `provider/id` の参照です。
