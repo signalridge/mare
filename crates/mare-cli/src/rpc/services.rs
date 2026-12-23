@@ -1600,7 +1600,7 @@ mod tests {
                     }
                     rest = &after[end + 1..];
                 }
-                if name == "mod.rs"
+                if access::tests::MOD_RS_SPLIT_FILES.contains(&name.as_str())
                     && (trimmed.contains("\"baseline.read\"")
                         || trimmed.contains("baseline_target")
                         || trimmed.contains("protocol_method_uses_workspace"))
@@ -1618,7 +1618,7 @@ mod tests {
             }
         }
         // Guard against early `#[cfg(test)]` truncation on files with top-of-file test module decls.
-        assert!(scanned_lines["mod.rs"] >= 2000, "mod.rs scan truncated: {:?}", scanned_lines.get("mod.rs"));
+        assert!(access::tests::mod_rs_split_lines(&scanned_lines) >= 2000, "mod.rs scan truncated: {scanned_lines:?}");
         assert!(
             scanned_lines["ui_bridge.rs"] >= 450,
             "ui_bridge.rs scan truncated: {:?}",

@@ -277,4 +277,42 @@ mod tests {
         assert!(!builtin_module_texts().is_empty());
         assert!(!discover(&min_cfg, &dir, false, true).is_empty());
     }
+
+    /// A slot's `enabled`: an explicit value wins either way; otherwise
+    /// `plugins.preset = "minimal"` turns off a built-in tagged neither `minimal` nor `provider`
+    /// (by tag, never by name) and never a slot whose effective definition is not a built-in.
+    #[test]
+    fn a_slot_is_on_unless_set_off_or_left_out_by_the_minimal_preset() {
+        use crate::loader::slot_enabled;
+        let minimal = serde_json::json!({ "plugins": { "preset": "minimal" } });
+        let (provider, core) = (["provider".to_string()], ["minimal".to_string()]);
+        assert!(slot_enabled("bedrock", true, &provider, &minimal), "tagged provider, any name");
+        assert!(slot_enabled("llm", true, &core, &minimal), "tagged minimal");
+        assert!(!slot_enabled("provider-x", true, &[], &minimal), "the name alone doesn't count");
+        assert!(slot_enabled("review", false, &[], &minimal), "a replacement is not a built-in");
+        assert!(slot_enabled("review", true, &[], &serde_json::json!({})), "no preset: every slot");
+        let unknown = serde_json::json!({ "plugins": { "preset": "tiny" } });
+        assert!(slot_enabled("review", true, &[], &unknown), "an unknown preset applies nothing");
+        let on = serde_json::json!({ "plugins": { "preset": "minimal", "review": { "enabled": true } } });
+        assert!(slot_enabled("review", true, &[], &on), "explicit true beats the preset");
+        let off = serde_json::json!({ "plugins": { "preset": "minimal", "bedrock": { "enabled": false } } });
+        assert!(!slot_enabled("bedrock", true, &provider, &off), "explicit false beats the tag");
+    }
+
+    #[test]
+    fn builtin_modules_are_strictly_sorted_for_binary_search() {
+        #[cfg(not(debug_assertions))]
+        {
+            let mods = crate::loader::BUILTIN_MODULES;
+            assert!(!mods.is_empty(), "release BUILTIN_MODULES must be non-empty");
+            for pair in mods.windows(2) {
+                assert!(
+                    pair[0].0 < pair[1].0,
+                    "BUILTIN_MODULES must be strictly sorted for binary_search: {:?} >= {:?}",
+                    pair[0].0,
+                    pair[1].0
+                );
+            }
+        }
+    }
 }

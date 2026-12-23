@@ -11,16 +11,16 @@ use std::hash::Hasher;
 use std::io::Write as _;
 use std::path::Path;
 
-include!("src/contract_files.rs");
+include!("src/contracts/contract_files.rs");
 include!("../mare-shared/src/config_env.rs");
 #[path = "../mare-kernel/build_support.rs"]
 mod build_support;
-#[path = "src/service_contracts_lua.rs"]
+#[path = "src/contracts/service_contracts_lua.rs"]
 mod service_contracts_lua;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=src/contract_files.rs");
+    println!("cargo:rerun-if-changed=src/contracts/contract_files.rs");
     println!("cargo:rerun-if-changed=../mare-shared/src/config_env.rs");
     let preset_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("preset");
     let out_dir = Path::new(&std::env::var("OUT_DIR").unwrap()).to_path_buf();
