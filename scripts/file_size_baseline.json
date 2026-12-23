@@ -50,7 +50,6 @@
   "crates/mare-plugin/preset/plugins/lua/llm/errors.lua": 1488,
   "crates/mare-plugin/preset/plugins/lua/llm/models.lua": 1415,
   "crates/mare-plugin/preset/plugins/lua/llm/params.lua": 982,
-  "crates/mare-plugin/preset/plugins/lua/llm/stream.lua": 1191,
   "crates/mare-plugin/preset/plugins/lua/llm/validate.lua": 842,
   "crates/mare-plugin/preset/plugins/lua/mare_lib.lua": 3160,
   "crates/mare-plugin/preset/plugins/lua/mcp/connection.lua": 893,
