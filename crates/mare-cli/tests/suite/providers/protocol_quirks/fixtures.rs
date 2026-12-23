@@ -380,9 +380,11 @@ async fn google_genai_signature_fixtures_decode_and_encode() {
                 Resp::sse(format!("data: {ts_resp}\n\n")),
                 Resp::sse(fixture("google.sse")),
                 Resp::sse(fixture("google.sse")),
+                Resp::sse(fixture("google.sse")),
             ],
         );
-        let h = provider_host(&mut env, &server, json!({})).await;
+        let named = json!({ "google/gemini-unknown-named": { "context_window": 1048576, "max_output": 65536 } });
+        let h = provider_host(&mut env, &server, json!({ "models": named })).await;
 
         let fc_msg = ask(&h, "google/gemini-3-pro-preview").await;
         assert_eq!(fc_msg["stop_reason"], "tool_use", "{fc_msg}");
@@ -412,6 +414,20 @@ async fn google_genai_signature_fixtures_decode_and_encode() {
         assert_eq!(g3_req["contents"][1]["parts"][0]["functionCall"]["id"], "native-call");
         assert_eq!(g3_req["contents"][1]["parts"][0]["thoughtSignature"], "c2lnLXRvb2w=");
         assert_eq!(g3_req["contents"][2]["parts"][0]["functionResponse"]["id"], "native-call");
+
+        // A Gemini named without a version (as gemini-helium) replays the call id and signature as Gemini 3 does.
+        let named_hist = json!([
+            { "role": "user", "content": [{ "type": "text", "text": "weather" }] },
+            { "role": "assistant", "provider_id": "google", "model_id": "gemini-unknown-named", "content": [
+                { "type": "tool_call", "id": "named-call", "name": "weather", "arguments": { "city": "sf" }, "native": { "google-generate": { "thought_signature": "c2lnLXRvb2w=" } } }
+            ] },
+            { "role": "tool_result", "tool_call_id": "named-call", "tool_name": "weather", "content": [{ "type": "text", "text": "sunny" }] }
+        ]);
+        stream_with_history(&h, "google/gemini-unknown-named", named_hist, None).await;
+        let named_req = server.requests().pop().unwrap().json();
+        let named_parts = &named_req["contents"][1]["parts"][0];
+        assert_eq!(named_parts["functionCall"]["id"], "named-call", "{named_parts}");
+        assert_eq!(named_parts["thoughtSignature"], "c2lnLXRvb2w=", "{named_parts}");
 
         // Encode Gemini 2.5: no id, no skip_thought_signature_validator
         let g2_hist = json!([

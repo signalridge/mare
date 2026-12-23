@@ -313,6 +313,8 @@ async fn dynamically_discovered_gemini_3_model_uses_thinking_level() {
             "/google/models/gemini-4-hydrogen:streamGenerateContent",
             vec![Resp::sse(fixture("google.sse")), Resp::sse(fixture("google.sse"))],
         );
+        server
+            .route("/google/models/gemini-unknown-named:streamGenerateContent", vec![Resp::sse(fixture("google.sse"))]);
         server.route(
             "/google/models/gemini-4-unknown-preview:streamGenerateContent",
             vec![Resp::sse(fixture("google.sse"))],
@@ -402,6 +404,14 @@ async fn dynamically_discovered_gemini_3_model_uses_thinking_level() {
                             "supportedGenerationMethods": ["generateContent"]
                         },
                         {
+                            "name": "models/gemini-unknown-named",
+                            "displayName": "Gemini Unknown Named",
+                            "inputTokenLimit": 1048576,
+                            "outputTokenLimit": 65536,
+                            "thinking": true,
+                            "supportedGenerationMethods": ["generateContent"]
+                        },
+                        {
                             "name": "models/gemini-4-unknown-preview",
                             "displayName": "Gemini 4 Unknown Preview",
                             "inputTokenLimit": 1048576,
@@ -469,6 +479,7 @@ local expected_efforts = {
     { "google/gemini-4-carbon", { "low", "medium", "high" } },
     { "google/gemini-4-neon", { "low", "medium", "high", "xhigh" } },
     { "google/gemini-4-hydrogen", { "low", "medium", "high", "xhigh" } },
+    { "google/gemini-unknown-named", { "low", "high" } },
     { "google/gemini-4-unknown-preview", { "low", "high" } },
     { "google/gemini-4-custom-efforts", { "minimal", "low", "medium", "high", "xhigh" } },
 }
@@ -560,6 +571,12 @@ set_model_effort(g4_hydro, "xhigh")
 assert(LLM:stream({ model = g4_hydro, system = "sys", messages = msgs }, function() end).error == nil)
 set_model_effort(g4_hydro, "minimal")
 assert(LLM:stream({ model = g4_hydro, system = "sys", messages = msgs }, function() end).error == nil)
+
+-- 3c. An unseeded Gemini named without a version (as gemini-helium) still takes thinkingLevel.
+local named = assert(LLM:resolve("google/gemini-unknown-named"), "discovered gemini-unknown-named missing")
+LLM:set_model("google/gemini-unknown-named", { save = false })
+set_model_effort(named, "high")
+assert(LLM:stream({ model = named, system = "sys", messages = msgs }, function() end).error == nil)
 
 -- 4. Unknown Gemini 4 model falls back conservatively to low/high (clamps xhigh -> high).
 local g4_unk = assert(LLM:resolve("google/gemini-4-unknown-preview"), "discovered gemini-4-unknown-preview missing")
@@ -710,6 +727,16 @@ assert(msg_ov and not msg_ov.error, tostring(msg_ov and msg_ov.error))
             hydro_reqs[1].json()["generationConfig"]["thinkingConfig"]["thinkingLevel"],
             json!("low"),
             "gemini-4-hydrogen must clamp unsupported minimal to low"
+        );
+
+        let named_req = reqs
+            .iter()
+            .find(|r| r.path.contains("gemini-unknown-named:streamGenerateContent"))
+            .expect("generateContent request for gemini-unknown-named");
+        let named_tc = &named_req.json()["generationConfig"]["thinkingConfig"];
+        assert!(
+            named_tc["thinkingLevel"] == json!("high") && named_tc.get("thinkingBudget").is_none(),
+            "a Gemini with no version in its id must take thinkingLevel, not thinkingBudget: {named_tc}"
         );
 
         let unk_req = reqs

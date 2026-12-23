@@ -243,13 +243,13 @@ M.ERRORS = {
 	map = google_error_map,
 }
 
+-- a Gemini named with no version (gemini-helium, a -latest alias) is of the current generation; that match
+-- is anchored (the whole id), the version match is not (a host may prefix the id)
 local function gemini_major_version(model_id)
-	if type(model_id) ~= "string" then
-		return nil
-	end
-	local lower = string.lower(model_id)
+	local lower = type(model_id) == "string" and string.lower(model_id) or ""
 	local major = lower:match("gemini%-live%-(%d+)") or lower:match("gemini%-(%d+)")
-	return major and tonumber(major) or nil
+	local named = lower:match("^gemini%-%a[%a%-]*%a$")
+	return major and tonumber(major) or (named and 4 or nil)
 end
 
 -- Gemini 3 multimodal functionResponse.parts only accepts PNG, JPEG, and WebP

@@ -14,9 +14,12 @@ local function model_id_of(m)
 	return ""
 end
 
+-- a Gemini named with no version (gemini-helium, a -latest alias) is of the current generation; that match
+-- is anchored (the whole id), the version match is not (a host may prefix the id)
 local function gemini_major_version(id)
 	local major = id:match("gemini%-live%-(%d+)") or id:match("gemini%-(%d+)")
-	return major and tonumber(major) or nil
+	local named = id:match("^gemini%-%a[%a%-]*%a$")
+	return major and tonumber(major) or (named and 4 or nil)
 end
 
 --- Infer whether a Google/Gemini model uses `thinkingLevel` vs `thinkingBudget`,
@@ -31,9 +34,6 @@ local function uses_thinking_level(m)
 	local id = model_id_of(m)
 	local major = gemini_major_version(id)
 	if major and major >= 3 then
-		return true
-	end
-	if id == "gemini-flash-latest" or id == "gemini-flash-lite-latest" then
 		return true
 	end
 	if id:match("gemma%-?4") then
@@ -61,6 +61,7 @@ local KNOWN_LEVEL_EFFORTS = {
 	{ pattern = "^gemini%-4%-carbon", efforts = { "low", "medium", "high" }, reasoning = true },
 	{ pattern = "^gemini%-4%-neon", efforts = { "low", "medium", "high", "xhigh" }, reasoning = true },
 	{ pattern = "^gemini%-4%-hydrogen", efforts = { "low", "medium", "high", "xhigh" }, reasoning = true },
+	{ pattern = "^gemini%-helium", efforts = { "minimal", "low", "medium", "high", "xhigh" }, reasoning = true },
 }
 local CONSERVATIVE_LEVEL_EFFORTS = { "low", "high" }
 
