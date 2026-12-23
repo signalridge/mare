@@ -442,6 +442,28 @@ pub(super) mod tests {
         }
     }
 
+    /// `rpc/mod.rs` and the flat `src/rpc/` files split out of it (#1139), named so a missing one fails.
+    pub(in crate::rpc) const MOD_RS_SPLIT_FILES: &[&str] = &[
+        "mod.rs",
+        "runtime.rs",
+        "approval_relay.rs",
+        "registrations.rs",
+        "conn.rs",
+        "conn_subscriptions.rs",
+        "conn_send.rs",
+        "conn_callbacks.rs",
+        "targets.rs",
+        "capabilities.rs",
+    ];
+
+    /// Scanned production lines of the code that was `rpc/mod.rs`, summed over [`MOD_RS_SPLIT_FILES`].
+    pub(in crate::rpc) fn mod_rs_split_lines(scanned_lines: &std::collections::BTreeMap<String, usize>) -> usize {
+        MOD_RS_SPLIT_FILES
+            .iter()
+            .map(|f| *scanned_lines.get(*f).unwrap_or_else(|| panic!("src/rpc/{f} was not scanned")))
+            .sum()
+    }
+
     /// Return the prefix of `src` before the first top-level inline `#[cfg(test)]\nmod <name> { ... }`
     /// block, preserving production code that follows external `#[cfg(test)] mod foo_tests;` declarations.
     pub(in crate::rpc) fn strip_inline_cfg_test_mod(src: &str) -> &str {
@@ -509,7 +531,7 @@ pub(super) mod tests {
                 }
             }
         }
-        assert!(scanned_lines["mod.rs"] >= 2000, "mod.rs scan truncated: {:?}", scanned_lines.get("mod.rs"));
+        assert!(mod_rs_split_lines(&scanned_lines) >= 2000, "mod.rs scan truncated: {scanned_lines:?}");
         assert!(
             scanned_lines["ui_bridge.rs"] >= 450,
             "ui_bridge.rs scan truncated: {:?}",
