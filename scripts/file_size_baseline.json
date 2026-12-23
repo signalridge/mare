@@ -21,7 +21,6 @@
   "crates/mare-cli/src/headless.rs": 1477,
   "crates/mare-cli/src/main.rs": 1124,
   "crates/mare-cli/src/rpc/forward_ui.rs": 1458,
-  "crates/mare-cli/src/rpc/mod.rs": 3911,
   "crates/mare-cli/src/rpc/services.rs": 1882,
   "crates/mare-cli/src/web/mod.rs": 1586,
   "crates/mare-config/preset/config_api.lua": 1491,
