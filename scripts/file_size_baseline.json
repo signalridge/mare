@@ -70,7 +70,6 @@
   "crates/mare-plugin/preset/plugins/lua/tools/pipeline_guard.lua": 1039,
   "crates/mare-plugin/preset/plugins/lua/tools/registry.lua": 929,
   "crates/mare-plugin/preset/plugins/lua/ui/service.lua": 1002,
-  "crates/mare-plugin/preset/plugins/lua/ui/transcript.lua": 1768,
   "crates/mare-plugin/preset/plugins/mcp.lua": 825,
   "crates/mare-plugin/preset/ui_components.lua": 1483,
   "crates/mare-protocol/src/lib.rs": 1644,

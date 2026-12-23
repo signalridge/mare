@@ -646,6 +646,38 @@ async fn transcript_lua_updates_projected_view_after_last_presenter_removed() {
     let earlier_chunk = lua.load(earlier_src).set_name("@preset/ui/earlier.lua").into_function().unwrap();
     lua.globals().set("LOAD_EARLIER", earlier_chunk).unwrap();
 
+    for (global, src, name) in [
+        (
+            "LOAD_WORKING_STATUS",
+            include_str!("../../../mare-plugin/preset/plugins/lua/ui/working_status.lua"),
+            "@preset/ui/working_status.lua",
+        ),
+        (
+            "LOAD_TOOL_OUTPUT",
+            include_str!("../../../mare-plugin/preset/plugins/lua/ui/tool_output.lua"),
+            "@preset/ui/tool_output.lua",
+        ),
+        (
+            "LOAD_TOOL_DENIED",
+            include_str!("../../../mare-plugin/preset/plugins/lua/ui/tool_denied.lua"),
+            "@preset/ui/tool_denied.lua",
+        ),
+        (
+            "LOAD_MESSAGE_BLOCKS",
+            include_str!("../../../mare-plugin/preset/plugins/lua/ui/message_blocks.lua"),
+            "@preset/ui/message_blocks.lua",
+        ),
+        (
+            "LOAD_RETRY_LABEL",
+            include_str!("../../../mare-plugin/preset/plugins/lua/ui/retry_label.lua"),
+            "@preset/ui/retry_label.lua",
+        ),
+        ("LOAD_REPLAY", include_str!("../../../mare-plugin/preset/plugins/lua/ui/replay.lua"), "@preset/ui/replay.lua"),
+    ] {
+        let chunk = lua.load(src).set_name(name).into_function().unwrap();
+        lua.globals().set(global, chunk).unwrap();
+    }
+
     let tr_src = include_str!("../../../mare-plugin/preset/plugins/lua/ui/transcript.lua");
     let tr_loader: mlua::Function = lua.load(tr_src).set_name("@preset/ui/transcript.lua").eval().unwrap();
     lua.globals().set("LOAD_TRANSCRIPT", tr_loader).unwrap();
@@ -670,6 +702,12 @@ async fn transcript_lua_updates_projected_view_after_last_presenter_removed() {
                 loaded["mare_lib.transcript_projector"] = LOAD_PROJECTOR()
                 loaded["ui.replay_path"] = LOAD_REPLAY_PATH()
                 loaded["ui.earlier"] = LOAD_EARLIER()
+                loaded["ui.working_status"] = LOAD_WORKING_STATUS()
+                loaded["ui.tool_output"] = LOAD_TOOL_OUTPUT()
+                loaded["ui.tool_denied"] = LOAD_TOOL_DENIED()
+                loaded["ui.message_blocks"] = LOAD_MESSAGE_BLOCKS()
+                loaded["ui.retry_label"] = LOAD_RETRY_LABEL()
+                loaded["ui.replay"] = LOAD_REPLAY()
 
                 local U = mare.ui
                 U.AssistantMessage = U.AssistantMessage or { marker = function() return "● " end }
