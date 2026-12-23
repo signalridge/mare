@@ -926,7 +926,7 @@ return function(D)
 		errors = M.ERRORS,
 		estimate_hints = {
 			image_types = { "input_image" },
-			capped_fields = { encrypted_content = 4800 },
+			capped_fields = { encrypted_content = 0 },
 		},
 		encode = encode,
 		finalize = finalize,
