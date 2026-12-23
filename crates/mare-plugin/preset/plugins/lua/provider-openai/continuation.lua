@@ -50,11 +50,16 @@ local function key(it)
 end
 
 --- The frame to send for one request: `{ frame, props, digests }` when it may continue a
---- previous response (built-in OpenAI provider only: a server that ignored
---- `previous_response_id` would silently drop the history), else `{ frame, full }`.
-function C.plan(ev, frame)
+--- previous response, else `{ frame, full }`. `own` is the provider's `incremental` field and
+--- wins when set; else only the built-in OpenAI provider continues, unless the plugin `option`
+--- is false (a server that ignored `previous_response_id` would silently drop the history).
+function C.plan(ev, frame, own, option)
 	local ep = type(ev) == "table" and ev.endpoint or nil
-	if not (type(ep) == "table" and ep.official_openai == true and type(frame.input) == "table") then
+	local on = own
+	if on == nil then
+		on = type(ep) == "table" and ep.official_openai == true and option ~= false
+	end
+	if not (on == true and type(frame.input) == "table") then
 		return { frame = frame, full = enc(frame) }
 	end
 	local rest = {}

@@ -9,7 +9,8 @@ return function(D)
 	-- Responses over WebSocket (
 	-- core/src/client.rs): `response.create` frames, the same JSON events as SSE, one
 	-- connection per (session, provider, credential, proxy, endpoint) reused across turns; on the
-	-- built-in provider a request continues the connection's last response (`continuation`).
+	-- built-in provider (option `incremental`, default on) and on endpoints with
+	-- `incremental = true` a request continues the connection's last response (`continuation`).
 	local WS_BETA = "responses_websockets=2026-02-06"
 	local ws_conns = {} -- scope_key → { conn, key, session_id, provider, gen, busy, pooled }
 	local active_entries = {} -- active unpooled/in-use entries → true (closed on scope/plugin retirement)
@@ -289,7 +290,7 @@ return function(D)
 			meta["x-codex-turn-state"] = turn_state_val
 			frame.client_metadata = meta
 		end
-		local plan = continuation.plan(ev, frame)
+		local plan = continuation.plan(ev, frame, llm:provider_config(prov_name).incremental, cfg.incremental)
 		if disposed then
 			return nil, { aborted = true, message = "openai websocket pool disposed" }
 		end

@@ -1,6 +1,7 @@
 //! Incremental requests on the reused OpenAI Responses WebSocket: a request that only appends to
 //! the previous request's input plus that response's output carries `previous_response_id` and
-//! just the new items; anything else, and every other Responses endpoint, sends the full input.
+//! just the new items; anything else, the built-in provider with `incremental = false`, and every
+//! other Responses endpoint unless it sets `incremental = true`, sends the full input.
 //! Ported from Codex `core/tests/suite/client_websockets.rs`:
 //! `responses_websocket_v2_incremental_requests_are_reused_across_turns` (1544),
 //! `responses_websocket_uses_previous_response_id_when_prefix_after_completed` (2457),
@@ -67,11 +68,14 @@ async fn ws_script(steps: Vec<WsStep>) -> (u16, Seen) {
 }
 
 async fn ws_host(env: &mut TestEnv, port: u16) -> Arc<Host> {
+    ws_host_with(env, port, |_| {}).await
+}
+
+/// `ws_host` with `tweak` applied to its config first.
+async fn ws_host_with(env: &mut TestEnv, port: u16, tweak: impl FnOnce(&mut Value)) -> Arc<Host> {
     env.set_var("OPENAI_API_KEY", "test-openai");
     let base = format!("http://127.0.0.1:{port}/v1");
-    let h = env
-        .host()
-        .config(json!({
+    let mut config = json!({
             "model": "openai/gpt-6.1-terra",
             "providers": { "gw": {
                 "wire": "openai-responses", "base_url": base, "api_key": "test-gw", "transport": "websocket",
@@ -81,9 +85,9 @@ async fn ws_host(env: &mut TestEnv, port: u16) -> Arc<Host> {
                 "provider-openai": { "base_url": base, "transport": "websocket" },
                 "llm": { "retry_base_ms": 1 },
             },
-        }))
-        .build()
-        .await;
+    });
+    tweak(&mut config);
+    let h = env.host().config(config).build().await;
     global(&h, "LLM", h.service_table("llm").unwrap());
     h
 }
@@ -163,7 +167,6 @@ async fn agent_tool_loop_and_next_turn_send_only_new_items() {
 async fn non_append_changes_send_full_input() {
     local(async {
         let mut env = TestEnv::new().await;
-        let reply = |t: &str| WsStep::Reply(vec![Part::Text(t.into())]);
         let (port, seen) =
             ws_script(vec![reply("a1"), reply("b1"), reply("c1"), reply("d1"), reply("e1"), reply("f1")]).await;
         let h = ws_host(&mut env, port).await;
@@ -213,7 +216,6 @@ async fn non_append_changes_send_full_input() {
 async fn previous_response_not_found_resends_full_input_once() {
     local(async {
         let mut env = TestEnv::new().await;
-        let reply = |t: &str| WsStep::Reply(vec![Part::Text(t.into())]);
         let not_found = json!({ "type": "error", "status": 400, "error": {
             "type": "invalid_request_error", "code": "previous_response_not_found",
             "message": "Previous response with id 'resp_1' not found." } });
@@ -247,30 +249,78 @@ async fn previous_response_not_found_resends_full_input_once() {
     .await
 }
 
-/// Other Responses endpoints on a WebSocket never get `previous_response_id`: one that ignored
-/// it would answer without the history instead of failing.
+/// Two calls on `model` over the scripted socket, the second a pure append of a user message.
+async fn pure_append(h: &Arc<Host>, seen: &Seen, model: &str) -> Vec<(usize, Value)> {
+    exec(h, CALL).await;
+    exec(
+        h,
+        &format!(
+            r#"
+            local m = {{ U("one") }}
+            CALL("{model}", m)
+            m[#m + 1] = U("two")
+            CALL("{model}", m)
+            "#
+        ),
+    )
+    .await;
+    let f = frames(seen);
+    assert_eq!(f.len(), 2, "{f:#?}");
+    assert!(f.iter().all(|(c, _)| *c == 0), "one connection: {f:#?}");
+    f
+}
+
+fn both_full(f: &[(usize, Value)]) {
+    assert!(f.iter().all(|(_, v)| v.get("previous_response_id").is_none()), "{f:#?}");
+    assert_eq!(f[1].1["input"].as_array().unwrap().len(), 3, "{f:#?}");
+}
+
+fn reply(t: &str) -> WsStep {
+    WsStep::Reply(vec![Part::Text(t.into())])
+}
+
+/// Other Responses endpoints on a WebSocket get no `previous_response_id` unless they opt in: one
+/// that ignored it would answer without the history instead of failing.
 #[tokio::test]
 async fn other_responses_endpoints_over_websocket_never_continue() {
     local(async {
         let mut env = TestEnv::new().await;
-        let reply = |t: &str| WsStep::Reply(vec![Part::Text(t.into())]);
         let (port, seen) = ws_script(vec![reply("a1"), reply("b1")]).await;
         let h = ws_host(&mut env, port).await;
-        exec(&h, CALL).await;
-        exec(
-            &h,
-            r#"
-            local m = { U("one") }
-            CALL("gw/gw-model", m)
-            m[#m + 1] = U("two")
-            CALL("gw/gw-model", m)
-            "#,
-        )
+        both_full(&pure_append(&h, &seen, "gw/gw-model").await);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A Responses endpoint with `incremental = true` continues a pure append like the built-in
+/// provider does.
+#[tokio::test]
+async fn opted_in_responses_endpoint_continues() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let (port, seen) = ws_script(vec![reply("a1"), reply("b1")]).await;
+        let h = ws_host_with(&mut env, port, |c| c["providers"]["gw"]["incremental"] = json!(true)).await;
+        let f = pure_append(&h, &seen, "gw/gw-model").await;
+        assert!(f[0].1.get("previous_response_id").is_none(), "{f:#?}");
+        assert_eq!(f[1].1["previous_response_id"], "resp_1", "{f:#?}");
+        assert_eq!(f[1].1["input"], json!([user_item("two")]), "{f:#?}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `incremental = false` on the built-in provider sends the full input even on a pure append.
+#[tokio::test]
+async fn incremental_off_sends_full_input() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let (port, seen) = ws_script(vec![reply("a1"), reply("b1")]).await;
+        let h = ws_host_with(&mut env, port, |c| {
+            c["plugins"]["provider-openai"]["incremental"] = json!(false);
+        })
         .await;
-        let f = frames(&seen);
-        assert_eq!(f.len(), 2, "{f:#?}");
-        assert!(f.iter().all(|(c, v)| *c == 0 && v.get("previous_response_id").is_none()), "{f:#?}");
-        assert_eq!(f[1].1["input"].as_array().unwrap().len(), 3, "{f:#?}");
+        both_full(&pure_append(&h, &seen, "openai/gpt-6.1-terra").await);
         h.shutdown().await;
     })
     .await
