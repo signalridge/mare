@@ -126,6 +126,25 @@ return {
 
 用户可以通过 `mare.provider("acme", { ... })` 叠加覆盖任意字段（如 `base_url`、`default_model`、`models` 或 `wire_api`）；禁用或卸载 `vendor-acme` 时，其 provider 与参数规则会一并撤回。
 
+### 请求签名
+
+通过已注册的 wire（`ctx.llm:wire(name)`）发送请求的 provider 插件，会传给它一个 endpoint 表（或返回该表的函数），其中有 `url`、`key`、`auth`、`headers` 等字段。对每个请求都要求签名的服务（AWS SigV4、HMAC 网关）还需要一个字段：`sign = function(wire)`。mare 在每个请求发出之前调用它（第一次发送、`on_unauthorized` 刷新凭证后的重发，以及每次重试），此时 `provider/request` 监听器已经运行完毕，传入的是最终的 `wire`（`method`、`url`、`headers`、`body`）。直接把签名头写进 `wire.headers`。发送的 body 与 `mare.json.encode(wire.body)` 的编码结果完全相同，所以对这个字符串计算哈希即可。`sign` 抛出的错误会像其他发送错误一样让请求失败，并且不会发出任何请求。由自定义传输（`provider/transport`）接管的请求不会被签名。
+
+```lua
+stream = function(req, sink)
+  return ctx.llm:wire("anthropic-messages")(function()
+    return {
+      provider = "acme",
+      url = "https://api.acme.example/v1/messages",
+      sign = function(wire)
+        local body_hash = mare.crypto.sha256(mare.json.encode(wire.body))
+        wire.headers["x-acme-signature"] = acme_signature(wire.method, wire.url, body_hash)
+      end,
+    }
+  end, req, sink)
+end,
+```
+
 ## 生命周期
 
 ![mare 插件生命周期与 override / reload 流程](../../assets/diagrams/plugin-lifecycle.svg)

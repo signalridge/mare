@@ -76,12 +76,14 @@ return function(D)
 		return tool_cache.defs
 	end
 
-	-- A step that could not be admitted or committed ends the run without a request.
-	local function fail_step(S, err, err_kind)
+	-- A step that could not be admitted or committed ends the run without a request; a denying
+	-- voter's `kind` becomes the run's `error_kind` (headless maps "limit" to exit 4).
+	local function fail_step(S, err, err_kind, deny_kind)
 		if err_kind == "cancelled" or S.token:is_cancelled() then
 			S.interrupt()
 		else
 			S.run_error = err
+			S.error_kind = deny_kind or S.error_kind
 		end
 	end
 

@@ -6682,13 +6682,13 @@
                   ]
                 },
                 "exit_code": {
-                  "description": "the process exit code: 0 completed, 1 error, 2 arguments/configuration,\n3 an approval was needed and nobody could answer, 4 `--max-turns` / `--timeout` reached,\n130 interrupted (SIGINT)",
+                  "description": "the process exit code: 0 completed, 1 error, 2 arguments/configuration,\n3 an approval was needed and nobody could answer, 4 `--max-turns` / `--timeout` / a\nplugin's limit reached, 130 interrupted (SIGINT)",
                   "type": "integer",
                   "format": "int32",
                   "default": 0
                 },
                 "reason": {
-                  "description": "why the run ended: `completed` | `error` | `usage` | `approval_unavailable` |\n`max_turns` | `timeout` | `interrupted`",
+                  "description": "why the run ended: `completed` | `error` | `usage` | `approval_unavailable` |\n`max_turns` | `timeout` | `limit` | `save_failed` | `interrupted`",
                   "type": "string",
                   "default": ""
                 },
@@ -10318,13 +10318,13 @@
           ]
         },
         "exit_code": {
-          "description": "the process exit code: 0 completed, 1 error, 2 arguments/configuration,\n3 an approval was needed and nobody could answer, 4 `--max-turns` / `--timeout` reached,\n130 interrupted (SIGINT)",
+          "description": "the process exit code: 0 completed, 1 error, 2 arguments/configuration,\n3 an approval was needed and nobody could answer, 4 `--max-turns` / `--timeout` / a\nplugin's limit reached, 130 interrupted (SIGINT)",
           "type": "integer",
           "format": "int32",
           "default": 0
         },
         "reason": {
-          "description": "why the run ended: `completed` | `error` | `usage` | `approval_unavailable` |\n`max_turns` | `timeout` | `interrupted`",
+          "description": "why the run ended: `completed` | `error` | `usage` | `approval_unavailable` |\n`max_turns` | `timeout` | `limit` | `save_failed` | `interrupted`",
           "type": "string",
           "default": ""
         },

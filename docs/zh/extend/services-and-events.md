@@ -245,6 +245,7 @@ end)
 
 - 投票者返回 `nil`（无异议）、`"allow"`、`"deny"`、`"ask"`，或表 `{ decision = "deny", reason = "..." }`。未知的字段或决定会使投票无效，而无效的投票视为拒绝。
 - 第一个 `deny` 结束分发且为最终结果。否则 `ask` 胜过 `allow`。
+- deny 可以带 `kind`：一个非空字符串，供决定点的所有者区分拒绝的类别。`agent/step-ready` 的 deny 会把它原样写成本次运行的 `error_kind`，前端也用这个字段读取核心自己的 kind。`kind = "limit"`（花费或 token 上限）时，headless 运行和 `--max-turns` 一样以退出码 4、`reason = "limit"` 结束。核心 kind 保持原有含义：`max_turns`、`save_failed`、`aborted`、`invalid_output` 和 `refusal` 会被报告为核心因该原因停止了运行，所以你自己的拒绝请换一个名字。没有任何映射的 kind 和普通 deny 一样结束运行（退出码 1）。
 - 抛出错误，或在超时内没有回答的投票者，计为 `deny`。默认超时是 30 秒。在投票者的选项中设置 `timeout_ms` 可以更改；`0` 取消限制，需要等待人的投票者就需要这样。
 - `slot = "name"` 给有状态的检查一个决定槽位。该槽位只有第一个注册的投票者会运行。
 - 投票从不重写任何内容。参数在投票前已被冻结。
@@ -287,7 +288,7 @@ end)
 | `app/shutdown` | 通知 | 正常退出；会等待监听器。 |
 | `session/started` | 通知 | `{ session_id, path, resumed }` |
 | `session/closed` | 通知 | `{ session_id, cwd, reason, path? }`（`session_id`、`cwd`、`reason` 为必填，`path` 为可选），仅在主宿主会话退出、切换或重载时发出（子宿主不触发），且早于依赖 `session` 的观察者销毁。 |
-| `agent/step-ready` | 策略 | `{ id, step, cancel, turn_id }`，每次模型请求之前；deny 会停止本次运行。 |
+| `agent/step-ready` | 策略 | `{ id, step, cancel, turn_id }`，每次模型请求之前；deny 会停止本次运行（其 `kind` 成为本次运行的 `error_kind`）。 |
 | `agent/step-committed` | 通知 | `{ step_id, step, turn_id }`，某一步的参与者状态提交之后。 |
 | `turn/completed` | 通知 | `{ turn_id, status, termination_reason, cancellation_cause?, text, structured, usage, error, ... }`，一轮结束时发出（当 `termination_reason` 为 `"interrupted"` 时，`cancellation_cause` 为 `"user"`、`"parent"`、`"hook"` 或 `"disposed"`）。 |
 | `agent/settled` | 通知 | `{ turn_id, busy }`，在该次运行的 `turn/completed` 监听器全部返回之后发出；另一次运行或外层 `turn/completed` 派发仍在进行时 `busy` 为 true。 |

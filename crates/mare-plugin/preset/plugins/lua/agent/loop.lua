@@ -222,11 +222,11 @@ return function(D)
 				end
 				return true
 			end
-			local reservation, reservation_error, reservation_kind =
+			local reservation, reservation_error, reservation_kind, deny_kind =
 				D.steps.begin(S.turns, S.token, A.turn_id, on_admit)
 			if not reservation then
 				if not S.run_error then
-					request.fail_step(S, reservation_error, reservation_kind)
+					request.fail_step(S, reservation_error, reservation_kind, deny_kind)
 				end
 				break
 			end

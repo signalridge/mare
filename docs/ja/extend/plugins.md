@@ -126,6 +126,25 @@ return {
 
 ユーザーは `mare.provider("acme", { ... })` で任意のフィールド (`base_url`、`default_model`、`models`、`wire_api` など) をオーバーレイでき、`vendor-acme` を無効化またはアンロードするとプロバイダーとパラメーター規則がまとめて撤回されます。
 
+### リクエストの署名
+
+登録済みの wire (`ctx.llm:wire(name)`) を通して送信するプロバイダープラグインは、`url`、`key`、`auth`、`headers` などを持つ endpoint テーブル (またはそれを返す関数) を wire に渡します。リクエストごとに署名で認証するサービス (AWS SigV4、HMAC ゲートウェイ) では、もう 1 つのフィールド `sign = function(wire)` が必要です。mare は各リクエストを送る直前 (最初の送信、`on_unauthorized` による資格情報の更新後の再送、すべてのリトライ) に、`provider/request` リスナーの実行後の最終的な `wire` (`method`、`url`、`headers`、`body`) を渡して呼び出します。署名ヘッダーは `wire.headers` に直接追加してください。body は `mare.json.encode(wire.body)` のエンコード結果とまったく同じバイト列で送られるので、その文字列のハッシュを取ります。`sign` が発生させたエラーは他の送信エラーと同じくリクエストを失敗させ、何も送信されません。カスタムトランスポート (`provider/transport`) が引き受けたリクエストには署名されません。
+
+```lua
+stream = function(req, sink)
+  return ctx.llm:wire("anthropic-messages")(function()
+    return {
+      provider = "acme",
+      url = "https://api.acme.example/v1/messages",
+      sign = function(wire)
+        local body_hash = mare.crypto.sha256(mare.json.encode(wire.body))
+        wire.headers["x-acme-signature"] = acme_signature(wire.method, wire.url, body_hash)
+      end,
+    }
+  end, req, sink)
+end,
+```
+
 ## ライフサイクル
 
 ![mare プラグインのライフサイクルと override / reload フロー](../../assets/diagrams/plugin-lifecycle.svg)

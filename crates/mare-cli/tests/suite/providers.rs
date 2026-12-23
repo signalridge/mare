@@ -40,6 +40,7 @@ mod provider_anomalies;
 mod provider_recordings;
 mod reasoning;
 mod request_shape;
+mod request_signing;
 mod retry;
 mod routes;
 mod schema_sanitize;
