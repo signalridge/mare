@@ -5,10 +5,12 @@ local valid_window = require("mare_lib").valid_window
 local M = {}
 
 --- Merge a listing `l` into `m`, a copy of the static seed `base`: the listed window replaces a
---- seed window that was not measured; the listing is the only source of `max_context_window`.
+--- seed window that was not measured, and a measured listing replaces a measured seed (the seed
+--- is only the offline fallback); the listing is the only source of `max_context_window`.
 function M.merge_listed(m, base, l, src)
 	local listed = valid_window(l.context_window)
-	if listed and not (base.context_window_measured == true and base.context_window ~= nil) then
+	local seed_measured = base.context_window_measured == true and base.context_window ~= nil
+	if listed and (not seed_measured or l.context_window_measured == true) then
 		m.context_window = listed
 		src.context_window = "server"
 		if l.context_window_measured == true then

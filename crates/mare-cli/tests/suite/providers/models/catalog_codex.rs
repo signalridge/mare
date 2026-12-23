@@ -723,8 +723,8 @@ return m.efforts == nil, m.default_effort == "ultra", LLM:effort() == "ultra"
     .await
 }
 /// Self-authored: same-name built-in models must merge server fields
-/// (`max_output`, `input`, `hidden`), preserve measured `context_window`, and not clamp a server
-/// `default_effort` when `efforts` was omitted by the server.
+/// (`max_output`, `input`, `hidden`), keep a measured `context_window` over an invalid listed
+/// one, and not clamp a server `default_effort` when `efforts` was omitted by the server.
 #[tokio::test]
 async fn builtin_model_merges_server_limits_and_unclamped_default_effort() {
     local(async {
@@ -790,7 +790,8 @@ return ma.max_output, ma.context_window, mt.context_window, mt.max_output, mt.hi
         .await;
         assert_eq!(a_max_out, 16384, "anthropic built-in model must adopt server max_output");
         assert_eq!(a_ctx, 150000, "anthropic built-in model without measured flag must adopt server context_window");
-        assert_eq!(t_ctx, 921000, "measured built-in context_window must be preserved");
+        // `context_window: 1` is below MIN_CONTEXT_WINDOW (2048), so the listing has no valid window
+        assert_eq!(t_ctx, 921000, "an invalid listed context_window must leave the seed's measured window");
         assert_eq!(t_max_out, 32768, "built-in model must adopt server max_output");
         assert!(t_hidden, "built-in model must adopt server visibility=hide");
         assert_eq!(t_input, "text", "built-in model must adopt server input_modalities");
