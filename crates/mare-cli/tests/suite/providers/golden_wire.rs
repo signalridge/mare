@@ -1249,8 +1249,8 @@ async fn china_region_presets_register_independently_with_bundled_models_dev_hyd
                 1_000_000,
                 262_144,
             ),
-            ("zai", "zai", "https://api.z.ai/api/paas/v4", false, "glm-5.3", 1_000_000, 131_072),
-            ("zhipu-cn", "zhipuai", "https://open.bigmodel.cn/api/paas/v4", true, "glm-5.3", 1_000_000, 131_072),
+            ("zai", "zai", "https://api.z.ai/api/paas/v4", false, "glm-5.4", 1_000_000, 131_072),
+            ("zhipu-cn", "zhipuai", "https://open.bigmodel.cn/api/paas/v4", true, "glm-5.4", 1_000_000, 131_072),
         ];
         for (pid, mdev, base_url, configured, default_model, ctx, max_out) in expected {
             let row = &v[pid];
