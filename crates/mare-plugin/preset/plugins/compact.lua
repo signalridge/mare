@@ -1,7 +1,7 @@
 -- compact: staged context compaction. Measure first, avoid model calls when
 -- possible, never replace what wasn't summarized, the original always stays in the session log.
 --
--- Threshold: min(0.8 × window, window − output reserve −
+-- Threshold: min(0.9 × window, window − output reserve −
 -- headroom_tokens); a model whose message or pressure budget is ≤ 0 is a configuration error.
 -- The prepared budget includes the request and its one parameter mapping. A later
 -- provider/request listener can still change the wire cap, outside that budget.
@@ -37,7 +37,7 @@ return {
 		-- model_thresholds = { ["openai/gpt-6.1-terra"] = { ratio = 0.8, headroom_tokens = 32768 } }
 		threshold_ratio = {
 			type = "number",
-			default = 0.8,
+			default = 0.9,
 			desc = "Share of the context window that triggers compaction.",
 		},
 		headroom_tokens = {
