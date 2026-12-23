@@ -1298,6 +1298,12 @@ return function(D)
 		-- reasoning flags and pricing come from preset/resources/models_dev.json.gz (MIT).
 		models = {
 			{
+				model_id = "gpt-6.3-astra",
+				reasoning_summary = true,
+				verbosity = "low",
+				truncation = { mode = "tokens", limit = 10000 },
+			},
+			{
 				model_id = "gpt-6.2-sol",
 				reasoning_summary = true,
 				verbosity = "low",
