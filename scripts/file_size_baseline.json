@@ -83,15 +83,8 @@
   "crates/mare-protocol/src/lib.rs": 1644,
   "crates/mare-shared/src/bindings.rs": 1467,
   "crates/mare-shared/src/ui.rs": 1077,
-  "crates/mare-tui/src/highlight.rs": 1130,
   "crates/mare-tui/src/image.rs": 1672,
-  "crates/mare-tui/src/image_header.rs": 1069,
-  "crates/mare-tui/src/live_input.rs": 1306,
   "crates/mare-tui/src/markdown/mod.rs": 1046,
   "crates/mare-tui/src/markdown/stream.rs": 1504,
-  "crates/mare-tui/src/out.rs": 1102,
-  "crates/mare-tui/src/render.rs": 1208,
-  "crates/mare-tui/src/term.rs": 1800,
-  "crates/mare-tui/src/term_input.rs": 1277,
   "crates/mare-tui/src/tty.rs": 1363
 }
