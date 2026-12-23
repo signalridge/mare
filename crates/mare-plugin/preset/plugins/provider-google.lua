@@ -372,7 +372,6 @@ return {
 			},
 		})
 
-		local efforts = { "off", "minimal", "low", "medium", "high", "xhigh" }
 		llm:register_provider({
 			warm_url = function()
 				return (cfg.base_url or "https://generativelanguage.googleapis.com")
@@ -450,7 +449,8 @@ return {
 				},
 				{
 					model_id = "gemini-3.5-flash-lite",
-					efforts = efforts,
+					reasoning_level = true,
+					efforts = { "minimal", "low", "medium", "high" },
 				},
 			},
 		})
