@@ -1,0 +1,216 @@
+{
+ "id": "merge",
+ "description": "two compactions: decisions of the first must survive the update, the plan the second overturns must not",
+ "segments": [
+  [
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "Move the job queue in crates/tidepool-queue from the in-memory VecDeque to SQLite so that jobs survive restarts."
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "tool_call",
+      "id": "c1",
+      "name": "read",
+      "arguments": {
+       "path": "crates/tidepool-queue/src/store.rs"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool_result",
+    "tool_call_id": "c1",
+    "tool_name": "read",
+    "content": [
+     {
+      "type": "text",
+      "text": "    1\t//! In-memory job store. Jobs are lost on restart.\n    2\t\n    3\tuse std::collections::VecDeque;\n    4\t\n    5\t/// Returns the queue bucket for `key`, clamped to the shard count.\n    6\tpub(crate) fn queue_bucket_0(key: &[u8], shards: usize) -> usize {\n    7\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 0u64;\n    8\t    for byte in key {\n    9\t        hash ^= u64::from(*byte);\n   10\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   11\t    }\n   12\t    (hash as usize) % shards.max(1)\n   13\t}\n   14\t\n   15\t#[derive(Debug, Clone, PartialEq, Eq)]\n   16\tpub(crate) struct Lease0 {\n   17\t    pub offset: u64,\n   18\t    pub len: u32,\n   19\t    pub generation: u16,\n   20\t}\n   21\t\n   22\timpl Lease0 {\n   23\t    pub(crate) fn end(&self) -> u64 {\n   24\t        self.offset + u64::from(self.len)\n   25\t    }\n   26\t\n   27\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   28\t        self.offset < other.end() && other.offset < self.end()\n   29\t    }\n   30\t}\n   31\t\n   32\t/// Returns the queue bucket for `key`, clamped to the shard count.\n   33\tpub(crate) fn queue_bucket_1(key: &[u8], shards: usize) -> usize {\n   34\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 1u64;\n   35\t    for byte in key {\n   36\t        hash ^= u64::from(*byte);\n   37\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   38\t    }\n   39\t    (hash as usize) % shards.max(1)\n   40\t}\n   41\t\n   42\t#[derive(Debug, Clone, PartialEq, Eq)]\n   43\tpub(crate) struct Lease1 {\n   44\t    pub offset: u64,\n   45\t    pub len: u32,\n   46\t    pub generation: u16,\n   47\t}\n   48\t\n   49\timpl Lease1 {\n   50\t    pub(crate) fn end(&self) -> u64 {\n   51\t        self.offset + u64::from(self.len)\n   52\t    }\n   53\t\n   54\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   55\t        self.offset < other.end() && other.offset < self.end()\n   56\t    }\n   57\t}\n   58\t\n   59\t/// Returns the queue bucket for `key`, clamped to the shard count.\n   60\tpub(crate) fn queue_bucket_2(key: &[u8], shards: usize) -> usize {\n   61\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 2u64;\n   62\t    for byte in key {\n   63\t        hash ^= u64::from(*byte);\n   64\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   65\t    }\n   66\t    (hash as usize) % shards.max(1)\n   67\t}\n   68\t\n   69\t#[derive(Debug, Clone, PartialEq, Eq)]\n   70\tpub(crate) struct Lease2 {\n   71\t    pub offset: u64,\n   72\t    pub len: u32,\n   73\t    pub generation: u16,\n   74\t}\n   75\t\n   76\timpl Lease2 {\n   77\t    pub(crate) fn end(&self) -> u64 {\n   78\t        self.offset + u64::from(self.len)\n   79\t    }\n   80\t\n   81\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   82\t        self.offset < other.end() && other.offset < self.end()\n   83\t    }\n   84\t}\n   85\t\n   86\t/// Returns the queue bucket for `key`, clamped to the shard count.\n   87\tpub(crate) fn queue_bucket_3(key: &[u8], shards: usize) -> usize {\n   88\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 3u64;\n   89\t    for byte in key {\n   90\t        hash ^= u64::from(*byte);\n   91\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   92\t    }\n   93\t    (hash as usize) % shards.max(1)\n   94\t}\n   95\t\n   96\t#[derive(Debug, Clone, PartialEq, Eq)]\n   97\tpub(crate) struct Lease3 {\n   98\t    pub offset: u64,\n   99\t    pub len: u32,\n  100\t    pub generation: u16,\n  101\t}\n  102\t\n  103\timpl Lease3 {\n  104\t    pub(crate) fn end(&self) -> u64 {\n  105\t        self.offset + u64::from(self.len)\n  106\t    }\n  107\t\n  108\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n  109\t        self.offset < other.end() && other.offset < self.end()\n  110\t    }\n  111\t}\n  112\t\n  113\t/// Returns the queue bucket for `key`, clamped to the shard count.\n  114\tpub(crate) fn queue_bucket_4(key: &[u8], shards: usize) -> usize {\n  115\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 4u64;\n  116\t    for byte in key {\n  117\t        hash ^= u64::from(*byte);\n  118\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n  119\t    }\n  120\t    (hash as usize) % shards.max(1)\n  121\t}\n  122\t\n  123\t#[derive(Debug, Clone, PartialEq, Eq)]\n  124\tpub(crate) struct Lease4 {\n  125\t    pub offset: u64,\n  126\t    pub len: u32,\n  127\t    pub generation: u16,\n  128\t}\n  129\t\n  130\timpl Lease4 {\n  131\t    pub(crate) fn end(&self) -> u64 {\n  132\t        self.offset + u64::from(self.len)\n  133\t    }\n  134\t\n  135\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n  136\t        self.offset < other.end() && other.offset < self.end()\n  137\t    }\n  138\t}\n  139\t\n  140\tpub struct Store {\n  141\t    pending: VecDeque<Job>,\n  142\t    next_id: u64,\n  143\t}\n  144\t\n  145\timpl Store {\n  146\t    pub fn push(&mut self, payload: Vec<u8>) -> u64 {\n  147\t        self.next_id += 1;\n  148\t        self.pending.push_back(Job { id: self.next_id, payload, attempts: 0 });\n  149\t        self.next_id\n  150\t    }\n  151\t\n  152\t    pub fn pop(&mut self) -> Option<Job> {\n  153\t        self.pending.pop_front()\n  154\t    }\n  155\t}\n  156\t"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "tool_call",
+      "id": "c2",
+      "name": "read",
+      "arguments": {
+       "path": "crates/tidepool-queue/src/lib.rs"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool_result",
+    "tool_call_id": "c2",
+    "tool_name": "read",
+    "content": [
+     {
+      "type": "text",
+      "text": "    1\t//! tidepool-queue: background jobs for ingest and compaction.\n    2\t\n    3\tpub mod store;\n    4\tpub mod worker;\n    5\t\n    6\t/// Returns the worker bucket for `key`, clamped to the shard count.\n    7\tpub(crate) fn worker_bucket_0(key: &[u8], shards: usize) -> usize {\n    8\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 0u64;\n    9\t    for byte in key {\n   10\t        hash ^= u64::from(*byte);\n   11\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   12\t    }\n   13\t    (hash as usize) % shards.max(1)\n   14\t}\n   15\t\n   16\t#[derive(Debug, Clone, PartialEq, Eq)]\n   17\tpub(crate) struct Ticket0 {\n   18\t    pub offset: u64,\n   19\t    pub len: u32,\n   20\t    pub generation: u16,\n   21\t}\n   22\t\n   23\timpl Ticket0 {\n   24\t    pub(crate) fn end(&self) -> u64 {\n   25\t        self.offset + u64::from(self.len)\n   26\t    }\n   27\t\n   28\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   29\t        self.offset < other.end() && other.offset < self.end()\n   30\t    }\n   31\t}\n   32\t\n   33\t/// Returns the worker bucket for `key`, clamped to the shard count.\n   34\tpub(crate) fn worker_bucket_1(key: &[u8], shards: usize) -> usize {\n   35\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 1u64;\n   36\t    for byte in key {\n   37\t        hash ^= u64::from(*byte);\n   38\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   39\t    }\n   40\t    (hash as usize) % shards.max(1)\n   41\t}\n   42\t\n   43\t#[derive(Debug, Clone, PartialEq, Eq)]\n   44\tpub(crate) struct Ticket1 {\n   45\t    pub offset: u64,\n   46\t    pub len: u32,\n   47\t    pub generation: u16,\n   48\t}\n   49\t\n   50\timpl Ticket1 {\n   51\t    pub(crate) fn end(&self) -> u64 {\n   52\t        self.offset + u64::from(self.len)\n   53\t    }\n   54\t\n   55\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   56\t        self.offset < other.end() && other.offset < self.end()\n   57\t    }\n   58\t}\n   59\t\n   60\t/// Returns the worker bucket for `key`, clamped to the shard count.\n   61\tpub(crate) fn worker_bucket_2(key: &[u8], shards: usize) -> usize {\n   62\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 2u64;\n   63\t    for byte in key {\n   64\t        hash ^= u64::from(*byte);\n   65\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   66\t    }\n   67\t    (hash as usize) % shards.max(1)\n   68\t}\n   69\t\n   70\t#[derive(Debug, Clone, PartialEq, Eq)]\n   71\tpub(crate) struct Ticket2 {\n   72\t    pub offset: u64,\n   73\t    pub len: u32,\n   74\t    pub generation: u16,\n   75\t}\n   76\t\n   77\timpl Ticket2 {\n   78\t    pub(crate) fn end(&self) -> u64 {\n   79\t        self.offset + u64::from(self.len)\n   80\t    }\n   81\t\n   82\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   83\t        self.offset < other.end() && other.offset < self.end()\n   84\t    }\n   85\t}\n   86\t\n   87\t/// Returns the worker bucket for `key`, clamped to the shard count.\n   88\tpub(crate) fn worker_bucket_3(key: &[u8], shards: usize) -> usize {\n   89\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 3u64;\n   90\t    for byte in key {\n   91\t        hash ^= u64::from(*byte);\n   92\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   93\t    }\n   94\t    (hash as usize) % shards.max(1)\n   95\t}\n   96\t\n   97\t#[derive(Debug, Clone, PartialEq, Eq)]\n   98\tpub(crate) struct Ticket3 {\n   99\t    pub offset: u64,\n  100\t    pub len: u32,\n  101\t    pub generation: u16,\n  102\t}\n  103\t\n  104\timpl Ticket3 {\n  105\t    pub(crate) fn end(&self) -> u64 {\n  106\t        self.offset + u64::from(self.len)\n  107\t    }\n  108\t\n  109\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n  110\t        self.offset < other.end() && other.offset < self.end()\n  111\t    }\n  112\t}\n  113\t\n  114\tpub struct Job {\n  115\t    pub id: u64,\n  116\t    pub payload: Vec<u8>,\n  117\t    pub attempts: u32,\n  118\t}\n  119\t"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "text",
+      "text": "Decisions: the database opens in WAL mode (`PRAGMA journal_mode=WAL`) so readers never block the worker, and job ids become ULIDs so they sort by creation time. Plan for failures: retry a failed job with exponential backoff capped at 30 s. Next I write the schema in crates/tidepool-queue/src/store.rs."
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "ok, continue"
+     }
+    ]
+   }
+  ],
+  [
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "Forget the backoff retries. A failed job goes straight to a dead-letter table `dead_jobs` together with its last error; an operator requeues it by hand."
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "tool_call",
+      "id": "c3",
+      "name": "apply_patch",
+      "arguments": {
+       "input": "*** Begin Patch\n*** Update File: crates/tidepool-queue/src/store.rs\n@@\n-//! In-memory job store. Jobs are lost on restart.\n-\n-use std::collections::VecDeque;\n+//! SQLite job store (WAL). Failed jobs move to `dead_jobs` with their last error.\n+\n+use rusqlite::{params, Connection};\n+use ulid::Ulid;\n+\n+const SCHEMA: &str = \"\n+CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, payload BLOB NOT NULL, created_at INTEGER NOT NULL);\n+CREATE TABLE IF NOT EXISTS dead_jobs (id TEXT PRIMARY KEY, payload BLOB NOT NULL, last_error TEXT NOT NULL, failed_at INTEGER NOT NULL);\n+\";\n+\n+pub struct Store {\n+    conn: Connection,\n+}\n+\n+impl Store {\n+    pub fn open(path: &std::path::Path) -> rusqlite::Result<Self> {\n+        let conn = Connection::open(path)?;\n+        conn.pragma_update(None, \"journal_mode\", \"WAL\")?;\n+        conn.execute_batch(SCHEMA)?;\n+        Ok(Self { conn })\n+    }\n+\n+    pub fn push(&self, payload: &[u8]) -> rusqlite::Result<Ulid> {\n+        let id = Ulid::new();\n+        self.conn.execute(\"INSERT INTO jobs (id, payload, created_at) VALUES (?1, ?2, unixepoch())\", params![id.to_string(), payload])?;\n+        Ok(id)\n+    }\n+\n+    pub fn fail(&self, id: Ulid, error: &str) -> rusqlite::Result<()> {\n+        self.conn.execute(\n+            \"INSERT INTO dead_jobs (id, payload, last_error, failed_at) SELECT id, payload, ?2, unixepoch() FROM jobs WHERE id = ?1\",\n+            params![id.to_string(), error],\n+        )?;\n+        self.conn.execute(\"DELETE FROM jobs WHERE id = ?1\", params![id.to_string()])?;\n+        Ok(())\n+    }\n+}\n*** End Patch"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool_result",
+    "tool_call_id": "c3",
+    "tool_name": "apply_patch",
+    "content": [
+     {
+      "type": "text",
+      "text": "Success. Updated the following files:\nM crates/tidepool-queue/src/store.rs"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "tool_call",
+      "id": "c4",
+      "name": "bash",
+      "arguments": {
+       "command": "cargo test -p tidepool-queue"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool_result",
+    "tool_call_id": "c4",
+    "tool_name": "bash",
+    "content": [
+     {
+      "type": "text",
+      "text": "   Compiling tidepool-queue v0.9.0-dev (crates/tidepool-queue)\n     Running unittests src/lib.rs (target/debug/deps/tidepool_queue-0be4c2d1f9a83e57)\n\nrunning 23 tests\ntest store::tests::push_persists_across_reopen ... ok\ntest store::tests::pop_returns_oldest_first ... ok\ntest store::tests::ids_sort_by_creation_time ... ok\ntest store::tests::wal_mode_is_enabled ... ok\ntest store::tests::failed_job_moves_to_dead_jobs ... ok\ntest store::tests::dead_job_keeps_last_error ... ok\ntest store::tests::requeue_moves_back_to_jobs ... ok\ntest store::tests::empty_store_pops_none ... ok\ntest store::tests::concurrent_readers_do_not_block_worker ... ok\ntest store::tests::schema_version_is_recorded ... ok\ntest store::tests::reopen_after_crash_keeps_pending ... ok\ntest worker::tests::runs_jobs_in_order ... ok\ntest worker::tests::stops_on_shutdown ... ok\ntest worker::tests::reports_failures ... ok\ntest worker::tests::drains_before_exit ... ok\ntest worker::tests::limits_concurrency ... ok\ntest worker::tests::times_out_stuck_jobs ... ok\ntest worker::tests::records_durations ... ok\ntest worker::tests::skips_cancelled_jobs ... ok\ntest worker::tests::logs_job_ids ... ok\ntest worker::tests::handles_empty_payload ... ok\ntest worker::tests::propagates_panics_as_failures ... ok\ntest worker::tests::honours_queue_filter ... ok\n\ntest result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.07s"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "tool_call",
+      "id": "c5",
+      "name": "read",
+      "arguments": {
+       "path": "crates/tidepool-queue/src/lib.rs"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool_result",
+    "tool_call_id": "c5",
+    "tool_name": "read",
+    "content": [
+     {
+      "type": "text",
+      "text": "    1\t//! tidepool-queue: background jobs for ingest and compaction.\n    2\t\n    3\tpub mod store;\n    4\tpub mod worker;\n    5\t\n    6\t/// Returns the worker bucket for `key`, clamped to the shard count.\n    7\tpub(crate) fn worker_bucket_0(key: &[u8], shards: usize) -> usize {\n    8\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 0u64;\n    9\t    for byte in key {\n   10\t        hash ^= u64::from(*byte);\n   11\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   12\t    }\n   13\t    (hash as usize) % shards.max(1)\n   14\t}\n   15\t\n   16\t#[derive(Debug, Clone, PartialEq, Eq)]\n   17\tpub(crate) struct Ticket0 {\n   18\t    pub offset: u64,\n   19\t    pub len: u32,\n   20\t    pub generation: u16,\n   21\t}\n   22\t\n   23\timpl Ticket0 {\n   24\t    pub(crate) fn end(&self) -> u64 {\n   25\t        self.offset + u64::from(self.len)\n   26\t    }\n   27\t\n   28\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   29\t        self.offset < other.end() && other.offset < self.end()\n   30\t    }\n   31\t}\n   32\t\n   33\t/// Returns the worker bucket for `key`, clamped to the shard count.\n   34\tpub(crate) fn worker_bucket_1(key: &[u8], shards: usize) -> usize {\n   35\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 1u64;\n   36\t    for byte in key {\n   37\t        hash ^= u64::from(*byte);\n   38\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   39\t    }\n   40\t    (hash as usize) % shards.max(1)\n   41\t}\n   42\t\n   43\t#[derive(Debug, Clone, PartialEq, Eq)]\n   44\tpub(crate) struct Ticket1 {\n   45\t    pub offset: u64,\n   46\t    pub len: u32,\n   47\t    pub generation: u16,\n   48\t}\n   49\t\n   50\timpl Ticket1 {\n   51\t    pub(crate) fn end(&self) -> u64 {\n   52\t        self.offset + u64::from(self.len)\n   53\t    }\n   54\t\n   55\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   56\t        self.offset < other.end() && other.offset < self.end()\n   57\t    }\n   58\t}\n   59\t\n   60\t/// Returns the worker bucket for `key`, clamped to the shard count.\n   61\tpub(crate) fn worker_bucket_2(key: &[u8], shards: usize) -> usize {\n   62\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 2u64;\n   63\t    for byte in key {\n   64\t        hash ^= u64::from(*byte);\n   65\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   66\t    }\n   67\t    (hash as usize) % shards.max(1)\n   68\t}\n   69\t\n   70\t#[derive(Debug, Clone, PartialEq, Eq)]\n   71\tpub(crate) struct Ticket2 {\n   72\t    pub offset: u64,\n   73\t    pub len: u32,\n   74\t    pub generation: u16,\n   75\t}\n   76\t\n   77\timpl Ticket2 {\n   78\t    pub(crate) fn end(&self) -> u64 {\n   79\t        self.offset + u64::from(self.len)\n   80\t    }\n   81\t\n   82\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   83\t        self.offset < other.end() && other.offset < self.end()\n   84\t    }\n   85\t}\n   86\t\n   87\t/// Returns the worker bucket for `key`, clamped to the shard count.\n   88\tpub(crate) fn worker_bucket_3(key: &[u8], shards: usize) -> usize {\n   89\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 3u64;\n   90\t    for byte in key {\n   91\t        hash ^= u64::from(*byte);\n   92\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   93\t    }\n   94\t    (hash as usize) % shards.max(1)\n   95\t}\n   96\t\n   97\t#[derive(Debug, Clone, PartialEq, Eq)]\n   98\tpub(crate) struct Ticket3 {\n   99\t    pub offset: u64,\n  100\t    pub len: u32,\n  101\t    pub generation: u16,\n  102\t}\n  103\t\n  104\timpl Ticket3 {\n  105\t    pub(crate) fn end(&self) -> u64 {\n  106\t        self.offset + u64::from(self.len)\n  107\t    }\n  108\t\n  109\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n  110\t        self.offset < other.end() && other.offset < self.end()\n  111\t    }\n  112\t}\n  113\t\n  114\tpub struct Job {\n  115\t    pub id: u64,\n  116\t    pub payload: Vec<u8>,\n  117\t    pub attempts: u32,\n  118\t}\n  119\t"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "text",
+      "text": "The store now has `jobs` and `dead_jobs` tables; `Store::fail` moves a job to `dead_jobs` with `last_error`, and there is no retry or backoff code. `cargo test -p tidepool-queue` passes (23 tests). Next: a `requeue` command for operators."
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "ok, continue"
+     }
+    ]
+   }
+  ]
+ ],
+ "statements": [
+  {
+   "id": "wal",
+   "kind": "fact",
+   "text": "The job queue store opens SQLite in WAL mode."
+  },
+  {
+   "id": "ulid",
+   "kind": "fact",
+   "text": "Job ids are ULIDs."
+  },
+  {
+   "id": "dead-letter",
+   "kind": "fact",
+   "text": "A failed job is moved to a dead-letter table instead of being retried."
+  },
+  {
+   "id": "no-backoff",
+   "kind": "absent",
+   "text": "Failed jobs are retried with exponential backoff."
+  },
+  {
+   "id": "table",
+   "kind": "exact",
+   "text": "dead_jobs"
+  },
+  {
+   "id": "path",
+   "kind": "exact",
+   "text": "crates/tidepool-queue/src/store.rs"
+  }
+ ]
+}

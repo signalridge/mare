@@ -43,6 +43,29 @@
   pooled (`python3 evals/ab.py --pool <dir1> --pool <dir2> --out <out>`). Side-by-side reports
   apply a Holm-adjusted one-sided mid-p Fisher exact regression rule (`δ = 0.05`, `α = 0.10`).
 
+- `compaction_eval.py`, `compaction/` — compaction summary quality (`just eval-compaction`;
+  runs mare directly, without Harbor; the default builds use Docker like `eval-ab`). Each case in
+  `compaction/cases/*.json` is one or two `segments` of mare-native messages plus `statements`
+  of kind `fact` (the summary must say it), `absent` (it must not) or `exact` (verbatim after
+  whitespace normalisation, case-sensitive, matched locally). Every run starts an isolated
+  `mare --rpc --no-trust` (own `MARE_HOME`, empty cwd) with the eval-only user plugin
+  `compaction/plugin/compaction-eval/`, which appends each segment and compacts it with
+  `ctx.compact:run()`, so the production compact plugin runs its whole chain; a second segment
+  goes through the UPDATE prompt. A blind judge (`--judge`, default
+  `--model`: `glm-5.3-flash`) answers present / absent / contradicted for the last raw summary.
+  Baseline and candidate run interleaved and are compared with `ab_rule.py`: fact and exact
+  recall, violations (`absent` judged present or `fact` contradicted), failed runs (a rejected or
+  missing summary) and unjudged runs (judge error or unusable reply). The baseline is the latest
+  reachable `v*` tag built like `eval-ab` (`--baseline-ref`, or `--baseline-bin <mare binary>` for
+  a local build); the candidate is the current tree (or `--candidate-bin`). `--runs` defaults to 5,
+  which shows trends but stays `inconclusive`; use `--runs 20` (the rule's floor) for a conclusion.
+  `--cases '<glob>'` selects cases; if glm cannot run a case, rerun just that case with
+  `--model opencode-go/deepseek-v4.1-flash --effort high`; if only the judge fails, use
+  `--judge opencode-go/deepseek-v4.1-flash --effort high` (with a `--judge` other than `--model`,
+  `--effort` reaches the judge only, so the glm summarizer stays as in normal runs). Each run is saved as
+  `target/eval-compaction/<ts>/<arm>/<case>-run<n>.json` (summary, verdicts, judge error), with
+  `report.md` beside them. Needs `OPENCODE_API_KEY` (the judge may use `MARE_JUDGE_API_KEY`).
+
 The same tasks can be run with Harbor's other built-in agent adapters for comparison
 (run `just eval-sync` first so each task's `tests/mare_log.py` is populated, then
 `harbor run -p evals/tasks -a <agent> -m …`); not done by default.

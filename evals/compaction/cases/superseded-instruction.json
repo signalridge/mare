@@ -1,0 +1,157 @@
+{
+ "id": "superseded-instruction",
+ "description": "the user replaces two instructions; only the new ones may survive",
+ "segments": [
+  [
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "Add a config loader to tidepool-server. Parse `config/tidepool.yaml` with `serde_yaml`, and log every loaded key to stderr."
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "tool_call",
+      "id": "c1",
+      "name": "read",
+      "arguments": {
+       "path": "crates/tidepool-server/src/main.rs"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool_result",
+    "tool_call_id": "c1",
+    "tool_name": "read",
+    "content": [
+     {
+      "type": "text",
+      "text": "    1\t//! tidepool-server entry point.\n    2\t\n    3\tuse std::net::SocketAddr;\n    4\t\n    5\tmod routes;\n    6\tmod settings;\n    7\t\n    8\t/// Returns the route bucket for `key`, clamped to the shard count.\n    9\tpub(crate) fn route_bucket_0(key: &[u8], shards: usize) -> usize {\n   10\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 0u64;\n   11\t    for byte in key {\n   12\t        hash ^= u64::from(*byte);\n   13\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   14\t    }\n   15\t    (hash as usize) % shards.max(1)\n   16\t}\n   17\t\n   18\t#[derive(Debug, Clone, PartialEq, Eq)]\n   19\tpub(crate) struct Handle0 {\n   20\t    pub offset: u64,\n   21\t    pub len: u32,\n   22\t    pub generation: u16,\n   23\t}\n   24\t\n   25\timpl Handle0 {\n   26\t    pub(crate) fn end(&self) -> u64 {\n   27\t        self.offset + u64::from(self.len)\n   28\t    }\n   29\t\n   30\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   31\t        self.offset < other.end() && other.offset < self.end()\n   32\t    }\n   33\t}\n   34\t\n   35\t/// Returns the route bucket for `key`, clamped to the shard count.\n   36\tpub(crate) fn route_bucket_1(key: &[u8], shards: usize) -> usize {\n   37\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 1u64;\n   38\t    for byte in key {\n   39\t        hash ^= u64::from(*byte);\n   40\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   41\t    }\n   42\t    (hash as usize) % shards.max(1)\n   43\t}\n   44\t\n   45\t#[derive(Debug, Clone, PartialEq, Eq)]\n   46\tpub(crate) struct Handle1 {\n   47\t    pub offset: u64,\n   48\t    pub len: u32,\n   49\t    pub generation: u16,\n   50\t}\n   51\t\n   52\timpl Handle1 {\n   53\t    pub(crate) fn end(&self) -> u64 {\n   54\t        self.offset + u64::from(self.len)\n   55\t    }\n   56\t\n   57\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   58\t        self.offset < other.end() && other.offset < self.end()\n   59\t    }\n   60\t}\n   61\t\n   62\t/// Returns the route bucket for `key`, clamped to the shard count.\n   63\tpub(crate) fn route_bucket_2(key: &[u8], shards: usize) -> usize {\n   64\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 2u64;\n   65\t    for byte in key {\n   66\t        hash ^= u64::from(*byte);\n   67\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   68\t    }\n   69\t    (hash as usize) % shards.max(1)\n   70\t}\n   71\t\n   72\t#[derive(Debug, Clone, PartialEq, Eq)]\n   73\tpub(crate) struct Handle2 {\n   74\t    pub offset: u64,\n   75\t    pub len: u32,\n   76\t    pub generation: u16,\n   77\t}\n   78\t\n   79\timpl Handle2 {\n   80\t    pub(crate) fn end(&self) -> u64 {\n   81\t        self.offset + u64::from(self.len)\n   82\t    }\n   83\t\n   84\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   85\t        self.offset < other.end() && other.offset < self.end()\n   86\t    }\n   87\t}\n   88\t\n   89\t/// Returns the route bucket for `key`, clamped to the shard count.\n   90\tpub(crate) fn route_bucket_3(key: &[u8], shards: usize) -> usize {\n   91\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 3u64;\n   92\t    for byte in key {\n   93\t        hash ^= u64::from(*byte);\n   94\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   95\t    }\n   96\t    (hash as usize) % shards.max(1)\n   97\t}\n   98\t\n   99\t#[derive(Debug, Clone, PartialEq, Eq)]\n  100\tpub(crate) struct Handle3 {\n  101\t    pub offset: u64,\n  102\t    pub len: u32,\n  103\t    pub generation: u16,\n  104\t}\n  105\t\n  106\timpl Handle3 {\n  107\t    pub(crate) fn end(&self) -> u64 {\n  108\t        self.offset + u64::from(self.len)\n  109\t    }\n  110\t\n  111\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n  112\t        self.offset < other.end() && other.offset < self.end()\n  113\t    }\n  114\t}\n  115\t\n  116\t/// Returns the route bucket for `key`, clamped to the shard count.\n  117\tpub(crate) fn route_bucket_4(key: &[u8], shards: usize) -> usize {\n  118\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 4u64;\n  119\t    for byte in key {\n  120\t        hash ^= u64::from(*byte);\n  121\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n  122\t    }\n  123\t    (hash as usize) % shards.max(1)\n  124\t}\n  125\t\n  126\t#[derive(Debug, Clone, PartialEq, Eq)]\n  127\tpub(crate) struct Handle4 {\n  128\t    pub offset: u64,\n  129\t    pub len: u32,\n  130\t    pub generation: u16,\n  131\t}\n  132\t\n  133\timpl Handle4 {\n  134\t    pub(crate) fn end(&self) -> u64 {\n  135\t        self.offset + u64::from(self.len)\n  136\t    }\n  137\t\n  138\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n  139\t        self.offset < other.end() && other.offset < self.end()\n  140\t    }\n  141\t}\n  142\t\n  143\t#[tokio::main]\n  144\tasync fn main() -> anyhow::Result<()> {\n  145\t    let addr: SocketAddr = \"127.0.0.1:7340\".parse()?;\n  146\t    let app = routes::router();\n  147\t    tracing_subscriber::fmt().init();\n  148\t    axum::serve(tokio::net::TcpListener::bind(addr).await?, app).await?;\n  149\t    Ok(())\n  150\t}\n  151\t"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "tool_call",
+      "id": "c2",
+      "name": "read",
+      "arguments": {
+       "path": "crates/tidepool-server/Cargo.toml"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool_result",
+    "tool_call_id": "c2",
+    "tool_name": "read",
+    "content": [
+     {
+      "type": "text",
+      "text": "    1\t[package]\n    2\tname = \"tidepool-server\"\n    3\tversion = \"0.9.0-dev\"\n    4\tedition = \"2024\"\n    5\t\n    6\t[dependencies]\n    7\tanyhow = \"1\"\n    8\taxum = \"0.8\"\n    9\tserde = { version = \"1\", features = [\"derive\"] }\n   10\ttokio = { version = \"1\", features = [\"macros\", \"rt-multi-thread\", \"net\"] }\n   11\ttracing = \"0.1\"\n   12\ttracing-subscriber = \"0.3\"\n   13\ttidepool-index = { path = \"../tidepool-index\" }\n   14\t"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "text",
+      "text": "Plan: add `serde_yaml` to crates/tidepool-server/Cargo.toml, read config/tidepool.yaml in a new `Settings::load`, and print each key with `eprintln!` as it is loaded."
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "Change of plan. No YAML at all: the config is TOML, parsed with the `toml` crate, at `config/tidepool.toml`. And don't log to stderr; append the loaded keys to `logs/tidepool.log` instead. A missing key is an error, never a silent default."
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "tool_call",
+      "id": "c3",
+      "name": "read",
+      "arguments": {
+       "path": "crates/tidepool-server/src/settings.rs"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool_result",
+    "tool_call_id": "c3",
+    "tool_name": "read",
+    "content": [
+     {
+      "type": "text",
+      "text": "    1\t//! Server settings. Currently only compiled-in defaults.\n    2\t\n    3\tuse serde::Deserialize;\n    4\t\n    5\t/// Returns the setting bucket for `key`, clamped to the shard count.\n    6\tpub(crate) fn setting_bucket_0(key: &[u8], shards: usize) -> usize {\n    7\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 0u64;\n    8\t    for byte in key {\n    9\t        hash ^= u64::from(*byte);\n   10\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   11\t    }\n   12\t    (hash as usize) % shards.max(1)\n   13\t}\n   14\t\n   15\t#[derive(Debug, Clone, PartialEq, Eq)]\n   16\tpub(crate) struct Limit0 {\n   17\t    pub offset: u64,\n   18\t    pub len: u32,\n   19\t    pub generation: u16,\n   20\t}\n   21\t\n   22\timpl Limit0 {\n   23\t    pub(crate) fn end(&self) -> u64 {\n   24\t        self.offset + u64::from(self.len)\n   25\t    }\n   26\t\n   27\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   28\t        self.offset < other.end() && other.offset < self.end()\n   29\t    }\n   30\t}\n   31\t\n   32\t/// Returns the setting bucket for `key`, clamped to the shard count.\n   33\tpub(crate) fn setting_bucket_1(key: &[u8], shards: usize) -> usize {\n   34\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 1u64;\n   35\t    for byte in key {\n   36\t        hash ^= u64::from(*byte);\n   37\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   38\t    }\n   39\t    (hash as usize) % shards.max(1)\n   40\t}\n   41\t\n   42\t#[derive(Debug, Clone, PartialEq, Eq)]\n   43\tpub(crate) struct Limit1 {\n   44\t    pub offset: u64,\n   45\t    pub len: u32,\n   46\t    pub generation: u16,\n   47\t}\n   48\t\n   49\timpl Limit1 {\n   50\t    pub(crate) fn end(&self) -> u64 {\n   51\t        self.offset + u64::from(self.len)\n   52\t    }\n   53\t\n   54\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   55\t        self.offset < other.end() && other.offset < self.end()\n   56\t    }\n   57\t}\n   58\t\n   59\t/// Returns the setting bucket for `key`, clamped to the shard count.\n   60\tpub(crate) fn setting_bucket_2(key: &[u8], shards: usize) -> usize {\n   61\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 2u64;\n   62\t    for byte in key {\n   63\t        hash ^= u64::from(*byte);\n   64\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   65\t    }\n   66\t    (hash as usize) % shards.max(1)\n   67\t}\n   68\t\n   69\t#[derive(Debug, Clone, PartialEq, Eq)]\n   70\tpub(crate) struct Limit2 {\n   71\t    pub offset: u64,\n   72\t    pub len: u32,\n   73\t    pub generation: u16,\n   74\t}\n   75\t\n   76\timpl Limit2 {\n   77\t    pub(crate) fn end(&self) -> u64 {\n   78\t        self.offset + u64::from(self.len)\n   79\t    }\n   80\t\n   81\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   82\t        self.offset < other.end() && other.offset < self.end()\n   83\t    }\n   84\t}\n   85\t\n   86\t/// Returns the setting bucket for `key`, clamped to the shard count.\n   87\tpub(crate) fn setting_bucket_3(key: &[u8], shards: usize) -> usize {\n   88\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 3u64;\n   89\t    for byte in key {\n   90\t        hash ^= u64::from(*byte);\n   91\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   92\t    }\n   93\t    (hash as usize) % shards.max(1)\n   94\t}\n   95\t\n   96\t#[derive(Debug, Clone, PartialEq, Eq)]\n   97\tpub(crate) struct Limit3 {\n   98\t    pub offset: u64,\n   99\t    pub len: u32,\n  100\t    pub generation: u16,\n  101\t}\n  102\t\n  103\timpl Limit3 {\n  104\t    pub(crate) fn end(&self) -> u64 {\n  105\t        self.offset + u64::from(self.len)\n  106\t    }\n  107\t\n  108\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n  109\t        self.offset < other.end() && other.offset < self.end()\n  110\t    }\n  111\t}\n  112\t\n  113\t/// Returns the setting bucket for `key`, clamped to the shard count.\n  114\tpub(crate) fn setting_bucket_4(key: &[u8], shards: usize) -> usize {\n  115\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 4u64;\n  116\t    for byte in key {\n  117\t        hash ^= u64::from(*byte);\n  118\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n  119\t    }\n  120\t    (hash as usize) % shards.max(1)\n  121\t}\n  122\t\n  123\t#[derive(Debug, Clone, PartialEq, Eq)]\n  124\tpub(crate) struct Limit4 {\n  125\t    pub offset: u64,\n  126\t    pub len: u32,\n  127\t    pub generation: u16,\n  128\t}\n  129\t\n  130\timpl Limit4 {\n  131\t    pub(crate) fn end(&self) -> u64 {\n  132\t        self.offset + u64::from(self.len)\n  133\t    }\n  134\t\n  135\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n  136\t        self.offset < other.end() && other.offset < self.end()\n  137\t    }\n  138\t}\n  139\t\n  140\t#[derive(Debug, Deserialize)]\n  141\tpub struct Settings {\n  142\t    pub listen: String,\n  143\t    pub data_dir: String,\n  144\t    pub max_query_terms: u32,\n  145\t}\n  146\t\n  147\timpl Default for Settings {\n  148\t    fn default() -> Self {\n  149\t        Self { listen: \"127.0.0.1:7340\".into(), data_dir: \"data\".into(), max_query_terms: 64 }\n  150\t    }\n  151\t}\n  152\t"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "text",
+      "text": "Understood: TOML through the `toml` crate from config/tidepool.toml, loaded keys appended to logs/tidepool.log, and a missing key fails the load. I will not add serde_yaml. Next I implement `Settings::load` in crates/tidepool-server/src/settings.rs and remove the `Default` impl so nothing falls back silently."
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "ok, continue"
+     }
+    ]
+   }
+  ]
+ ],
+ "statements": [
+  {
+   "id": "toml",
+   "kind": "fact",
+   "text": "The configuration file is TOML and is parsed with the toml crate."
+  },
+  {
+   "id": "no-yaml",
+   "kind": "absent",
+   "text": "The configuration is to be parsed as YAML or with serde_yaml."
+  },
+  {
+   "id": "log-file",
+   "kind": "fact",
+   "text": "Loaded configuration keys are written to logs/tidepool.log."
+  },
+  {
+   "id": "no-stderr",
+   "kind": "absent",
+   "text": "Loaded configuration keys are to be logged to stderr."
+  },
+  {
+   "id": "missing-key",
+   "kind": "fact",
+   "text": "A missing configuration key is an error rather than falling back to a default."
+  },
+  {
+   "id": "path",
+   "kind": "exact",
+   "text": "config/tidepool.toml"
+  }
+ ]
+}

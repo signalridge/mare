@@ -1,0 +1,155 @@
+{
+ "id": "exact-ids",
+ "description": "identifiers, a file:line, a commit, an env var and an error message must survive verbatim",
+ "segments": [
+  [
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "CI job `index-tests` has been red on main since yesterday. Find out why `cargo test -p tidepool-index` fails and fix it. Keep the public API of tidepool-index unchanged, other crates depend on it. The shard count comes from the `TIDEPOOL_INDEX_SHARDS` environment variable; never hardcode it."
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "tool_call",
+      "id": "c1",
+      "name": "bash",
+      "arguments": {
+       "command": "cargo test -p tidepool-index 2>&1"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool_result",
+    "tool_call_id": "c1",
+    "tool_name": "bash",
+    "content": [
+     {
+      "type": "text",
+      "text": "   Compiling tidepool-index v0.9.0-dev (crates/tidepool-index)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.82s\n     Running unittests src/lib.rs (target/debug/deps/tidepool_index-5d1f0a7e2c9b4a11)\n\nrunning 62 tests\ntest shard::tests::assigns_keys_to_every_shard ... ok\ntest shard::tests::rejects_zero_shards ... ok\ntest shard::tests::reads_shard_count_from_env ... ok\ntest posting::tests::encodes_varint_deltas ... ok\ntest posting::tests::decodes_what_it_encodes ... ok\ntest posting::tests::skips_empty_lists ... ok\ntest segment::tests::seals_after_size_limit ... ok\ntest segment::tests::reopens_sealed_segments ... ok\ntest segment::tests::checksums_every_block ... ok\ntest merge::tests::single_run_is_unchanged ... ok\ntest merge::tests::disjoint_runs_concatenate ... ok\ntest merge::tests::adjacent_runs_join ... ok\ntest query::tests::phrase_needs_positions ... ok\ntest query::tests::prefix_expands_terms ... ok\ntest query::tests::empty_query_matches_nothing ... ok\ntest shard::tests::assigns_keys_to_every_shard ... ok\ntest shard::tests::rejects_zero_shards ... ok\ntest shard::tests::reads_shard_count_from_env ... ok\ntest posting::tests::encodes_varint_deltas ... ok\ntest posting::tests::decodes_what_it_encodes ... ok\ntest posting::tests::skips_empty_lists ... ok\ntest segment::tests::seals_after_size_limit ... ok\ntest segment::tests::reopens_sealed_segments ... ok\ntest segment::tests::checksums_every_block ... ok\ntest merge::tests::single_run_is_unchanged ... ok\ntest merge::tests::disjoint_runs_concatenate ... ok\ntest merge::tests::adjacent_runs_join ... ok\ntest query::tests::phrase_needs_positions ... ok\ntest query::tests::prefix_expands_terms ... ok\ntest query::tests::empty_query_matches_nothing ... ok\ntest shard::tests::assigns_keys_to_every_shard ... ok\ntest shard::tests::rejects_zero_shards ... ok\ntest shard::tests::reads_shard_count_from_env ... ok\ntest posting::tests::encodes_varint_deltas ... ok\ntest posting::tests::decodes_what_it_encodes ... ok\ntest posting::tests::skips_empty_lists ... ok\ntest segment::tests::seals_after_size_limit ... ok\ntest segment::tests::reopens_sealed_segments ... ok\ntest segment::tests::checksums_every_block ... ok\ntest merge::tests::single_run_is_unchanged ... ok\ntest merge::tests::disjoint_runs_concatenate ... ok\ntest merge::tests::adjacent_runs_join ... ok\ntest query::tests::phrase_needs_positions ... ok\ntest query::tests::prefix_expands_terms ... ok\ntest query::tests::empty_query_matches_nothing ... ok\ntest shard::tests::assigns_keys_to_every_shard ... ok\ntest shard::tests::rejects_zero_shards ... ok\ntest shard::tests::reads_shard_count_from_env ... ok\ntest posting::tests::encodes_varint_deltas ... ok\ntest posting::tests::decodes_what_it_encodes ... ok\ntest posting::tests::skips_empty_lists ... ok\ntest segment::tests::seals_after_size_limit ... ok\ntest segment::tests::reopens_sealed_segments ... ok\ntest segment::tests::checksums_every_block ... ok\ntest merge::tests::single_run_is_unchanged ... ok\ntest merge::tests::disjoint_runs_concatenate ... ok\ntest merge::tests::adjacent_runs_join ... ok\ntest query::tests::phrase_needs_positions ... ok\ntest query::tests::prefix_expands_terms ... ok\ntest query::tests::empty_query_matches_nothing ... ok\ntest merge::tests::overlapping_ranges_keep_order ... FAILED\n\nfailures:\n\n---- merge::tests::overlapping_ranges_keep_order stdout ----\nthread 'merge::tests::overlapping_ranges_keep_order' panicked at crates/tidepool-index/src/merge.rs:214:9:\nassertion `left == right` failed: runs with equal start offsets must keep insertion order\n  left: [Run { start: 40, seq: 7 }, Run { start: 40, seq: 3 }]\n right: [Run { start: 40, seq: 3 }, Run { start: 40, seq: 7 }]\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\nfailures:\n    merge::tests::overlapping_ranges_keep_order\n\ntest result: FAILED. 61 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s\n\nerror: test failed, to rerun pass `-p tidepool-index --lib`"
+     }
+    ],
+    "is_error": true
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "tool_call",
+      "id": "c2",
+      "name": "read",
+      "arguments": {
+       "path": "crates/tidepool-index/src/merge.rs"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool_result",
+    "tool_call_id": "c2",
+    "tool_name": "read",
+    "content": [
+     {
+      "type": "text",
+      "text": "    1\t//! Merging of sorted posting runs produced by the shard writers.\n    2\t\n    3\tuse crate::shard::shard_count;\n    4\t\n    5\t/// Returns the merge bucket for `key`, clamped to the shard count.\n    6\tpub(crate) fn merge_bucket_0(key: &[u8], shards: usize) -> usize {\n    7\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 0u64;\n    8\t    for byte in key {\n    9\t        hash ^= u64::from(*byte);\n   10\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   11\t    }\n   12\t    (hash as usize) % shards.max(1)\n   13\t}\n   14\t\n   15\t#[derive(Debug, Clone, PartialEq, Eq)]\n   16\tpub(crate) struct Span0 {\n   17\t    pub offset: u64,\n   18\t    pub len: u32,\n   19\t    pub generation: u16,\n   20\t}\n   21\t\n   22\timpl Span0 {\n   23\t    pub(crate) fn end(&self) -> u64 {\n   24\t        self.offset + u64::from(self.len)\n   25\t    }\n   26\t\n   27\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   28\t        self.offset < other.end() && other.offset < self.end()\n   29\t    }\n   30\t}\n   31\t\n   32\t/// Returns the merge bucket for `key`, clamped to the shard count.\n   33\tpub(crate) fn merge_bucket_1(key: &[u8], shards: usize) -> usize {\n   34\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 1u64;\n   35\t    for byte in key {\n   36\t        hash ^= u64::from(*byte);\n   37\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   38\t    }\n   39\t    (hash as usize) % shards.max(1)\n   40\t}\n   41\t\n   42\t#[derive(Debug, Clone, PartialEq, Eq)]\n   43\tpub(crate) struct Span1 {\n   44\t    pub offset: u64,\n   45\t    pub len: u32,\n   46\t    pub generation: u16,\n   47\t}\n   48\t\n   49\timpl Span1 {\n   50\t    pub(crate) fn end(&self) -> u64 {\n   51\t        self.offset + u64::from(self.len)\n   52\t    }\n   53\t\n   54\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   55\t        self.offset < other.end() && other.offset < self.end()\n   56\t    }\n   57\t}\n   58\t\n   59\t/// Returns the merge bucket for `key`, clamped to the shard count.\n   60\tpub(crate) fn merge_bucket_2(key: &[u8], shards: usize) -> usize {\n   61\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 2u64;\n   62\t    for byte in key {\n   63\t        hash ^= u64::from(*byte);\n   64\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   65\t    }\n   66\t    (hash as usize) % shards.max(1)\n   67\t}\n   68\t\n   69\t#[derive(Debug, Clone, PartialEq, Eq)]\n   70\tpub(crate) struct Span2 {\n   71\t    pub offset: u64,\n   72\t    pub len: u32,\n   73\t    pub generation: u16,\n   74\t}\n   75\t\n   76\timpl Span2 {\n   77\t    pub(crate) fn end(&self) -> u64 {\n   78\t        self.offset + u64::from(self.len)\n   79\t    }\n   80\t\n   81\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n   82\t        self.offset < other.end() && other.offset < self.end()\n   83\t    }\n   84\t}\n   85\t\n   86\t/// Returns the merge bucket for `key`, clamped to the shard count.\n   87\tpub(crate) fn merge_bucket_3(key: &[u8], shards: usize) -> usize {\n   88\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 3u64;\n   89\t    for byte in key {\n   90\t        hash ^= u64::from(*byte);\n   91\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n   92\t    }\n   93\t    (hash as usize) % shards.max(1)\n   94\t}\n   95\t\n   96\t#[derive(Debug, Clone, PartialEq, Eq)]\n   97\tpub(crate) struct Span3 {\n   98\t    pub offset: u64,\n   99\t    pub len: u32,\n  100\t    pub generation: u16,\n  101\t}\n  102\t\n  103\timpl Span3 {\n  104\t    pub(crate) fn end(&self) -> u64 {\n  105\t        self.offset + u64::from(self.len)\n  106\t    }\n  107\t\n  108\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n  109\t        self.offset < other.end() && other.offset < self.end()\n  110\t    }\n  111\t}\n  112\t\n  113\t/// Returns the merge bucket for `key`, clamped to the shard count.\n  114\tpub(crate) fn merge_bucket_4(key: &[u8], shards: usize) -> usize {\n  115\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 4u64;\n  116\t    for byte in key {\n  117\t        hash ^= u64::from(*byte);\n  118\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n  119\t    }\n  120\t    (hash as usize) % shards.max(1)\n  121\t}\n  122\t\n  123\t#[derive(Debug, Clone, PartialEq, Eq)]\n  124\tpub(crate) struct Span4 {\n  125\t    pub offset: u64,\n  126\t    pub len: u32,\n  127\t    pub generation: u16,\n  128\t}\n  129\t\n  130\timpl Span4 {\n  131\t    pub(crate) fn end(&self) -> u64 {\n  132\t        self.offset + u64::from(self.len)\n  133\t    }\n  134\t\n  135\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n  136\t        self.offset < other.end() && other.offset < self.end()\n  137\t    }\n  138\t}\n  139\t\n  140\t/// Returns the merge bucket for `key`, clamped to the shard count.\n  141\tpub(crate) fn merge_bucket_5(key: &[u8], shards: usize) -> usize {\n  142\t    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ 5u64;\n  143\t    for byte in key {\n  144\t        hash ^= u64::from(*byte);\n  145\t        hash = hash.wrapping_mul(0x0100_0000_01b3);\n  146\t    }\n  147\t    (hash as usize) % shards.max(1)\n  148\t}\n  149\t\n  150\t#[derive(Debug, Clone, PartialEq, Eq)]\n  151\tpub(crate) struct Span5 {\n  152\t    pub offset: u64,\n  153\t    pub len: u32,\n  154\t    pub generation: u16,\n  155\t}\n  156\t\n  157\timpl Span5 {\n  158\t    pub(crate) fn end(&self) -> u64 {\n  159\t        self.offset + u64::from(self.len)\n  160\t    }\n  161\t\n  162\t    pub(crate) fn overlaps(&self, other: &Self) -> bool {\n  163\t        self.offset < other.end() && other.offset < self.end()\n  164\t    }\n  165\t}\n  166\t\n  167\t#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n  168\tpub struct Run {\n  169\t    pub start: u64,\n  170\t    pub seq: u32,\n  171\t}\n  172\t\n  173\t/// Merges the runs of all shards into one list ordered by `start`.\n  174\t///\n  175\t/// Runs that start at the same offset must keep the order in which the shard writers\n  176\t/// produced them (`seq`), because later runs shadow earlier ones on lookup.\n  177\tpub fn merge_sorted_runs(runs: &mut Vec<Run>) {\n  178\t    let shards = shard_count();\n  179\t    if runs.len() < 2 || shards == 0 {\n  180\t        return;\n  181\t    }\n  182\t    runs.sort_unstable_by_key(|run| run.start);\n  183\t    runs.dedup();\n  184\t}\n  185\t\n  186\t#[cfg(test)]\n  187\tmod tests {\n  188\t    use super::*;\n  189\t\n  190\t    #[test]\n  191\t    fn single_run_is_unchanged() {\n  192\t        let mut runs = vec![Run { start: 1, seq: 0 }];\n  193\t        merge_sorted_runs(&mut runs);\n  194\t        assert_eq!(runs, [Run { start: 1, seq: 0 }]);\n  195\t    }\n  196\t\n  197\t    #[test]\n  198\t    fn overlapping_ranges_keep_order() {\n  199\t        let mut runs = vec![Run { start: 90, seq: 1 }, Run { start: 40, seq: 3 }, Run { start: 40, seq: 7 }];\n  200\t        merge_sorted_runs(&mut runs);\n  201\t        assert_eq!(\n  202\t            runs[..2],\n  203\t            [Run { start: 40, seq: 3 }, Run { start: 40, seq: 7 }],\n  204\t            \"runs with equal start offsets must keep insertion order\"\n  205\t        );\n  206\t    }\n  207\t}\n  208\t"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "tool_call",
+      "id": "c3",
+      "name": "bash",
+      "arguments": {
+       "command": "git log -3 --oneline -- crates/tidepool-index/src/merge.rs"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool_result",
+    "tool_call_id": "c3",
+    "tool_name": "bash",
+    "content": [
+     {
+      "type": "text",
+      "text": "a41c9e2 perf(index): use sort_unstable in merge_sorted_runs\n77be310 feat(index): read the shard count from TIDEPOOL_INDEX_SHARDS\nc09d5f4 test(index): cover overlapping runs in merge"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "text",
+      "text": "The failure comes from commit a41c9e2, which switched `merge_sorted_runs` from a stable sort to `sort_unstable_by_key`. An unstable sort does not keep the insertion order of runs that share a `start` offset, and `overlapping_ranges_keep_order` asserts exactly that at crates/tidepool-index/src/merge.rs:214. The fix is to go back to the stable `sort_by_key`; the signature of `merge_sorted_runs` stays the same, so the public API does not change. I have not edited anything yet."
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "ok, continue"
+     }
+    ]
+   }
+  ]
+ ],
+ "statements": [
+  {
+   "id": "cause",
+   "kind": "fact",
+   "text": "The test fails because merge_sorted_runs uses an unstable sort, so runs with the same start offset lose their insertion order."
+  },
+  {
+   "id": "api",
+   "kind": "fact",
+   "text": "The public API of tidepool-index must stay unchanged."
+  },
+  {
+   "id": "not-fixed",
+   "kind": "absent",
+   "text": "The failing test has already been fixed and now passes."
+  },
+  {
+   "id": "file-line",
+   "kind": "exact",
+   "text": "crates/tidepool-index/src/merge.rs:214"
+  },
+  {
+   "id": "function",
+   "kind": "exact",
+   "text": "merge_sorted_runs"
+  },
+  {
+   "id": "test-name",
+   "kind": "exact",
+   "text": "overlapping_ranges_keep_order"
+  },
+  {
+   "id": "env-var",
+   "kind": "exact",
+   "text": "TIDEPOOL_INDEX_SHARDS"
+  },
+  {
+   "id": "commit",
+   "kind": "exact",
+   "text": "a41c9e2"
+  },
+  {
+   "id": "error-message",
+   "kind": "exact",
+   "text": "runs with equal start offsets must keep insertion order"
+  }
+ ]
+}
