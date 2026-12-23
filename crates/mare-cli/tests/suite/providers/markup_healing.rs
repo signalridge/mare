@@ -150,7 +150,7 @@ async fn kimi_and_qwen_fixtures_heal_leaked_tool_calls_and_preserve_surrounding_
         assert!(!h.kernel.is_module_loaded("core", "mare_lib.dsml_strip"));
 
         // 1. Kimi leaked tool-call section -> normalized `read` tool call
-        let kimi = stream(&h, "kimi/kimi-k2-0905-preview").await;
+        let kimi = stream(&h, "kimi/kimi-k3.1-pro").await;
         assert_eq!(kimi["stop_reason"], "tool_use", "{kimi}");
         let kimi_content = kimi["content"].as_array().unwrap();
         let kimi_text = kimi_content.iter().find(|b| b["type"] == "text").expect("text block");

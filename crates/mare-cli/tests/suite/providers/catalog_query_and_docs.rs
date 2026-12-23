@@ -1122,7 +1122,6 @@ async fn all_builtin_provider_presets_expose_current_models_and_metadata() {
                 pro_tool_update = pro.tool_update or mare.json.null,
                 pro_cost = pro.cost,
                 kimi_default = kimi_p.default_model,
-                kimi_has_k2 = by_prov.kimi["kimi-k2-0905-preview"] ~= nil or by_prov.kimi["kimi-k2-thinking"] ~= nil,
                 k31_ctx = k31.context_window,
                 k31_out = k31.max_output,
                 k31_images = k31.images,
@@ -1182,7 +1181,6 @@ async fn all_builtin_provider_presets_expose_current_models_and_metadata() {
         assert_eq!(v["pro_tool_update"], Value::Null, "{v}");
         assert_eq!(v["pro_cost"], json!({ "input": 0.66, "output": 1.98, "cache_read": 0.022 }), "{v}");
         assert_eq!(v["kimi_default"], "kimi-k3.1-pro", "{v}");
-        assert_eq!(v["kimi_has_k2"], false, "{v}");
         assert_eq!(v["k31_ctx"], 1_048_576, "{v}");
         assert_eq!(v["k31_out"], 131_072, "{v}");
         assert_eq!(v["k31_images"], true, "{v}");

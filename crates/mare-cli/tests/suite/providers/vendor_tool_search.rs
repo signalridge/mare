@@ -133,6 +133,11 @@ async fn kimi_defer_loading_keeps_top_level_tools_stable_and_injects_system_tool
                 "providers": {
                     "kimi": { "base_url": format!("{base}/kimi") },
                 },
+                // non-K3 Kimi models, declared here: the built-in seeds carry only K3 models
+                "models": {
+                    "kimi/kimi-k2-0905-preview": { "reasoning": false },
+                    "kimi/kimi-k2-thinking": { "reasoning": true },
+                },
                 "plugins": {
                     "llm": { "model": "kimi/kimi-k3", "retry_base_ms": 1 },
                 },
