@@ -701,8 +701,8 @@ return s, o, hk, ca, oa_m, adhoc_m, custom_m, rules_ok
         )
         .await;
 
-        assert_eq!(sonnet, "anthropic/claude-sonnet-5-5");
-        assert_eq!(opus, "anthropic/claude-opus-5-5");
+        assert_eq!(sonnet, "anthropic/claude-sonnet-5-6");
+        assert_eq!(opus, "anthropic/claude-opus-5-6");
         assert_eq!(haiku, "anthropic/claude-haiku-5-5");
         assert_eq!(custom_alias, "decl-prov/alpha-1|decl-prov/beta-3");
         assert_eq!(oa_mode, "apply_patch");
@@ -1891,6 +1891,11 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
             "third-prov": {
                 "npm": "@ai-sdk/openai-compatible",
                 "models": {
+                    "kept-visible": {
+                        "name": "Kept Visible",
+                        "status": "deprecated",
+                        "limit": { "context": 64000, "output": 8192 }
+                    },
                     "vendor/shared-unknown-model": {
                         "name": "Minority Name",
                         "reasoning": false,
@@ -2017,7 +2022,8 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
                         "base_url": format!("{}/other", server.base),
                         "api_key": "sk-third",
                         "models_dev": "third-prov",
-                        "list_models": false
+                        "list_models": false,
+                        "models": [{ "model_id": "kept-visible", "hidden": false }]
                     },
                     "relay-prov": {
                         "wire": "openai-chat",
@@ -2070,8 +2076,8 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
             -- Verify that metadata normalisation NEVER turns an unlisted alias into a resolved catalog model.
             local unlisted_alias = info("deepseek/deepseek-v4.1")
 
-            -- Verify built-in anthropic/claude-sonnet-4-5 stays visible because its seed sets hidden = false.
-            local sonnet45 = info("anthropic/claude-sonnet-4-5")
+            -- Verify a seed that sets hidden = false stays visible although models.dev marks it deprecated.
+            local kept_visible = info("third-prov/kept-visible")
 
             -- Verify backoff math (2m -> 4m -> 8m -> 16m -> 32m -> 60m -> 60m) and that an unknown
             -- provider gets no cross-provider metadata while provider-local lookup still works.
@@ -2122,7 +2128,7 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
               offline_exact = offline_exact,
               offline_typo_us = offline_typo_us,
               offline_typo_dash = offline_typo_dash,
-              sonnet45 = sonnet45,
+              kept_visible = kept_visible,
               backoff_seq = mare.json.array(seq),
               vote_found = vote_entry ~= nil,
               conflict_found = conflict_entry ~= nil,
@@ -2230,7 +2236,7 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
         assert_eq!(v["ds_embed"]["hidden"], true);
         assert_eq!(v["ds_no_tools"]["hidden"], true);
         assert_eq!(
-            v["sonnet45"]["hidden"], false,
+            v["kept_visible"]["hidden"], false,
             "seed declaring hidden=false must stay visible despite models.dev deprecated status: {v}"
         );
 

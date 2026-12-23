@@ -483,6 +483,17 @@ return {
 					default_effort = "high",
 				},
 				{
+					model_id = "claude-opus-5-6",
+					adaptive = true,
+					efforts = always_on_efforts,
+				},
+				{
+					model_id = "claude-sonnet-5-6",
+					adaptive = true,
+					-- Sonnet 5.6 rejects thinking.type "disabled" and "between_tools"
+					efforts = always_on_efforts,
+				},
+				{
 					model_id = "claude-opus-5-5",
 					adaptive = true,
 					efforts = always_on_efforts,
@@ -496,12 +507,6 @@ return {
 					model_id = "claude-haiku-5-5",
 					adaptive = true,
 					efforts = efforts,
-				},
-				{
-					model_id = "claude-sonnet-4-5",
-					-- Legacy budget-thinking tier (non-adaptive); kept visible despite models.dev deprecated status.
-					hidden = false,
-					efforts = { "off", "minimal", "low", "medium", "high", "xhigh" },
 				},
 			},
 		})

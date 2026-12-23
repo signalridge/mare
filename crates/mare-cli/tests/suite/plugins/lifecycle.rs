@@ -711,7 +711,7 @@ async fn provider_plugins_apply_synchronously_and_hydrate_catalog_in_request_bar
                 serde_json::json!({ "limit": "1000" }),
                 9_999_999_999,
                 serde_json::json!([
-                    {"id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "context_window": 333000, "max_output": 12345, "reasoning": true},
+                    {"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5", "context_window": 333000, "max_output": 12345, "reasoning": true},
                     {"id": "cached-barrier-model", "name": "Cached Barrier", "context_window": 333000, "max_output": 12345, "reasoning": true}
                 ]),
             ),
@@ -753,14 +753,14 @@ async fn provider_plugins_apply_synchronously_and_hydrate_catalog_in_request_bar
             r#"local seed
                local found = false
                for _, m in ipairs(L:models()) do
-                   if m.ref == "anthropic/claude-sonnet-4-5" then seed = m end
+                   if m.ref == "anthropic/claude-haiku-5-5" then seed = m end
                    if m.id == "cached-barrier-model" then found = true end
                end
                BARRIER_SEED = assert(seed)
                return seed.context_window, found"#,
         )
         .await;
-        assert_eq!(ctx_before, 200000, "catalog cache must stay unread during apply");
+        assert_eq!(ctx_before, 1_000_000, "catalog cache must stay unread during apply");
         assert!(!cached_listed_before, "cached-only model must not be loaded during apply");
 
         // Request preparation barrier hydrates the selected provider's disk catalog synchronously.
@@ -768,7 +768,7 @@ async fn provider_plugins_apply_synchronously_and_hydrate_catalog_in_request_bar
             &h,
             r#"local ev = { model = BARRIER_SEED }
                L:prepare_request(ev)
-               local hydrated = ev.model or L:resolve("anthropic/claude-sonnet-4-5")
+               local hydrated = ev.model or L:resolve("anthropic/claude-haiku-5-5")
                local cached = assert(L:resolve("anthropic/cached-barrier-model"))
                return hydrated.context_window, hydrated.max_output, cached.context_window"#,
         )

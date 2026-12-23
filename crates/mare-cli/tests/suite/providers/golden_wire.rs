@@ -62,6 +62,8 @@ async fn golden_host(env: &mut TestEnv, server: &MockServer, extra: Value) -> Ar
                     { "model_id": "qwen3-plain", "context_window": 32000, "max_output": 8000 },
                 ] },
         },
+        // a budget-thinking (non-adaptive) Claude model; no such model is a built-in seed any more
+        "models": { "anthropic/claude-sonnet-4-5": { "reasoning": true, "context_window": 200000, "max_output": 64000, "efforts": ["off", "minimal", "low", "medium", "high", "xhigh"] } },
         "plugins": {
             "llm": { "retries": 0 },
             "provider-opencode-go": { "base_url": base, "routes": { "responses": { "path": "/og" } } },

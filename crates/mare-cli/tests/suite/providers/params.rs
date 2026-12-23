@@ -45,7 +45,7 @@ async fn send(h: &Host, server: &MockServer, model: &str) -> Value {
 }
 
 /// An agent request over an actual built-in wire, with a captured compaction budget and wire body.
-async fn agent_cap(env: &mut TestEnv, model: &str, prefix: &str) -> (Value, i64, i64, i64, i64) {
+async fn agent_cap(env: &mut TestEnv, model: &str, prefix: &str, fields: Value) -> (Value, i64, i64, i64, i64) {
     let server = MockServer::start().await;
     server.route("/anthropic", vec![Resp::sse(fixture("anthropic-text.sse"))]);
     server.route("/openai", vec![Resp::sse(responses_text("ok"))]);
@@ -59,10 +59,14 @@ async fn agent_cap(env: &mut TestEnv, model: &str, prefix: &str) -> (Value, i64,
             })
         ))],
     );
+    let mut decl = json!({ "context_window": 60000, "max_output": 8000 });
+    if let (Value::Object(d), Value::Object(f)) = (&mut decl, fields) {
+        d.extend(f);
+    }
     let h = provider_host(
         env,
         &server,
-        json!({ "models": { (model): { "context_window": 60000, "max_output": 8000 } },
+        json!({ "models": { (model): decl },
             "plugins": { "llm": { "retries": 0 }, "compact": { "threshold_ratio": 1, "headroom_tokens": 0 } }
         }),
     )
@@ -102,7 +106,7 @@ async fn anthropic_explicit_output_cap_matches_compaction_reserve() {
     local(async {
         let mut env = TestEnv::new().await;
         let (body, reserved, builds, maps, wires) =
-            agent_cap(&mut env, "anthropic/claude-sonnet-4-5", "/anthropic").await;
+            agent_cap(&mut env, "anthropic/claude-sonnet-4-5", "/anthropic", json!({ "reasoning": true })).await;
         assert_eq!((builds, maps, wires), (1, 1, 1));
         assert_eq!(body["max_tokens"].as_i64(), Some(reserved), "wire cap must agree with the prepared-request budget");
         assert_eq!(reserved, 8000);
@@ -120,7 +124,7 @@ async fn prepared_output_caps_match_openai_chat_responses_and_google() {
             ("openai/gpt-6.1-terra", "/openai", "responses"),
             ("google/gemini-2.5-pro", "/google", "google"),
         ] {
-            let (body, reserved, builds, maps, wires) = agent_cap(&mut env, model, prefix).await;
+            let (body, reserved, builds, maps, wires) = agent_cap(&mut env, model, prefix, Value::Null).await;
             assert_eq!((builds, maps, wires), (1, 1, 1), "{model}");
             let sent = match key {
                 "chat" => &body["max_tokens"],
@@ -370,7 +374,9 @@ async fn custom_options_map_to_fields_and_functions_per_route() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
-        let h = params_host(&mut env, &server, json!({})).await;
+        // a budget-thinking (non-adaptive) Claude model; no such model is a built-in seed any more
+        let decl = json!({ "anthropic/claude-sonnet-4-5": { "reasoning": true, "context_window": 200000, "max_output": 64000, "efforts": ["off", "minimal", "low", "medium", "high", "xhigh"] } });
+        let h = params_host(&mut env, &server, json!({ "models": decl })).await;
         exec(
             &h,
             r#"mare.config.param_rules = {

@@ -197,7 +197,16 @@ async fn anthropic_display_betas_and_disabled_retry() {
                 Resp::sse(fixture("anthropic-text.sse")),
             ],
         );
-        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                // a budget-thinking (non-adaptive) Claude model; no such model is a built-in seed any more
+                "models": { "anthropic/claude-sonnet-4-5": { "reasoning": true, "context_window": 200000, "max_output": 64000, "efforts": ["off", "minimal", "low", "medium", "high", "xhigh"] } },
+                "plugins": { "llm": { "retries": 0 } }
+            }),
+        )
+        .await;
 
         let probe = r#"
 local model_ref, effort, with_tools = ...
