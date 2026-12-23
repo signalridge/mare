@@ -136,6 +136,7 @@ function Ctx:get(name) end
 ---@field scope? "turn"|"session" with allow in tool/approval: maximum grant lifetime
 ---@field abort? boolean with deny: also end the turn
 ---@field unavailable? boolean with deny: nobody could answer (recorded as `unavailable`)
+---@field kind? string with deny: classifies the refusal; an `agent/step-ready` deny writes it verbatim into the run's `error_kind` (`"limit"` ends a headless run with exit 4; core kinds such as `"aborted"` keep their meaning; an unmapped kind exits 1)
 ---@field amendment? table a rule the permissions plugin may persist (opaque to the core)
 ---@field sandbox? table|string a per-call restriction, intersected with all other restrictions
 ---@field sandbox_constraints? (table|string)[] additional per-call restrictions

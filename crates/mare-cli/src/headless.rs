@@ -114,6 +114,8 @@ pub enum Outcome {
     ApprovalUnavailable,
     MaxTurns,
     Timeout,
+    /// a plugin's limit: an `agent/step-ready` deny with `kind = "limit"` (a spend cap)
+    Limit,
     SaveFailed,
     Interrupted,
 }
@@ -124,7 +126,7 @@ impl Outcome {
             Self::Completed => 0,
             Self::Error => 1,
             Self::ApprovalUnavailable => 3,
-            Self::MaxTurns | Self::Timeout => 4,
+            Self::MaxTurns | Self::Timeout | Self::Limit => 4,
             Self::SaveFailed => 5,
             Self::Interrupted => 130,
         }
@@ -136,6 +138,7 @@ impl Outcome {
             Self::ApprovalUnavailable => "approval_unavailable",
             Self::MaxTurns => "max_turns",
             Self::Timeout => "timeout",
+            Self::Limit => "limit",
             Self::SaveFailed => "save_failed",
             Self::Interrupted => "interrupted",
         }
@@ -846,6 +849,9 @@ fn build_settled(
                     Outcome::ApprovalUnavailable
                 }
                 (None, _, Some("save_failed"), _) => Outcome::SaveFailed,
+                // a run a plugin stopped at its limit ends like `--max-turns` (dsh classifies a
+                // budget stop with the turn limit: subagent-claude-code/src/run.ts:114-118)
+                (None, _, Some("limit"), _) => Outcome::Limit,
                 (None, _, _, Some(_)) => Outcome::Error,
                 (None, _, _, None) => Outcome::Completed,
             };

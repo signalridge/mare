@@ -22,7 +22,8 @@ impl Kernel {
     ///   these fields ([`parse_vote`], strict validation — unknown decisions or
     ///   fields make the vote invalid): `decision` (required) · `reason` · `grant` (with allow:
     ///   `"allow"|"allow_session"|"allow_amend"`) · `abort` (with
-    ///   deny: end the turn) · `unavailable` (with deny: nobody could answer) · `amendment` ·
+    ///   deny: end the turn) · `unavailable` (with deny: nobody could answer) · `kind` (with
+    ///   deny: a non-empty string classifying the refusal for the point's owner) · `amendment` ·
     ///   `sandbox` (a restriction), `sandbox_constraints` (additional restrictions) and
     ///   `sandbox_grant` (one explicit tool/before escalation candidate). Votes never rewrite: arguments are frozen before voting (an `arguments`
     ///   field is an invalid vote, i.e. deny) — rewriting happens earlier in [`Kernel::rewrite`];
@@ -31,7 +32,7 @@ impl Kernel {
     /// * stateful checks occupy one decision slot (`{slot = name}`): only the first registered
     ///   voter of a slot runs.
     ///
-    /// Returns `{decision, reason?, reasons, grant?, abort?, unavailable?, amendment?, sandboxes,
+    /// Returns `{decision, reason?, reasons, grant?, abort?, unavailable?, kind?, amendment?, sandboxes,
     /// sandbox_grant?}`.
     pub async fn policy(&self, event: &str, args: MultiValue) -> mlua::Result<Table> {
         self.policy_with(event, args, PolicyOptions::default()).await
@@ -154,6 +155,7 @@ struct PolicyFoldState {
     grant: &'static str,
     abort: bool,
     unavailable: bool,
+    kind: Option<String>,
     source: Option<String>,
     human_approval: Option<String>,
     amendment: Value,
@@ -183,6 +185,7 @@ impl PolicyFoldState {
             grant: "allow",
             abort: false,
             unavailable: false,
+            kind: None,
             source: None,
             human_approval: None,
             amendment: Value::Nil,
@@ -223,6 +226,7 @@ impl PolicyFoldState {
             self.reason = vote.reason;
             self.abort = vote.abort;
             self.unavailable = vote.unavailable;
+            self.kind = vote.kind;
             self.source = vote.source;
             self.human_approval = vote.human_approval;
             return Ok(true);
@@ -389,6 +393,7 @@ impl PolicyFoldState {
                 if self.unavailable {
                     out.set("unavailable", true)?;
                 }
+                out.set("kind", self.kind)?;
             }
             d => {
                 out.set("sandboxes", self.sandboxes.clone())?;
@@ -419,6 +424,7 @@ struct Vote {
     grant: &'static str,
     abort: bool,
     unavailable: bool,
+    kind: Option<String>,
     source: Option<String>,
     human_approval: Option<String>,
     amendment: Option<Value>,
@@ -440,6 +446,7 @@ impl Vote {
             grant: "allow",
             abort: false,
             unavailable: false,
+            kind: None,
             source: None,
             human_approval: None,
             amendment: None,
@@ -574,6 +581,10 @@ fn parse_vote_table(t: &Table) -> Result<Vote, String> {
             }
             ("abort", Value::Boolean(b)) if vote.decision == "deny" => vote.abort = b,
             ("unavailable", Value::Boolean(b)) if vote.decision == "deny" => vote.unavailable = b,
+            ("kind", Value::String(s)) if vote.decision == "deny" && !s.as_bytes().is_empty() => {
+                vote.kind = Some(s.to_string_lossy());
+            }
+            ("kind", Value::Nil) => {}
             ("human_approval", Value::String(s)) => vote.human_approval = Some(s.to_string_lossy()),
             ("source", Value::String(s)) => {
                 let s = s.to_string_lossy();

@@ -12,6 +12,7 @@ local policy_base_props = {
 	grant = { type = "string", enum = { "allow", "allow_session", "allow_amend" } },
 	abort = { type = "boolean" },
 	unavailable = { type = "boolean" },
+	kind = { type = "string" },
 	human_approval = { type = "string" },
 	amendment = { type = "object" },
 	sandbox = {},

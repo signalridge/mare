@@ -93,12 +93,12 @@ pub struct Settled {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<crate::events::EventError>,
     /// the process exit code: 0 completed, 1 error, 2 arguments/configuration,
-    /// 3 an approval was needed and nobody could answer, 4 `--max-turns` / `--timeout` reached,
-    /// 130 interrupted (SIGINT)
+    /// 3 an approval was needed and nobody could answer, 4 `--max-turns` / `--timeout` / a
+    /// plugin's limit reached, 130 interrupted (SIGINT)
     #[serde(default)]
     pub exit_code: i32,
     /// why the run ended: `completed` | `error` | `usage` | `approval_unavailable` |
-    /// `max_turns` | `timeout` | `interrupted`
+    /// `max_turns` | `timeout` | `limit` | `save_failed` | `interrupted`
     #[serde(default)]
     pub reason: String,
     /// structured agent outcome (`completed` | `usage_limit` | `interrupted` | `turn_limit` | `error`)

@@ -16,6 +16,7 @@
 | 3 | `approval_unavailable` | 一次审批被回答为“拒绝并停止”（`abort`），这一轮被停止。 |
 | 4 | `max_turns` | 达到 `--max-turns`。 |
 | 4 | `timeout` | 达到 `--timeout`。 |
+| 4 | `limit` | 插件在其上限处停止了运行：`agent/step-ready` 的 deny 带有 `kind = "limit"`，例如花费上限。 |
 | 5 | `save_failed` | 会话持久化失败。最终答案仍输出到标准输出，未保存的记录写入 `<state>/quarantine/`，并在标准错误输出警告。 |
 | 130 | `interrupted` | SIGINT（Ctrl+C）。 |
 | 141 | 无 | 标准输出被读取方关闭，例如 `mare --json ... \| head`。这一轮被停止，且不会写入 `settled` 记录。 |
@@ -34,7 +35,7 @@ mare -p --timeout 5m --max-turns 30 "Fix the failing tests"
 case $? in
   0) echo done ;;
   3) echo "stopped by an approval abort: rerun with a permission preset that allows it" ;;
-  4) echo "ran out of turns or time" ;;
+  4) echo "ran out of turns, time or budget" ;;
   *) echo "failed" ;;
 esac
 ```

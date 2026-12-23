@@ -101,6 +101,7 @@ mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="item/d
 | `approval_unavailable` | 3 | 一次审批被回答为“拒绝并停止”（`abort`），这一轮被停止。无人回答的审批只会被拒绝，运行仍可能以 `0` 完成。 |
 | `max_turns` | 4 | 达到 `--max-turns`。 |
 | `timeout` | 4 | 达到 `--timeout`。 |
+| `limit` | 4 | 插件在其上限处停止了运行（`agent/step-ready` 的 deny 带有 `kind = "limit"`，例如花费上限）。 |
 | `save_failed` | 5 | 会话持久化失败；未保存的记录已隔离写入 `<state>/quarantine/`。 |
 | `interrupted` | 130 | SIGINT。 |
 

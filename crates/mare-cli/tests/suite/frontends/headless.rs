@@ -129,12 +129,19 @@ fn headless_run(script: Value, extra: &[&str]) -> (Option<i32>, Value) {
 
 /// [`headless_run`] with Lua as the config's `init.lua`, plus the run's stderr.
 fn headless_run_with(script: Value, extra: &[&str], init_lua: &str) -> (Option<i32>, Value, String) {
+    let files: &[(&str, &str)] = if init_lua.is_empty() { &[] } else { &[("init.lua", init_lua)] };
+    headless_run_in(script, extra, files)
+}
+
+/// [`headless_run_with`] with files written under the config directory (`plugins/x.lua`, …).
+fn headless_run_in(script: Value, extra: &[&str], config_files: &[(&str, &str)]) -> (Option<i32>, Value, String) {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("faux.json");
     std::fs::write(&path, script.to_string()).unwrap();
-    if !init_lua.is_empty() {
-        std::fs::create_dir_all(home.path().join("config")).unwrap();
-        std::fs::write(home.path().join("config/init.lua"), init_lua).unwrap();
+    for (rel, text) in config_files {
+        let file = home.path().join("config").join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
     }
     let mut args = vec!["--json", "--model", "faux/echo", "--no-session"];
     args.extend_from_slice(extra);
@@ -179,6 +186,41 @@ fn headless_exit_codes_follow_the_outcome_and_are_in_settled() {
     // 2: bad arguments (an unparseable --timeout) — still one settled line in --json
     let (code, s) = headless_run(json!([]), &["--timeout", "soon", "go"]);
     assert_eq!((code, s["reason"].as_str()), (Some(2), Some("usage")), "{s}");
+}
+
+/// A plugin's limit: an `agent/step-ready` voter denying with `kind = "limit"` (a spend cap) ends
+/// the run like `--max-turns` (exit 4, `reason = "limit"`, the voter's reason as the error) before
+/// any request; the same deny without `kind`, or with a kind headless does not know, stays a
+/// plain error (exit 1) whose reason is the voter's (the vote is valid, not a malformed one).
+/// Ported from oh-my-pi packages/coding-agent/test/modes/print-mode-output-schema.test.ts:295-302
+/// (a cost cap refusal ends print mode with its own exit code and names the cap) and dsh
+/// packages/subagent/subagent-claude-code/tests/subagent-claude-code.spec.ts:1066-1068
+/// (`error_max_budget_usd` is a `limit`, like `error_max_turns`).
+#[test]
+fn headless_step_deny_with_kind_limit_exits_like_the_turn_limit() {
+    let cap = |kind: &str| {
+        format!(
+            r#"return {{
+  name = "cap", inject = {{ "policy" }},
+  apply = function(ctx)
+    ctx.policy:voter("agent/step-ready", function()
+      return {{ decision = "deny", reason = "budget cap reached"{kind} }}
+    end)
+  end,
+}}
+"#
+        )
+    };
+    let run =
+        |kind: &str| headless_run_in(json!([{ "text": "never sent" }]), &["go"], &[("plugins/cap.lua", &cap(kind))]);
+    let (code, s, err) = run(r#", kind = "limit""#);
+    assert_eq!((code, s["exit_code"].as_i64(), s["reason"].as_str()), (Some(4), Some(4), Some("limit")), "{s}\n{err}");
+    assert_eq!((s["error"]["message"].as_str(), s["text"].as_str()), (Some("budget cap reached"), Some("")), "{s}");
+    for kind in ["", r#", kind = "not-a-known-kind""#] {
+        let (code, s, err) = run(kind);
+        assert_eq!((code, s["reason"].as_str()), (Some(1), Some("error")), "{kind}: {s}\n{err}");
+        assert_eq!(s["error"]["message"], "budget cap reached", "{kind}: {s}");
+    }
 }
 
 /// Headless denials: calls denied because nobody could answer are listed on stderr, and a

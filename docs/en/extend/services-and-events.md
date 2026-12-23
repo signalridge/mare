@@ -245,6 +245,7 @@ A decision point asks plugins to allow or refuse something. It fails closed.
 
 - A voter returns `nil` (no objection), `"allow"`, `"deny"`, `"ask"`, or a table `{ decision = "deny", reason = "..." }`. Unknown fields or decisions make the vote invalid, and an invalid vote is a deny.
 - The first `deny` ends the dispatch and is final. Otherwise `ask` beats `allow`.
+- A deny may carry `kind`, a non-empty string that classifies the refusal for the point's owner. An `agent/step-ready` deny writes it verbatim into the run's `error_kind`, the field frontends already read for core's own kinds. With `kind = "limit"` (a spend or token cap) a headless run ends with exit code 4 and `reason = "limit"`, like `--max-turns`. Core kinds keep their meaning: `max_turns`, `save_failed`, `aborted`, `invalid_output` and `refusal` are reported as if core had stopped the run for that reason, so pick another name for your own refusal. A kind nothing maps ends the run like a plain deny (exit code 1).
 - A voter that raises an error, or does not answer within its timeout, counts as a `deny`. The default timeout is 30 seconds. Set `timeout_ms` in the voter's options to change it; `0` removes the limit, which a voter that waits for a person needs.
 - `slot = "name"` gives a stateful check one decision slot. Only the first registered voter of that slot runs.
 - Votes never rewrite anything. Arguments are frozen before voting.
@@ -287,7 +288,7 @@ Public stream and protocol events are generated from the registry in [Event refe
 | `app/shutdown` | notify | Clean exit; listeners are awaited. |
 | `session/started` | notify | `{ session_id, path, resumed }` |
 | `session/closed` | notify | `{ session_id, cwd, reason, path? }` (`session_id`, `cwd`, and `reason` are required; `path` is optional), emitted only when a root host session retires (child hosts do not emit it), before dependent observers tear down. |
-| `agent/step-ready` | policy | `{ id, step, cancel, turn_id }` before each model request; a deny stops the run. |
+| `agent/step-ready` | policy | `{ id, step, cancel, turn_id }` before each model request; a deny stops the run (its `kind` becomes the run's `error_kind`). |
 | `agent/step-committed` | notify | `{ step_id, step, turn_id }` after a step's participant state was committed. |
 | `turn/completed` | notify | `{ turn_id, status, termination_reason, cancellation_cause?, text, structured, usage, error, ... }` when a turn finishes (`cancellation_cause` is `"user"`, `"parent"`, `"hook"`, or `"disposed"` when `termination_reason` is `"interrupted"`). |
 | `agent/settled` | notify | `{ turn_id, busy }`, after every `turn/completed` listener of that run returned; `busy` is true while another run or an outer `turn/completed` dispatch is still in progress. |

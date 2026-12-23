@@ -138,12 +138,12 @@ Run `--yolo` only in a throwaway container or VM.
 | 1 | The run failed (provider error, no usable model, session not found, and so on). |
 | 2 | Bad arguments or configuration; the run never started. |
 | 3 | The run stopped because an approval was answered with "deny and stop" (`abort`). An approval nobody could answer is only denied and does not set this code. |
-| 4 | `--max-turns` or `--timeout` was reached. |
+| 4 | `--max-turns`, `--timeout`, or a plugin's limit (`reason = "limit"`) was reached. |
 | 5 | Session persistence failed (final answer still printed, unsaved records quarantined under `<state>/quarantine/`). |
 | 130 | Interrupted (SIGINT). |
 | 141 | stdout was closed by the reader. |
 
-With `--json`, the `settled` record carries the same code as `exit_code` and a `reason` (`completed`, `error`, `usage`, `approval_unavailable`, `max_turns`, `timeout`, `save_failed`, `interrupted`). The full list is in [Exit codes](../reference/exit-codes.md).
+With `--json`, the `settled` record carries the same code as `exit_code` and a `reason` (`completed`, `error`, `usage`, `approval_unavailable`, `max_turns`, `timeout`, `limit`, `save_failed`, `interrupted`). The full list is in [Exit codes](../reference/exit-codes.md).
 
 ## CI examples
 
@@ -178,7 +178,7 @@ mare -p --json "..." > out.jsonl
 case $? in
   0) echo "ok" ;;
   3) echo "needs a permission the CI preset does not grant" ;;
-  4) echo "hit --max-turns or --timeout" ;;
+  4) echo "hit --max-turns, --timeout, or a plugin limit" ;;
   *) echo "failed" ;;
 esac
 ```

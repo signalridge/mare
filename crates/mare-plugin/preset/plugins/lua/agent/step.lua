@@ -146,7 +146,8 @@ return function(D)
 		local event = { id = mare.crypto.random_hex(12), step = step, cancel = cancel, turn_id = turn_id }
 		local verdict = policy:decide("agent/step-ready", { event })
 		if not verdict or verdict.decision ~= "allow" then
-			return nil, verdict and verdict.reason or "model step was not admitted"
+			-- a voter's `kind` classifies the refusal (the run's `error_kind`, e.g. "limit")
+			return nil, verdict and verdict.reason or "model step was not admitted", nil, verdict and verdict.kind
 		end
 		if cancel:is_cancelled() then
 			return nil, "aborted", "cancelled"
