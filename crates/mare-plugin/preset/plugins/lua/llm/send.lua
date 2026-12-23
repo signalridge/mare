@@ -158,6 +158,12 @@ return function(D)
 			if custom ~= nil then
 				return custom
 			end
+			-- Request signing (SigV4, HMAC gateways) covers exactly what is sent: it runs on every
+			-- dispatch (retries and 401 re-sends included), after the body and headers are final.
+			-- An error fails the send; nothing goes out unsigned.
+			if type(endpoint.sign) == "function" then
+				endpoint.sign(wire)
+			end
 			local idle_ms = req.idle_timeout_ms or endpoint.idle_timeout_ms
 			local has_progress = type(spec.is_progress) == "function"
 			local active_meta = D._send_meta and (D._send_meta[req] or D._send_meta[sink]) or nil

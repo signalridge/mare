@@ -213,6 +213,12 @@
 ---@field image_unsupported? fun(msg: string, code?: any): boolean|nil
 ---@field map? fun(raw: table, api_err?: any, body?: any): table|nil
 
+--- The endpoint a provider hands a wire (`ctx.llm:wire(name)(endpoint, req, sink)`), or a function
+--- returning it per request: `url`, `key`, `auth`, `headers`, `drop_fields`, `transport`, …;
+--- `on_unauthorized(info) -> boolean` re-encodes and re-sends once after a 401;
+--- `sign(wire)` signs each request just before it is sent (every retry and re-send included),
+--- after `provider/request`, with the final `wire` (`method`, `url`, `headers`, `body`; the body is
+--- sent as `mare.json.encode(wire.body)`): add headers to `wire.headers`; an error fails the send.
 ---@alias mare.WireEndpoint table|(fun(req: mare.LlmRequest): table)
 
 ---@class (exact) mare.ReadinessArgs
