@@ -31,7 +31,6 @@
   "crates/mare-host/src/agent/mod.rs": 4007,
   "crates/mare-host/src/config/txn.rs": 1609,
   "crates/mare-host/src/startup/lifecycle.rs": 1076,
-  "crates/mare-host/src/web_registry.rs": 5031,
   "crates/mare-kernel/lua/mare_kernel/boot.lua": 970,
   "crates/mare-kernel/src/dispatch/contracts.rs": 2260,
   "crates/mare-kernel/src/lua_env/modules.rs": 1241,
