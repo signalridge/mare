@@ -626,13 +626,15 @@ def run_llm_judge(
     view_lines: list[dict[str, Any]],
     probes: list[dict[str, Any]],
     judge_fn: Callable[[list[dict[str, str]]], str],
+    *,
+    system: str = JUDGE_SYSTEM,
 ) -> tuple[dict[str, dict[str, str]] | None, str | None]:
     """Invoke a semantic judge with up to JUDGE_REASKS retries on malformed replies."""
     expected_ids = [p["id"] for p in probes]
     statements = "\n".join(f"- {p['id']}: {p['text']}" for p in probes)
     view_jsonl = "\n".join(json.dumps(line, ensure_ascii=False) for line in view_lines)
     messages = [
-        {"role": "system", "content": JUDGE_SYSTEM},
+        {"role": "system", "content": system},
         {
             "role": "user",
             "content": f"Statements:\n{statements}\n\nRun view (JSONL):\n{view_jsonl}",
@@ -662,8 +664,16 @@ def run_llm_judge(
     return None, f"unusable judge reply after {JUDGE_REASKS} re-asks: {last_err}"
 
 
-def make_openai_judge(model: str, *, base_url: str | None = None, api_key: str | None = None) -> Callable[[list[dict[str, str]]], str]:
-    """Build a standard-library OpenAI-compatible HTTP judge callable."""
+def make_openai_judge(
+    model: str,
+    *,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    effort: str | None = None,
+    headers: dict[str, str] | None = None,
+) -> Callable[[list[dict[str, str]]], str]:
+    """Build a standard-library OpenAI-compatible HTTP judge callable (`effort` → `reasoning_effort`,
+    `headers` added to every request)."""
     endpoint = (base_url or os.environ.get("MARE_JUDGE_BASE_URL") or "https://opencode.ai/zen/v1").rstrip("/")
     key = api_key or os.environ.get("MARE_JUDGE_API_KEY") or os.environ.get("OPENCODE_API_KEY") or ""
     if not key:
@@ -672,11 +682,14 @@ def make_openai_judge(model: str, *, base_url: str | None = None, api_key: str |
     model_id = model.split("/", 1)[1] if "/" in model and os.environ.get("MARE_JUDGE_STRIP_PROVIDER") == "1" else model
 
     def _call(messages: list[dict[str, str]]) -> str:
-        payload = json.dumps({"model": model_id, "messages": messages, "temperature": 0}).encode("utf-8")
+        request: dict[str, Any] = {"model": model_id, "messages": messages, "temperature": 0}
+        if effort:
+            request["reasoning_effort"] = effort
+        payload = json.dumps(request).encode("utf-8")
         req = urllib.request.Request(
             f"{endpoint}/chat/completions",
             data=payload,
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+            headers={**(headers or {}), "Authorization": f"Bearer {key}", "Content-Type": "application/json"},
             method="POST",
         )
         try:

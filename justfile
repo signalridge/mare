@@ -114,6 +114,13 @@ eval-rescore source *args:
     set -euo pipefail
     python3 evals/ab.py --rescore {{source}} {{args}}
 
+# compaction summary quality on evals/compaction/cases: baseline vs candidate, blind judge, ab_rule
+eval-compaction *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export OPENCODE_API_KEY="${OPENCODE_API_KEY:-}"
+    python3 evals/compaction_eval.py {{args}}
+
 # real terminal through herdr (TUI e2e, local layer): skipped outside a herdr pane
 tui-e2e:
     #!/usr/bin/env bash
