@@ -57,7 +57,7 @@ const BUILTIN_APPLY_REQUIRE_CAPS: &[(&str, u32)] = &[
     ("spill", 0),
     ("status", 0),
     ("statusline", 0),
-    ("subagent", 2),
+    ("subagent", 8),
     ("tasks", 2),
     ("terminal", 0),
     ("theme-default", 4),

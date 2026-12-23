@@ -2538,6 +2538,18 @@ fn subagent_contract_is_full_and_lists_every_provider_method() {
     }
 
     lua.globals().set("PLUGIN_SRC", include_str!("../../../../mare-plugin/preset/plugins/subagent.lua")).unwrap();
+    let modules = lua.create_table().unwrap();
+    for (name, src) in [
+        ("subagent.records", include_str!("../../../../mare-plugin/preset/plugins/lua/subagent/records.lua")),
+        ("subagent.start", include_str!("../../../../mare-plugin/preset/plugins/lua/subagent/start.lua")),
+        ("subagent.resume", include_str!("../../../../mare-plugin/preset/plugins/lua/subagent/resume.lua")),
+        ("subagent.watch", include_str!("../../../../mare-plugin/preset/plugins/lua/subagent/watch.lua")),
+        ("subagent.service", include_str!("../../../../mare-plugin/preset/plugins/lua/subagent/service.lua")),
+        ("subagent.tools", include_str!("../../../../mare-plugin/preset/plugins/lua/subagent/tools.lua")),
+    ] {
+        modules.set(name, src).unwrap();
+    }
+    lua.globals().set("SUBAGENT_MODULES", modules).unwrap();
     let provider: mlua::Table = lua
         .load(
             r#"
@@ -2549,6 +2561,9 @@ fn subagent_contract_is_full_and_lists_every_provider_method() {
                 return { get = function() end, list = function() end, register = function() end }
             end
             package.loaded['subagent.discovery'] = function() end
+            for name, src in pairs(SUBAGENT_MODULES) do
+                package.preload[name] = function() return assert(load(src, '=' .. name))() end
+            end
             package.loaded['mare_lib'] = {
                 followers = function() return {} end,
                 fail = function(code, message) error({ code = code, message = message }, 0) end,

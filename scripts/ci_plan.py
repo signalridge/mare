@@ -510,6 +510,7 @@ def _classify_mare_plugin(path: str, state: _PlanState) -> bool:
                 "crates/mare-plugin/preset/plugins/lua/agent-approvals/",
                 "crates/mare-plugin/preset/plugins/lua/agents/",
                 "crates/mare-plugin/preset/plugins/lua/statusline/",
+                "crates/mare-plugin/preset/plugins/lua/subagent/",
                 "crates/mare-plugin/src/engines/ui.rs",
                 "crates/mare-plugin/src/engines/keymap.rs",
             )
