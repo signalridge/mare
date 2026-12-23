@@ -14,12 +14,14 @@ mod scripted_render;
 
 pub mod barrier;
 mod git;
+mod mare_lib;
 mod mock_server;
 mod plugins;
 mod process;
 
 pub use barrier::*;
 pub use git::*;
+pub use mare_lib::*;
 pub use mock_server::*;
 pub use plugins::*;
 pub use process::*;

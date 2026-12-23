@@ -14,6 +14,9 @@ _REQ_RE = re.compile(r"""\brequire\s*(?:\(\s*)?(["'])([\w.-]+)\1""")
 _LOCAL_DECL_RE = re.compile(r"^local\s+([A-Za-z_]\w*)\s*=\s*(.+)$")
 _RETURN_IDENT_RE = re.compile(r"^return\s+([A-Za-z_]\w*)\s*$")
 _LISTENER_TOP_RE = re.compile(r"(?:^|\s)(?:mare\.on|[\w.]+:on|[\w.]+:once)\s*\(")
+# An internal part (`<module>.internal.<part>`) that installs its share of `<module>` through
+# `return function(M) ... end`: its module-level state is the factory body's first indent level.
+_FACTORY_RE = re.compile(r"^return\s+function\s*\(\s*([A-Za-z_]\w*)\s*\)")
 
 
 def _discover_plugins(plugins_dir: Path) -> tuple[dict[str, list[Path]], dict[str, tuple[str, Path]]]:
@@ -67,13 +70,22 @@ def _analyze_module(mod_name: str, path: Path) -> list[str]:
             exported = m.group(1)
             break
 
+    factory_line = next((n for n, line in enumerate(lines, 1) if _FACTORY_RE.match(line)), None)
+    if factory_line is not None:
+        exported = _FACTORY_RE.match(lines[factory_line - 1]).group(1)
+
+    def module_level(lineno: int, raw: str) -> bool:
+        if factory_line is not None and lineno > factory_line:
+            return raw.startswith("\t") and not raw[1:2].isspace()
+        return not raw[0].isspace()
+
     top_locals: dict[str, int] = {}
     warnings: list[str] = []
     for lineno, raw in enumerate(lines, 1):
         code = raw.split("--", 1)[0]
         if not code.strip():
             continue
-        if not raw[0].isspace():
+        if module_level(lineno, raw):
             if _LISTENER_TOP_RE.search(code):
                 warnings.append(f"warning: {mod_name} ({path}:{lineno}): registers a listener at require time")
             m = _LOCAL_DECL_RE.match(code.strip())
@@ -103,6 +115,8 @@ def cross_plugin_state_warnings(plugins_dir: Path) -> list[str]:
                 provider = module_index.get(match.group(2))
                 if provider and provider[0] != caller:
                     cross_targets.add(match.group(2))
+    # A cross target's internal parts are part of it: their state is shared the same way.
+    cross_targets |= {m for m in module_index for t in list(cross_targets) if m.startswith(f"{t}.internal.")}
     return [w for mod in sorted(cross_targets) for w in _analyze_module(mod, module_index[mod][1])]
 
 def _self_test() -> None:
@@ -114,10 +128,17 @@ def _self_test() -> None:
         (root / "alpha/init.lua").write_text('return { name = "alpha", apply = function() end }\n')
         (root / "alpha/lua/alpha/bad.lua").write_text("local cache = {}\nlocal M = {}\nfunction M.set(k, v) cache[k] = v end\nreturn M\n")
         (root / "alpha/lua/alpha/ok.lua").write_text('local TAG = "x"\nlocal M = {}\nfunction M.f() return TAG end\nreturn M\n')
+        (root / "alpha/lua/alpha/bad/internal").mkdir(parents=True)
+        (root / "alpha/lua/alpha/bad/internal/part.lua").write_text(
+            "return function(M)\n\tlocal seen = {}\n\tlocal LIMIT = 3\n"
+            "\tfunction M.mark(k)\n\t\tlocal t = {}\n\t\tt[k] = LIMIT\n\t\tseen[k] = true\n\tend\nend\n"
+        )
         (root / "beta/init.lua").write_text('return { name = "beta", apply = function() require("alpha.bad"); require("alpha.ok") end }\n')
         found = cross_plugin_state_warnings(root)
-        assert any("alpha.bad" in w for w in found), found
+        assert any("alpha.bad " in w for w in found), found
         assert not any("alpha.ok" in w for w in found), found
+        assert [w for w in found if "alpha.bad.internal.part" in w and "`seen`" in w], found
+        assert not [w for w in found if "`t`" in w or "`LIMIT`" in w or "`M`" in w], found
 
 def main(argv: list[str]) -> int:
     if argv == ["--self-test"]:

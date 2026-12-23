@@ -164,6 +164,7 @@ async fn declared_services_work_through_all_mare_service_entry_points() {
         let k = kernel();
         let package: mlua::Table = k.lua().globals().get("package").unwrap();
         let preload: mlua::Table = package.get("preload").unwrap();
+        crate::common::preload_mare_lib_internals(k.lua());
         let mare_lib = k.lua().load(include_str!("../../../../mare-plugin/preset/plugins/lua/mare_lib.lua")).into_function().unwrap();
         preload.set("mare_lib", mare_lib).unwrap();
         let provider = src("allowed-provider", r#"return {name="allowed-provider", provide={"inline_probe", "child_probe", "helper_probe"}, contracts={helper_probe={methods={run={doc="run",result={type="string"}}}}}, apply=function(ctx)
