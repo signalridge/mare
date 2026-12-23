@@ -28,7 +28,6 @@
   "crates/mare-cli/src/rpc/services.rs": 1882,
   "crates/mare-cli/src/web/mod.rs": 1586,
   "crates/mare-config/preset/config_api.lua": 1491,
-  "crates/mare-edit/src/apply_patch.rs": 1259,
   "crates/mare-host/src/agent/mod.rs": 4007,
   "crates/mare-host/src/config/txn.rs": 1609,
   "crates/mare-host/src/session_orchestrator.rs": 4493,
