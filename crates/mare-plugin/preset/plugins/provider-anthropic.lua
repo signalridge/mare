@@ -501,7 +501,8 @@ return {
 				{
 					model_id = "claude-sonnet-5-5",
 					adaptive = true,
-					efforts = efforts,
+					-- Sonnet 5.5 rejects thinking.type "disabled"
+					efforts = always_on_efforts,
 				},
 				{
 					model_id = "claude-haiku-5-5",
