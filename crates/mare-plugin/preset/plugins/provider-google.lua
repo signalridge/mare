@@ -53,7 +53,7 @@ local KNOWN_LEVEL_EFFORTS = {
 	{ pattern = "^gemini%-3%.%d%d+%-flash", efforts = { "low", "medium", "high" } },
 	{ pattern = "^gemini%-3%.[0-6]%-flash", efforts = { "minimal", "low", "medium", "high" } },
 	{ pattern = "^gemini%-3%-flash", efforts = { "minimal", "low", "medium", "high" } },
-	{ pattern = "^gemini%-flash%-latest$", efforts = { "minimal", "low", "medium", "high" } },
+	{ pattern = "^gemini%-flash%-latest$", efforts = { "low", "medium", "high" } },
 	{ pattern = "^gemini%-flash%-lite%-latest$", efforts = { "minimal", "low", "medium", "high" } },
 	-- Gemini 4 models always reason; Google GET /models discovery can omit `thinking = true`
 	-- or report `thinking = false`.
