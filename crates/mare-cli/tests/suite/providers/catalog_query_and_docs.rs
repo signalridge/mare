@@ -1203,7 +1203,7 @@ async fn all_builtin_provider_presets_expose_current_models_and_metadata() {
         assert_eq!(v["sonnet_ctx"], 1_000_000, "{v}");
         assert_eq!(v["sonnet_out"], 128_000, "{v}");
         assert_eq!(v["sonnet_cost"], json!({ "input": 2, "output": 10, "cache_read": 0.1, "cache_write": 2.5 }), "{v}");
-        assert_eq!(v["oai_default"], "gpt-6-luna", "{v}");
+        assert_eq!(v["oai_default"], "gpt-6.3-astra", "{v}");
         assert_eq!(v["luna_efforts"], json!(["off", "low", "medium", "high", "xhigh", "max"]), "{v}");
         assert_eq!(v["luna_default_effort"], "max", "{v}");
         assert_eq!(v["gpt62_ctx"], 922_000, "{v}");
