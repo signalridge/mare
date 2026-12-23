@@ -103,6 +103,12 @@ local PRESETS = {
 				tool_update = "addition_only",
 			},
 			{
+				model_id = "k3.2-flash",
+				efforts = { "low", "high", "max" },
+				default_effort = "high",
+				tool_update = "addition_only",
+			},
+			{
 				model_id = "k3.1-pro",
 				max_output = 131072,
 				efforts = { "low", "high", "max" },
@@ -132,6 +138,12 @@ local PRESETS = {
 				model_id = "kimi-for-coding",
 				efforts = { "low", "high", "max" },
 				default_effort = "max",
+				tool_update = "addition_only",
+			},
+			{
+				model_id = "k3.2-flash",
+				efforts = { "low", "high", "max" },
+				default_effort = "high",
 				tool_update = "addition_only",
 			},
 			{
