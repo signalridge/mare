@@ -1186,20 +1186,11 @@ async fn china_region_presets_register_independently_with_bundled_models_dev_hyd
             &h,
             r#"
             local out = {}
-            local cases = {
-              { "kimi", "kimi-k3.1-pro" },
-              { "kimi-cn", "kimi-k3.1-pro" },
-              { "kimi-code", "kimi-for-coding" },
-              { "kimi-code-global", "kimi-for-coding" },
-              { "minimax", "MiniMax-M3.1-Flash" },
-              { "minimax-cn", "MiniMax-M3.1-Flash" },
-              { "zai", "glm-5.3" },
-              { "zhipu-cn", "glm-5.3" },
-            }
-            for _, c in ipairs(cases) do
-              local pid, mid = c[1], c[2]
+            local cases = { "kimi", "kimi-cn", "kimi-code", "kimi-code-global", "minimax", "minimax-cn", "zai", "zhipu-cn" }
+            for _, pid in ipairs(cases) do
               local p = assert(LLM:provider(pid), "missing preset " .. pid)
-              local m = assert(LLM:resolve(pid .. "/" .. mid), "missing model " .. pid .. "/" .. mid)
+              local ref = pid .. "/" .. tostring(p.default_model)
+              local m = assert(LLM:resolve(ref), "missing model " .. ref)
               out[pid] = {
                 models_dev = p.models_dev,
                 base_url = p.warm_url and p.warm_url() or nil,
@@ -1249,7 +1240,15 @@ async fn china_region_presets_register_independently_with_bundled_models_dev_hyd
                 32_768,
             ),
             ("minimax", "minimax", "https://api.minimax.io/v1", true, "MiniMax-M3.1-Flash", 1_000_000, 524_288),
-            ("minimax-cn", "minimax-cn", "https://api.minimaxi.com/v1", true, "MiniMax-M3.1-Flash", 1_000_000, 524_288),
+            (
+                "minimax-cn",
+                "minimax-cn",
+                "https://api.minimaxi.com/v1", // the China-region host; the global preset uses api.minimax.io
+                true,
+                "MiniMax-M3.1-Flash",
+                1_000_000,
+                524_288,
+            ),
             ("zai", "zai", "https://api.z.ai/api/paas/v4", false, "glm-5.3", 1_000_000, 131_072),
             ("zhipu-cn", "zhipuai", "https://open.bigmodel.cn/api/paas/v4", true, "glm-5.3", 1_000_000, 131_072),
         ];
