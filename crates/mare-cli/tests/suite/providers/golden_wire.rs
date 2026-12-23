@@ -1239,15 +1239,15 @@ async fn china_region_presets_register_independently_with_bundled_models_dev_hyd
                 1_048_576,
                 32_768,
             ),
-            ("minimax", "minimax", "https://api.minimax.io/v1", true, "MiniMax-M3.1-Flash", 1_000_000, 524_288),
+            ("minimax", "minimax", "https://api.minimax.io/v1", true, "MiniMax-M4", 1_000_000, 262_144),
             (
                 "minimax-cn",
                 "minimax-cn",
                 "https://api.minimaxi.com/v1", // the China-region host; the global preset uses api.minimax.io
                 true,
-                "MiniMax-M3.1-Flash",
+                "MiniMax-M4",
                 1_000_000,
-                524_288,
+                262_144,
             ),
             ("zai", "zai", "https://api.z.ai/api/paas/v4", false, "glm-5.3", 1_000_000, 131_072),
             ("zhipu-cn", "zhipuai", "https://open.bigmodel.cn/api/paas/v4", true, "glm-5.3", 1_000_000, 131_072),
