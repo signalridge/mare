@@ -30,7 +30,6 @@
   "crates/mare-config/preset/config_api.lua": 1491,
   "crates/mare-host/src/agent/mod.rs": 4007,
   "crates/mare-host/src/config/txn.rs": 1609,
-  "crates/mare-host/src/session_orchestrator.rs": 4493,
   "crates/mare-host/src/startup/lifecycle.rs": 1076,
   "crates/mare-host/src/web_registry.rs": 5031,
   "crates/mare-kernel/lua/mare_kernel/boot.lua": 970,
