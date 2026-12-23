@@ -103,7 +103,7 @@ async fn model_catalogue_reads_the_disk_cache_and_refreshes_in_the_background() 
         assert_eq!(ctx_listed, 65536);
         assert_eq!(
             (ctx_static, name_static.as_str()),
-            (1_048_576, "DeepSeek V4.1 Flash 1017"),
+            (1_048_576, "DeepSeek V4.1 Flash 1214"),
             "sub-2048 server context_length is treated as unknown and does not overwrite valid catalog window"
         );
         let req = server.requests().into_iter().find(|r| r.path.starts_with("/compat/models")).unwrap();
@@ -1469,7 +1469,7 @@ async fn live_models_endpoint_is_authoritative_over_static_seeds_with_offline_fa
             "empty 200 GET /models must restore built-in seeds as fallback: {v}"
         );
         assert_eq!(
-            v["flash_name"], "DeepSeek V4.1 Flash 1017",
+            v["flash_name"], "DeepSeek V4.1 Flash 1214",
             "curated static + bundled models.dev metadata must merge: {v}"
         );
         assert_eq!(v["flash_ctx"], 1_048_576, "{v}");
@@ -1538,8 +1538,10 @@ async fn fetch_kimi_code_facts_parses_dynamic_tools_efforts_and_modalities() {
             r#"
             LLM:refresh_catalog({ name = "kimi-code", force = true })
             local out = {}
-            for _, m in ipairs(LLM:models()) do
-              if m.provider == "kimi-code" then
+            -- one by one: models.dev's deprecated status hides k3 and k3-256k from LLM:models()
+            for _, id in ipairs({ "kimi-for-coding", "kimi-for-coding-highspeed", "k3", "k3-256k", "k3.1-pro", "k3.1-pro-highspeed" }) do
+              local m = LLM:resolve("kimi-code/" .. id)
+              if m then
                 out[m.id] = {
                   name = m.name,
                   context_window = m.context_window,
