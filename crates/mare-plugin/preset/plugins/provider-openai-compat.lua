@@ -170,6 +170,7 @@ local PRESETS = {
 		api_key_env = "MINIMAX_API_KEY",
 		default_model = "MiniMax-M3.1-Flash",
 		models = {
+			{ model_id = "MiniMax-M4" },
 			{ model_id = "MiniMax-M3.1-Flash" },
 			{ model_id = "MiniMax-M3" },
 		},
@@ -182,6 +183,7 @@ local PRESETS = {
 		api_key_env = "MINIMAX_API_KEY",
 		default_model = "MiniMax-M3.1-Flash",
 		models = {
+			{ model_id = "MiniMax-M4" },
 			{ model_id = "MiniMax-M3.1-Flash" },
 			{ model_id = "MiniMax-M3" },
 		},
