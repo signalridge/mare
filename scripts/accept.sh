@@ -406,6 +406,7 @@ esac
 step "acceptance selftests" python3 scripts/test_accept.py
 step "test home selftests" python3 scripts/test_nextest_test_home.py
 step "third-party notices" sh -c 'python3 scripts/check_notices.py --self-test && python3 scripts/check_notices.py'
+step "file size ratchet" sh -c 'python3 scripts/check_file_size.py --self-test && python3 scripts/check_file_size.py'
 if [ "$is_windows" -eq 1 ]; then
 	na "generated options" "Linux/macOS only"
 else

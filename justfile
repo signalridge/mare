@@ -16,6 +16,8 @@ lint:
     python3 scripts/lua_api_wrapper_lint.py
     python3 scripts/check_lua_public_api.py --self-test
     python3 scripts/check_lua_public_api.py
+    python3 scripts/check_file_size.py --self-test
+    python3 scripts/check_file_size.py
     python3 scripts/check_release_gate.py --self-test
     python3 scripts/release_manifests.py --self-test
     python3 scripts/check_release_policy.py --self-test

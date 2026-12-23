@@ -208,7 +208,7 @@ class AcceptanceTempTests(FixtureTestCase):
                     (scripts / "vendor-cordis.sh").write_text("exit 0\n")
                     (scripts / "cordis-suite.sh").write_text("exit 0\n")
                     for py_stub in (
-                        "check_seams.py", "check_notices.py",
+                        "check_seams.py", "check_notices.py", "check_file_size.py",
                     ):
                         (scripts / py_stub).write_text("import sys; sys.exit(0)\n")
                     commands = root / "bin"
@@ -656,7 +656,7 @@ class AcceptanceCounterProofTests(FixtureTestCase):
             'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
             'case "$*" in\n'
             '  scripts/nextest_test_home.py*) echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured"; exit 0 ;;\n'
-            '  scripts/test_accept.py*|scripts/test_nextest_test_home.py*|"-m unittest scripts/test_gen_docs.py"*|scripts/test_gen_docs.py*|scripts/check_notices.py*|scripts/gen_options.py*|scripts/gen_docs.py*|scripts/check_lua_public_api.py*) exit 0 ;;\n'
+            '  scripts/test_accept.py*|scripts/test_nextest_test_home.py*|"-m unittest scripts/test_gen_docs.py"*|scripts/test_gen_docs.py*|scripts/check_notices.py*|scripts/check_file_size.py*|scripts/gen_options.py*|scripts/gen_docs.py*|scripts/check_lua_public_api.py*) exit 0 ;;\n'
             f'  *) exec "{sys.executable}" "$@" ;;\n'
             "esac\n"
         )
