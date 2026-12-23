@@ -1089,7 +1089,7 @@ async fn all_builtin_provider_presets_expose_current_models_and_metadata() {
             local k31 = assert(by_prov.kimi["kimi-k3.1-pro"])
             local k3 = assert(by_prov.kimi["kimi-k3"])
             local kc31 = assert(by_prov["kimi-code"]["k3.1-pro"])
-            local or_sonnet = assert(by_prov.openrouter["anthropic/claude-sonnet-5.5"])
+            local or_sonnet = assert(by_prov.openrouter["anthropic/claude-sonnet-5.6"])
             local or_ds = assert(by_prov.openrouter["deepseek/deepseek-v4.1-flash"])
             local or_gem = assert(by_prov.openrouter["google/gemini-4-carbon"])
             local fable = assert(by_prov.anthropic["claude-fable-5-2"])
@@ -1188,7 +1188,7 @@ async fn all_builtin_provider_presets_expose_current_models_and_metadata() {
         assert_eq!(v["kc_default"], "kimi-for-coding", "{v}");
         assert_eq!(v["kc_mdev"], "kimi-code-plan-cn", "{v}");
         assert_eq!(v["kc31_ctx"], 1_048_576, "{v}");
-        assert_eq!(v["or_default"], "anthropic/claude-sonnet-5.5", "{v}");
+        assert_eq!(v["or_default"], "anthropic/claude-sonnet-5.6", "{v}");
         assert_eq!(v["or_sonnet_ctx"], 1_000_000, "{v}");
         assert_eq!(v["or_has_legacy"], false, "{v}");
         assert_eq!(v["or_ds_ctx"], 1_048_576, "{v}");

@@ -227,14 +227,10 @@ local PRESETS = {
 		api_key_env = "OPENROUTER_API_KEY",
 		key_prefixes = { "sk-or-" },
 		effort_param = "openrouter",
-		default_model = "anthropic/claude-sonnet-5.5",
+		default_model = "anthropic/claude-sonnet-5.6",
 		models = {
 			{
 				model_id = "anthropic/claude-sonnet-5.6",
-				efforts = EFFORTS,
-			},
-			{
-				model_id = "anthropic/claude-sonnet-5.5",
 				efforts = EFFORTS,
 			},
 			{

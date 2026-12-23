@@ -159,7 +159,7 @@ async fn wire_bodies_match_the_golden_file() {
             "google/gemini-4-carbon",
             "google/gemini-3.5-flash-lite",
             "deepseek/deepseek-flash",
-            "openrouter/anthropic/claude-sonnet-5.5",
+            "openrouter/anthropic/claude-sonnet-5.6",
             "localre/qwen3",
             "localre/qwen3-plain",
         ] {
@@ -175,7 +175,7 @@ async fn wire_bodies_match_the_golden_file() {
             "google/gemini-4-carbon",
             "google/gemini-3.5-flash-lite",
             "deepseek/deepseek-flash",
-            "openrouter/anthropic/claude-sonnet-5.5",
+            "openrouter/anthropic/claude-sonnet-5.6",
             "localre/qwen3",
         ] {
             cases.push(case(r, "request", Some("off"), None));
@@ -185,7 +185,7 @@ async fn wire_bodies_match_the_golden_file() {
             "openai/gpt-6.1-terra",
             "anthropic/claude-sonnet-5-5",
             "google/gemini-4-carbon",
-            "openrouter/anthropic/claude-sonnet-5.5",
+            "openrouter/anthropic/claude-sonnet-5.6",
             "localre/qwen3",
             "localre/qwen3-plain",
         ] {
