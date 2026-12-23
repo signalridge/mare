@@ -1293,10 +1293,9 @@ return function(D)
 				end
 			end,
 		},
-		-- Offline fallback seeds keep only fields absent from the bundled models.dev snapshot
-		-- (measured input windows, verbosity, truncation, reasoning_summary, efforts, default_effort,
-		-- tool_update); names, limits, modalities, reasoning flags and pricing come from
-		-- preset/resources/models_dev.json.gz (MIT).
+		-- Offline fallback seeds keep only fields absent from the bundled models.dev snapshot (measured input
+		-- windows, verbosity, truncation, reasoning_summary, efforts, default_effort); names, limits, modalities,
+		-- reasoning flags and pricing come from preset/resources/models_dev.json.gz (MIT).
 		models = {
 			{
 				model_id = "gpt-6.2-sol",
@@ -1304,7 +1303,6 @@ return function(D)
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },
 				efforts = { "low", "medium", "high", "xhigh", "max" },
-				tool_update = "addition_only",
 			},
 			{
 				model_id = "gpt-6.2-astra",
@@ -1312,7 +1310,6 @@ return function(D)
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },
 				efforts = { "low", "medium", "high", "xhigh", "max" },
-				tool_update = "addition_only",
 			},
 			{
 				model_id = "gpt-6.1-terra",
@@ -1322,7 +1319,6 @@ return function(D)
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },
 				efforts = { "off", "low", "medium", "high", "xhigh", "max" },
-				tool_update = "addition_only",
 			},
 			{
 				model_id = "gpt-6.1-sol",
@@ -1332,7 +1328,6 @@ return function(D)
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },
 				efforts = { "low", "medium", "high", "xhigh", "max" },
-				tool_update = "addition_only",
 			},
 			{
 				model_id = "gpt-6-luna",
@@ -1343,7 +1338,6 @@ return function(D)
 				truncation = { mode = "tokens", limit = 10000 },
 				efforts = { "off", "low", "medium", "high", "xhigh", "max" },
 				default_effort = "max",
-				tool_update = "addition_only",
 			},
 		},
 	})
