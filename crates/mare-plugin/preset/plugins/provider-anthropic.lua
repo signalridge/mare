@@ -454,7 +454,7 @@ return {
 				}
 			end,
 			login_label = "API key (console.anthropic.com)",
-			default_model = "claude-sonnet-5-5",
+			default_model = "claude-sonnet-5-6",
 			default_context = 1000000,
 			default_max_output = 32000,
 			default_reasoning = true,

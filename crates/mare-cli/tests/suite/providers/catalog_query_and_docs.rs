@@ -1195,7 +1195,7 @@ async fn all_builtin_provider_presets_expose_current_models_and_metadata() {
         assert_eq!(v["or_has_legacy"], false, "{v}");
         assert_eq!(v["or_ds_ctx"], 1_048_576, "{v}");
         assert_eq!(v["or_gem_ctx"], 1_048_576, "{v}");
-        assert_eq!(v["ant_default"], "claude-sonnet-5-5", "{v}");
+        assert_eq!(v["ant_default"], "claude-sonnet-5-6", "{v}");
         assert_eq!(v["ant_has_fable51"], false, "{v}");
         assert_eq!(v["fable_ctx"], 1_000_000, "{v}");
         assert_eq!(v["fable_out"], 128_000, "{v}");
