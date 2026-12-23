@@ -22,5 +22,6 @@ fn mare_lib_vm() -> (mlua::Lua, String) {
             lua.load(std::fs::read_to_string(&path).unwrap()).set_name(format!("@mare_lib/internal/{stem}.lua"));
         preload.set(format!("mare_lib.internal.{stem}"), chunk.into_function().unwrap()).unwrap();
     }
+    assert!(preload.pairs::<mlua::Value, mlua::Value>().count() > 0, "mare_lib/internal/*.lua not found");
     (lua, std::fs::read_to_string(dir.join("mare_lib.lua")).unwrap())
 }

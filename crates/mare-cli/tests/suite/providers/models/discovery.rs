@@ -1114,6 +1114,7 @@ fn no_vendor_name_branches_outside_provider_plugins() {
         })
         .collect();
     internal.sort();
+    assert!(!internal.is_empty(), "mare_lib/internal/*.lua not found");
     mare_lib_files.extend(internal);
     let mut mare_lib_hits = Vec::new();
     for rel in &mare_lib_files {
