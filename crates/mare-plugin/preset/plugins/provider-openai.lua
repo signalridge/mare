@@ -49,12 +49,13 @@ return {
 			desc = '"auto", "websocket", "http" or a transport plugin\'s name (`provider/transport`).',
 		},
 		-- incremental: the WebSocket continuation above; a provider's own `incremental` field
-		-- (`mare.provider`, `providers.<id>`) wins, and other Responses endpoints default to off
+		-- (`mare.provider`, `providers.<id>`) wins, and other Responses endpoints and hosts default to off
 		incremental = {
 			type = "boolean",
 			default = true,
-			desc = "On the WebSocket, a request that only appends to the previous one sends just the new items "
-				.. "(`previous_response_id`); false always sends the full input. HTTP always sends the full input.",
+			desc = "On the WebSocket to api.openai.com or chatgpt.com, a request that only appends to the previous "
+				.. "one sends just the new items (`previous_response_id`); false always sends the full input. Other "
+				.. "base URLs need `providers.openai.incremental = true`. HTTP always sends the full input.",
 		},
 		websocket_connect_timeout_ms = { type = "integer", default = 15000, desc = "WebSocket connect timeout." },
 		compact_timeout_ms = {

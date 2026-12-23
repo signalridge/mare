@@ -9,8 +9,9 @@ return function(D)
 	-- Responses over WebSocket (
 	-- core/src/client.rs): `response.create` frames, the same JSON events as SSE, one
 	-- connection per (session, provider, credential, proxy, endpoint) reused across turns; on the
-	-- built-in provider (option `incremental`, default on) and on endpoints with
-	-- `incremental = true` a request continues the connection's last response (`continuation`).
+	-- built-in provider at api.openai.com / chatgpt.com (option `incremental`, default on) and on
+	-- endpoints with `incremental = true` a request continues the connection's last response
+	-- (`continuation`).
 	local WS_BETA = "responses_websockets=2026-02-06"
 	local ws_conns = {} -- scope_key → { conn, key, session_id, provider, gen, busy, pooled }
 	local active_entries = {} -- active unpooled/in-use entries → true (closed on scope/plugin retirement)
@@ -209,6 +210,11 @@ return function(D)
 			end
 		end
 	end
+	--- OpenAI's own Responses hosts (not a gateway or relay behind a custom base URL)
+	local function openai_host(url)
+		local host = type(url) == "string" and url:match("^https?://([^/:]+)") or nil
+		return host == "api.openai.com" or host == "chatgpt.com"
+	end
 	local function ws_wanted(ev_or_prov, url)
 		local ev = (type(ev_or_prov) == "table" and ev_or_prov.request ~= nil) and ev_or_prov
 			or {
@@ -253,8 +259,7 @@ return function(D)
 				return false
 			end
 		end
-		local host = type(target_url) == "string" and target_url:match("^https?://([^/:]+)") or nil
-		return host == "api.openai.com" or host == "chatgpt.com"
+		return openai_host(target_url)
 	end
 	--- a response-like object over a (reused) WebSocket, or nil + reason to fall back to HTTP
 	local function ws_response(ev_or_prov, opt_wire, opt_req, opt_can_cap_reply)
@@ -290,7 +295,8 @@ return function(D)
 			meta["x-codex-turn-state"] = turn_state_val
 			frame.client_metadata = meta
 		end
-		local plan = continuation.plan(ev, frame, llm:provider_config(prov_name).incremental, cfg.incremental)
+		local official = type(ev.endpoint) == "table" and ev.endpoint.official_openai == true and openai_host(wire.url)
+		local plan = continuation.plan(frame, llm:provider_config(prov_name).incremental, cfg.incremental, official)
 		if disposed then
 			return nil, { aborted = true, message = "openai websocket pool disposed" }
 		end

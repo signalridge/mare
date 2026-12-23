@@ -1,7 +1,9 @@
 //! Incremental requests on the reused OpenAI Responses WebSocket: a request that only appends to
 //! the previous request's input plus that response's output carries `previous_response_id` and
-//! just the new items; anything else, the built-in provider with `incremental = false`, and every
-//! other Responses endpoint unless it sets `incremental = true`, sends the full input.
+//! just the new items; anything else, a request after a response that did not complete, and any
+//! endpoint or host other than the built-in provider at OpenAI's own host unless it sets
+//! `incremental = true`, sends the full input. The scripted server is not OpenAI's host, so the
+//! built-in provider opts in with `providers.openai.incremental = true` here.
 //! Ported from Codex `core/tests/suite/client_websockets.rs`:
 //! `responses_websocket_v2_incremental_requests_are_reused_across_turns` (1544),
 //! `responses_websocket_uses_previous_response_id_when_prefix_after_completed` (2457),
@@ -10,7 +12,7 @@
 //! `responses_websocket_v2_after_error_uses_full_create_without_previous_response_id` (2685).
 
 use super::*;
-use crate::common::scripted::{Part, Wire, render};
+use crate::common::scripted::{Finish, Part, Wire, render};
 
 /// What the scripted server answers to the n-th `response.create` frame (counted across
 /// connections).
@@ -77,7 +79,7 @@ async fn ws_host_with(env: &mut TestEnv, port: u16, tweak: impl FnOnce(&mut Valu
     let base = format!("http://127.0.0.1:{port}/v1");
     let mut config = json!({
             "model": "openai/gpt-6.1-terra",
-            "providers": { "gw": {
+            "providers": { "openai": { "incremental": true }, "gw": {
                 "wire": "openai-responses", "base_url": base, "api_key": "test-gw", "transport": "websocket",
                 "list_models": false, "models": [{ "model_id": "gw-model", "context_window": 128000, "max_output": 8192 }],
             } },
@@ -210,6 +212,39 @@ async fn non_append_changes_send_full_input() {
     .await
 }
 
+/// A response that ends `response.incomplete` on the kept connection arms nothing, and the
+/// request it ended consumed the earlier one: the next request goes out in full rather than
+/// continuing either response.
+#[tokio::test]
+async fn request_after_incomplete_response_sends_full_input() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let truncated = WsStep::Reply(vec![Part::Text("b1".into()), Part::Finish(Finish::Length)]);
+        let (port, seen) = ws_script(vec![reply("a1"), truncated, reply("c1")]).await;
+        let h = ws_host(&mut env, port).await;
+        exec(&h, CALL).await;
+        exec(
+            &h,
+            r#"
+            local m = { U("one") }
+            CALL("openai/gpt-6.1-terra", m)
+            m[#m + 1] = U("two")
+            CALL("openai/gpt-6.1-terra", m)
+            m[#m + 1] = U("three")
+            CALL("openai/gpt-6.1-terra", m)
+            "#,
+        )
+        .await;
+        let f = frames(&seen);
+        assert_eq!(f.len(), 3, "{f:#?}");
+        let shape: Vec<(usize, &Value, usize)> =
+            f.iter().map(|(c, v)| (*c, &v["previous_response_id"], v["input"].as_array().unwrap().len())).collect();
+        assert_eq!(shape, [(0, &Value::Null, 1), (0, &json!("resp_1"), 1), (0, &Value::Null, 5)], "{f:#?}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// The server lost the referenced response: the request is retried once, in full, on a new
 /// connection (no loop), and the next append continues from that connection's response.
 #[tokio::test]
@@ -249,78 +284,40 @@ async fn previous_response_not_found_resends_full_input_once() {
     .await
 }
 
-/// Two calls on `model` over the scripted socket, the second a pure append of a user message.
-async fn pure_append(h: &Arc<Host>, seen: &Seen, model: &str) -> Vec<(usize, Value)> {
-    exec(h, CALL).await;
-    exec(
-        h,
-        &format!(
-            r#"
-            local m = {{ U("one") }}
-            CALL("{model}", m)
-            m[#m + 1] = U("two")
-            CALL("{model}", m)
-            "#
-        ),
-    )
-    .await;
-    let f = frames(seen);
-    assert_eq!(f.len(), 2, "{f:#?}");
-    assert!(f.iter().all(|(c, _)| *c == 0), "one connection: {f:#?}");
-    f
-}
-
-fn both_full(f: &[(usize, Value)]) {
-    assert!(f.iter().all(|(_, v)| v.get("previous_response_id").is_none()), "{f:#?}");
-    assert_eq!(f[1].1["input"].as_array().unwrap().len(), 3, "{f:#?}");
-}
-
 fn reply(t: &str) -> WsStep {
     WsStep::Reply(vec![Part::Text(t.into())])
 }
 
-/// Other Responses endpoints on a WebSocket get no `previous_response_id` unless they opt in: one
-/// that ignored it would answer without the history instead of failing.
+/// Without an `incremental` field, neither another Responses endpoint nor the built-in provider
+/// at a base URL that is not OpenAI's host continues: a gateway that ignored
+/// `previous_response_id` would answer without the history instead of failing.
 #[tokio::test]
-async fn other_responses_endpoints_over_websocket_never_continue() {
+async fn non_openai_hosts_never_continue_by_default() {
     local(async {
         let mut env = TestEnv::new().await;
-        let (port, seen) = ws_script(vec![reply("a1"), reply("b1")]).await;
-        let h = ws_host(&mut env, port).await;
-        both_full(&pure_append(&h, &seen, "gw/gw-model").await);
-        h.shutdown().await;
-    })
-    .await
-}
-
-/// A Responses endpoint with `incremental = true` continues a pure append like the built-in
-/// provider does.
-#[tokio::test]
-async fn opted_in_responses_endpoint_continues() {
-    local(async {
-        let mut env = TestEnv::new().await;
-        let (port, seen) = ws_script(vec![reply("a1"), reply("b1")]).await;
-        let h = ws_host_with(&mut env, port, |c| c["providers"]["gw"]["incremental"] = json!(true)).await;
-        let f = pure_append(&h, &seen, "gw/gw-model").await;
-        assert!(f[0].1.get("previous_response_id").is_none(), "{f:#?}");
-        assert_eq!(f[1].1["previous_response_id"], "resp_1", "{f:#?}");
-        assert_eq!(f[1].1["input"], json!([user_item("two")]), "{f:#?}");
-        h.shutdown().await;
-    })
-    .await
-}
-
-/// `incremental = false` on the built-in provider sends the full input even on a pure append.
-#[tokio::test]
-async fn incremental_off_sends_full_input() {
-    local(async {
-        let mut env = TestEnv::new().await;
-        let (port, seen) = ws_script(vec![reply("a1"), reply("b1")]).await;
+        let (port, seen) = ws_script(vec![reply("a1"), reply("b1"), reply("c1"), reply("d1")]).await;
         let h = ws_host_with(&mut env, port, |c| {
-            c["plugins"]["provider-openai"]["incremental"] = json!(false);
+            c["providers"].as_object_mut().unwrap().remove("openai");
         })
         .await;
-        both_full(&pure_append(&h, &seen, "openai/gpt-6.1-terra").await);
+        exec(&h, CALL).await;
+        exec(
+            &h,
+            r#"
+            for _, model in ipairs({ "gw/gw-model", "openai/gpt-6.1-terra" }) do
+              local m = { U("one") }
+              CALL(model, m)
+              m[#m + 1] = U("two")
+              CALL(model, m)
+            end
+            "#,
+        )
+        .await;
+        let f = frames(&seen);
+        assert_eq!(f.len(), 4, "{f:#?}");
+        assert!(f.iter().all(|(_, v)| v.get("previous_response_id").is_none()), "{f:#?}");
+        let lens: Vec<usize> = f.iter().map(|(_, v)| v["input"].as_array().unwrap().len()).collect();
+        assert_eq!(lens, [1, 3, 1, 3], "{f:#?}");
         h.shutdown().await;
     })
     .await

@@ -76,7 +76,7 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 
 証明書はシステムのルートに追加されます。mare 自身は何も同梱していません。指定されたファイルが読み取れない、または証明書を含まない場合は、エラーになります。
 
-`transport = "auto"` の場合、WebSocket クライアントは HTTP プロキシを通らないため、`HTTPS_PROXY` または `ALL_PROXY` (大文字小文字どちらでも) が設定されていると、OpenAI のリクエストは WebSocket ではなく HTTP を使います。WebSocket 上では、前回のリクエストに追記するだけのリクエストは新しい項目だけを `previous_response_id` 付きで送ります。`provider-openai` のオプション `incremental = false` にすると毎回完全な入力を送ります。WebSocket を使うほかの `wire_api = "responses"` エンドポイントは、`incremental = true` を設定しない限り完全な入力を送ります。HTTP では常に完全な入力を送ります。カスタムの `base_url` で `incremental` を有効にしたまま `transport = "websocket"` を強制する場合、サーバーはこの Responses WebSocket の継続に対応している必要があります。対応していなければ `incremental = false` にするか `transport = "http"` を使ってください。
+`transport = "auto"` の場合、WebSocket クライアントは HTTP プロキシを通らないため、`HTTPS_PROXY` または `ALL_PROXY` (大文字小文字どちらでも) が設定されていると、OpenAI のリクエストは WebSocket ではなく HTTP を使います。`api.openai.com` または `chatgpt.com` への WebSocket 上では、前回のリクエストに追記するだけのリクエストは新しい項目だけを `previous_response_id` 付きで送ります。`provider-openai` のオプション `incremental = false` にすると毎回完全な入力を送ります。カスタムの `base_url` を使う場合や、WebSocket を使うほかの `wire_api = "responses"` エンドポイントでは、プロバイダーが `incremental = true` を設定しない限り完全な入力を送ります (組み込みプロバイダーでは `providers.openai.incremental` で、`provider-openai` のオプションより優先されます)。その場合、サーバーはこの Responses WebSocket の継続に対応している必要があります。HTTP では常に完全な入力を送ります。
 
 ## ターミナルと表示
 

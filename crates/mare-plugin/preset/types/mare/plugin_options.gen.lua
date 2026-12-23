@@ -236,7 +236,7 @@
 ---@field compact_timeout_ms? integer Timeout for /responses/compact requests in ms (default 300000).
 ---@field device_code_timeout_ms? integer How long the device-code login waits (default 15 minutes).
 ---@field headers? table<string, any> Extra request headers, merged over the computed ones (e.g. a proxy's auth header).
----@field incremental? boolean On the WebSocket, a request that only appends to the previous one sends just the new items (`previous_response_id`); false always sends the full input. HTTP always sends the full input.
+---@field incremental? boolean On the WebSocket to api.openai.com or chatgpt.com, a request that only appends to the previous one sends just the new items (`previous_response_id`); false always sends the full input. Other base URLs need `providers.openai.incremental = true`. HTTP always sends the full input.
 ---@field originator? string Originator reported to the API.
 ---@field reasoning_summary? string Reasoning summary mode sent with requests (default "auto").
 ---@field session_header? string Request header carrying the session id on every request of a session; nil = none.
