@@ -230,11 +230,15 @@ local PRESETS = {
 		default_model = "anthropic/claude-sonnet-5.5",
 		models = {
 			{
+				model_id = "anthropic/claude-sonnet-5.6",
+				efforts = EFFORTS,
+			},
+			{
 				model_id = "anthropic/claude-sonnet-5.5",
 				efforts = EFFORTS,
 			},
 			{
-				model_id = "google/gemini-4-argon",
+				model_id = "google/gemini-4-carbon",
 				efforts = EFFORTS,
 			},
 			{

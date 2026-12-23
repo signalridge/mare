@@ -1091,7 +1091,7 @@ async fn all_builtin_provider_presets_expose_current_models_and_metadata() {
             local kc31 = assert(by_prov["kimi-code"]["k3.1-pro"])
             local or_sonnet = assert(by_prov.openrouter["anthropic/claude-sonnet-5.5"])
             local or_ds = assert(by_prov.openrouter["deepseek/deepseek-v4.1-flash"])
-            local or_gem = assert(by_prov.openrouter["google/gemini-4-argon"])
+            local or_gem = assert(by_prov.openrouter["google/gemini-4-carbon"])
             local fable = assert(by_prov.anthropic["claude-fable-5-2"])
             local sonnet = assert(by_prov.anthropic["claude-sonnet-5-5"])
             local gpt62 = assert(by_prov.openai["gpt-6.2-sol"])
