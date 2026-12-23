@@ -1210,7 +1210,7 @@ async fn all_builtin_provider_presets_expose_current_models_and_metadata() {
         assert_eq!(v["gpt62_out"], 128_000, "{v}");
         assert_eq!(v["gpt62_cost"], json!({ "input": 2, "output": 10, "cache_read": 0.1, "cache_write": 2.5 }), "{v}");
         assert_eq!(v["gpt62a_cost"], json!({ "input": 8, "output": 40, "cache_read": 0.4, "cache_write": 10 }), "{v}");
-        assert_eq!(v["goo_default"], "gemini-4-argon", "{v}");
+        assert_eq!(v["goo_default"], "gemini-4-carbon", "{v}");
         assert_eq!(v["goo_has_legacy25"], false, "{v}");
         assert_eq!(v["carbon_ctx"], 1_048_576, "{v}");
         assert_eq!(v["carbon_efforts"], json!(["low", "medium", "high"]), "{v}");

@@ -403,7 +403,7 @@ return {
 				}
 			end,
 			login_label = "API key (aistudio.google.com)",
-			default_model = "gemini-4-argon",
+			default_model = "gemini-4-carbon",
 			default_context = 1048576,
 			default_max_output = 65536,
 			default_reasoning = true,
