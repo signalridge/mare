@@ -862,15 +862,15 @@ end"#,
         remove_from_roots(&mut m.roots, plugin);
     }
 
-    /// Total number of loaded Lua modules across `package.loaded` (`core`) and every plugin's
-    /// owner partition (`modules.loaded`).
+    /// Loaded Lua modules across `package.loaded` (`core`) and every plugin's owner partition
+    /// (`modules.loaded`); `mare_lib.internal.*` parts count as part of `mare_lib`, which requires them.
     pub(crate) fn loaded_module_count(&self) -> u32 {
         let lua = self.lua();
-        let mut total = lua
-            .globals()
-            .get::<Table>("package")
-            .and_then(|pkg| pkg.get::<Table>("loaded"))
-            .map_or(0, |loaded| loaded.pairs::<Value, Value>().count() as u32);
+        let internal = |k: &Value| k.as_string().is_some_and(|s| s.as_bytes().starts_with(b"mare_lib.internal."));
+        let mut total =
+            lua.globals().get::<Table>("package").and_then(|pkg| pkg.get::<Table>("loaded")).map_or(0, |loaded| {
+                loaded.pairs::<Value, Value>().flatten().filter(|(k, _)| !internal(k)).count() as u32
+            });
         let tables: Vec<Table> = {
             let m = self.0.modules.lock().unwrap();
             m.loaded.values().filter_map(|key| lua.registry_value::<Table>(key).ok()).collect()

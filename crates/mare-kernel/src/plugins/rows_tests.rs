@@ -197,7 +197,7 @@ async fn measure_apply_tracks_yields_and_requires_and_prepare_changed_defs_valid
                     r#"
                         return measure_apply(function(tag)
                             yield_once()
-                            package.loaded["measured_test_mod"] = true
+                            package.loaded["measured_test_mod"], package.loaded["mare_lib.internal.m"] = true, true
                             return "ok:" .. tag
                         end, "v1")
                         "#,
@@ -207,7 +207,7 @@ async fn measure_apply_tracks_yields_and_requires_and_prepare_changed_defs_valid
                 .unwrap();
             assert!(busy_ms >= 0.0);
             assert!(yielded);
-            assert!(reqs >= 1);
+            assert_eq!(reqs, 1, "a mare_lib.internal.* part counts as part of mare_lib, not as its own module");
             assert_eq!(ret, "ok:v1");
 
             // prepare_changed_defs rejects a plugin that renames itself or returns a non-function apply.

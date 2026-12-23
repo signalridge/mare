@@ -665,7 +665,7 @@ pub(crate) fn profile_prim(lua: &Lua) -> mlua::Result<Function> {
 /// `ScopedFuture`, returning `(busy_ms, yielded, req_count, res...)` where `busy_ms` is the sum of
 /// this `apply`'s own poll durations (excluding time spent yielded while other tasks ran),
 /// `yielded` is whether any poll returned `Pending`, and `req_count` is the count of modules added
-/// to `package.loaded` or any plugin's owner partition during its own poll slices.
+/// to `package.loaded` or any plugin's owner partition during its own poll slices (`loaded_module_count`).
 pub(crate) fn measure_apply_prim(lua: &Lua, kernel: std::sync::Weak<crate::KernelInner>) -> mlua::Result<Function> {
     struct MeasuredApplyFuture {
         kernel: std::sync::Weak<crate::KernelInner>,
