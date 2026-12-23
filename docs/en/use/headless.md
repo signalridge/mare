@@ -152,7 +152,7 @@ A shell step that fails the job when the run fails, and keeps the stream as an a
 ```sh
 export ANTHROPIC_API_KEY="$SECRET"
 mare -p --json --no-session --permission read-only --timeout 10m \
-  -m anthropic/claude-sonnet-5-5 \
+  -m anthropic/claude-sonnet-5-6 \
   "Review the changes in this pull request and list concrete bugs." > review.jsonl
 code=$?
 jq -r 'select(.type == "settled") | .data.text' review.jsonl > review.md

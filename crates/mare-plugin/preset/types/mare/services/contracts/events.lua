@@ -255,7 +255,7 @@ return {
 					{ "provider_id", "model_id", "ref" },
 					true
 				),
-				example = { ref = "openai/gpt-5", provider_id = "openai", model_id = "gpt-5" },
+				example = { ref = "openai/gpt-6-luna", provider_id = "openai", model_id = "gpt-6-luna" },
 			},
 		},
 	},

@@ -40,7 +40,7 @@ when_to_use: Use before merging changes to auth, RPC, or sandbox code.
 tools:
   - read
   - ls
-model: anthropic/claude-sonnet-5-5
+model: anthropic/claude-sonnet-5-6
 effort: high
 ---
 
