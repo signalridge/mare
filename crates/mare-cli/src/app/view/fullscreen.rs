@@ -1,6 +1,6 @@
 //! Fullscreen alternate-screen viewport with a pinned bottom composer/dock.
 
-use super::render::{NoticeTarget, OverlayBounds, overlay_popup};
+use super::overlay::{NoticeTarget, OverlayBounds, overlay_popup};
 use super::selection::highlight_selection;
 use crate::app::*;
 use mare_shared::layout::{RegionLines, StackRegion, clip_regions};
