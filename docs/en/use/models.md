@@ -130,13 +130,15 @@ mare.plugin("llm", { models_dev = false, catalog_refresh_ms = 7 * 24 * 3600 * 10
 ```lua
 mare.setup {
   models = {
-    ["openai/gpt-6.1-terra"] = { context_window = 921000, max_output = 64000 },
+    ["openai/gpt-6.1-terra"] = { context_window = 400000, max_output = 64000 },
     ["openrouter/qwen/qwen3-coder"] = { name = "Qwen3 Coder", context_window = 262144, reasoning = true },
   },
 }
 ```
 
 Common fields are `name`, `context_window`, `max_output`, `reasoning`, `efforts`, `input` (a list such as `{ "text", "image" }`) and `cost` (`input`, `output`, `cache_read`, per million tokens). A model that is not otherwise known gets a 1,000,000-token context window and 16,384 maximum output until you set them. The context window matters: [automatic compaction](sessions.md) triggers from it.
+
+When a provider's model list gives a model a `max_context_window` (ChatGPT's does), a `context_window` you set above it is lowered to it. For now this needs the model to be built into mare or to have no entry in `models`. A listed model mare has no built-in entry for, such as one released after your mare version, takes its entry in `models` in place of the list's entry, `max_context_window` included, so give that entry a `context_window` yourself.
 
 ## Adding a custom provider
 

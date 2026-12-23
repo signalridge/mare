@@ -1,0 +1,61 @@
+//! Context windows from ChatGPT's model list: `max_context_window` as default and bound.
+
+use super::*;
+
+/// The ChatGPT list's `max_context_window` is the most the backend takes for a model: no window
+/// exceeds it, a user `context_window` included (Codex `model_info.rs` with_config_overrides), and
+/// a model listed with only a maximum uses it (Codex `openai_models.rs` resolved_context_window).
+#[tokio::test]
+async fn codex_models_max_context_window_bounds_the_window() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/codex/codex/models",
+            vec![Resp::status(
+                200,
+                r#"{"models":[
+                    {"slug":"gpt-6-luna","visibility":"list","context_window":272000,"max_context_window":872000},
+                    {"slug":"gpt-6.1-sol","visibility":"list","context_window":272000,"max_context_window":872000},
+                    {"slug":"gpt-wide","visibility":"list","context_window":272000,"max_context_window":872000},
+                    {"slug":"gpt-flat","visibility":"list","context_window":272000,"max_context_window":272000},
+                    {"slug":"gpt-max-only","visibility":"list","max_context_window":600000}
+                ]}"#,
+            )],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "models": { "openai/gpt-6.1-sol": { "context_window": 2000000 } },
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 0 },
+                    "provider-openai": { "codex_base_url": format!("{}/codex", server.base) }
+                }
+            }),
+        )
+        .await;
+        let windows: Vec<i64> = eval(
+            &h,
+            r#"
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
+  ["openai-codex"] = { type = "oauth", access = "tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
+}), { mode = 384 })
+LLM:refresh_catalog({ name = "openai", force = true })
+local out = {}
+for _, id in ipairs({ "gpt-6-luna", "gpt-6.1-sol", "gpt-wide", "gpt-flat", "gpt-max-only" }) do
+  out[#out + 1] = assert(LLM:resolve("openai/" .. id)).context_window
+end
+return out
+"#,
+        )
+        .await;
+        assert_eq!(
+            windows,
+            vec![272000, 872000, 272000, 272000, 600000],
+            "luna, sol (user window clamped), wide, flat, max-only"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

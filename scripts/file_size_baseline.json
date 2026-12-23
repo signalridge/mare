@@ -37,7 +37,7 @@
   "crates/mare-plugin/preset/plugins/lua/compact/stages/local_summary.lua": 1065,
   "crates/mare-plugin/preset/plugins/lua/compact/stages/summarize.lua": 1336,
   "crates/mare-plugin/preset/plugins/lua/jobs/registry.lua": 831,
-  "crates/mare-plugin/preset/plugins/lua/llm/catalog.lua": 1682,
+  "crates/mare-plugin/preset/plugins/lua/llm/catalog.lua": 1679,
   "crates/mare-plugin/preset/plugins/lua/llm/directory.lua": 831,
   "crates/mare-plugin/preset/plugins/lua/llm/errors.lua": 1488,
   "crates/mare-plugin/preset/plugins/lua/llm/models.lua": 1415,

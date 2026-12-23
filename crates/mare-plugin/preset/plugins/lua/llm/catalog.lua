@@ -107,6 +107,9 @@ return function(D)
 				m.context_window_measured = nil
 			end
 		end
+		if m.max_context_window ~= nil then
+			require("llm.window").resolve(m)
+		end
 		if m.tool_update == false then
 			m.tool_update = nil
 		end
@@ -655,14 +658,7 @@ return function(D)
 			m.hidden = l.hidden
 			src.hidden = "server"
 		end
-		local server_ctx = valid_window(l.context_window)
-		if not (base.context_window_measured == true and base.context_window ~= nil) and server_ctx then
-			m.context_window = server_ctx
-			src.context_window = "server"
-			if l.context_window_measured == true then
-				m.context_window_measured = true
-			end
-		end
+		require("llm.window").merge_listed(m, base, l, src)
 		if tonumber(l.max_output) then
 			m.max_output = tonumber(l.max_output)
 			m.max_output_default = nil
@@ -872,6 +868,7 @@ return function(D)
 					hidden = type(entry.hidden) == "boolean" and entry.hidden or nil,
 					context_window = listed_ctx or p.default_context or DEFAULT_CONTEXT_WINDOW,
 					context_window_measured = listed_ctx ~= nil and entry.context_window_measured == true or nil,
+					max_context_window = valid_window(entry.max_context_window),
 					max_output = tonumber(entry.max_output) or p.default_max_output or 16384,
 					max_output_default = tonumber(entry.max_output) == nil or nil,
 					reasoning = entry.reasoning,

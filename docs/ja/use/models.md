@@ -130,13 +130,15 @@ mare.plugin("llm", { models_dev = false, catalog_refresh_ms = 7 * 24 * 3600 * 10
 ```lua
 mare.setup {
   models = {
-    ["openai/gpt-6.1-terra"] = { context_window = 921000, max_output = 64000 },
+    ["openai/gpt-6.1-terra"] = { context_window = 400000, max_output = 64000 },
     ["openrouter/qwen/qwen3-coder"] = { name = "Qwen3 Coder", context_window = 262144, reasoning = true },
   },
 }
 ```
 
 よく使うフィールドは、`name`、`context_window`、`max_output`、`reasoning`、`efforts`、`input` (`{ "text", "image" }` のようなリスト)、`cost` (`input`、`output`、`cache_read`。100 万トークンあたり) です。それ以外で情報のないモデルには、設定するまで 1,000,000 トークンのコンテキストウィンドウと 16,384 の最大出力が割り当てられます。コンテキストウィンドウは重要です。[自動コンパクション](sessions.md) はこれを基準に発動します。
+
+プロバイダーのモデル一覧がモデルに `max_context_window` を示す場合 (ChatGPT の一覧は示します)、それを超えて設定した `context_window` はその値まで下げられます。現時点では、そのモデルが mare に組み込まれているか、`models` にエントリがないことが条件です。mare に組み込みエントリのない一覧上のモデル (お使いの mare より後に公開されたモデルなど) では、`models` のエントリが一覧のエントリを置き換え、その `max_context_window` も使われません。そのエントリには `context_window` を自分で設定してください。
 
 ## カスタムプロバイダーを追加する
 
