@@ -241,15 +241,6 @@ return function(D)
 		if t ~= "auto" or not websocket_ok then
 			return false
 		end
-		-- the WebSocket client doesn't go through HTTP proxies: keep HTTP when one is set
-		if effective_proxy(prov_name, ev.proxy, ev.request) ~= "" then
-			return false
-		end
-		for _, k in ipairs({ "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy" }) do
-			if (mare.env(k) or "") ~= "" then
-				return false
-			end
-		end
 		local host = type(target_url) == "string" and target_url:match("^https?://([^/:]+)") or nil
 		return host == "api.openai.com" or host == "chatgpt.com"
 	end
@@ -420,6 +411,8 @@ return function(D)
 			local ok, c = pcall(mare.http.websocket, {
 				url = ws_url(wire.url),
 				headers = headers,
+				-- the route HTTP requests take (blank: HTTP(S)_PROXY / ALL_PROXY / NO_PROXY), as in the pool key
+				proxy = effective_proxy(ev.provider, ev.proxy, wire),
 				timeout_ms = ev.connect_timeout_ms
 					or (type(wire) == "table" and wire.connect_timeout_ms)
 					or cfg.websocket_connect_timeout_ms,

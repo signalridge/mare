@@ -70,7 +70,7 @@ An OpenAI-compatible provider you define can name its own variable with `api_key
 
 | Variable | Effect |
 |---|---|
-| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` (either case) | HTTP and HTTPS proxy for mare's own requests. Commands started by mare inherit them unchanged, except in a sandbox that restricts the network: there mare sets the proxy variables to its own local filtering proxy and clears `NO_PROXY`. SOCKS proxies and PAC files are not supported and fail with an error instead of connecting directly. |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` (either case) | HTTP and HTTPS proxy for mare's own requests, including the OpenAI Responses WebSocket, tunnelled with `CONNECT`. Commands started by mare inherit them unchanged, except in a sandbox that restricts the network: there mare sets the proxy variables to its own local filtering proxy and clears `NO_PROXY`. SOCKS proxies and PAC files are not supported and fail with an error instead of connecting directly. |
 | `NO_PROXY` (either case) | Hosts that bypass the proxy. When a proxy is set and `NO_PROXY` is not, commands mare starts get `NO_PROXY=localhost,127.0.0.1,::1`. |
 | `MARE_CA_CERTIFICATE` | A PEM bundle of extra trusted CA certificates. When set it is the only custom source. |
 | `SSL_CERT_FILE` | A PEM bundle, used when `MARE_CA_CERTIFICATE` is not set. |
@@ -78,7 +78,7 @@ An OpenAI-compatible provider you define can name its own variable with `api_key
 
 Certificates are added to the system roots; mare bundles none. A named file that cannot be read, or that contains no certificate, is an error.
 
-With `transport = "auto"`, OpenAI requests use HTTP instead of a WebSocket when `HTTPS_PROXY` or `ALL_PROXY` (either case) is set, because the WebSocket client does not go through HTTP proxies.
+With `transport = "auto"`, OpenAI requests use a WebSocket on the official endpoints, through the same proxy as HTTP requests (the provider's `proxy`, else `HTTPS_PROXY` / `ALL_PROXY`, minus `NO_PROXY`; credentials in the proxy URL are sent as `Proxy-Authorization`). If the proxy refuses the tunnel or the WebSocket cannot connect, mare uses HTTP for that request; after two such failures in a row it stays on HTTP for a minute before trying the WebSocket again, and when the server refuses the upgrade itself (for example `HTTP 404` or `426`) it stays on HTTP for the rest of the session.
 
 ## Terminal and display
 
