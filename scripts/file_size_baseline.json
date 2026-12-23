@@ -35,7 +35,6 @@
   "crates/mare-plugin/preset/plugins/conversations.lua": 986,
   "crates/mare-plugin/preset/plugins/lua/agent/inputs.lua": 843,
   "crates/mare-plugin/preset/plugins/lua/agent/loop_request.lua": 888,
-  "crates/mare-plugin/preset/plugins/lua/agent/service.lua": 2066,
   "crates/mare-plugin/preset/plugins/lua/compact/stages/local_summary.lua": 1065,
   "crates/mare-plugin/preset/plugins/lua/compact/stages/summarize.lua": 1336,
   "crates/mare-plugin/preset/plugins/lua/jobs/registry.lua": 831,
