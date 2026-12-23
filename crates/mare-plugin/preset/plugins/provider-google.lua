@@ -419,21 +419,27 @@ return {
 			-- modalities, reasoning flags and pricing come from preset/resources/models_dev.json.gz (MIT).
 			models = {
 				{
-					model_id = "gemini-4-argon",
-					reasoning_level = true,
-					efforts = { "low", "medium", "high" },
-					default_effort = "medium",
-				},
-				{
 					model_id = "gemini-4-carbon",
 					reasoning_level = true,
 					efforts = { "low", "medium", "high" },
 					default_effort = "medium",
 				},
 				{
+					model_id = "gemini-4-neon",
+					reasoning_level = true,
+					efforts = { "low", "medium", "high", "xhigh" },
+					default_effort = "high",
+				},
+				{
 					model_id = "gemini-4-hydrogen",
 					reasoning_level = true,
 					efforts = { "low", "medium", "high", "xhigh" },
+					default_effort = "high",
+				},
+				{
+					model_id = "gemini-helium",
+					reasoning_level = true,
+					efforts = { "minimal", "low", "medium", "high", "xhigh" },
 					default_effort = "high",
 				},
 				{
@@ -445,17 +451,6 @@ return {
 				{
 					model_id = "gemini-3.5-flash-lite",
 					efforts = efforts,
-				},
-				{
-					model_id = "gemini-3-pro-preview",
-					name = "Gemini 3 Pro Preview",
-					context_window = 1048576,
-					max_output = 65536,
-					reasoning = true,
-					reasoning_level = true,
-					efforts = { "low", "medium", "high" },
-					input = { "text", "image" },
-					hidden = true,
 				},
 			},
 		})

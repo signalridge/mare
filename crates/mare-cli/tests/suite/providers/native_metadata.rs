@@ -628,7 +628,7 @@ async fn google_thought_signatures_on_calls_and_empty_text_roundtrip_via_native(
         let out_json: String = eval(
             &h,
             r#"
-            local gem = assert(LLM:resolve("google/gemini-3-pro-preview"))
+            local gem = assert(LLM:resolve("google/gemini-3.8-flash"))
             local deltas = {}
             local m1 = LLM:stream({
               model = gem,

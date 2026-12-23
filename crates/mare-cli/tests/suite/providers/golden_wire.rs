@@ -156,7 +156,7 @@ async fn wire_bodies_match_the_golden_file() {
             "myresp/some-model",
             "anthropic/claude-sonnet-5-5",
             "anthropic/claude-sonnet-4-5",
-            "google/gemini-4-argon",
+            "google/gemini-4-carbon",
             "google/gemini-3.5-flash-lite",
             "deepseek/deepseek-flash",
             "openrouter/anthropic/claude-sonnet-5.5",
@@ -172,7 +172,7 @@ async fn wire_bodies_match_the_golden_file() {
             "myresp/some-model",
             "anthropic/claude-sonnet-5-5",
             "anthropic/claude-sonnet-4-5",
-            "google/gemini-4-argon",
+            "google/gemini-4-carbon",
             "google/gemini-3.5-flash-lite",
             "deepseek/deepseek-flash",
             "openrouter/anthropic/claude-sonnet-5.5",
@@ -184,7 +184,7 @@ async fn wire_bodies_match_the_golden_file() {
         for r in [
             "openai/gpt-6.1-terra",
             "anthropic/claude-sonnet-5-5",
-            "google/gemini-4-argon",
+            "google/gemini-4-carbon",
             "openrouter/anthropic/claude-sonnet-5.5",
             "localre/qwen3",
             "localre/qwen3-plain",
@@ -197,7 +197,7 @@ async fn wire_bodies_match_the_golden_file() {
         // The session effort is clamped to the model's declared levels (down, tie, explicit map).
         for (r, e) in [
             ("openai/gpt-6-luna", "max"),
-            ("google/gemini-4-argon", "xhigh"),
+            ("google/gemini-4-carbon", "xhigh"),
             ("deepseek/deepseek-flash", "xhigh"),
             ("opencode-go/deepseek-v4.1-flash", "xhigh"),
             ("anthropic/claude-sonnet-4-5", "high"),

@@ -109,7 +109,7 @@ async fn google_gemini_3_embeds_tool_result_images_in_function_response_parts() 
 
         stream_history(
             &h,
-            "google/gemini-3-pro-preview",
+            "google/gemini-3.8-flash",
             r#"{
               { role = "user", content = { { type = "text", text = "look" } } },
               { role = "assistant", provider = "other", content = {
@@ -395,7 +395,7 @@ async fn agent_turn_read_image_reaches_google_gemini_3_wire() {
                 Resp::sse(google_text_sse("saw dot.png")),
             ],
         );
-        let h = provider_host(&mut env, &server, json!({ "model": "google/gemini-3-pro-preview" })).await;
+        let h = provider_host(&mut env, &server, json!({ "model": "google/gemini-3.8-flash" })).await;
 
         let res = h.prompt("read dot.png", json!({})).await.unwrap();
         assert_eq!(res["termination_reason"], "completed", "{res}");
@@ -537,7 +537,7 @@ async fn google_gemini_3_routes_unsupported_tool_result_image_mimes_to_user_turn
 
         stream_history(
             &h,
-            "google/gemini-3-pro-preview",
+            "google/gemini-3.8-flash",
             r#"{
               { role = "user", content = { { type = "text", text = "look" } } },
               { role = "assistant", provider = "other", content = {
