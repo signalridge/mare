@@ -1243,7 +1243,7 @@ async fn china_region_presets_register_independently_with_bundled_models_dev_hyd
             (
                 "minimax-cn",
                 "minimax-cn",
-                "https://api.minimaxi.com/v1", // the China-region host; the global preset uses api.minimax.io
+                "https://api.minimax.cn/v1", // the China-region host; the global preset uses api.minimax.io
                 true,
                 "MiniMax-M4",
                 1_000_000,
