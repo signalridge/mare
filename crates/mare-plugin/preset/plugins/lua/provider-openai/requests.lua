@@ -1293,8 +1293,8 @@ return function(D)
 				end
 			end,
 		},
-		-- Offline fallback seeds keep only fields absent from the bundled models.dev snapshot (measured input
-		-- windows, verbosity, truncation, reasoning_summary, efforts, default_effort); names, limits, modalities,
+		-- Offline fallback seeds keep only fields absent from the bundled models.dev snapshot (verbosity,
+		-- truncation, reasoning_summary, efforts, default_effort); names, windows, limits, modalities,
 		-- reasoning flags and pricing come from preset/resources/models_dev.json.gz (MIT).
 		models = {
 			{
@@ -1319,8 +1319,6 @@ return function(D)
 			},
 			{
 				model_id = "gpt-6.1-terra",
-				context_window = 921000,
-				context_window_measured = true,
 				reasoning_summary = true,
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },
@@ -1328,8 +1326,6 @@ return function(D)
 			},
 			{
 				model_id = "gpt-6.1-sol",
-				context_window = 500000,
-				context_window_measured = true,
 				reasoning_summary = true,
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },
@@ -1337,8 +1333,6 @@ return function(D)
 			},
 			{
 				model_id = "gpt-6-luna",
-				context_window = 272000,
-				context_window_measured = true,
 				reasoning_summary = true,
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },

@@ -1,4 +1,5 @@
-//! Context windows from ChatGPT's model list: `max_context_window` as default and bound.
+//! Context windows from a provider's model list: ChatGPT's `max_context_window` as default and
+//! bound, and which listed window replaces a measured seed window.
 
 use super::*;
 
@@ -8,7 +9,7 @@ use super::*;
 /// exceeds it, a user `context_window` included (Codex `model_info.rs` with_config_overrides), and
 /// a model listed with only a maximum uses it (Codex `openai_models.rs` resolved_context_window); a
 /// measured listed window replaces a built-in seed's (Codex replaces its bundled list with the
-/// remote one), an unmeasured one (API-key `/models`) does not.
+/// remote one), an unmeasured one (API-key `/models`) only a seed window that was not measured.
 #[tokio::test]
 async fn codex_models_max_context_window_bounds_the_window() {
     local(async {
@@ -66,9 +67,59 @@ return out
         .await;
         assert_eq!(
             windows,
-            vec![921000, 872000, 872000, 400000, 872000, 272000, 600000, 500000],
-            "API-key list: terra keeps the seed's 921000; ChatGPT list: luna (full), 6.1-sol (user window clamped), \
+            vec![300000, 872000, 872000, 400000, 872000, 272000, 600000, 500000],
+            "API-key list: terra (listed over the unmeasured seed); ChatGPT list: luna (full), 6.1-sol (user window clamped), \
              6.2-sol (user window), wide (full), flat, max-only, terra (listed over the seed)"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A seed window marked `context_window_measured` (here a plugin's `LLM:register_provider` seed)
+/// reports `measured` provenance and is the offline fallback: an unmeasured listed window (an
+/// API-key `/models` list) leaves it, a measured listed window replaces it and reports `server`
+/// (llm/window.lua merge_listed; Codex replaces its bundled list with the remote one).
+#[tokio::test]
+async fn measured_seed_window_yields_only_to_a_measured_listing() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "catalog_refresh_ms": 0 } } })).await;
+        let rows: Vec<String> = eval(
+            &h,
+            r#"
+LISTING = {}
+LLM:register_provider({
+  provider = "measured-prov",
+  route = "chat",
+  stream = function() error("unused") end,
+  is_configured = function() return true end,
+  models = { { model_id = "m", context_window = 400000, max_output = 4096, context_window_measured = true } },
+  catalog_target = function() return { url = "mem://measured-prov" } end,
+  catalog_scope = function() return "static" end,
+  list_models = function() return LISTING end,
+})
+local out = {}
+local function row()
+  local m = assert(LLM:resolve("measured-prov/m"))
+  out[#out + 1] = m.context_window .. " " .. tostring(assert(LLM:model_sources("measured-prov/m")).context_window)
+end
+row()
+LISTING = { { id = "m", context_window = 300000 } }
+LLM:refresh_models("measured-prov")
+row()
+LISTING = { { id = "m", context_window = 250000, context_window_measured = true } }
+LLM:refresh_models("measured-prov")
+row()
+return out
+"#,
+        )
+        .await;
+        assert_eq!(
+            rows,
+            ["400000 measured", "400000 measured", "250000 server"],
+            "seed; unmeasured listing (seed kept); measured listing (replaces the seed)"
         );
         h.shutdown().await;
     })

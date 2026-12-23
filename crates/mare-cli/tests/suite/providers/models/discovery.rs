@@ -194,7 +194,7 @@ assert(type(out.openai) == "number" and out.openai >= 2, "expected added models,
                return s.context_window, s.name, s.listed"#,
         )
         .await;
-        assert_eq!((static_ctx, static_name.as_str(), static_listed), (921000, "GPT-6.1 Terra", None));
+        assert_eq!((static_ctx, static_name.as_str(), static_listed), (922000, "GPT-6.1 Terra", None));
 
         let (astra_ctx, nova_name, astra_listed, astra_efforts, astra_verb, astra_edit, astra_trunc, astra_inp): (
             i64,
@@ -1657,8 +1657,8 @@ async fn bundled_models_dev_snapshot_hydrates_seeds_prefers_limit_input_and_resp
         assert_eq!(sol_out, 128_000);
         assert_eq!(sol_name, "GPT-6.2 Sol");
         assert_eq!(sol_src_ctx, "models_dev");
-        assert_eq!(terra_ctx, 921_000, "measured seed context_window must win over bundled snapshot");
-        assert_eq!(terra_src_ctx, "measured");
+        assert_eq!(terra_ctx, 922_000, "a seed without a window takes the snapshot's limit.input");
+        assert_eq!(terra_src_ctx, "models_dev");
         h1.shutdown().await;
         drop(env1);
 
