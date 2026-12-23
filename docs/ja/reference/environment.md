@@ -76,7 +76,7 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 
 証明書はシステムのルートに追加されます。mare 自身は何も同梱していません。指定されたファイルが読み取れない、または証明書を含まない場合は、エラーになります。
 
-`transport = "auto"` の場合、WebSocket クライアントは HTTP プロキシを通らないため、`HTTPS_PROXY` または `ALL_PROXY` (大文字小文字どちらでも) が設定されていると、OpenAI のリクエストは WebSocket ではなく HTTP を使います。
+`transport = "auto"` の場合、WebSocket クライアントは HTTP プロキシを通らないため、`HTTPS_PROXY` または `ALL_PROXY` (大文字小文字どちらでも) が設定されていると、OpenAI のリクエストは WebSocket ではなく HTTP を使います。WebSocket 上では、前回のリクエストに追記するだけのリクエストは新しい項目だけを `previous_response_id` 付きで送ります。カスタムの `base_url` で `transport = "websocket"` を強制する場合、サーバーはこの Responses WebSocket の継続に対応している必要があります。対応していなければ `transport = "http"` を使ってください。
 
 ## ターミナルと表示
 

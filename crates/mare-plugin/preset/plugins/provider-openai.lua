@@ -36,10 +36,12 @@ return {
 			desc = "Extra request headers, merged over the computed ones (e.g. a proxy's auth header).",
 		},
 		-- "auto" | "websocket" | "http" | any name a transport plugin answers on
-		-- `provider/transport`. auto: a Responses WebSocket (one long connection reused across
-		-- turns) on the official OpenAI / ChatGPT endpoints, HTTP
-		-- streaming elsewhere (custom base URLs, gateways) and whenever a proxy is configured;
-		-- a WebSocket that can't connect falls back to HTTP for the rest of the session
+		-- `provider/transport`. auto: a Responses WebSocket on the official OpenAI / ChatGPT
+		-- endpoints (one long connection reused across turns; a request that only appends to the
+		-- previous one continues its response with just the new items), HTTP streaming elsewhere
+		-- (custom base URLs, gateways) and whenever a proxy is configured; a WebSocket that
+		-- can't connect falls back to HTTP for the rest of the session. Forcing "websocket" on a
+		-- custom base URL needs a server that honours `previous_response_id`
 		transport = {
 			type = "string",
 			default = "auto",

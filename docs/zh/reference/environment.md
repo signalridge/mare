@@ -76,7 +76,7 @@ provider 按以下顺序读取密钥：`init.lua` 中的 `api_key` 选项、`mar
 
 证书会添加到系统根证书之上；mare 自己不捆绑任何证书。指定的文件无法读取或不含证书，属于错误。
 
-当 `transport = "auto"` 时，如果设置了 `HTTPS_PROXY` 或 `ALL_PROXY`（大小写均可），OpenAI 请求会使用 HTTP 而不是 WebSocket，因为 WebSocket 客户端不经过 HTTP 代理。
+当 `transport = "auto"` 时，如果设置了 `HTTPS_PROXY` 或 `ALL_PROXY`（大小写均可），OpenAI 请求会使用 HTTP 而不是 WebSocket，因为 WebSocket 客户端不经过 HTTP 代理。在 WebSocket 上，如果一次请求只是在上一次的基础上追加内容，mare 只发送新增的项并带上 `previous_response_id`。如果在自定义 `base_url` 上强制使用 `transport = "websocket"`，服务端必须支持这种 Responses WebSocket 续接，否则请使用 `transport = "http"`。
 
 ## 终端与显示
 

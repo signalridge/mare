@@ -78,7 +78,7 @@ An OpenAI-compatible provider you define can name its own variable with `api_key
 
 Certificates are added to the system roots; mare bundles none. A named file that cannot be read, or that contains no certificate, is an error.
 
-With `transport = "auto"`, OpenAI requests use HTTP instead of a WebSocket when `HTTPS_PROXY` or `ALL_PROXY` (either case) is set, because the WebSocket client does not go through HTTP proxies.
+With `transport = "auto"`, OpenAI requests use HTTP instead of a WebSocket when `HTTPS_PROXY` or `ALL_PROXY` (either case) is set, because the WebSocket client does not go through HTTP proxies. On the WebSocket, a request that only appends to the previous one sends just the new items with `previous_response_id`. If you force `transport = "websocket"` on a custom `base_url`, the server must support that Responses WebSocket continuation; otherwise use `transport = "http"`.
 
 ## Terminal and display
 
