@@ -83,7 +83,6 @@
   "crates/mare-protocol/src/lib.rs": 1644,
   "crates/mare-shared/src/bindings.rs": 1467,
   "crates/mare-shared/src/ui.rs": 1077,
-  "crates/mare-store/src/compression.rs": 1010,
   "crates/mare-tui/src/highlight.rs": 1130,
   "crates/mare-tui/src/image.rs": 1672,
   "crates/mare-tui/src/image_header.rs": 1069,
