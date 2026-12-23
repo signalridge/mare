@@ -485,7 +485,7 @@ def _classify_mare_plugin(path: str, state: _PlanState) -> bool:
                 "crates/mare-plugin/src/engines/",
             )
         )
-        or path == "crates/mare-plugin/src/service_contracts_lua.rs"
+        or path == "crates/mare-plugin/src/contracts/service_contracts_lua.rs"
     ):
         state.consumers["docs_site"] = True
         state.consumers["docs_gen"] = True

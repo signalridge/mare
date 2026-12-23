@@ -78,7 +78,6 @@
   "crates/mare-plugin/preset/plugins/mcp.lua": 825,
   "crates/mare-plugin/preset/plugins/subagent.lua": 2267,
   "crates/mare-plugin/preset/ui_components.lua": 1483,
-  "crates/mare-plugin/src/lib.rs": 2941,
   "crates/mare-protocol/src/lib.rs": 1644,
   "crates/mare-shared/src/bindings.rs": 1467,
   "crates/mare-shared/src/ui.rs": 1077,
