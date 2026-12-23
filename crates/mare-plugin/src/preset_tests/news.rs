@@ -2,13 +2,9 @@
 
 #[test]
 fn news_check_does_not_call_mare_news_when_version_already_seen() {
-    let lua = mlua::Lua::new();
+    let (lua, mare_lib_src) = super::mare_lib_vm();
     let news_src = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins/lua/plugins/news.lua"),
-    )
-    .unwrap();
-    let mare_lib_src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins/lua/mare_lib.lua"),
     )
     .unwrap();
     let (seen_calls, upgrade_calls, upgrade_shown): (usize, usize, usize) = lua
@@ -73,13 +69,9 @@ fn news_check_does_not_call_mare_news_when_version_already_seen() {
 
 #[test]
 fn news_news_skips_unreadable_plugin_without_aborting_or_marking_seen() {
-    let lua = mlua::Lua::new();
+    let (lua, mare_lib_src) = super::mare_lib_vm();
     let news_src = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins/lua/plugins/news.lua"),
-    )
-    .unwrap();
-    let mare_lib_src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins/lua/mare_lib.lua"),
     )
     .unwrap();
     let (first_shown, broken_v1, working_v1, second_shown, broken_v2): (usize, String, String, usize, String) = lua

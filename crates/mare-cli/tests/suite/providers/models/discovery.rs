@@ -1100,11 +1100,23 @@ fn no_vendor_name_branches_outside_provider_plugins() {
     );
     assert_eq!(seen_allowed.len(), allowlist.len(), "allowlist check mismatch");
 
-    // Also scan `mare_lib.lua` and `mare_lib/schema_sanitize.lua`: they may inspect dialect ids
-    // and model families, but must never branch on provider names (`provider == ...`,
-    // `provider_id`) or reference `provider-*` plugins.
+    // Also scan `mare_lib.lua`, its internal parts (`mare_lib/internal/*.lua`) and
+    // `mare_lib/schema_sanitize.lua`: they may inspect dialect ids and model families, but must
+    // never branch on provider names (`provider == ...`, `provider_id`) or reference `provider-*`
+    // plugins.
+    let mut mare_lib_files = vec!["lua/mare_lib.lua".to_string(), "lua/mare_lib/schema_sanitize.lua".to_string()];
+    let mut internal: Vec<String> = std::fs::read_dir(root.join("lua/mare_lib/internal"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            e.file_name().to_str().filter(|n| n.ends_with(".lua")).map(|n| format!("lua/mare_lib/internal/{n}"))
+        })
+        .collect();
+    internal.sort();
+    mare_lib_files.extend(internal);
     let mut mare_lib_hits = Vec::new();
-    for rel in ["lua/mare_lib.lua", "lua/mare_lib/schema_sanitize.lua"] {
+    for rel in &mare_lib_files {
         let src = std::fs::read_to_string(root.join(rel)).unwrap();
         let stripped = strip_lua_comments(&src);
         for (idx, line) in stripped.lines().enumerate() {

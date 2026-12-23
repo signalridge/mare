@@ -2,11 +2,7 @@
 
 #[test]
 fn mare_lib_lazy_group_preserves_wrappers_and_recovers_from_failed_loads() {
-    let lua = mlua::Lua::new();
-    let mare_lib_src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins/lua/mare_lib.lua"),
-    )
-    .unwrap();
+    let (lua, mare_lib_src) = super::mare_lib_vm();
     let ok: bool = lua
         .load(format!(
             r###"
@@ -119,9 +115,7 @@ fn mare_lib_lazy_group_preserves_wrappers_and_recovers_from_failed_loads() {
 
 #[test]
 fn mare_lib_followers_uses_single_effect_and_clears_on_unload() {
-    let lua = mlua::Lua::new();
-    let preset_plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins");
-    let mare_lib_src = std::fs::read_to_string(preset_plugins.join("lua/mare_lib.lua")).unwrap();
+    let (lua, mare_lib_src) = super::mare_lib_vm();
     let ok: bool = lua
             .load(format!(
                 r###"
@@ -163,11 +157,7 @@ fn mare_lib_followers_uses_single_effect_and_clears_on_unload() {
 
 #[test]
 fn mare_lib_strip_utf8_bom_strips_at_most_one_leading_bom() {
-    let lua = mlua::Lua::new();
-    let src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins/lua/mare_lib.lua"),
-    )
-    .unwrap();
+    let (lua, src) = super::mare_lib_vm();
     let (single, double, plain, empty): (String, String, String, String) = lua
         .load(format!(
             r###"

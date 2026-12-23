@@ -11,6 +11,7 @@ fn custom_records_return_record_id_without_forging_item_events() {
     mare_binding::codec::install(&lua, &mare).unwrap();
     mare_binding::store::install(&lua, &mare).unwrap();
     lua.globals().set("mare", mare).unwrap();
+    crate::common::preload_mare_lib_internals(&lua);
     let mare_lib: mlua::Table =
         lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/mare_lib.lua")).eval().unwrap();
     let factory: mlua::Function =
@@ -148,6 +149,7 @@ fn paginated_list_items_and_records_use_stateless_keyset_cursors() {
     mare_binding::codec::install(&lua, &mare).unwrap();
     mare_binding::store::install(&lua, &mare).unwrap();
     lua.globals().set("mare", mare).unwrap();
+    crate::common::preload_mare_lib_internals(&lua);
     let mare_lib: mlua::Table =
         lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/mare_lib.lua")).eval().unwrap();
     let factory: mlua::Function =
@@ -2125,6 +2127,7 @@ fn session_list_skips_caching_when_filesystem_stamp_changes_mid_scan() {
     mare_binding::codec::install(&lua, &mare).unwrap();
     mare_binding::store::install(&lua, &mare).unwrap();
     lua.globals().set("mare", mare).unwrap();
+    crate::common::preload_mare_lib_internals(&lua);
     let mare_lib: mlua::Table =
         lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/mare_lib.lua")).eval().unwrap();
     let query_factory: mlua::Function =

@@ -58,9 +58,8 @@ fn review_and_plugins_apply_defer_cold_ui_submodules() {
 
 #[test]
 fn session_apply_defers_cold_submodules_until_first_use() {
-    let lua = mlua::Lua::new();
+    let (lua, mare_lib_src) = super::mare_lib_vm();
     let preset_plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins");
-    let mare_lib_src = std::fs::read_to_string(preset_plugins.join("lua/mare_lib.lua")).unwrap();
     let session_src = std::fs::read_to_string(preset_plugins.join("session.lua")).unwrap();
     let commands_src = std::fs::read_to_string(preset_plugins.join("lua/session/commands.lua")).unwrap();
     let startup_src = std::fs::read_to_string(preset_plugins.join("lua/session/startup.lua")).unwrap();
