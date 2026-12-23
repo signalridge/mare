@@ -18,6 +18,8 @@ import tempfile
 import unittest
 
 WRAPPER_REL = pathlib.Path("crates/mare-shared/src/lua/reg.rs")
+# reg.rs's own unit tests (`#[path = "reg_tests.rs"] mod tests;`) are part of the wrapper.
+WRAPPER_RELS = frozenset({WRAPPER_REL, WRAPPER_REL.with_name("reg_tests.rs")})
 WORKER_ALLOWED_RELS = frozenset(
     pathlib.Path("crates/mare-binding/src/sandbox") / name for name in ("worker.rs", "timers.rs", "local.rs", "bridge.rs")
 )
@@ -257,7 +259,7 @@ def find_violations(repo_root: pathlib.Path) -> list[tuple[pathlib.Path, int, st
         return violations
     for rs_path in sorted(crates_dir.rglob("*.rs")):
         rel = rs_path.relative_to(repo_root)
-        if rel == WRAPPER_REL:
+        if rel in WRAPPER_RELS:
             continue
         raw = rs_path.read_text(encoding="utf-8")
         raw_lines = raw.splitlines()
