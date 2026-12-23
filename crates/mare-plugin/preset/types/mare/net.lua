@@ -239,8 +239,11 @@ function WebSocket:close(opts) end
 ---@return boolean
 function WebSocket:is_closed() end
 
+--- `proxy`: this connection's own HTTP(S) proxy, as for `mare.http.request` (NO_PROXY still
+--- applies); otherwise HTTP(S)_PROXY / ALL_PROXY / NO_PROXY. Through a proxy, `ws://` and `wss://`
+--- are tunnelled with `CONNECT`; SOCKS and PAC are a clear error, never a direct connection.
 ---@async
----@param opts {url: string, headers?: table<string,string>, timeout_ms?: number, cancel?: mare.Token}
+---@param opts {url: string, headers?: table<string,string>, timeout_ms?: number, cancel?: mare.Token, proxy?: string}
 ---@return mare.WebSocket
 function mare.http.websocket(opts) end
 

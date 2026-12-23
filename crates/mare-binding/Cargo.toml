@@ -58,6 +58,8 @@ url.workspace = true
 tokio-tungstenite = { workspace = true, features = ["connect", "__rustls-tls"] }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier.workspace = true
+# TLS to an https:// proxy before the WebSocket's CONNECT tunnel
+tokio-rustls.workspace = true
 libc.workspace = true
 sha2.workspace = true
 hex.workspace = true
@@ -133,7 +135,6 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 mare-shared = { workspace = true, features = ["test-support"] }
 mare-store = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
-tokio-rustls.workspace = true
 rcgen = "0.14"
 time = "0.3"
 flate2.workspace = true

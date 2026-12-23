@@ -4,8 +4,9 @@
 //! handshake reports its HTTP status so the caller can fall back to HTTP.
 //!
 //! TLS uses the same rustls + platform verifier as `mare.http` (system roots, plus
-//! `MARE_CA_CERTIFICATE` / `SSL_CERT_FILE` / `SSL_CERT_DIR`). Inside a tool call with a restricted network the
-//! connection is refused: WebSockets don't go through the shared authorization layer.
+//! `MARE_CA_CERTIFICATE` / `SSL_CERT_FILE` / `SSL_CERT_DIR`), and the connection takes the same
+//! proxy route as `mare.http.request` ([`crate::ws_dial`]). Inside a tool call with a restricted
+//! network the connection is refused: WebSockets don't go through the shared authorization layer.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -13,7 +14,6 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use mlua::{Lua, Table, UserData, UserDataRegistry, Value};
-use tokio::net::TcpStream;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
@@ -25,7 +25,7 @@ use super::task::opt_token;
 use mare_shared::lua::{reg, rt_err};
 use mare_shared::redact::redact_str;
 
-type Stream = WebSocketStream<MaybeTlsStream<TcpStream>>;
+type Stream = WebSocketStream<MaybeTlsStream<crate::ws_dial::DialIo>>;
 
 /// The rustls client config: aws-lc-rs (the provider reqwest uses) + the platform verifier,
 /// with the custom CA certificates of `crate::cacerts` added.
@@ -33,21 +33,6 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
     let extra = crate::cacerts::load_from_env()?;
     let cfg = crate::cacerts::rustls_client_config(extra)?;
     Ok(Arc::new(cfg))
-}
-
-fn filter_ws_addrs(
-    host: &str,
-    addrs: Vec<std::net::SocketAddr>,
-    offline: bool,
-) -> Result<Vec<std::net::SocketAddr>, String> {
-    if !offline {
-        return Ok(addrs);
-    }
-    let loopback: Vec<std::net::SocketAddr> = addrs.into_iter().filter(|sa| sa.ip().is_loopback()).collect();
-    if loopback.is_empty() {
-        return Err(format!("offline test guard: {host} resolved to no loopback address; tests stay off the network"));
-    }
-    Ok(loopback)
 }
 
 fn normalize_ws_url(url: &str) -> Result<(url::Url, bool), String> {
@@ -71,6 +56,19 @@ async fn connect(
     headers: Vec<(String, String)>,
     timeout: Duration,
     cancel: Option<&CancellationToken>,
+    proxy: Option<&str>,
+) -> Result<Stream, String> {
+    connect_with(url, headers, timeout, cancel, proxy, None).await
+}
+
+/// [`connect`] with the TLS config given (tests trust their own CA); `None` = [`tls_config`].
+pub(crate) async fn connect_with(
+    url: &str,
+    headers: Vec<(String, String)>,
+    timeout: Duration,
+    cancel: Option<&CancellationToken>,
+    proxy: Option<&str>,
+    tls: Option<Arc<rustls::ClientConfig>>,
 ) -> Result<Stream, String> {
     if cancel.is_some_and(CancellationToken::is_cancelled) {
         return Err("aborted".to_string());
@@ -94,16 +92,11 @@ async fn connect(
         .trim_end_matches(']')
         .to_string();
     let port = req.uri().port_u16().unwrap_or(if is_tls { 443 } else { 80 });
-    let connector = if is_tls { Some(Connector::Rustls(tls_config()?)) } else { None };
+    let tls_for = || tls.clone().map_or_else(tls_config, Ok);
+    let connector = if is_tls { Some(Connector::Rustls(tls_for()?)) } else { None };
     let fut = async {
-        let raw_addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
-            .await
-            .map_err(|e| redact_str(&format!("websocket: {e}")))?
-            .collect();
-        let addrs = filter_ws_addrs(&host, raw_addrs, crate::http::offline_guard_active())?;
-        let tcp = TcpStream::connect(&addrs[..]).await.map_err(|e| redact_str(&format!("websocket: {e}")))?;
-        let _ = tcp.set_nodelay(true);
-        match tokio_tungstenite::client_async_tls_with_config(req, tcp, None, connector).await {
+        let io = crate::ws_dial::dial(&parsed, &host, port, proxy, &tls_for).await?;
+        match tokio_tungstenite::client_async_tls_with_config(req, io, None, connector).await {
             Err(WsError::Http(resp)) => Err(format!("websocket: HTTP {} during the handshake", resp.status().as_u16())),
             Err(e) => Err(redact_str(&format!("websocket: {e}"))),
             Ok((s, _resp)) => Ok(s),
@@ -479,8 +472,9 @@ impl UserData for Ws {
     }
 }
 
-/// `mare.http.websocket { url, headers?, timeout_ms?, cancel? }` → connection (raises on failure;
-/// the message carries `HTTP <status>` when the handshake was answered, or `"aborted"` on cancel).
+/// `mare.http.websocket { url, headers?, timeout_ms?, cancel?, proxy? }` → connection (raises on
+/// failure; the message carries `HTTP <status>` when the handshake was answered, or `"aborted"` on
+/// cancel). `proxy` means what it means for `mare.http.request`.
 pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
     reg::set_async_fn(lua, http, "mare.http", "websocket", |lua, opts: Table| {
         let barrier = crate::exec_gate::check_unpoisoned(&lua);
@@ -510,6 +504,7 @@ pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
                 _ => return Err(rt_err("websocket: timeout_ms must be a non-negative finite number")),
             };
             let tok: Option<CancellationToken> = opt_token(&Some(opts.clone()));
+            let proxy = crate::http::explicit_proxy_opt(&opts)?;
             let mut headers = vec![("user-agent".to_string(), concat!("mare/", env!("CARGO_PKG_VERSION")).to_string())];
             if let Some(h) = opts.get::<Option<Table>>("headers")? {
                 for pair in h.pairs::<String, Value>() {
@@ -521,7 +516,9 @@ pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
                 }
             }
             crate::exec_gate::check_unpoisoned(&lua)?;
-            let s = connect(&url, headers, timeout, tok.as_ref()).await.map_err(|e| rt_err(redact_str(&e)))?;
+            let s = connect(&url, headers, timeout, tok.as_ref(), proxy.as_deref())
+                .await
+                .map_err(|e| rt_err(redact_str(&e)))?;
             Ok(Ws::from_stream(s))
         }
     })
@@ -541,16 +538,19 @@ mod tests {
     async fn ws_connect_enforces_offline_guard_and_allows_loopback() {
         // Non-loopback hostnames and literal IPs must be rejected.
         for bad in ["ws://example.com:8080/ws", "ws://1.1.1.1:8080/ws", "wss://[2001:db8::1]:8080/ws"] {
-            let err = connect(bad, vec![], Duration::from_secs(2), None).await.unwrap_err();
+            let err = connect(bad, vec![], Duration::from_secs(2), None, None).await.err().expect("connect must fail");
             assert!(err.contains("offline test guard"), "expected offline guard for {bad}, got: {err}");
         }
 
         // Resolved non-loopback IP (e.g. poisoned *.localhost) must be rejected.
         let public = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 8080);
         let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
-        let err = filter_ws_addrs("evil.localhost", vec![public], true).unwrap_err();
+        let err = crate::ws_dial::filter_ws_addrs("evil.localhost", vec![public], true).unwrap_err();
         assert!(err.contains("offline test guard"), "expected offline guard for non-loopback resolution, got: {err}");
-        assert_eq!(filter_ws_addrs("evil.localhost", vec![public, loopback], true).unwrap(), vec![loopback]);
+        assert_eq!(
+            crate::ws_dial::filter_ws_addrs("evil.localhost", vec![public, loopback], true).unwrap(),
+            vec![loopback]
+        );
 
         // Positive loopback case: real loopback WebSocket handshake succeeds.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -563,7 +563,7 @@ mod tests {
             }
         });
         let mut client =
-            connect(&format!("ws://127.0.0.1:{port}/"), vec![], Duration::from_secs(2), None).await.unwrap();
+            connect(&format!("ws://127.0.0.1:{port}/"), vec![], Duration::from_secs(2), None, None).await.unwrap();
         client.send(Message::Text("ping".into())).await.unwrap();
         let reply = client.next().await.unwrap().unwrap();
         assert_eq!(reply.into_text().unwrap(), "ping");
@@ -767,8 +767,10 @@ mod tests {
                 assert!(wss_tls && wss_url.scheme() == "wss");
                 let (ws_url, ws_tls) = normalize_ws_url("Ws://127.0.0.1/chat").unwrap();
                 assert!(!ws_tls && ws_url.scheme() == "ws");
-                let bad_scheme =
-                    connect("http://127.0.0.1:80/", vec![], Duration::from_secs(2), None).await.unwrap_err();
+                let bad_scheme = connect("http://127.0.0.1:80/", vec![], Duration::from_secs(2), None, None)
+                    .await
+                    .err()
+                    .expect("connect must fail");
                 assert!(bad_scheme.contains("scheme"), "{bad_scheme}");
 
                 let (echo, bin_ok, bin_err, closed_after_bin): (Option<String>, bool, String, bool) = lua
@@ -877,8 +879,9 @@ mod tests {
                 assert!(elapsed < Duration::from_secs(2), "ping/send/close should stay tightly bounded: {elapsed:?}");
 
                 // 3) close({ timeout_ms }) never blocks indefinitely when inner mutex is externally held.
-                let s =
-                    connect(&format!("ws://127.0.0.1:{port}/"), vec![], Duration::from_secs(2), None).await.unwrap();
+                let s = connect(&format!("ws://127.0.0.1:{port}/"), vec![], Duration::from_secs(2), None, None)
+                    .await
+                    .unwrap();
                 let ws = Ws::from_stream(s);
                 let hold = ws.inner.clone();
                 let _held = hold.lock().await;

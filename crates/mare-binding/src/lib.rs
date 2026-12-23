@@ -69,6 +69,7 @@ pub mod update;
 pub mod winsandbox;
 pub mod workspace;
 pub mod ws;
+mod ws_dial;
 pub mod yaml;
 
 pub use artifacts::ARTIFACTS;
