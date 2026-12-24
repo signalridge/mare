@@ -36,15 +36,26 @@ return {
 			desc = "Extra request headers, merged over the computed ones (e.g. a proxy's auth header).",
 		},
 		-- "auto" | "websocket" | "http" | any name a transport plugin answers on
-		-- `provider/transport`. auto: a Responses WebSocket (one long connection reused across
-		-- turns, through the same proxy as HTTP) on the official OpenAI / ChatGPT endpoints, HTTP
-		-- streaming elsewhere (custom base URLs, gateways);
-		-- a WebSocket that can't connect falls back to HTTP for that request: for a minute after two
-		-- failures in a row, for the rest of the session when the server refuses the upgrade
+		-- `provider/transport`. auto: a Responses WebSocket on the official OpenAI / ChatGPT
+		-- endpoints (one long connection reused across turns, through the same proxy as HTTP; with
+		-- `incremental`, a request that only appends to the previous one continues its response with
+		-- just the new items), HTTP streaming elsewhere (custom base URLs, gateways); a WebSocket that
+		-- can't connect falls back to HTTP for that request: for a minute after two failures in a row,
+		-- for the rest of the session when the server refuses the upgrade. Forcing "websocket" on a
+		-- custom base URL with `incremental` on needs a server that honours `previous_response_id`
 		transport = {
 			type = "string",
 			default = "auto",
 			desc = '"auto", "websocket", "http" or a transport plugin\'s name (`provider/transport`).',
+		},
+		-- incremental: the WebSocket continuation above; a provider's own `incremental` field
+		-- (`mare.provider`, `providers.<id>`) wins, and other Responses endpoints and hosts default to off
+		incremental = {
+			type = "boolean",
+			default = true,
+			desc = "On the WebSocket to api.openai.com or chatgpt.com, a request that only appends to the previous "
+				.. "one sends just the new items (`previous_response_id`); false always sends the full input. Other "
+				.. "base URLs need `providers.openai.incremental = true`. HTTP always sends the full input.",
 		},
 		websocket_connect_timeout_ms = { type = "integer", default = 15000, desc = "WebSocket connect timeout." },
 		compact_timeout_ms = {
