@@ -28,6 +28,7 @@ mod native_metadata;
 mod native_metadata_edges;
 mod openai;
 mod openai_tool_search;
+mod openai_ws_continuation;
 mod opencode_cassettes;
 mod opencode_go;
 mod opencode_recordings;

@@ -76,7 +76,7 @@ provider 按以下顺序读取密钥：`init.lua` 中的 `api_key` 选项、`mar
 
 证书会添加到系统根证书之上；mare 自己不捆绑任何证书。指定的文件无法读取或不含证书，属于错误。
 
-当 `transport = "auto"` 时，如果设置了 `HTTPS_PROXY` 或 `ALL_PROXY`（大小写均可），OpenAI 请求会使用 HTTP 而不是 WebSocket，因为 WebSocket 客户端不经过 HTTP 代理。
+当 `transport = "auto"` 时，如果设置了 `HTTPS_PROXY` 或 `ALL_PROXY`（大小写均可），OpenAI 请求会使用 HTTP 而不是 WebSocket，因为 WebSocket 客户端不经过 HTTP 代理。在连接 `api.openai.com` 或 `chatgpt.com` 的 WebSocket 上，如果一次请求只是在上一次的基础上追加内容，mare 只发送新增的项并带上 `previous_response_id`；把 `provider-openai` 的选项 `incremental` 设为 `false` 则每次都发送完整输入。使用自定义 `base_url` 时，以及其他使用 WebSocket 的 `wire_api = "responses"` 端点，mare 默认发送完整输入，provider 设置 `incremental = true` 后才增量发送（内置 provider 用 `providers.openai.incremental`，它优先于 `provider-openai` 的选项）；此时服务端必须支持这种 Responses WebSocket 续接。HTTP 始终发送完整输入。
 
 ## 终端与显示
 

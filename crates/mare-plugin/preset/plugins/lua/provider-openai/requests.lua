@@ -11,9 +11,8 @@ return function(D)
 	local has_oauth = D.auth.has_oauth
 	local login, revoke = D.login.spec, D.login.revoke
 
-	-- the Responses route's parameter mappings: the effort
-	-- level as `reasoning.effort`, off as "none"; verbosity as
-	-- `text.verbosity`, for models whose metadata has one
+	-- the Responses route's parameter mappings: the effort level as `reasoning.effort`, off as
+	-- "none"; verbosity as `text.verbosity`, for models whose metadata has one
 	llm:define_params({
 		route = "responses",
 		define = {
@@ -935,6 +934,7 @@ return function(D)
 		provider = responses_provider_factory,
 		provider_fields = {
 			custom_tools = "boolean",
+			incremental = "boolean",
 			supports_long_cache_retention = "boolean",
 			supports_explicit_prompt_cache_mode = "boolean",
 			supports_in_memory_cache_retention = "boolean",
