@@ -25,12 +25,14 @@ mare 按会话累计 token 与费用并记录服务商额度窗口（`usage`）�
 
 `min(configured_threshold, context_window - max_output - headroom_tokens)`
 
-默认 `threshold_ratio = 0.8`，`headroom_tokens = 32768`（未显式配置时，在较小上下文窗口上会自动按 `context_window - max_output` 的 20% 缩放，避免压力预算归零）。用量超过阈值的 90% 时状态栏会给出提醒。也可以随时手动运行：
+默认 `threshold_ratio = 0.9`，`headroom_tokens = 32768`（未显式配置时，在较小上下文窗口上会自动按 `context_window - max_output` 的 20% 缩放，避免压力预算归零）。用量超过阈值的 90% 时状态栏会给出提醒。也可以随时手动运行：
 
 ```text
 /compact
 /compact 保留数据库 schema 设计与失败用例名称
 ```
+
+与阈值比较的用量取两者中较大的一个：提供商为上一次请求报告的大小加上此后新增内容的估算，以及 mare 对整个上下文的估算。没有有效的提供商用量时（新会话、刚压缩完，或切换了模型或工具），只看估算。估算按推理的可见文本计数；加密载荷（OpenAI 的 `encrypted_content`，包括推理和提供商压缩条目中的）不计入，因此提供商压缩刚完成时，压缩后的历史只按可见消息计数，直到下一次提供商用量到来。
 
 ### 四个阶段
 

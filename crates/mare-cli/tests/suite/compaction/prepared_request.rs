@@ -623,7 +623,7 @@ async fn default_headroom_scales_for_small_windows_while_keeping_explicit_and_im
         assert_eq!(v["t32k"], json!(22324), "{v}");
         assert_eq!(v["t32768"], json!(22938), "{v}");
         assert_eq!(v["t36865"], json!(26216), "{v}");
-        assert_eq!(v["tovr"], json!(26214), "{v}");
+        assert_eq!(v["tovr"], json!(26624), "{v}");
         assert_eq!(v["tbad_nil"], json!(true), "{v}");
         assert!(v["ebad"].as_str().unwrap_or("").contains("no pressure budget"), "{v}");
         assert_eq!(v["timsg_nil"], json!(true), "{v}");

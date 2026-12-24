@@ -137,7 +137,7 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | `stages` | list | `{ "prune", "offload", "remote", "local" }` | Compaction stages, in order. |
 | `summary_max_tokens` | number |  | Output cap of a summary request; default headroom. |
 | `summary_model` | string |  | Model ref for local summaries, e.g. a cheaper one. |
-| `threshold_ratio` | number | `0.8` | Share of the context window that triggers compaction. |
+| `threshold_ratio` | number | `0.9` | Share of the context window that triggers compaction. |
 | `threshold_tokens` | number |  | Explicit trigger as a token count. |
 
 ### `context`
@@ -319,6 +319,7 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | `codex_base_url` | string | `"https://chatgpt.com/backend-api"` | ChatGPT (Codex) endpoint root. |
 | `compact_timeout_ms` | integer |  | Timeout for /responses/compact requests in ms (default 300000). |
 | `device_code_timeout_ms` | integer |  | How long the device-code login waits (default 15 minutes). |
+| `full_context_window` | boolean | `true` | ChatGPT models use the largest window their list allows (max_context_window); false keeps the listed one. |
 | `headers` | map | `{}` | Extra request headers, merged over the computed ones (e.g. a proxy's auth header). |
 | `incremental` | boolean | `true` | On the WebSocket to api.openai.com or chatgpt.com, a request that only appends to the previous one sends just the new items (`previous_response_id`); false always sends the full input. Other base URLs need `providers.openai.incremental = true`. HTTP always sends the full input. |
 | `originator` | string | `"mare"` | Originator reported to the API. |

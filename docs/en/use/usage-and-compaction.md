@@ -25,12 +25,14 @@ Before each model request, mare computes the trigger threshold by kind in preced
 
 `min(configured_threshold, context_window - max_output - headroom_tokens)`
 
-Defaults are `threshold_ratio = 0.8` and `headroom_tokens = 32768` (when left at the default, `headroom_tokens` scales down to 20% of `context_window - max_output` on smaller windows so requests keep a usable pressure budget). The status line warns when usage exceeds 90% of the threshold. You can also compact manually at any time:
+Defaults are `threshold_ratio = 0.9` and `headroom_tokens = 32768` (when left at the default, `headroom_tokens` scales down to 20% of `context_window - max_output` on smaller windows so requests keep a usable pressure budget). The status line warns when usage exceeds 90% of the threshold. You can also compact manually at any time:
 
 ```text
 /compact
 /compact preserve the database schema decisions and failing test names
 ```
+
+Usage compared with the threshold is the larger of two counts: the provider-reported size of the last request plus an estimate of what was added since, and mare's own estimate of the whole context. Without valid provider usage (a new session, right after compaction, or after a model or tool change), only the estimate counts. The estimate prices reasoning by its visible text; encrypted payloads (OpenAI `encrypted_content`, in reasoning and in provider compaction items) count as nothing, so right after a provider compaction the compacted history counts only by its visible messages until the next provider usage.
 
 ### The four stages
 

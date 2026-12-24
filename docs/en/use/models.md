@@ -123,6 +123,16 @@ This fetches the model lists of every provider that has credentials, plus the mo
 mare.plugin("llm", { models_dev = false, catalog_refresh_ms = 7 * 24 * 3600 * 1000 })
 ```
 
+## ChatGPT context window
+
+ChatGPT's model list gives many models two windows: the listed `context_window` and `max_context_window`, the most the backend accepts (for `gpt-6-luna`, 272,000 and 872,000). mare uses the larger one, so the status line, `/context` and [automatic compaction](usage-and-compaction.md) work from 872,000. A request that long takes noticeably longer to its first token and uses more of a ChatGPT plan's usage. To keep the listed window:
+
+```lua
+mare.plugin("provider-openai", { full_context_window = false })
+```
+
+A per-model `context_window` still wins, within the limits described under Per-model overrides below, which also names the case where the list's windows are not used. A `model_defaults` table given to `mare.provider("openai", ...)` replaces the provider's own, this setting included, so it also turns the larger window off. A model list cached by an older mare gets the larger window at its next refresh (daily, or `mare model refresh`).
+
 ## Per-model overrides
 
 `models` in `mare.setup` overrides fields of a model, or defines one the provider does not list. The key is the `provider/id` ref.
@@ -130,13 +140,15 @@ mare.plugin("llm", { models_dev = false, catalog_refresh_ms = 7 * 24 * 3600 * 10
 ```lua
 mare.setup {
   models = {
-    ["openai/gpt-6.1-terra"] = { context_window = 921000, max_output = 64000 },
+    ["openai/gpt-6.1-terra"] = { context_window = 400000, max_output = 64000 },
     ["openrouter/qwen/qwen3-coder"] = { name = "Qwen3 Coder", context_window = 262144, reasoning = true },
   },
 }
 ```
 
 Common fields are `name`, `context_window`, `max_output`, `reasoning`, `efforts`, `input` (a list such as `{ "text", "image" }`) and `cost` (`input`, `output`, `cache_read`, per million tokens). A model that is not otherwise known gets a 1,000,000-token context window and 16,384 maximum output until you set them. The context window matters: [automatic compaction](sessions.md) triggers from it.
+
+When a provider's model list gives a model a `max_context_window` (ChatGPT's does), a `context_window` you set above it is lowered to it. For now this needs the model to be built into mare or to have no entry in `models`. A listed model mare has no built-in entry for, such as one released after your mare version, takes its entry in `models` in place of the list's entry, `max_context_window` included, so give that entry a `context_window` yourself.
 
 ## Adding a custom provider
 

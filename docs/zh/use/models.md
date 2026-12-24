@@ -123,6 +123,16 @@ mare model refresh
 mare.plugin("llm", { models_dev = false, catalog_refresh_ms = 7 * 24 * 3600 * 1000 })
 ```
 
+## ChatGPT 上下文窗口
+
+ChatGPT 的模型列表为许多模型给出两个窗口：列出的 `context_window`，以及后端最多接受的 `max_context_window`（`gpt-6-luna` 分别为 272,000 和 872,000）。mare 使用较大的那个，因此状态栏、`/context` 和[自动压缩](usage-and-compaction.md)都按 872,000 计算。这么长的请求到达首个 token 的时间会明显变长，也会消耗更多 ChatGPT 套餐用量。要保留列出的窗口：
+
+```lua
+mare.plugin("provider-openai", { full_context_window = false })
+```
+
+按模型设置的 `context_window` 仍然优先，限制见下文“按模型覆盖”，那里也说明了不使用列表窗口的情况。传给 `mare.provider("openai", ...)` 的 `model_defaults` 表会取代 provider 自己的那张表，包括这个设置，因此也会关闭较大的窗口。旧版 mare 缓存的模型列表会在下次刷新时（每天一次，或运行 `mare model refresh`）获得较大的窗口。
+
 ## 按模型覆盖
 
 `mare.setup` 中的 `models` 覆盖某个模型的字段，或定义 provider 没有列出的模型。键是 `provider/id` 引用。
@@ -130,13 +140,15 @@ mare.plugin("llm", { models_dev = false, catalog_refresh_ms = 7 * 24 * 3600 * 10
 ```lua
 mare.setup {
   models = {
-    ["openai/gpt-6.1-terra"] = { context_window = 921000, max_output = 64000 },
+    ["openai/gpt-6.1-terra"] = { context_window = 400000, max_output = 64000 },
     ["openrouter/qwen/qwen3-coder"] = { name = "Qwen3 Coder", context_window = 262144, reasoning = true },
   },
 }
 ```
 
 常用字段有 `name`、`context_window`、`max_output`、`reasoning`、`efforts`、`input`（列表，例如 `{ "text", "image" }`）和 `cost`（`input`、`output`、`cache_read`，每百万 token）。其他方面未知的模型，在你设置之前，上下文窗口为 1,000,000 个 token，最大输出为 16,384。上下文窗口很重要：[自动压缩](sessions.md)由它触发。
+
+如果 provider 的模型列表给出了某个模型的 `max_context_window`（ChatGPT 的列表会给），你设置的超过它的 `context_window` 会被降到它。目前这要求该模型是 mare 内置的，或在 `models` 中没有条目。对于 mare 没有内置条目的列出模型（例如在你所用的 mare 版本之后发布的模型），`models` 中的条目会取代列表中的条目，包括其中的 `max_context_window`，所以请在该条目中自己设置 `context_window`。
 
 ## 添加自定义 provider
 

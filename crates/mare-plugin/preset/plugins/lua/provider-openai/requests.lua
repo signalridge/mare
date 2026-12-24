@@ -925,7 +925,7 @@ return function(D)
 		errors = M.ERRORS,
 		estimate_hints = {
 			image_types = { "input_image" },
-			capped_fields = { encrypted_content = 4800 },
+			capped_fields = { encrypted_content = 0 },
 		},
 		encode = encode,
 		finalize = finalize,
@@ -1183,7 +1183,7 @@ return function(D)
 		revoke = revoke,
 		hosted_tools = OPENAI_HOSTED_TOOLS,
 		model_defaults = {
-			["*"] = { edit_tool = "apply_patch", gpt_rules = true },
+			["*"] = { edit_tool = "apply_patch", gpt_rules = true, full_context_window = cfg.full_context_window },
 			["gpt-5.4*"] = { tool_update = "addition_only" },
 			["gpt-5.5*"] = { tool_update = "addition_only" },
 			["gpt-5.6*"] = { tool_update = "addition_only" },

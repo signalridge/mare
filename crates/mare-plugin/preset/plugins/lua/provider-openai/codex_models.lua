@@ -155,6 +155,13 @@ function M.entry(m)
 		tool_update = false
 	end
 	local context_window = tonumber(m.context_window)
+	-- the most the backend takes for the model (`max_context_window`), kept only above the listed
+	-- window; with no listed window the maximum is the window (Codex `openai_models.rs`
+	-- resolved_context_window)
+	local most = tonumber(m.max_context_window)
+	if context_window == nil then
+		context_window, most = most, nil
+	end
 	return {
 		id = id,
 		name = (type(m.display_name) == "string" and m.display_name ~= "" and m.display_name)
@@ -163,6 +170,7 @@ function M.entry(m)
 		hidden = (m.visibility == "hide" and true) or (m.visibility == "list" and false) or nil,
 		context_window = context_window,
 		context_window_measured = context_window ~= nil or nil,
+		max_context_window = context_window and most and most > context_window and most or nil,
 		max_output = tonumber(m.max_output),
 		reasoning = reasoning,
 		reasoning_summary = reasoning_summary,
