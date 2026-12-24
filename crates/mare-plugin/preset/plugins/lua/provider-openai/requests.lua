@@ -1200,7 +1200,7 @@ return function(D)
 				return llm:base_url("openai", cfg.base_url or "https://api.openai.com/v1")
 			end, api_key, false)(for_fetch)
 		end,
-		default_model = "gpt-6.3-astra",
+		default_model = "gpt-6-luna",
 		default_context = 1000000,
 		default_max_output = 128000,
 		-- Responses call ids: [A-Za-z0-9_-], at most 64 characters
