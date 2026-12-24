@@ -20,7 +20,7 @@ pub use crate::netauth::{NetApprover, NetAsk, NetAskOrigin, NetPolicy, approver,
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 #[path = "netproxy_http.rs"]
@@ -82,9 +82,7 @@ impl Upstream {
     }
 }
 
-/// Connect to `target_host:port` through an HTTP `CONNECT` proxy, sending `Proxy-Authorization`
-/// when `auth` is present and reading the response head byte-by-byte so no tunnel payload is
-/// consumed.
+/// Connect to `target_host:port` through an HTTP `CONNECT` proxy (see [`http_connect_handshake`]).
 pub(crate) async fn connect_via_http_proxy(
     proxy: &str,
     auth: Option<&str>,
@@ -92,11 +90,25 @@ pub(crate) async fn connect_via_http_proxy(
     port: u16,
 ) -> std::io::Result<TcpStream> {
     let mut up = TcpStream::connect(proxy).await?;
+    http_connect_handshake(&mut up, auth, target_host, port).await?;
+    Ok(up)
+}
+
+/// Open a `CONNECT` tunnel to `target_host:port` on a stream already connected to an HTTP proxy,
+/// sending `Proxy-Authorization` when `auth` is present and reading the response head
+/// byte-by-byte so no tunnel payload is consumed.
+pub(crate) async fn http_connect_handshake<S: AsyncRead + AsyncWrite + Unpin>(
+    up: &mut S,
+    auth: Option<&str>,
+    target_host: &str,
+    port: u16,
+) -> std::io::Result<()> {
     let host = target_host.trim_start_matches('[').trim_end_matches(']');
     let authority = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
     let auth_hdr = auth.map(|a| format!("Proxy-Authorization: {a}\r\n")).unwrap_or_default();
     let req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n{auth_hdr}\r\n");
     up.write_all(req.as_bytes()).await?;
+    up.flush().await?;
     // read the upstream's response head byte by byte (nothing of the tunnel may be consumed)
     let mut head = Vec::new();
     let mut b = [0u8; 1];
@@ -114,7 +126,7 @@ pub(crate) async fn connect_via_http_proxy(
             status.lines().next().unwrap_or("")
         )));
     }
-    Ok(up)
+    Ok(())
 }
 
 /// Connect through an HTTP `CONNECT` proxy using pre-authorized `addrs` (IP + port) in order,

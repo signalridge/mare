@@ -76,13 +76,14 @@ import json, os, pathlib, sys
 p = pathlib.Path(os.environ['MARE_HOME'])
 keys = ['HOME', 'USERPROFILE', 'MARE_HOME', 'XDG_STATE_HOME', 'XDG_CONFIG_HOME',
         'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR',
-        'TEMP', 'TMP', 'APPDATA', 'LOCALAPPDATA']
+        'TEMP', 'TMP', 'APPDATA', 'LOCALAPPDATA', 'HTTPS_PROXY', 'no_proxy', 'REQUEST_METHOD']
 print(json.dumps({'args':sys.argv[1:], 'env':{k:os.environ.get(k) for k in keys},
                   'mode':p.parent.stat().st_mode & 0o777}), flush=True)
 sys.stderr.buffer.write(b'stderr marker\\n')
 sys.exit(17)
 """
-        result = self.run_wrapper(sys.executable, "-c", code, "spaces and quotes", "µ")
+        proxied = dict(self.env, HTTPS_PROXY="http://corp.invalid:3128", no_proxy="*", REQUEST_METHOD="GET")
+        result = self.run_wrapper(sys.executable, "-c", code, "spaces and quotes", "µ", env=proxied)
         self.assertEqual(result.returncode, 17, result.stderr)
         self.assertEqual(result.stderr, b"stderr marker\n")
         obj = json.loads(result.stdout)
@@ -110,6 +111,8 @@ sys.exit(17)
         self.assertFalse(temp.is_relative_to(home))
         for name in ("CARGO_HOME", "RUSTUP_HOME"):
             self.assertEqual(actual[name], self.env[name])
+        for name in ("HTTPS_PROXY", "no_proxy", "REQUEST_METHOD"):
+            self.assertIsNone(actual[name], f"the developer's {name} reached the test")
         if os.name != "nt":
             self.assertEqual(obj["mode"], 0o700)
         self.assertFalse(root.exists(), "wrapper must remove its own root")

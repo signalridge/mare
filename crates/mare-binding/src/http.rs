@@ -22,7 +22,8 @@ mod listener;
 #[path = "http_response.rs"]
 mod response;
 
-use authorized::{ResolvedProxy, ShimGuard, normalize_explicit_proxy, send_authorized};
+pub(crate) use authorized::ResolvedProxy;
+use authorized::{ShimGuard, normalize_explicit_proxy, send_authorized};
 use listener::listen_once;
 #[cfg(test)]
 use response::utf8_guarded;
@@ -648,12 +649,8 @@ fn parts(lua: &Lua, opts: &Table) -> mlua::Result<Parts> {
     let timeout = opts.get::<Option<f64>>("timeout_ms")?.map(|ms| Duration::from_millis(ms as u64));
     let header_timeout = opts.get::<Option<f64>>("header_timeout_ms")?.map(|ms| Duration::from_millis(ms as u64));
     let fresh = opts.get::<Option<bool>>("fresh")?.unwrap_or(false);
-    let proxy = match opts.get::<Option<String>>("proxy")? {
-        Some(p) if !p.trim().is_empty() => Some(normalize_explicit_proxy(&p)?),
-        _ => None,
-    };
     let route = Route {
-        proxy,
+        proxy: explicit_proxy_opt(opts)?,
         connect_timeout_ms: opts.get::<Option<f64>>("connect_timeout_ms")?.filter(|ms| *ms > 0.0).map(|ms| ms as u64),
     };
     let redirect = match opts.get::<Option<String>>("redirect")?.as_deref().unwrap_or("follow") {
@@ -732,9 +729,21 @@ fn builder(
 
 const MAX_REDIRECTS: usize = 10;
 
+/// The `proxy` option of `mare.http.request` and `mare.http.websocket`: blank means none, anything
+/// else must be an http:// or https:// proxy URL.
+pub(crate) fn explicit_proxy_opt(opts: &Table) -> mlua::Result<Option<String>> {
+    match opts.get::<Option<String>>("proxy")? {
+        Some(p) if !p.trim().is_empty() => Ok(Some(normalize_explicit_proxy(&p)?)),
+        _ => Ok(None),
+    }
+}
+
 /// Resolve the proxy for `url` once so authorization and the actual connection share the exact same
 /// normalized routing decision. Fails closed if routing cannot be determined.
-fn resolve_proxy_for_url(url: &url::Url, explicit_proxy: Option<&str>) -> Result<Option<ResolvedProxy>, String> {
+pub(crate) fn resolve_proxy_for_url(
+    url: &url::Url,
+    explicit_proxy: Option<&str>,
+) -> Result<Option<ResolvedProxy>, String> {
     let uri = url.as_str().parse::<http::Uri>().map_err(|e| format!("invalid request URI for proxy routing: {e}"))?;
     let intercept = if let Some(p) = explicit_proxy {
         let canonical = normalize_explicit_proxy(p).map_err(|e| e.to_string())?;

@@ -141,3 +141,4 @@ mod offline;
 mod proxy;
 mod proxy_options;
 mod unix;
+mod websocket_proxy;

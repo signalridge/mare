@@ -37,12 +37,12 @@ return {
 		},
 		-- "auto" | "websocket" | "http" | any name a transport plugin answers on
 		-- `provider/transport`. auto: a Responses WebSocket on the official OpenAI / ChatGPT
-		-- endpoints (one long connection reused across turns; with `incremental`, a request that
-		-- only appends to the previous one continues its response with just the new items), HTTP
-		-- streaming elsewhere (custom base URLs, gateways) and whenever a proxy is configured; a
-		-- WebSocket that can't connect falls back to HTTP for the rest of the session. Forcing
-		-- "websocket" on a custom base URL with `incremental` on needs a server that honours
-		-- `previous_response_id`
+		-- endpoints (one long connection reused across turns, through the same proxy as HTTP; with
+		-- `incremental`, a request that only appends to the previous one continues its response with
+		-- just the new items), HTTP streaming elsewhere (custom base URLs, gateways); a WebSocket that
+		-- can't connect falls back to HTTP for that request: for a minute after two failures in a row,
+		-- for the rest of the session when the server refuses the upgrade. Forcing "websocket" on a
+		-- custom base URL with `incremental` on needs a server that honours `previous_response_id`
 		transport = {
 			type = "string",
 			default = "auto",
