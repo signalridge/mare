@@ -25,16 +25,16 @@ pub(super) fn normalize_explicit_proxy(raw: &str) -> mlua::Result<String> {
 }
 
 #[derive(Clone)]
-pub(super) struct ResolvedProxy {
-    url: String,
-    pub(super) scheme: String,
-    pub(super) host: String,
+pub(crate) struct ResolvedProxy {
+    pub(crate) url: String,
+    pub(crate) scheme: String,
+    pub(crate) host: String,
     pub(super) port: u16,
-    basic_auth: Option<String>,
+    pub(crate) basic_auth: Option<String>,
 }
 
 impl ResolvedProxy {
-    fn connect_addr(&self) -> String {
+    pub(crate) fn connect_addr(&self) -> String {
         let host = self.host.trim_start_matches('[').trim_end_matches(']');
         if host.contains(':') { format!("[{host}]:{}", self.port) } else { format!("{host}:{}", self.port) }
     }

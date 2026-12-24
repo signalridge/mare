@@ -867,6 +867,83 @@ return ok
     .await
 }
 
+/// The provider's `proxy` carries the Responses WebSocket: the handshake runs inside a `CONNECT`
+/// tunnel through it and nothing goes over HTTP (every transport takes the configured proxy, as in
+/// Codex core/src/client.rs:686-689).
+#[cfg(unix)]
+#[tokio::test]
+async fn openai_websocket_goes_through_the_provider_proxy() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let (port, seen) = ws_server().await;
+        let (proxy_port, tunnels) = crate::suite::net::upstream_proxy();
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": { "openai": { "proxy": format!("http://127.0.0.1:{proxy_port}") } },
+                "plugins": { "provider-openai": {
+                    "base_url": format!("http://127.0.0.1:{port}/openai"), "transport": "websocket" } },
+            }),
+        )
+        .await;
+        let a = openai_call(&h).await.unwrap();
+        assert!(!a["content"].as_array().unwrap().is_empty(), "{a}");
+        assert_eq!(tunnels.lock().unwrap().clone(), [format!("CONNECT 127.0.0.1:{port} HTTP/1.1")]);
+        assert_eq!(seen.lock().unwrap().0, 1, "the turn ran on the WebSocket");
+        assert!(server.requests().is_empty(), "nothing went over HTTP");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// With `transport = "auto"` on the official endpoint, a proxy no longer means HTTP: the WebSocket
+/// is still dialled, through the provider's `proxy` or, with none, through HTTPS_PROXY (left blank
+/// for the dial to resolve itself). Codex keeps its Responses WebSocket behind the session's proxy
+/// policy, core/src/client.rs:686-689.
+#[tokio::test]
+async fn openai_auto_transport_keeps_the_websocket_behind_a_proxy() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        for (providers, env_proxy, via) in [
+            (json!({ "openai": { "proxy": "http://127.0.0.1:9" } }), None, "http://127.0.0.1:9"),
+            (json!({}), Some("http://127.0.0.1:9"), ""),
+        ] {
+            if let Some(p) = env_proxy {
+                env.set_var("HTTPS_PROXY", p);
+            }
+            let h = provider_host(
+                &mut env,
+                &server,
+                json!({
+                    "providers": providers,
+                    "plugins": { "provider-openai": { "base_url": "https://api.openai.com/v1" } },
+                }),
+            )
+            .await;
+            // the dial is only recorded: the target is not loopback, so nothing may connect
+            exec(
+                &h,
+                r#"
+                mare.http.websocket = function(o)
+                    DIALS = DIALS or {}
+                    DIALS[#DIALS + 1] = o.url .. " via " .. tostring(o.proxy)
+                    error("dial recorded")
+                end
+                "#,
+            )
+            .await;
+            let _ = openai_call(&h).await;
+            let first: String = eval(&h, "return DIALS and DIALS[1] or 'no WebSocket dial'").await;
+            assert_eq!(first, format!("wss://api.openai.com/v1/responses via {via}"));
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
 /// Regression:
 /// 1) Switching OAuth users in the same ChatGPT workspace (`account_id` unchanged) or rotating OAuth
 ///    `access` token must open a new WebSocket connection (never reuse a previous user's WS).

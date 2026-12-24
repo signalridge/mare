@@ -237,6 +237,7 @@
 ---@field device_code_timeout_ms? integer How long the device-code login waits (default 15 minutes).
 ---@field full_context_window? boolean ChatGPT models use the largest window their list allows (max_context_window); false keeps the listed one.
 ---@field headers? table<string, any> Extra request headers, merged over the computed ones (e.g. a proxy's auth header).
+---@field incremental? boolean On the WebSocket to api.openai.com or chatgpt.com, a request that only appends to the previous one sends just the new items (`previous_response_id`); false always sends the full input. Other base URLs need `providers.openai.incremental = true`. HTTP always sends the full input.
 ---@field originator? string Originator reported to the API.
 ---@field reasoning_summary? string Reasoning summary mode sent with requests (default "auto").
 ---@field session_header? string Request header carrying the session id on every request of a session; nil = none.
