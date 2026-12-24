@@ -145,7 +145,7 @@ async fn anthropic_hosted_tool_attaches_result_delays_done_and_replays_same_wire
             r#"
             local ant = assert(LLM:resolve("anthropic/claude-sonnet-5-5"))
             local oai = assert(LLM:resolve("openai/gpt-6.1-terra"))
-            local gem = assert(LLM:resolve("google/gemini-3-pro-preview"))
+            local gem = assert(LLM:resolve("google/gemini-3.8-flash"))
             local events = {}
             local m1 = LLM:stream({
               model = ant,

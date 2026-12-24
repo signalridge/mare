@@ -253,6 +253,9 @@ return function(D)
 				needs_reasoning_placeholder = false,
 			},
 			{
+				model_id = "glm-5.4",
+			},
+			{
 				model_id = "glm-5.3",
 				efforts = { "off", "low", "high", "max" },
 			},
@@ -277,8 +280,13 @@ return function(D)
 				efforts = { "off", "low", "medium", "high", "xhigh", "max" },
 			},
 			{
-				model_id = "muse-spark-1.3-contributor",
-				efforts = { "off", "minimal", "low", "medium", "high", "xhigh" },
+				model_id = "muse-ember-1.1",
+			},
+			{
+				model_id = "kimi-k3.2-flash",
+			},
+			{
+				model_id = "minimax-m4",
 			},
 			{
 				model_id = "mimo-v2.6-flash",

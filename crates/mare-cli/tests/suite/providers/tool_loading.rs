@@ -541,7 +541,7 @@ async fn mid_session_model_switch_and_all_four_wires_tolerate_undeclared_histori
               "anthropic/claude-sonnet-5-5",
               "openai/gpt-6.1-terra",
               "deepseek/deepseek-v4-pro",
-              "google/gemini-3-pro-preview",
+              "google/gemini-3.8-flash",
             }) do
               local m = assert(LLM:resolve(ref), "missing " .. ref)
               local r = LLM:stream({ model = m, system = "SYS", messages = undeclared_history, tools = small_tools }, function() end)

@@ -728,9 +728,9 @@ Active model selection changed.
 
 ```json
 {
-  "model_id": "gpt-5",
+  "model_id": "gpt-6-luna",
   "provider_id": "openai",
-  "ref": "openai/gpt-5"
+  "ref": "openai/gpt-6-luna"
 }
 ```
 

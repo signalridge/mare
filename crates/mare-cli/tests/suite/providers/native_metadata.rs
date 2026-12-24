@@ -628,7 +628,7 @@ async fn google_thought_signatures_on_calls_and_empty_text_roundtrip_via_native(
         let out_json: String = eval(
             &h,
             r#"
-            local gem = assert(LLM:resolve("google/gemini-3-pro-preview"))
+            local gem = assert(LLM:resolve("google/gemini-3.8-flash"))
             local deltas = {}
             local m1 = LLM:stream({
               model = gem,
@@ -744,7 +744,7 @@ async fn openai_chat_reasoning_details_and_thought_signature_roundtrip_and_strip
             &h,
             r#"
             local or_m = assert(LLM:resolve("openrouter/anthropic/claude-sonnet-5.5"))
-            local kimi_m = assert(LLM:resolve("kimi/kimi-k2-thinking"))
+            local kimi_m = assert(LLM:resolve("kimi/kimi-k3.1-pro"))
             local deltas = {}
             local m1 = LLM:stream({
               model = or_m,

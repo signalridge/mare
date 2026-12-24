@@ -61,7 +61,7 @@ Lua 插件可以通过 `ctx.llm:auth_keys(prefix?)`（返回 `auth.json` 中按�
 
 ```sh
 export ANTHROPIC_API_KEY=...
-mare -p -m anthropic/claude-sonnet-5-5 "summarize the diff"
+mare -p -m anthropic/claude-sonnet-5-6 "summarize the diff"
 ```
 
 要从密码管理器读取密钥，可以给 `api_key` 一个命令。该命令按需运行，其输出会被缓存，直到辅助程序报告 `expires_at` 或请求返回 401：
@@ -84,8 +84,8 @@ mare -m sonnet                          # an alias
 ```lua
 mare.setup {
   model = "openai/gpt-6-luna",
-  favorite_models = { "openai/gpt-6-luna", "anthropic/claude-sonnet-5-5" },
-  fallback_models = { "google/gemini-2.5-pro" },   -- tried when the current model fails after its retries (overloaded, quota, missing, rate limit, server or connection error)
+  favorite_models = { "openai/gpt-6-luna", "anthropic/claude-sonnet-5-6" },
+  fallback_models = { "google/gemini-4-carbon" },   -- tried when the current model fails after its retries (overloaded, quota, missing, rate limit, server or connection error)
 }
 ```
 
@@ -185,16 +185,16 @@ mare.provider("claude-proxy", {
   base_url = "https://gateway.example.com/anthropic",
   api_key = "CLAUDE_PROXY_API_KEY",
   headers = { ["x-team"] = "infra" },
-  default_model = "claude-sonnet-5-5",
+  default_model = "claude-sonnet-5-6",
   models = {
-    { model_id = "claude-sonnet-5-5", context_window = 200000, max_output = 32000, reasoning = true, adaptive = true },
+    { model_id = "claude-sonnet-5-6", context_window = 200000, max_output = 32000, reasoning = true, adaptive = true },
   },
 })
 ```
 
 ```sh
 mare -m lab/qwen3
-mare -m claude-proxy/claude-sonnet-5-5
+mare -m claude-proxy/claude-sonnet-5-6
 ```
 
 四种协议通用的字段：`no_key = true` 用于无需认证的服务器，`list_models = false` 禁用自动拉取模型列表（`GET /models` 或 `GET /v1/models`），以及 `api_key`、`api_key_env`、`default_model`、`default_context`、`default_max_output`、`default_reasoning`、`key_prefixes`、`models_dev`（models.dev 的厂商 ID，或设为 `false` 禁用富化）、`headers`、`query_params`、`retries`、`stream_idle_timeout_ms`、`connect_timeout_ms`、`drop_fields`、`transport` 和 `proxy`。针对 `anthropic`（`anthropic-messages`）端点，还支持 provider 级的 `auth`（`"x-api-key"` 或 `"bearer"`）、`replay_unsigned_reasoning`、`fine_grained_tool_streaming`、`reasoning_budgets`、`reasoning_display`、`supports_long_cache_retention` 以及需显式开启的 `tool_update = "addition_only"`（自定义端点默认关闭）。针对使用 WebSocket（`transport = "websocket"`）的 `responses`（`openai-responses`）端点，`incremental = true` 使只在上一次基础上追加内容的请求只发送新增的项并带上 `previous_response_id`（默认关闭：需要服务端支持；HTTP 始终发送完整输入）；在 `providers.openai` 上它优先于 `provider-openai` 的选项 `incremental`，该选项只对 `api.openai.com` 和 `chatgpt.com` 默认开启。针对 `chat`（`openai-chat`）端点，还可用 `dialect`（`"deepseek"`、`"openrouter"`、`"kimi"`、`"cerebras"`、`"zai"`、`"together"`、`"qwen"` 等）、`effort_param`（`"reasoning_effort"` 或 `"openrouter"`）、`reasoning_format`、`max_tokens_key`（`"max_tokens"` 或 `"max_completion_tokens"`，默认 `"max_tokens"`）、`cache_control_format`、`needs_reasoning_placeholder` 以及模型级 `structured_output`（设为 `false` 时将 `output_schema` 请求从 `json_schema` 降级为 `{ type = "json_object" }` 并记录降级日志）按声明选择协议特性而不再依赖 provider 名称；更窄的显式字段优先于 `dialect`，其次才按主机名或模型 ID 探测。

@@ -234,7 +234,7 @@ async fn google_gemini3_signatures_ids_and_signed_empty_blocks() {
             {
                 "role": "assistant",
                 "provider_id": "google",
-                "model_id": "gemini-3-pro-preview",
+                "model_id": "gemini-3.8-flash",
                 "content": [
                     { "type": "reasoning", "text": "", "native": { "google-generate": { "thought_signature": valid_sig } } },
                     { "type": "reasoning", "text": "" },
@@ -247,7 +247,7 @@ async fn google_gemini3_signatures_ids_and_signed_empty_blocks() {
             { "role": "tool_result", "tool_call_id": "gcall_1", "tool_name": "read", "content": [{ "type": "text", "text": "A" }] },
             { "role": "tool_result", "tool_call_id": "gcall_2", "tool_name": "read", "content": [{ "type": "text", "text": "B" }] }
         ]);
-        stream_with_history(&h, "google/gemini-3-pro-preview", g3_history, Some(read_tool_decl())).await;
+        stream_with_history(&h, "google/gemini-3.8-flash", g3_history, Some(read_tool_decl())).await;
         let b1 = server.requests().pop().unwrap().json();
         let contents1 = b1["contents"].as_array().unwrap();
         let model_parts = contents1[1]["parts"].as_array().unwrap();
@@ -269,7 +269,7 @@ async fn google_gemini3_signatures_ids_and_signed_empty_blocks() {
         assert_eq!(resp_parts[0]["functionResponse"]["id"], "gcall_1");
         assert_eq!(resp_parts[1]["functionResponse"]["id"], "gcall_2");
 
-        // 2. Same provider ("google") but DIFFERENT model (gemini-2.5-pro -> gemini-3-pro-preview):
+        // 2. Same provider ("google") but DIFFERENT model (gemini-2.5-pro -> gemini-3.8-flash):
         //    signature must NOT replay; functionCall gets skip_thought_signature_validator.
         let diff_model_history = json!([
             { "role": "user", "content": [{ "type": "text", "text": "go" }] },
@@ -284,7 +284,7 @@ async fn google_gemini3_signatures_ids_and_signed_empty_blocks() {
             },
             { "role": "tool_result", "tool_call_id": "gcall_3", "tool_name": "read", "content": [{ "type": "text", "text": "C" }] }
         ]);
-        stream_with_history(&h, "google/gemini-3-pro-preview", diff_model_history, Some(read_tool_decl())).await;
+        stream_with_history(&h, "google/gemini-3.8-flash", diff_model_history, Some(read_tool_decl())).await;
         let b2 = server.requests().pop().unwrap().json();
         let m2_parts = b2["contents"][1]["parts"].as_array().unwrap();
         assert_eq!(m2_parts.len(), 1, "different-model signed empty thinking must be dropped: {m2_parts:?}");
@@ -296,14 +296,14 @@ async fn google_gemini3_signatures_ids_and_signed_empty_blocks() {
             {
                 "role": "assistant",
                 "provider": "google",
-                "model": "gemini-3-pro-preview",
+                "model": "gemini-3.8-flash",
                 "content": [
                     { "type": "tool_call", "id": "gcall_4", "name": "read", "arguments": { "path": "d.txt" }, "signature": "not_valid_base64!" }
                 ]
             },
             { "role": "tool_result", "tool_call_id": "gcall_4", "tool_name": "read", "content": [{ "type": "text", "text": "D" }] }
         ]);
-        stream_with_history(&h, "google/gemini-3-pro-preview", bad_b64_history, Some(read_tool_decl())).await;
+        stream_with_history(&h, "google/gemini-3.8-flash", bad_b64_history, Some(read_tool_decl())).await;
         let b3 = server.requests().pop().unwrap().json();
         let m3_parts = b3["contents"][1]["parts"].as_array().unwrap();
         assert_eq!(m3_parts[0]["thoughtSignature"], "skip_thought_signature_validator");

@@ -126,7 +126,7 @@ async fn model_command_rejects_unknown_id_on_catalogued_provider() {
               notes[#notes + 1] = tostring(lvl) .. ":" .. tostring(msg)
             end
             local ok, err = pcall(function()
-              return C.cordis:get("commands"):run("/model anthropic/claude-sonet-4-5")
+              return C.cordis:get("commands"):run("/model anthropic/claude-sonet-5-6")
             end)
             local after = assert(LLM:current()).ref
 
@@ -157,10 +157,10 @@ async fn model_command_rejects_unknown_id_on_catalogued_provider() {
         assert_eq!(after, "anthropic/claude-sonnet-5-5", "current model must stay unchanged after rejection");
         assert!(
             !run_ok
-                && run_err.contains("unknown model: anthropic/claude-sonet-4-5")
+                && run_err.contains("unknown model: anthropic/claude-sonet-5-6")
                 && run_err.contains("not in anthropic catalog")
                 && run_err.contains("closest:")
-                && run_err.contains("anthropic/claude-sonnet-4-5"),
+                && run_err.contains("anthropic/claude-sonnet-5-6"),
             "/model command must fail naming typo ref and closest catalog candidates: {run_err}"
         );
         // Verify at most 3 closest candidates are listed.
@@ -171,7 +171,7 @@ async fn model_command_rejects_unknown_id_on_catalogued_provider() {
             "error must list 1..=3 closest candidates, got {cand_count}: {run_err}"
         );
         assert!(
-            notes_json.contains("error:") && notes_json.contains("anthropic/claude-sonet-4-5"),
+            notes_json.contains("error:") && notes_json.contains("anthropic/claude-sonet-5-6"),
             "/model command must notify error naming typo ref: {notes_json}"
         );
         assert!(

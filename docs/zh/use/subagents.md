@@ -40,7 +40,7 @@ when_to_use: 在合并鉴权、RPC 或沙箱相关改动前使用。
 tools:
   - read
   - ls
-model: anthropic/claude-sonnet-5-5
+model: anthropic/claude-sonnet-5-6
 effort: high
 ---
 

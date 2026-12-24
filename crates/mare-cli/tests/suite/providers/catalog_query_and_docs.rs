@@ -1089,15 +1089,15 @@ async fn all_builtin_provider_presets_expose_current_models_and_metadata() {
             local k31 = assert(by_prov.kimi["kimi-k3.1-pro"])
             local k3 = assert(by_prov.kimi["kimi-k3"])
             local kc31 = assert(by_prov["kimi-code"]["k3.1-pro"])
-            local or_sonnet = assert(by_prov.openrouter["anthropic/claude-sonnet-5.5"])
+            local or_sonnet = assert(by_prov.openrouter["anthropic/claude-sonnet-5.6"])
             local or_ds = assert(by_prov.openrouter["deepseek/deepseek-v4.1-flash"])
-            local or_gem = assert(by_prov.openrouter["google/gemini-4-argon"])
+            local or_gem = assert(by_prov.openrouter["google/gemini-4-carbon"])
             local fable = assert(by_prov.anthropic["claude-fable-5-2"])
             local sonnet = assert(by_prov.anthropic["claude-sonnet-5-5"])
             local gpt62 = assert(by_prov.openai["gpt-6.2-sol"])
             local gpt62a = assert(by_prov.openai["gpt-6.2-astra"])
             local luna = assert(by_prov.openai["gpt-6-luna"])
-            local argon = assert(by_prov.google["gemini-4-argon"])
+            local carbon = assert(by_prov.google["gemini-4-carbon"])
             local hydro = assert(by_prov.google["gemini-4-hydrogen"])
             local g38 = assert(by_prov.google["gemini-3.8-flash"])
             local og_pro = assert(by_prov["opencode-go"]["deepseek-v4-pro"])
@@ -1122,7 +1122,6 @@ async fn all_builtin_provider_presets_expose_current_models_and_metadata() {
                 pro_tool_update = pro.tool_update or mare.json.null,
                 pro_cost = pro.cost,
                 kimi_default = kimi_p.default_model,
-                kimi_has_k2 = by_prov.kimi["kimi-k2-0905-preview"] ~= nil or by_prov.kimi["kimi-k2-thinking"] ~= nil,
                 k31_ctx = k31.context_window,
                 k31_out = k31.max_output,
                 k31_images = k31.images,
@@ -1152,8 +1151,8 @@ async fn all_builtin_provider_presets_expose_current_models_and_metadata() {
                 gpt62a_cost = gpt62a.cost,
                 goo_default = goo_p.default_model,
                 goo_has_legacy25 = by_prov.google["gemini-2.5-pro"] ~= nil or by_prov.google["gemini-2.5-flash"] ~= nil,
-                argon_ctx = argon.context_window,
-                argon_efforts = argon.efforts,
+                carbon_ctx = carbon.context_window,
+                carbon_efforts = carbon.efforts,
                 hydro_efforts = hydro.efforts,
                 g38_cost = g38.cost,
                 og_default = og_p.default_model,
@@ -1182,7 +1181,6 @@ async fn all_builtin_provider_presets_expose_current_models_and_metadata() {
         assert_eq!(v["pro_tool_update"], Value::Null, "{v}");
         assert_eq!(v["pro_cost"], json!({ "input": 0.66, "output": 1.98, "cache_read": 0.022 }), "{v}");
         assert_eq!(v["kimi_default"], "kimi-k3.1-pro", "{v}");
-        assert_eq!(v["kimi_has_k2"], false, "{v}");
         assert_eq!(v["k31_ctx"], 1_048_576, "{v}");
         assert_eq!(v["k31_out"], 131_072, "{v}");
         assert_eq!(v["k31_images"], true, "{v}");
@@ -1190,12 +1188,12 @@ async fn all_builtin_provider_presets_expose_current_models_and_metadata() {
         assert_eq!(v["kc_default"], "kimi-for-coding", "{v}");
         assert_eq!(v["kc_mdev"], "kimi-code-plan-cn", "{v}");
         assert_eq!(v["kc31_ctx"], 1_048_576, "{v}");
-        assert_eq!(v["or_default"], "anthropic/claude-sonnet-5.5", "{v}");
+        assert_eq!(v["or_default"], "anthropic/claude-sonnet-5.6", "{v}");
         assert_eq!(v["or_sonnet_ctx"], 1_000_000, "{v}");
         assert_eq!(v["or_has_legacy"], false, "{v}");
         assert_eq!(v["or_ds_ctx"], 1_048_576, "{v}");
         assert_eq!(v["or_gem_ctx"], 1_048_576, "{v}");
-        assert_eq!(v["ant_default"], "claude-sonnet-5-5", "{v}");
+        assert_eq!(v["ant_default"], "claude-sonnet-5-6", "{v}");
         assert_eq!(v["ant_has_fable51"], false, "{v}");
         assert_eq!(v["fable_ctx"], 1_000_000, "{v}");
         assert_eq!(v["fable_out"], 128_000, "{v}");
@@ -1210,12 +1208,12 @@ async fn all_builtin_provider_presets_expose_current_models_and_metadata() {
         assert_eq!(v["gpt62_out"], 128_000, "{v}");
         assert_eq!(v["gpt62_cost"], json!({ "input": 2, "output": 10, "cache_read": 0.1, "cache_write": 2.5 }), "{v}");
         assert_eq!(v["gpt62a_cost"], json!({ "input": 8, "output": 40, "cache_read": 0.4, "cache_write": 10 }), "{v}");
-        assert_eq!(v["goo_default"], "gemini-4-argon", "{v}");
+        assert_eq!(v["goo_default"], "gemini-4-carbon", "{v}");
         assert_eq!(v["goo_has_legacy25"], false, "{v}");
-        assert_eq!(v["argon_ctx"], 1_048_576, "{v}");
-        assert_eq!(v["argon_efforts"], json!(["low", "medium", "high"]), "{v}");
+        assert_eq!(v["carbon_ctx"], 1_048_576, "{v}");
+        assert_eq!(v["carbon_efforts"], json!(["low", "medium", "high"]), "{v}");
         assert_eq!(v["hydro_efforts"], json!(["low", "medium", "high", "xhigh"]), "{v}");
-        assert_eq!(v["g38_cost"], json!({ "input": 0.75, "output": 3.75, "cache_read": 0.075 }), "{v}");
+        assert_eq!(v["g38_cost"], json!({ "input": 1.5, "output": 7.5, "cache_read": 0.15 }), "{v}");
         assert_eq!(v["og_default"], "glm-5.3-flash", "{v}");
         assert_eq!(v["og_mdev"], "opencode-go", "{v}");
         assert_eq!(v["og_has_crouton"], false, "{v}");

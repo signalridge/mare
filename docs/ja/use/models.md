@@ -61,7 +61,7 @@ Lua プラグインは `ctx.llm:auth_keys(prefix?)`（`auth.json` に保存さ�
 
 ```sh
 export ANTHROPIC_API_KEY=...
-mare -p -m anthropic/claude-sonnet-5-5 "summarize the diff"
+mare -p -m anthropic/claude-sonnet-5-6 "summarize the diff"
 ```
 
 パスワードマネージャーからキーを読み取るには、`api_key` にコマンドを指定します。コマンドは必要なときに実行され、その出力は、ヘルパーが `expires_at` を報告するか、リクエストが 401 を返すまでキャッシュされます。
@@ -84,8 +84,8 @@ mare -m sonnet                          # an alias
 ```lua
 mare.setup {
   model = "openai/gpt-6-luna",
-  favorite_models = { "openai/gpt-6-luna", "anthropic/claude-sonnet-5-5" },
-  fallback_models = { "google/gemini-2.5-pro" },   -- tried when the current model fails after its retries (overloaded, quota, missing, rate limit, server or connection error)
+  favorite_models = { "openai/gpt-6-luna", "anthropic/claude-sonnet-5-6" },
+  fallback_models = { "google/gemini-4-carbon" },   -- tried when the current model fails after its retries (overloaded, quota, missing, rate limit, server or connection error)
 }
 ```
 
@@ -185,16 +185,16 @@ mare.provider("claude-proxy", {
   base_url = "https://gateway.example.com/anthropic",
   api_key = "CLAUDE_PROXY_API_KEY",
   headers = { ["x-team"] = "infra" },
-  default_model = "claude-sonnet-5-5",
+  default_model = "claude-sonnet-5-6",
   models = {
-    { model_id = "claude-sonnet-5-5", context_window = 200000, max_output = 32000, reasoning = true, adaptive = true },
+    { model_id = "claude-sonnet-5-6", context_window = 200000, max_output = 32000, reasoning = true, adaptive = true },
   },
 })
 ```
 
 ```sh
 mare -m lab/qwen3
-mare -m claude-proxy/claude-sonnet-5-5
+mare -m claude-proxy/claude-sonnet-5-6
 ```
 
 4 つのワイヤー共通の主なフィールド: 認証のないサーバー向けの `no_key = true`、モデル一覧取得 (`GET /models` や `GET /v1/models`) を無効化する `list_models = false`、`api_key`、`api_key_env`、`default_model`、`default_context`、`default_max_output`、`default_reasoning`、`key_prefixes`、`models_dev` (models.dev のプロバイダー ID、または補完を無効化する `false`)、`headers`、`query_params`、`retries`、`stream_idle_timeout_ms`、`connect_timeout_ms`、`drop_fields`、`transport`、`proxy`。`anthropic` (`anthropic-messages`) エンドポイントでは、プロバイダー単位の `auth` (`"x-api-key"` または `"bearer"`)、`replay_unsigned_reasoning`、`fine_grained_tool_streaming`、`reasoning_budgets`、`reasoning_display`、`supports_long_cache_retention`、および明示的に有効化する `tool_update = "addition_only"` (カスタムエンドポイントでは既定で無効) も利用できます。WebSocket (`transport = "websocket"`) を使う `responses` (`openai-responses`) エンドポイントでは、`incremental = true` にすると、前回のリクエストに追記するだけのリクエストは新しい項目だけを `previous_response_id` 付きで送ります (既定は無効。サーバー側の対応が必要で、HTTP では常に完全な入力を送ります)。`providers.openai` ではこのフィールドが `provider-openai` のオプション `incremental` より優先されます。このオプションが既定で有効になるのは `api.openai.com` と `chatgpt.com` だけです。`chat` (`openai-chat`) エンドポイントではさらに、`dialect` (`"deepseek"`、`"openrouter"`、`"kimi"`、`"cerebras"`、`"zai"`、`"together"`、`"qwen"` など)、`effort_param` (`"reasoning_effort"` または `"openrouter"`)、`reasoning_format`、`max_tokens_key` (`"max_tokens"` または `"max_completion_tokens"`、既定は `"max_tokens"`)、`cache_control_format`、`needs_reasoning_placeholder`、およびモデル単位の `structured_output` (`false` の場合は `output_schema` リクエストを `json_schema` から `{ type = "json_object" }` へフォールバックして調整履歴に記録) によりプロバイダー名に依存せずプロトコル固有の挙動を指定できます。より具体的なフィールドが `dialect` に優先し、その次にホストやモデル ID からの自動判定が適用されます。

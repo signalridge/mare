@@ -723,7 +723,7 @@ return m.efforts == nil, m.default_effort == "ultra", LLM:effort() == "ultra"
     .await
 }
 /// Self-authored: same-name built-in models must merge server fields
-/// (`max_output`, `input`, `hidden`), keep a measured `context_window` over an invalid listed
+/// (`max_output`, `input`, `hidden`), keep the seed's `context_window` over an invalid listed
 /// one, and not clamp a server `default_effort` when `efforts` was omitted by the server.
 #[tokio::test]
 async fn builtin_model_merges_server_limits_and_unclamped_default_effort() {
@@ -791,7 +791,7 @@ return ma.max_output, ma.context_window, mt.context_window, mt.max_output, mt.hi
         assert_eq!(a_max_out, 16384, "anthropic built-in model must adopt server max_output");
         assert_eq!(a_ctx, 150000, "anthropic built-in model without measured flag must adopt server context_window");
         // `context_window: 1` is below MIN_CONTEXT_WINDOW (2048), so the listing has no valid window
-        assert_eq!(t_ctx, 921000, "an invalid listed context_window must leave the seed's measured window");
+        assert_eq!(t_ctx, 922000, "an invalid listed context_window must leave the seed's window");
         assert_eq!(t_max_out, 32768, "built-in model must adopt server max_output");
         assert!(t_hidden, "built-in model must adopt server visibility=hide");
         assert_eq!(t_input, "text", "built-in model must adopt server input_modalities");
@@ -952,8 +952,8 @@ return (type(r1.google) == "number" and m1 ~= nil and m1.listed == true),
 }
 
 /// Empty `efforts = {}` overrides static efforts cleanly (distinct from missing `nil`),
-/// and per-field provenance (`measured`, `server`, `static`, `models_dev`, `user`) is tracked for
-/// `llm:model_sources` and `doctor`.
+/// and per-field provenance (`server`, `static`, `models_dev`, `user`) is tracked for
+/// `llm:model_sources` and `doctor` (`measured`: context_window.rs).
 #[tokio::test]
 async fn empty_efforts_overrides_static_and_model_sources_tracked_for_doctor() {
     local(async {
@@ -1039,7 +1039,7 @@ return tostring(terra_src.name),
         )
         .await;
         assert_eq!(terra_name_src, "user");
-        assert_eq!(terra_ctx_src, "measured");
+        assert_eq!(terra_ctx_src, "models_dev");
         assert_eq!(terra_eff_src, "server");
         assert!(custom_empty_eff_ok);
         assert!(empty_static_override_ok, "empty efforts={{}} from server must override static efforts");

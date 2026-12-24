@@ -60,22 +60,6 @@ local PRESETS = {
 				efforts = { "low", "high", "max" },
 				tool_update = "addition_only",
 			},
-			{
-				model_id = "kimi-k2-0905-preview",
-				name = "Kimi K2 0905 Preview",
-				context_window = 262144,
-				max_output = 32768,
-				reasoning = false,
-				hidden = true,
-			},
-			{
-				model_id = "kimi-k2-thinking",
-				name = "Kimi K2 Thinking",
-				context_window = 262144,
-				max_output = 32768,
-				reasoning = true,
-				hidden = true,
-			},
 		},
 	},
 	["kimi-cn"] = {
@@ -119,6 +103,12 @@ local PRESETS = {
 				tool_update = "addition_only",
 			},
 			{
+				model_id = "k3.2-flash",
+				efforts = { "low", "high", "max" },
+				default_effort = "high",
+				tool_update = "addition_only",
+			},
+			{
 				model_id = "k3.1-pro",
 				max_output = 131072,
 				efforts = { "low", "high", "max" },
@@ -151,6 +141,12 @@ local PRESETS = {
 				tool_update = "addition_only",
 			},
 			{
+				model_id = "k3.2-flash",
+				efforts = { "low", "high", "max" },
+				default_effort = "high",
+				tool_update = "addition_only",
+			},
+			{
 				model_id = "k3.1-pro",
 				max_output = 131072,
 				efforts = { "low", "high", "max" },
@@ -172,8 +168,9 @@ local PRESETS = {
 		models_dev = "minimax",
 		base_url = "https://api.minimax.io/v1",
 		api_key_env = "MINIMAX_API_KEY",
-		default_model = "MiniMax-M3.1-Flash",
+		default_model = "MiniMax-M4",
 		models = {
+			{ model_id = "MiniMax-M4" },
 			{ model_id = "MiniMax-M3.1-Flash" },
 			{ model_id = "MiniMax-M3" },
 		},
@@ -182,10 +179,11 @@ local PRESETS = {
 		label = "MiniMax (China)",
 		wire = "openai-chat",
 		models_dev = "minimax-cn",
-		base_url = "https://api.minimaxi.com/v1",
+		base_url = "https://api.minimax.cn/v1",
 		api_key_env = "MINIMAX_API_KEY",
-		default_model = "MiniMax-M3.1-Flash",
+		default_model = "MiniMax-M4",
 		models = {
+			{ model_id = "MiniMax-M4" },
 			{ model_id = "MiniMax-M3.1-Flash" },
 			{ model_id = "MiniMax-M3" },
 		},
@@ -197,8 +195,9 @@ local PRESETS = {
 		models_dev = "zai",
 		base_url = "https://api.z.ai/api/paas/v4",
 		api_key_env = "ZAI_API_KEY",
-		default_model = "glm-5.3",
+		default_model = "glm-5.4",
 		models = {
+			{ model_id = "glm-5.4" },
 			{ model_id = "glm-5.3" },
 			{ model_id = "glm-5.3-flash" },
 			{ model_id = "glm-5.2" },
@@ -211,8 +210,9 @@ local PRESETS = {
 		models_dev = "zhipuai",
 		base_url = "https://open.bigmodel.cn/api/paas/v4",
 		api_key_env = "ZHIPU_API_KEY",
-		default_model = "glm-5.3",
+		default_model = "glm-5.4",
 		models = {
+			{ model_id = "glm-5.4" },
 			{ model_id = "glm-5.3" },
 			{ model_id = "glm-5.3-flash" },
 			{ model_id = "glm-5.2" },
@@ -227,14 +227,14 @@ local PRESETS = {
 		api_key_env = "OPENROUTER_API_KEY",
 		key_prefixes = { "sk-or-" },
 		effort_param = "openrouter",
-		default_model = "anthropic/claude-sonnet-5.5",
+		default_model = "anthropic/claude-sonnet-5.6",
 		models = {
 			{
-				model_id = "anthropic/claude-sonnet-5.5",
+				model_id = "anthropic/claude-sonnet-5.6",
 				efforts = EFFORTS,
 			},
 			{
-				model_id = "google/gemini-4-argon",
+				model_id = "google/gemini-4-carbon",
 				efforts = EFFORTS,
 			},
 			{

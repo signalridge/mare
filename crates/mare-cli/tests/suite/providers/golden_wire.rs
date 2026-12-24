@@ -62,6 +62,8 @@ async fn golden_host(env: &mut TestEnv, server: &MockServer, extra: Value) -> Ar
                     { "model_id": "qwen3-plain", "context_window": 32000, "max_output": 8000 },
                 ] },
         },
+        // a budget-thinking (non-adaptive) Claude model; no such model is a built-in seed any more
+        "models": { "anthropic/claude-sonnet-4-5": { "reasoning": true, "context_window": 200000, "max_output": 64000, "efforts": ["off", "minimal", "low", "medium", "high", "xhigh"] } },
         "plugins": {
             "llm": { "retries": 0 },
             "provider-opencode-go": { "base_url": base, "routes": { "responses": { "path": "/og" } } },
@@ -154,10 +156,10 @@ async fn wire_bodies_match_the_golden_file() {
             "myresp/some-model",
             "anthropic/claude-sonnet-5-5",
             "anthropic/claude-sonnet-4-5",
-            "google/gemini-4-argon",
+            "google/gemini-4-carbon",
             "google/gemini-3.5-flash-lite",
             "deepseek/deepseek-flash",
-            "openrouter/anthropic/claude-sonnet-5.5",
+            "openrouter/anthropic/claude-sonnet-5.6",
             "localre/qwen3",
             "localre/qwen3-plain",
         ] {
@@ -170,10 +172,10 @@ async fn wire_bodies_match_the_golden_file() {
             "myresp/some-model",
             "anthropic/claude-sonnet-5-5",
             "anthropic/claude-sonnet-4-5",
-            "google/gemini-4-argon",
+            "google/gemini-4-carbon",
             "google/gemini-3.5-flash-lite",
             "deepseek/deepseek-flash",
-            "openrouter/anthropic/claude-sonnet-5.5",
+            "openrouter/anthropic/claude-sonnet-5.6",
             "localre/qwen3",
         ] {
             cases.push(case(r, "request", Some("off"), None));
@@ -182,8 +184,8 @@ async fn wire_bodies_match_the_golden_file() {
         for r in [
             "openai/gpt-6.1-terra",
             "anthropic/claude-sonnet-5-5",
-            "google/gemini-4-argon",
-            "openrouter/anthropic/claude-sonnet-5.5",
+            "google/gemini-4-carbon",
+            "openrouter/anthropic/claude-sonnet-5.6",
             "localre/qwen3",
             "localre/qwen3-plain",
         ] {
@@ -195,7 +197,7 @@ async fn wire_bodies_match_the_golden_file() {
         // The session effort is clamped to the model's declared levels (down, tie, explicit map).
         for (r, e) in [
             ("openai/gpt-6-luna", "max"),
-            ("google/gemini-4-argon", "xhigh"),
+            ("google/gemini-4-carbon", "xhigh"),
             ("deepseek/deepseek-flash", "xhigh"),
             ("opencode-go/deepseek-v4.1-flash", "xhigh"),
             ("anthropic/claude-sonnet-4-5", "high"),
@@ -1184,20 +1186,11 @@ async fn china_region_presets_register_independently_with_bundled_models_dev_hyd
             &h,
             r#"
             local out = {}
-            local cases = {
-              { "kimi", "kimi-k3.1-pro" },
-              { "kimi-cn", "kimi-k3.1-pro" },
-              { "kimi-code", "kimi-for-coding" },
-              { "kimi-code-global", "kimi-for-coding" },
-              { "minimax", "MiniMax-M3.1-Flash" },
-              { "minimax-cn", "MiniMax-M3.1-Flash" },
-              { "zai", "glm-5.3" },
-              { "zhipu-cn", "glm-5.3" },
-            }
-            for _, c in ipairs(cases) do
-              local pid, mid = c[1], c[2]
+            local cases = { "kimi", "kimi-cn", "kimi-code", "kimi-code-global", "minimax", "minimax-cn", "zai", "zhipu-cn" }
+            for _, pid in ipairs(cases) do
               local p = assert(LLM:provider(pid), "missing preset " .. pid)
-              local m = assert(LLM:resolve(pid .. "/" .. mid), "missing model " .. pid .. "/" .. mid)
+              local ref = pid .. "/" .. tostring(p.default_model)
+              local m = assert(LLM:resolve(ref), "missing model " .. ref)
               out[pid] = {
                 models_dev = p.models_dev,
                 base_url = p.warm_url and p.warm_url() or nil,
@@ -1246,10 +1239,18 @@ async fn china_region_presets_register_independently_with_bundled_models_dev_hyd
                 1_048_576,
                 32_768,
             ),
-            ("minimax", "minimax", "https://api.minimax.io/v1", true, "MiniMax-M3.1-Flash", 1_000_000, 524_288),
-            ("minimax-cn", "minimax-cn", "https://api.minimaxi.com/v1", true, "MiniMax-M3.1-Flash", 1_000_000, 524_288),
-            ("zai", "zai", "https://api.z.ai/api/paas/v4", false, "glm-5.3", 1_000_000, 131_072),
-            ("zhipu-cn", "zhipuai", "https://open.bigmodel.cn/api/paas/v4", true, "glm-5.3", 1_000_000, 131_072),
+            ("minimax", "minimax", "https://api.minimax.io/v1", true, "MiniMax-M4", 1_000_000, 262_144),
+            (
+                "minimax-cn",
+                "minimax-cn",
+                "https://api.minimax.cn/v1", // the China-region host; the global preset uses api.minimax.io
+                true,
+                "MiniMax-M4",
+                1_000_000,
+                262_144,
+            ),
+            ("zai", "zai", "https://api.z.ai/api/paas/v4", false, "glm-5.4", 1_000_000, 131_072),
+            ("zhipu-cn", "zhipuai", "https://open.bigmodel.cn/api/paas/v4", true, "glm-5.4", 1_000_000, 131_072),
         ];
         for (pid, mdev, base_url, configured, default_model, ctx, max_out) in expected {
             let row = &v[pid];

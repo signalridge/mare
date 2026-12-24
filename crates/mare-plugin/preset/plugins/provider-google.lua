@@ -14,9 +14,12 @@ local function model_id_of(m)
 	return ""
 end
 
+-- a Gemini named with no version (gemini-helium, a -latest alias) is of the current generation; that match
+-- is anchored (the whole id), the version match is not (a host may prefix the id)
 local function gemini_major_version(id)
 	local major = id:match("gemini%-live%-(%d+)") or id:match("gemini%-(%d+)")
-	return major and tonumber(major) or nil
+	local named = id:match("^gemini%-%a[%a%-]*%a$")
+	return major and tonumber(major) or (named and 4 or nil)
 end
 
 --- Infer whether a Google/Gemini model uses `thinkingLevel` vs `thinkingBudget`,
@@ -31,9 +34,6 @@ local function uses_thinking_level(m)
 	local id = model_id_of(m)
 	local major = gemini_major_version(id)
 	if major and major >= 3 then
-		return true
-	end
-	if id == "gemini-flash-latest" or id == "gemini-flash-lite-latest" then
 		return true
 	end
 	if id:match("gemma%-?4") then
@@ -53,7 +53,7 @@ local KNOWN_LEVEL_EFFORTS = {
 	{ pattern = "^gemini%-3%.%d%d+%-flash", efforts = { "low", "medium", "high" } },
 	{ pattern = "^gemini%-3%.[0-6]%-flash", efforts = { "minimal", "low", "medium", "high" } },
 	{ pattern = "^gemini%-3%-flash", efforts = { "minimal", "low", "medium", "high" } },
-	{ pattern = "^gemini%-flash%-latest$", efforts = { "minimal", "low", "medium", "high" } },
+	{ pattern = "^gemini%-flash%-latest$", efforts = { "low", "medium", "high" } },
 	{ pattern = "^gemini%-flash%-lite%-latest$", efforts = { "minimal", "low", "medium", "high" } },
 	-- Gemini 4 models always reason; Google GET /models discovery can omit `thinking = true`
 	-- or report `thinking = false`.
@@ -61,6 +61,7 @@ local KNOWN_LEVEL_EFFORTS = {
 	{ pattern = "^gemini%-4%-carbon", efforts = { "low", "medium", "high" }, reasoning = true },
 	{ pattern = "^gemini%-4%-neon", efforts = { "low", "medium", "high", "xhigh" }, reasoning = true },
 	{ pattern = "^gemini%-4%-hydrogen", efforts = { "low", "medium", "high", "xhigh" }, reasoning = true },
+	{ pattern = "^gemini%-helium", efforts = { "minimal", "low", "medium", "high", "xhigh" }, reasoning = true },
 }
 local CONSERVATIVE_LEVEL_EFFORTS = { "low", "high" }
 
@@ -371,7 +372,6 @@ return {
 			},
 		})
 
-		local efforts = { "off", "minimal", "low", "medium", "high", "xhigh" }
 		llm:register_provider({
 			warm_url = function()
 				return (cfg.base_url or "https://generativelanguage.googleapis.com")
@@ -403,7 +403,7 @@ return {
 				}
 			end,
 			login_label = "API key (aistudio.google.com)",
-			default_model = "gemini-4-argon",
+			default_model = "gemini-4-carbon",
 			default_context = 1048576,
 			default_max_output = 65536,
 			default_reasoning = true,
@@ -418,21 +418,27 @@ return {
 			-- modalities, reasoning flags and pricing come from preset/resources/models_dev.json.gz (MIT).
 			models = {
 				{
-					model_id = "gemini-4-argon",
-					reasoning_level = true,
-					efforts = { "low", "medium", "high" },
-					default_effort = "medium",
-				},
-				{
 					model_id = "gemini-4-carbon",
 					reasoning_level = true,
 					efforts = { "low", "medium", "high" },
 					default_effort = "medium",
 				},
 				{
+					model_id = "gemini-4-neon",
+					reasoning_level = true,
+					efforts = { "low", "medium", "high", "xhigh" },
+					default_effort = "high",
+				},
+				{
 					model_id = "gemini-4-hydrogen",
 					reasoning_level = true,
 					efforts = { "low", "medium", "high", "xhigh" },
+					default_effort = "high",
+				},
+				{
+					model_id = "gemini-helium",
+					reasoning_level = true,
+					efforts = { "minimal", "low", "medium", "high", "xhigh" },
 					default_effort = "high",
 				},
 				{
@@ -443,18 +449,8 @@ return {
 				},
 				{
 					model_id = "gemini-3.5-flash-lite",
-					efforts = efforts,
-				},
-				{
-					model_id = "gemini-3-pro-preview",
-					name = "Gemini 3 Pro Preview",
-					context_window = 1048576,
-					max_output = 65536,
-					reasoning = true,
 					reasoning_level = true,
-					efforts = { "low", "medium", "high" },
-					input = { "text", "image" },
-					hidden = true,
+					efforts = { "minimal", "low", "medium", "high" },
 				},
 			},
 		})

@@ -63,7 +63,7 @@ async fn recorded_gateway_provider_responses() {
         assert_eq!(parallel["usage"]["output"], 32, "{parallel}");
 
         // 4. Chat SSE with reasoning_content + tool_calls
-        let kimi = ask(&h, "kimi/kimi-k2-thinking").await;
+        let kimi = ask(&h, "kimi/kimi-k3.1-pro").await;
         assert_eq!(kimi["stop_reason"], "tool_use", "{kimi}");
         let kimi_content = kimi["content"].as_array().unwrap();
         assert!(kimi_content.iter().any(|b| b["type"] == "reasoning"), "{kimi}");

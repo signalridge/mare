@@ -61,7 +61,7 @@ For non-interactive use, set the environment variable instead; nothing is writte
 
 ```sh
 export ANTHROPIC_API_KEY=...
-mare -p -m anthropic/claude-sonnet-5-5 "summarize the diff"
+mare -p -m anthropic/claude-sonnet-5-6 "summarize the diff"
 ```
 
 To read a key from a password manager, give `api_key` a command. The command runs on demand, and its output is cached until the helper reports `expires_at` or a request returns 401:
@@ -84,8 +84,8 @@ To set a default, use `init.lua`:
 ```lua
 mare.setup {
   model = "openai/gpt-6-luna",
-  favorite_models = { "openai/gpt-6-luna", "anthropic/claude-sonnet-5-5" },
-  fallback_models = { "google/gemini-2.5-pro" },   -- tried when the current model fails after its retries (overloaded, quota, missing, rate limit, server or connection error)
+  favorite_models = { "openai/gpt-6-luna", "anthropic/claude-sonnet-5-6" },
+  fallback_models = { "google/gemini-4-carbon" },   -- tried when the current model fails after its retries (overloaded, quota, missing, rate limit, server or connection error)
 }
 ```
 
@@ -185,16 +185,16 @@ mare.provider("claude-proxy", {
   base_url = "https://gateway.example.com/anthropic",
   api_key = "CLAUDE_PROXY_API_KEY",
   headers = { ["x-team"] = "infra" },
-  default_model = "claude-sonnet-5-5",
+  default_model = "claude-sonnet-5-6",
   models = {
-    { model_id = "claude-sonnet-5-5", context_window = 200000, max_output = 32000, reasoning = true, adaptive = true },
+    { model_id = "claude-sonnet-5-6", context_window = 200000, max_output = 32000, reasoning = true, adaptive = true },
   },
 })
 ```
 
 ```sh
 mare -m lab/qwen3
-mare -m claude-proxy/claude-sonnet-5-5
+mare -m claude-proxy/claude-sonnet-5-6
 ```
 
 Common fields across all four wires: `no_key = true` for a server without authentication, `list_models = false` to disable catalog fetches (`GET /models` or `GET /v1/models`), `api_key` / `api_key_env`, `default_model`, `default_context`, `default_max_output`, `default_reasoning`, `key_prefixes`, `models_dev` (a models.dev provider id, or `false` to disable enrichment), `headers`, `query_params`, `retries`, `stream_idle_timeout_ms`, `connect_timeout_ms`, `drop_fields`, `transport` and `proxy`. For `anthropic` (`anthropic-messages`) endpoints, provider-level `auth` (`"x-api-key"` or `"bearer"`), `replay_unsigned_reasoning`, `fine_grained_tool_streaming`, `reasoning_budgets`, `reasoning_display`, `supports_long_cache_retention` and explicit `tool_update = "addition_only"` (off by default on custom endpoints) are also supported. For `responses` (`openai-responses`) endpoints that use the WebSocket (`transport = "websocket"`), `incremental = true` sends a request that only appends to the previous one as just the new items with `previous_response_id` (off by default: the server must support it; HTTP always sends the full input); on `providers.openai` it overrides the `provider-openai` option `incremental`, which is on only for `api.openai.com` and `chatgpt.com`. For `chat` (`openai-chat`) endpoints, `dialect` (`"deepseek"`, `"openrouter"`, `"kimi"`, `"cerebras"`, `"zai"`, `"together"`, `"qwen"`, …), `effort_param` (`"reasoning_effort"` or `"openrouter"`), `reasoning_format`, `max_tokens_key` (`"max_tokens"` or `"max_completion_tokens"`, default `"max_tokens"`), `cache_control_format`, `needs_reasoning_placeholder`, and per-model `structured_output` (`false` downgrades `output_schema` requests from `json_schema` to `{ type = "json_object" }` and records the adjustment) select protocol quirks without tying behaviour to the provider name; narrower fields take precedence over `dialect`, which in turn takes precedence over host and model-id detection.

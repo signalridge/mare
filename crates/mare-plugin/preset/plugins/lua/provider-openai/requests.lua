@@ -1293,18 +1293,22 @@ return function(D)
 				end
 			end,
 		},
-		-- Offline fallback seeds keep only fields absent from the bundled models.dev snapshot
-		-- (measured input windows, verbosity, truncation, reasoning_summary, efforts, default_effort,
-		-- tool_update); names, limits, modalities, reasoning flags and pricing come from
-		-- preset/resources/models_dev.json.gz (MIT).
+		-- Offline fallback seeds keep only fields absent from the bundled models.dev snapshot (verbosity,
+		-- truncation, reasoning_summary, efforts, default_effort); names, windows, limits, modalities,
+		-- reasoning flags and pricing come from preset/resources/models_dev.json.gz (MIT).
 		models = {
+			{
+				model_id = "gpt-6.3-astra",
+				reasoning_summary = true,
+				verbosity = "low",
+				truncation = { mode = "tokens", limit = 10000 },
+			},
 			{
 				model_id = "gpt-6.2-sol",
 				reasoning_summary = true,
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },
 				efforts = { "low", "medium", "high", "xhigh", "max" },
-				tool_update = "addition_only",
 			},
 			{
 				model_id = "gpt-6.2-astra",
@@ -1312,38 +1316,28 @@ return function(D)
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },
 				efforts = { "low", "medium", "high", "xhigh", "max" },
-				tool_update = "addition_only",
 			},
 			{
 				model_id = "gpt-6.1-terra",
-				context_window = 921000,
-				context_window_measured = true,
 				reasoning_summary = true,
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },
 				efforts = { "off", "low", "medium", "high", "xhigh", "max" },
-				tool_update = "addition_only",
 			},
 			{
 				model_id = "gpt-6.1-sol",
-				context_window = 500000,
-				context_window_measured = true,
 				reasoning_summary = true,
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },
 				efforts = { "low", "medium", "high", "xhigh", "max" },
-				tool_update = "addition_only",
 			},
 			{
 				model_id = "gpt-6-luna",
-				context_window = 272000,
-				context_window_measured = true,
 				reasoning_summary = true,
 				verbosity = "low",
 				truncation = { mode = "tokens", limit = 10000 },
 				efforts = { "off", "low", "medium", "high", "xhigh", "max" },
 				default_effort = "max",
-				tool_update = "addition_only",
 			},
 		},
 	})
