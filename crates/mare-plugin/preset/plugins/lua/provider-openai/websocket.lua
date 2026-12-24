@@ -4,10 +4,14 @@ return function(D)
 	local ctx, cfg, M = D.ctx, D.cfg, D.M
 	local llm = D.auth.llm
 	local lib = require("mare_lib")
+	local continuation = require("provider-openai.continuation")
 
 	-- Responses over WebSocket (
 	-- core/src/client.rs): `response.create` frames, the same JSON events as SSE, one
-	-- connection per (session, provider, credential, proxy, endpoint) reused across turns.
+	-- connection per (session, provider, credential, proxy, endpoint) reused across turns; on the
+	-- built-in provider at api.openai.com / chatgpt.com (option `incremental`, default on) and on
+	-- endpoints with `incremental = true` a request continues the connection's last response
+	-- (`continuation`).
 	local WS_BETA = "responses_websockets=2026-02-06"
 	local ws_conns = {} -- scope_key → { conn, key, session_id, provider, gen, busy, pooled }
 	local active_entries = {} -- active unpooled/in-use entries → true (closed on scope/plugin retirement)
@@ -206,6 +210,11 @@ return function(D)
 			end
 		end
 	end
+	--- OpenAI's own Responses hosts (not a gateway or relay behind a custom base URL)
+	local function openai_host(url)
+		local host = type(url) == "string" and url:match("^https?://([^/:]+)") or nil
+		return host == "api.openai.com" or host == "chatgpt.com"
+	end
 	local function ws_wanted(ev_or_prov, url)
 		local ev = (type(ev_or_prov) == "table" and ev_or_prov.request ~= nil) and ev_or_prov
 			or {
@@ -241,17 +250,7 @@ return function(D)
 		if t ~= "auto" or not websocket_ok then
 			return false
 		end
-		-- the WebSocket client doesn't go through HTTP proxies: keep HTTP when one is set
-		if effective_proxy(prov_name, ev.proxy, ev.request) ~= "" then
-			return false
-		end
-		for _, k in ipairs({ "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy" }) do
-			if (mare.env(k) or "") ~= "" then
-				return false
-			end
-		end
-		local host = type(target_url) == "string" and target_url:match("^https?://([^/:]+)") or nil
-		return host == "api.openai.com" or host == "chatgpt.com"
+		return openai_host(target_url)
 	end
 	--- a response-like object over a (reused) WebSocket, or nil + reason to fall back to HTTP
 	local function ws_response(ev_or_prov, opt_wire, opt_req, opt_can_cap_reply)
@@ -287,7 +286,8 @@ return function(D)
 			meta["x-codex-turn-state"] = turn_state_val
 			frame.client_metadata = meta
 		end
-		local text = mare.json.encode(frame)
+		local official = type(ev.endpoint) == "table" and ev.endpoint.official_openai == true and openai_host(wire.url)
+		local plan = continuation.plan(frame, llm:provider_config(prov_name).incremental, cfg.incremental, official)
 		if disposed then
 			return nil, { aborted = true, message = "openai websocket pool disposed" }
 		end
@@ -371,7 +371,9 @@ return function(D)
 				end
 			end
 			-- a connection the server dropped between turns: reconnect once (unless retired)
-			if entry and not pcall(entry.conn.send, entry.conn, text, { cancel = cancel }) then
+			if
+				entry and not pcall(entry.conn.send, entry.conn, continuation.text(plan, entry), { cancel = cancel })
+			then
 				local retired_now = disposed
 					or entry.retired
 					or current_gen(key) ~= gen_at_start
@@ -420,6 +422,8 @@ return function(D)
 			local ok, c = pcall(mare.http.websocket, {
 				url = ws_url(wire.url),
 				headers = headers,
+				-- the route HTTP requests take (blank: HTTP(S)_PROXY / ALL_PROXY / NO_PROXY), as in the pool key
+				proxy = effective_proxy(ev.provider, ev.proxy, wire),
 				timeout_ms = ev.connect_timeout_ms
 					or (type(wire) == "table" and wire.connect_timeout_ms)
 					or cfg.websocket_connect_timeout_ms,
@@ -456,7 +460,7 @@ return function(D)
 			if can_pool then
 				ws_conns[key] = entry
 			end
-			local sok, serr = pcall(c.send, c, text, { cancel = dial_cancel })
+			local sok, serr = pcall(c.send, c, continuation.text(plan, entry), { cancel = dial_cancel })
 			if not sok then
 				local retired_now = disposed
 					or dial.cancelled
@@ -530,6 +534,7 @@ return function(D)
 			entry.last_activity_ms = mare.task.clock()
 			local j = mare.json.decode(msg)
 			if type(j) == "table" then
+				continuation.observe(entry, j)
 				-- An error event ends the stream; invalidate and close the cached connection even
 				-- when there is no status/status_code so trailing frames are never reused.
 				if j.type == "error" then

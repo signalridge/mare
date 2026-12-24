@@ -68,7 +68,7 @@ provider 按以下顺序读取密钥：`init.lua` 中的 `api_key` 选项、`mar
 
 | 变量 | 效果 |
 |---|---|
-| `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`（大小写均可） | mare 自身请求使用的 HTTP 和 HTTPS 代理。mare 启动的命令原样继承它们，但在限制网络的沙箱中例外：那里 mare 会把代理变量设为自己的本地过滤代理，并清空 `NO_PROXY`。不支持 SOCKS 代理和 PAC 文件，会报错失败，而不是直接连接。 |
+| `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`（大小写均可） | mare 自身请求使用的 HTTP 和 HTTPS 代理，包括 OpenAI Responses WebSocket（通过 `CONNECT` 隧道）。mare 启动的命令原样继承它们，但在限制网络的沙箱中例外：那里 mare 会把代理变量设为自己的本地过滤代理，并清空 `NO_PROXY`。不支持 SOCKS 代理和 PAC 文件，会报错失败，而不是直接连接。 |
 | `NO_PROXY`（大小写均可） | 绕过代理的主机。设置了代理而没有设置 `NO_PROXY` 时，mare 启动的命令会得到 `NO_PROXY=localhost,127.0.0.1,::1`。 |
 | `MARE_CA_CERTIFICATE` | 额外受信任 CA 证书的 PEM 包。设置后，它是唯一的自定义来源。 |
 | `SSL_CERT_FILE` | PEM 包，在未设置 `MARE_CA_CERTIFICATE` 时使用。 |
@@ -76,7 +76,7 @@ provider 按以下顺序读取密钥：`init.lua` 中的 `api_key` 选项、`mar
 
 证书会添加到系统根证书之上；mare 自己不捆绑任何证书。指定的文件无法读取或不含证书，属于错误。
 
-当 `transport = "auto"` 时，如果设置了 `HTTPS_PROXY` 或 `ALL_PROXY`（大小写均可），OpenAI 请求会使用 HTTP 而不是 WebSocket，因为 WebSocket 客户端不经过 HTTP 代理。
+当 `transport = "auto"` 时，OpenAI 官方端点的请求使用 WebSocket，并经过与 HTTP 请求相同的代理（provider 的 `proxy`，否则为 `HTTPS_PROXY` / `ALL_PROXY`，`NO_PROXY` 中的主机除外；代理 URL 中的凭据作为 `Proxy-Authorization` 发送）。代理拒绝建立隧道或 WebSocket 无法连接时，mare 对该请求改用 HTTP；连续失败两次后，mare 在一分钟内都使用 HTTP，之后再尝试 WebSocket；服务器本身拒绝升级（例如 `HTTP 404` 或 `426`）时，本会话剩余时间内都使用 HTTP。在连接 `api.openai.com` 或 `chatgpt.com` 的 WebSocket 上，如果一次请求只是在上一次的基础上追加内容，mare 只发送新增的项并带上 `previous_response_id`；把 `provider-openai` 的选项 `incremental` 设为 `false` 则每次都发送完整输入。使用自定义 `base_url` 时，以及其他使用 WebSocket 的 `wire_api = "responses"` 端点，mare 默认发送完整输入，provider 设置 `incremental = true` 后才增量发送（内置 provider 用 `providers.openai.incremental`，它优先于 `provider-openai` 的选项）；此时服务端必须支持这种 Responses WebSocket 续接。HTTP 始终发送完整输入。
 
 ## 终端与显示
 

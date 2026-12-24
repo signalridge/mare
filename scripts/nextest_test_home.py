@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Give each nextest list/run process a private, disposable set of home paths."""
+"""Give each nextest list/run process a private, disposable set of home paths and no inherited
+proxy settings."""
 
 import os
 import re
@@ -11,6 +12,13 @@ import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
+
+# what hyper/reqwest read for the proxy route (REQUEST_METHOD turns it off), in both casings
+_PROXY_VARIABLES = tuple(
+    name
+    for base in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
+    for name in (base, base.lower())
+) + ("REQUEST_METHOD",)
 
 _HANDLED_SIGNALS = (
     signal.SIGINT,
@@ -480,6 +488,10 @@ def _run(command, *, doctest_harness=False, doctest_child=False):
         )
         env.setdefault("CARGO_HOME", str(original_home / ".cargo"))
         env.setdefault("RUSTUP_HOME", str(original_home / ".rustup"))
+        if env.get("MARE_TEST_ALLOW_LIVE") != "1":
+            # tests set the proxy they test; the developer's own must not route or refuse them
+            for variable in _PROXY_VARIABLES:
+                env.pop(variable, None)
         for variable, name in [
             ("HOME", "home"),
             ("USERPROFILE", "home"),

@@ -68,7 +68,7 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 
 | 変数 | 効果 |
 |---|---|
-| `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY` (大文字小文字どちらでも) | mare 自身のリクエスト用の HTTP と HTTPS のプロキシ。mare が起動するコマンドは、これらをそのまま継承します。ただしネットワークを制限するサンドボックスでは、mare が自前のローカルフィルタリングプロキシをプロキシ変数に設定し、`NO_PROXY` を空にします。SOCKS プロキシと PAC ファイルには対応しておらず、直接接続せずにエラーで失敗します。 |
+| `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY` (大文字小文字どちらでも) | mare 自身のリクエスト用の HTTP と HTTPS のプロキシ。OpenAI Responses WebSocket も含みます (`CONNECT` でトンネル)。mare が起動するコマンドは、これらをそのまま継承します。ただしネットワークを制限するサンドボックスでは、mare が自前のローカルフィルタリングプロキシをプロキシ変数に設定し、`NO_PROXY` を空にします。SOCKS プロキシと PAC ファイルには対応しておらず、直接接続せずにエラーで失敗します。 |
 | `NO_PROXY` (大文字小文字どちらでも) | プロキシを経由しないホスト。プロキシが設定されていて `NO_PROXY` がない場合、mare が起動するコマンドには `NO_PROXY=localhost,127.0.0.1,::1` が設定されます。 |
 | `MARE_CA_CERTIFICATE` | 追加で信頼する CA 証明書の PEM バンドル。設定した場合、これが唯一のカスタムの取得元になります。 |
 | `SSL_CERT_FILE` | PEM バンドル。`MARE_CA_CERTIFICATE` が設定されていない場合に使われます。 |
@@ -76,7 +76,7 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 
 証明書はシステムのルートに追加されます。mare 自身は何も同梱していません。指定されたファイルが読み取れない、または証明書を含まない場合は、エラーになります。
 
-`transport = "auto"` の場合、WebSocket クライアントは HTTP プロキシを通らないため、`HTTPS_PROXY` または `ALL_PROXY` (大文字小文字どちらでも) が設定されていると、OpenAI のリクエストは WebSocket ではなく HTTP を使います。
+`transport = "auto"` の場合、OpenAI の公式エンドポイントへのリクエストは WebSocket を使い、HTTP リクエストと同じプロキシを通ります (プロバイダーの `proxy`、なければ `HTTPS_PROXY` / `ALL_PROXY`。`NO_PROXY` のホストは除きます。プロキシ URL の認証情報は `Proxy-Authorization` として送られます)。プロキシがトンネルを拒否した場合や WebSocket が接続できない場合、mare はそのリクエストに HTTP を使います。これが 2 回続くと 1 分間は HTTP を使い、その後 WebSocket を再試行します。サーバー自体がアップグレードを拒否した場合 (たとえば `HTTP 404` や `426`) は、セッションの残りの間 HTTP を使います。`api.openai.com` または `chatgpt.com` への WebSocket 上では、前回のリクエストに追記するだけのリクエストは新しい項目だけを `previous_response_id` 付きで送ります。`provider-openai` のオプション `incremental = false` にすると毎回完全な入力を送ります。カスタムの `base_url` を使う場合や、WebSocket を使うほかの `wire_api = "responses"` エンドポイントでは、プロバイダーが `incremental = true` を設定しない限り完全な入力を送ります (組み込みプロバイダーでは `providers.openai.incremental` で、`provider-openai` のオプションより優先されます)。その場合、サーバーはこの Responses WebSocket の継続に対応している必要があります。HTTP では常に完全な入力を送ります。
 
 ## ターミナルと表示
 
