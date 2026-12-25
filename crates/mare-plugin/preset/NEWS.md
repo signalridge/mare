@@ -3,6 +3,18 @@
 Shown once after an update (`mare.o.news = false` turns it off). Newest first; one section per
 version, `## <version>`.
 
+## 1.3.0
+
+- ChatGPT/OpenAI Responses WebSocket: a request that only appends to the previous one sends `previous_response_id` and just the new input, as Codex does (`mare.plugin("provider-openai", { incremental = false })` turns it off; other hosts opt in with `providers.openai.incremental = true`), and with a proxy set the WebSocket now tunnels through it instead of bypassing it or always switching to HTTP (`#1187`, `#1195`).
+- ChatGPT models use their full context window by default (872K for `gpt-6-luna`, opt out with `full_context_window = false`), and encrypted reasoning no longer inflates the local token estimate, which made auto-compaction fire far too early (`#1196`).
+- Bundled models refreshed for every built-in provider, and a partial user `models` entry keeps a listed model's metadata (`#1197`, `#1201`).
+- Plugins: a policy deny can carry a `kind` mapped to the headless exit code, and a wire endpoint can carry a `sign` hook for request-signing providers (`#1183`).
+- Agent: discarded retries are counted in `/usage`, an empty reply is retried once instead of the whole ladder, and repeated output-limit cuts during tool calls end the turn (`#1178`).
+- Sandbox: confined commands can no longer read standard credential stores (`~/.ssh`, `~/.aws`, `~/.gnupg`, `auth.json`, …), `.agents` is protected like `.mare`, and "Allow and remember" no longer saves over-broad prefixes such as `rm` (`#1179`).
+- Sessions: `-c` skips archived sessions, subagents keep their narrowing on resume, and resuming a compressed session no longer loses a race with the cold-compression sweep (`#1181`, `#1208`).
+- TUI: resumed sessions show only the current branch, `/earlier` loads older messages, and fullscreen no longer re-renders the whole session on dock height changes (`#1182`).
+- Plugin manager and HTTP: a bad third-party catalog entry no longer disables every extra, tool names are validated for every caller, and the SOCKS/PAC proxy error judges only the proxy a request would use (`#1177`, `#1202`).
+
 ## 1.2.2
 
 - Subagents: `wait()` reports host failures as `failed` rather than `cancelled`, a subagent resumed from disk keeps its type system prompt (with the read-only sandbox note once), and an in-memory resume right after `wait()` no longer drops the previous run's `end` record (`#1111`, `#1121`).
