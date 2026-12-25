@@ -2398,6 +2398,19 @@ fn oauth_metadata_addresses_follow_the_used_endpoints_only() {
 
     // Non-loopback resources keep the adapter's per-request check; nothing is refused up front.
     assert!(check_metadata_addresses("https://mcp.example.test/mcp", &meta, &env, true).is_ok());
+
+    // The loopback manager's raw client skips the adapter, so the endpoints' proxy is judged here.
+    let meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
+        "issuer": "http://127.0.0.1:9/mcp",
+        "authorization_endpoint": "https://auth.example.com/authorize",
+        "token_endpoint": "https://auth.example.com/token",
+        "response_types_supported": ["code"],
+        "code_challenge_methods_supported": ["S256"]
+    }))
+    .unwrap();
+    let socks = |k: &str| (k == "HTTPS_PROXY").then(|| "socks5://127.0.0.1:1080".to_string());
+    let err = check_metadata_addresses("http://127.0.0.1:9/mcp", &meta, &socks, false).unwrap_err();
+    assert!(err.contains("SOCKS proxies are not supported"), "{err}");
 }
 
 /// Dynamic client registration for a loopback resource still follows its redirects (rmcp asks

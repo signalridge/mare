@@ -13,33 +13,41 @@ pub const PROXY_VARS: &[&str] = &["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "h
 pub const DEFAULT_NO_PROXY: &str = "localhost,127.0.0.1,::1";
 
 /// Err with a readable message when the proxy a request to `url` would use is something
-/// mare.http can't use. The proxy is picked as hyper-util's matcher (the one reqwest uses) picks
-/// it: `HTTP_PROXY` for `http://` / `ws://`, `HTTPS_PROXY` for `https://` / `wss://` (uppercase
-/// first; a set uppercase name hides the lowercase one), `ALL_PROXY` when that is unset or blank,
-/// and none for a `NO_PROXY` host.
+/// mare.http can't use. The proxy is picked by hyper-util's matcher (the one reqwest uses), fed
+/// the same variables: `HTTP_PROXY` for `http://` / `ws://`, `HTTPS_PROXY` for `https://` /
+/// `wss://` (the first set name, uppercase first), `ALL_PROXY` when that value does not parse as a
+/// proxy URL, and none for a `NO_PROXY` host. Each value it would read is tested on its raw text,
+/// so a SOCKS or PAC value it can't parse is refused too instead of meaning a direct connection.
 pub fn check_supported(url: &url::Url, env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
-    let scheme_vars = match url.scheme() {
-        "http" | "ws" => ["HTTP_PROXY", "http_proxy"],
-        "https" | "wss" => ["HTTPS_PROXY", "https_proxy"],
+    use hyper_util::client::proxy::matcher::Matcher;
+    let (scheme, scheme_vars) = match url.scheme() {
+        "http" | "ws" => ("http", ["HTTP_PROXY", "http_proxy"]),
+        "https" | "wss" => ("https", ["HTTPS_PROXY", "https_proxy"]),
         _ => return Ok(()),
     };
-    let first_set = |names: [&'static str; 2]| {
-        names.into_iter().find_map(|k| env(k).map(|v| (k, v))).filter(|(_, v)| !v.trim().is_empty())
-    };
-    let Some((k, v)) = first_set(scheme_vars).or_else(|| first_set(["ALL_PROXY", "all_proxy"])) else {
-        return Ok(());
-    };
-    if crate::http::no_proxy_matches(url, env) {
+    let mut target = url.clone();
+    let Ok(()) = target.set_scheme(scheme) else { return Ok(()) };
+    let Ok(uri) = target.as_str().parse::<http::Uri>() else { return Ok(()) };
+    let first_set = |names: [&'static str; 2]| names.into_iter().find_map(|k| env(k).map(|v| (k, v)));
+    let no = first_set(["NO_PROXY", "no_proxy"]).map(|(_, v)| v).unwrap_or_default();
+    if Matcher::builder().http("http://p").https("http://p").no(no).build().intercept(&uri).is_none() {
         return Ok(());
     }
-    let lower = v.trim().to_ascii_lowercase();
-    if lower.starts_with("socks") {
-        return Err(format!(
-            "{k}={v}: SOCKS proxies are not supported — set an HTTP or HTTPS proxy (e.g. http://host:port)"
-        ));
-    }
-    if lower.ends_with(".pac") || lower.starts_with("pac+") || lower.contains(".pac?") {
-        return Err(format!("{k}={v}: PAC files are not supported — set the proxy URL itself (e.g. http://host:port)"));
+    let parses = |v: &str| Matcher::builder().http(v).https(v).build().intercept(&uri).is_some();
+    let chosen = first_set(scheme_vars);
+    let all = chosen.as_ref().is_none_or(|(_, v)| !parses(v)).then(|| first_set(["ALL_PROXY", "all_proxy"]));
+    for (k, v) in chosen.into_iter().chain(all.flatten()).filter(|(_, v)| !v.trim().is_empty()) {
+        let lower = v.trim().to_ascii_lowercase();
+        if lower.starts_with("socks") {
+            return Err(format!(
+                "{k}={v}: SOCKS proxies are not supported — set an HTTP or HTTPS proxy (e.g. http://host:port)"
+            ));
+        }
+        if lower.ends_with(".pac") || lower.starts_with("pac+") || lower.contains(".pac?") {
+            return Err(format!(
+                "{k}={v}: PAC files are not supported — set the proxy URL itself (e.g. http://host:port)"
+            ));
+        }
     }
     Ok(())
 }
@@ -114,6 +122,23 @@ mod tests {
         let pac = [("HTTPS_PROXY", "http://proxy:3128"), ("HTTP_PROXY", "http://wpad/proxy.pac")];
         assert!(check("https://api.example.com/", &pac).is_ok());
         assert!(check("http://api.example.com/", &pac).unwrap_err().contains("PAC files are not supported"));
+    }
+
+    /// reqwest still sends these requests through the SOCKS `ALL_PROXY`, so they must get the
+    /// SOCKS error: its NoProxy reads `host:port` as a domain that never matches, and a scheme
+    /// value it cannot parse falls back to `ALL_PROXY`.
+    #[test]
+    fn the_proxy_is_judged_as_reqwest_picks_it() {
+        let e =
+            check("https://api.example.com/", &[("ALL_PROXY", "socks5://h:1"), ("NO_PROXY", "api.example.com:443")]);
+        assert!(e.unwrap_err().contains("ALL_PROXY=socks5://h:1: SOCKS proxies are not supported"));
+        for bad in ["ftp://p:1", "http://bad host:1"] {
+            let e = check("https://a.b/", &[("HTTPS_PROXY", bad), ("ALL_PROXY", "socks5://p:1")]).unwrap_err();
+            assert!(e.contains("ALL_PROXY=socks5://p:1: SOCKS"), "{bad}: {e}");
+        }
+        // a PAC value hyper-util can't parse would otherwise mean a silent direct connection
+        let e = check("https://a.b/", &[("HTTPS_PROXY", "pac+http://wpad/x")]).unwrap_err();
+        assert!(e.contains("PAC files are not supported"), "{e}");
     }
 
     #[test]

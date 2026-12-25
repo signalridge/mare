@@ -1331,18 +1331,17 @@ pub(crate) async fn discover(
 }
 
 /// The OAuth client endpoints the client itself will call must also pass the metadata address
-/// policy. `AuthorizationManager::new_allowing_private_addresses` (used for a loopback resource)
-/// installs rmcp's address filter through `with_client`, which has no filter, so a private IP
-/// authorization server could otherwise name a link-local token or registration endpoint. The
-/// authorization endpoint is opened by the user's browser, not by mare.
+/// policy and the proxy check. `AuthorizationManager::new_allowing_private_addresses` (used for a
+/// loopback resource) installs rmcp's address filter through `with_client`, which has no filter
+/// and skips the adapter, so a private IP authorization server could otherwise name a link-local
+/// token or registration endpoint. The authorization endpoint is opened by the browser, not mare.
 fn check_metadata_addresses(
     server_url: &str,
     meta: &AuthorizationMetadata,
     env: &dyn Fn(&str) -> Option<String>,
     register: bool,
 ) -> Result<(), String> {
-    // The adapter checks every non-loopback request itself. Only the private-allowing manager
-    // (loopback resources) needs its client-called endpoints checked up front.
+    // The adapter checks every non-loopback request itself; only loopback resources need this.
     if !is_loopback(server_url) {
         return Ok(());
     }
@@ -1363,6 +1362,7 @@ fn check_metadata_addresses(
                 mare_shared::redact::redact_str(endpoint)
             ));
         }
+        crate::proxyenv::check_supported(&url, env).map_err(|e| format!("{field}: {e}"))?;
     }
     Ok(())
 }
