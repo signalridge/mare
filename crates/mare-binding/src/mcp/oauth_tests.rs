@@ -2422,12 +2422,16 @@ fn oauth_loopback_endpoints_judge_the_proxy_reqwest_would_use() {
     }
     let err = check().unwrap_err();
     assert!(err.contains("token_endpoint: HTTPS_PROXY=socks5://127.0.0.1:1080: SOCKS proxies"), "{err}");
-    // SAFETY: as above.
-    unsafe {
-        std::env::set_var("HTTPS_PROXY", "");
-        std::env::set_var("https_proxy", "socks5://127.0.0.1:1080");
+    // Windows environment names are case-insensitive, so the two casings can't differ there.
+    #[cfg(not(windows))]
+    {
+        // SAFETY: as above.
+        unsafe {
+            std::env::set_var("HTTPS_PROXY", "");
+            std::env::set_var("https_proxy", "socks5://127.0.0.1:1080");
+        }
+        assert!(check().is_ok(), "reqwest takes the blank HTTPS_PROXY, never https_proxy");
     }
-    assert!(check().is_ok(), "reqwest takes the blank HTTPS_PROXY, never https_proxy");
 }
 
 /// rmcp's loopback discovery fetches metadata through the raw client unchecked, so that client's
@@ -2436,11 +2440,15 @@ fn oauth_loopback_endpoints_judge_the_proxy_reqwest_would_use() {
 #[tokio::test]
 async fn oauth_loopback_client_refuses_a_proxy_value_that_would_go_direct() {
     let mode = AuthManagerMode::ProductionPathNoOfflineGuard;
-    // the last case: reqwest takes the blank HTTP_PROXY, so http falls back to the SOCKS ALL_PROXY
-    for (vars, want) in [
+    let mut cases = vec![
         (&[("HTTP_PROXY", "pac+http://127.0.0.1:1/proxy")][..], "HTTP_PROXY=pac+http://127.0.0.1:1/proxy: PAC files"),
-        (&[("https_proxy", "socks://127.0.0.1:1080/")], "https_proxy=socks://127.0.0.1:1080/: SOCKS proxies"),
-        (
+        // Windows reads `https_proxy` back under the uppercase name
+        (&[("https_proxy", "socks://127.0.0.1:1080/")], "=socks://127.0.0.1:1080/: SOCKS proxies"),
+    ];
+    // reqwest takes the blank HTTP_PROXY, so http falls back to the SOCKS ALL_PROXY; Windows
+    // environment names are case-insensitive, so the two casings can't differ there
+    if cfg!(not(windows)) {
+        cases.push((
             &[
                 ("HTTPS_PROXY", "http://p:1"),
                 ("HTTP_PROXY", ""),
@@ -2448,8 +2456,9 @@ async fn oauth_loopback_client_refuses_a_proxy_value_that_would_go_direct() {
                 ("ALL_PROXY", "socks://x:1"),
             ],
             "ALL_PROXY=socks://x:1: SOCKS proxies",
-        ),
-    ] {
+        ));
+    }
+    for (vars, want) in cases {
         // SAFETY: nextest runs each test in its own process.
         unsafe {
             for name in crate::proxyenv::PROXY_VARS.iter().chain(&["NO_PROXY", "no_proxy"]) {

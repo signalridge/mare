@@ -10,6 +10,8 @@ use super::*;
 
 const CHILD: &str = "MARE_TEST_CREDENTIAL_STORES";
 
+// ssh_key, aws and control are read only by the bwrap (Linux) test
+#[cfg_attr(not(target_os = "linux"), expect(dead_code))]
 struct Home {
     home: PathBuf,
     ws: PathBuf,
