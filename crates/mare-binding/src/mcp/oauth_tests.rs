@@ -2400,6 +2400,70 @@ fn oauth_metadata_addresses_follow_the_used_endpoints_only() {
     assert!(check_metadata_addresses("https://mcp.example.test/mcp", &meta, &env, true).is_ok());
 }
 
+/// The loopback manager's raw client skips the adapter, so its endpoints' proxy is judged up front,
+/// from the variables as reqwest reads them: a set but blank `HTTPS_PROXY` hides `https_proxy`.
+#[test]
+fn oauth_loopback_endpoints_judge_the_proxy_reqwest_would_use() {
+    let meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
+        "issuer": "http://127.0.0.1:9/mcp",
+        "authorization_endpoint": "https://auth.example.com/authorize",
+        "token_endpoint": "https://auth.example.com/token",
+        "response_types_supported": ["code"],
+        "code_challenge_methods_supported": ["S256"]
+    }))
+    .unwrap();
+    let check = || check_metadata_addresses("http://127.0.0.1:9/mcp", &meta, &crate::cacerts::process_env, false);
+    // SAFETY: nextest runs each test in its own process, and this synchronous test starts no thread.
+    unsafe {
+        for k in crate::proxyenv::PROXY_VARS.iter().chain(&["NO_PROXY", "no_proxy"]) {
+            std::env::remove_var(k);
+        }
+        std::env::set_var("HTTPS_PROXY", "socks5://127.0.0.1:1080");
+    }
+    let err = check().unwrap_err();
+    assert!(err.contains("token_endpoint: HTTPS_PROXY=socks5://127.0.0.1:1080: SOCKS proxies"), "{err}");
+    // SAFETY: as above.
+    unsafe {
+        std::env::set_var("HTTPS_PROXY", "");
+        std::env::set_var("https_proxy", "socks5://127.0.0.1:1080");
+    }
+    assert!(check().is_ok(), "reqwest takes the blank HTTPS_PROXY, never https_proxy");
+}
+
+/// rmcp's loopback discovery fetches metadata through the raw client unchecked, so that client's
+/// proxies are judged from the raw process environment for any host when it is built: a `pac+` or
+/// `socks://` value hyper-util drops would otherwise be a silent direct connection.
+#[tokio::test]
+async fn oauth_loopback_client_refuses_a_proxy_value_that_would_go_direct() {
+    let mode = AuthManagerMode::ProductionPathNoOfflineGuard;
+    // the last case: reqwest takes the blank HTTP_PROXY, so http falls back to the SOCKS ALL_PROXY
+    for (vars, want) in [
+        (&[("HTTP_PROXY", "pac+http://127.0.0.1:1/proxy")][..], "HTTP_PROXY=pac+http://127.0.0.1:1/proxy: PAC files"),
+        (&[("https_proxy", "socks://127.0.0.1:1080/")], "https_proxy=socks://127.0.0.1:1080/: SOCKS proxies"),
+        (
+            &[
+                ("HTTPS_PROXY", "http://p:1"),
+                ("HTTP_PROXY", ""),
+                ("http_proxy", "http://p:1"),
+                ("ALL_PROXY", "socks://x:1"),
+            ],
+            "ALL_PROXY=socks://x:1: SOCKS proxies",
+        ),
+    ] {
+        // SAFETY: nextest runs each test in its own process.
+        unsafe {
+            for name in crate::proxyenv::PROXY_VARS.iter().chain(&["NO_PROXY", "no_proxy"]) {
+                std::env::remove_var(name);
+            }
+            for (k, v) in vars {
+                std::env::set_var(k, v);
+            }
+        }
+        let err = auth_manager_with_env("http://127.0.0.1:9/mcp", "pac", mode, None, &|_| None).await.err().unwrap();
+        assert!(err.contains(want), "{err}");
+    }
+}
+
 /// Dynamic client registration for a loopback resource still follows its redirects (rmcp asks
 /// for `Follow` only here), while token exchange and refresh stay `Stop`.
 #[tokio::test]

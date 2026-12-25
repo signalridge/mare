@@ -371,6 +371,10 @@ async fn send_open(
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
     check_offline_url(url).map_err(rt_err)?;
     check_offline_proxy_for_url_with(url, p.route.proxy.as_deref(), &env).map_err(rt_err)?;
+    // an explicit `proxy` turns the environment's proxies off; `apply_route` checks it instead
+    if p.route.proxy.is_none() {
+        crate::proxyenv::check_url(url).map_err(rt_err)?;
+    }
     let fresh;
     let c = if p.route != Route::default() || p.redirect != Redirect::Follow || p.max_redirects != MAX_REDIRECTS {
         fresh = route_client(&p.route, p.redirect, p.max_redirects, p.fresh)?;

@@ -7,7 +7,7 @@ use std::os::unix::net::UnixListener;
 use crate::common::*;
 
 /// HTTP server on 127.0.0.1: `/redirect` answers 302 to `location`, anything else 200 "ok";
-/// records each request's Host header.
+/// records each request's Host header. As a forward proxy it answers the same way.
 pub(super) fn http_server(location: String) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::Read;
     let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -21,7 +21,7 @@ pub(super) fn http_server(location: String) -> (u16, std::sync::Arc<std::sync::M
             let req = String::from_utf8_lossy(&b[..n]).to_string();
             let host = req.lines().find_map(|l| l.strip_prefix("host: ").or(l.strip_prefix("Host: "))).unwrap_or("");
             seen.lock().unwrap().push(host.to_string());
-            let resp = if req.starts_with("GET /redirect") {
+            let resp = if req.lines().next().is_some_and(|l| l.starts_with("GET ") && l.contains("/redirect")) {
                 format!("HTTP/1.1 302 Found\r\nlocation: {location}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
             } else {
                 "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok".to_string()

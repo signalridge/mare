@@ -28,7 +28,7 @@ async fn ws_echo() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
 
 /// `HTTP_PROXY` tunnels a `ws://` connection with CONNECT, `NO_PROXY` sends it direct,
 /// `HTTPS_PROXY` tunnels `wss://` but not `ws://`, and a SOCKS `ALL_PROXY` is a clear error that
-/// opens no connection at all.
+/// opens no connection at all when it is the proxy the connection would use.
 #[tokio::test]
 async fn websocket_follows_the_proxy_environment() {
     local(async {
@@ -39,7 +39,7 @@ async fn websocket_follows_the_proxy_environment() {
         global(&h, "WS_URL", format!("ws://127.0.0.1:{ws_port}/"));
         let echo = r#"
             local ok, e = pcall(function()
-                local c = mare.http.websocket({ url = WS_URL })
+                local c = mare.http.websocket({ url = WS_URL, proxy = WS_PROXY })
                 c:send("hi")
                 return c:recv({ idle_ms = 5000 })
             end)
@@ -76,6 +76,18 @@ async fn websocket_follows_the_proxy_environment() {
         assert!(err.starts_with("false:") && err.contains("SOCKS proxies are not supported"), "{err}");
         assert_eq!(seen.lock().unwrap().len(), 2);
         assert_eq!(connections(), 4, "a SOCKS proxy must not turn into a direct connection");
+
+        // #1199: next to that SOCKS ALL_PROXY, ws:// takes HTTP_PROXY and never reads ALL_PROXY
+        global(&h, "WS_URL", format!("ws://127.0.0.1:{ws_port}/"));
+        env.set_var("HTTP_PROXY", format!("http://127.0.0.1:{proxy_port}"));
+        assert_eq!(eval::<String>(&h, echo).await, "true:hi");
+        assert_eq!(seen.lock().unwrap().len(), 3);
+
+        // an explicit `proxy` turns the environment's proxies off, so that SOCKS value is not judged
+        env.set_var("HTTP_PROXY", "");
+        global(&h, "WS_PROXY", format!("http://127.0.0.1:{proxy_port}"));
+        assert_eq!(eval::<String>(&h, echo).await, "true:hi");
+        assert_eq!(seen.lock().unwrap().len(), 4);
         h.shutdown().await;
     })
     .await

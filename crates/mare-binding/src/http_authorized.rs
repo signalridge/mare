@@ -287,6 +287,9 @@ pub(super) async fn send_authorized(
         }
         let host = url.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_string();
         let port = url.port_or_known_default().unwrap_or(80);
+        if p.route.proxy.is_none() {
+            crate::proxyenv::check_url(url.as_str()).map_err(rt_err)?;
+        }
         let resolved_proxy = resolve_proxy_for_url(&url, p.route.proxy.as_deref()).map_err(rt_err)?;
         if let Some(rp) = &resolved_proxy {
             check_offline_proxy(&rp.url).map_err(rt_err)?;

@@ -731,6 +731,9 @@ impl OAuthHttpClients {
         env: &dyn Fn(&str) -> Option<String>,
         observer: Arc<RefreshObserver>,
     ) -> Result<Self, String> {
+        if allow_private {
+            crate::proxyenv::check_any_host(&|k| std::env::var(k).ok())?;
+        }
         let policy = OAuthAddressPolicy::for_resource(base, allow_private, env);
         let hop_policy = policy.clone();
         let follow = oauth_client(
@@ -747,7 +750,7 @@ impl OAuthHttpClients {
                 if attempt.previous().len() > MAX_OAUTH_REDIRECTS {
                     return attempt.error(OAuthHttpPolicyError::TooManyRedirects(MAX_OAUTH_REDIRECTS));
                 }
-                attempt.follow()
+                crate::http::follow_hop(attempt)
             }),
         )?;
         let stop = oauth_client(base, allow_private, ca_bundle, env, reqwest::redirect::Policy::none())?;
@@ -801,7 +804,7 @@ fn registration_redirect_policy(
         if attempt.previous().len() > MAX_OAUTH_REDIRECTS {
             return attempt.error(OAuthHttpPolicyError::TooManyRedirects(MAX_OAUTH_REDIRECTS));
         }
-        attempt.follow()
+        crate::http::follow_hop(attempt)
     })
 }
 
@@ -810,6 +813,7 @@ impl OAuthHttpClient for OAuthHttpClients {
         Box::pin(async move {
             let OAuthHttpRequest { request, redirect_policy, .. } = request;
             let url = url::Url::parse(&request.uri().to_string()).map_err(|e| Box::new(e) as OAuthHttpClientError)?;
+            crate::proxyenv::check_url(url.as_str())?;
             if !self.policy.allows_url(&url) {
                 let error = OAuthHttpPolicyError::DisallowedAddress(url);
                 tracing::warn!("{error}");
@@ -863,14 +867,13 @@ async fn fetch_metadata(
     enforce_offline: bool,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<AuthorizationMetadata, String> {
-    check_endpoint("auth_server_metadata_url", url)?;
+    check_endpoint("auth_server_metadata_url", url).and_then(|()| crate::proxyenv::check_url(url))?;
     if enforce_offline {
         crate::http::check_offline_url(url)?;
         crate::http::check_offline_proxy_for_url_with(url, None, env)?;
     }
     let extra_ca = ca_bundle.map(ca_bundle_certs).transpose()?.unwrap_or_default();
-    let b = crate::http::base_builder_with_extra_ca(env, extra_ca)?;
-    let http = crate::http::build_client(b)?;
+    let http = crate::http::build_client(crate::http::base_builder_with_extra_ca(env, extra_ca)?)?;
     let resp = http
         .get(url)
         .send()
@@ -1212,12 +1215,12 @@ async fn probe_challenge(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, String> {
     let base = url::Url::parse(server_url).map_err(|e| format!("invalid MCP server URL: {e}"))?;
+    crate::proxyenv::check_url(server_url)?;
     let extra_ca = ca_bundle.map(ca_bundle_certs).transpose()?.unwrap_or_default();
     let b = crate::http::base_builder_with_extra_ca(env, extra_ca)?
         .redirect(reqwest::redirect::Policy::none())
         .timeout(DISCOVERY_PROBE_TIMEOUT);
-    let http = crate::http::build_client(b)?;
-    let resp = http
+    let resp = crate::http::build_client(b)?
         .get(base.clone())
         .header("MCP-Protocol-Version", "2024-11-05")
         .send()
@@ -1330,19 +1333,16 @@ pub(crate) async fn discover(
     Ok(())
 }
 
-/// The OAuth client endpoints the client itself will call must also pass the metadata address
-/// policy. `AuthorizationManager::new_allowing_private_addresses` (used for a loopback resource)
-/// installs rmcp's address filter through `with_client`, which has no filter, so a private IP
-/// authorization server could otherwise name a link-local token or registration endpoint. The
-/// authorization endpoint is opened by the user's browser, not by mare.
+/// Endpoints mare calls must pass the address policy and proxy check: the loopback `with_client` client has no
+/// filter, so a private authorization server could name a link-local token or registration endpoint. rmcp's own
+/// metadata fetches are not checked per URL; `build` judges that client's proxies for any host instead.
 fn check_metadata_addresses(
     server_url: &str,
     meta: &AuthorizationMetadata,
     env: &dyn Fn(&str) -> Option<String>,
     register: bool,
 ) -> Result<(), String> {
-    // The adapter checks every non-loopback request itself. Only the private-allowing manager
-    // (loopback resources) needs its client-called endpoints checked up front.
+    // The adapter checks every non-loopback request itself; only loopback resources need this.
     if !is_loopback(server_url) {
         return Ok(());
     }
@@ -1363,6 +1363,7 @@ fn check_metadata_addresses(
                 mare_shared::redact::redact_str(endpoint)
             ));
         }
+        crate::proxyenv::check_url(url.as_str()).map_err(|e| format!("{field}: {e}"))?;
     }
     Ok(())
 }
@@ -1436,8 +1437,7 @@ async fn auth_manager_with_env_and_observer_and_gate(
         // including a private IP authorization server) is only set by
         // `new_allowing_private_addresses`, whose own client cannot carry mare's CA roots.
         // Install mare's client there instead: all requests keep the CA, the proxy and DNS
-        // policy and no redirects. `with_client` drops rmcp's per-request address filter, which
-        // `check_metadata_addresses` restores for every client-called endpoint before use.
+        // policy and no redirects; `check_metadata_addresses` restores the dropped address filter.
         let mut m = AuthorizationManager::new_allowing_private_addresses(url).await.map_err(|e| e.to_string())?;
         m.with_client(http.stop_client()).map_err(|e| e.to_string())?;
         m

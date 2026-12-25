@@ -105,7 +105,7 @@ pub fn resolve_api_url(config_url: Option<&str>, default_api_url: &str) -> Strin
 /// Fetch release metadata JSON from `api_url` and evaluate release-channel SemVer precedence via
 /// [`mare_shared::version::is_newer_release`]. Honors the offline test guard (`MARE_TEST_OFFLINE`).
 pub async fn check_latest_release(api_url: &str, current_version: &str) -> Result<LatestRelease> {
-    if let Err(reason) = crate::http::check_offline_url(api_url) {
+    if let Err(reason) = crate::http::check_offline_url(api_url).and_then(|()| crate::proxyenv::check_url(api_url)) {
         bail!("{reason}");
     }
     #[derive(Deserialize)]
@@ -137,7 +137,7 @@ pub async fn check_latest_release(api_url: &str, current_version: &str) -> Resul
 }
 
 async fn download_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
-    if let Err(reason) = crate::http::check_offline_url(url) {
+    if let Err(reason) = crate::http::check_offline_url(url).and_then(|()| crate::proxyenv::check_url(url)) {
         bail!("{reason}");
     }
     let resp = client.get(url).send().await.with_context(|| format!("downloading {url}"))?;
