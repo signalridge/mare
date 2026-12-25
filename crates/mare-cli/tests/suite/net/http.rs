@@ -207,7 +207,8 @@ async fn a_redirect_hop_that_would_use_a_socks_env_proxy_is_refused() {
         let mut env = TestEnv::new().await;
         let (proxy_port, seen) = http_server("https://127.0.0.1:1/x".into());
         env.set_var("HTTP_PROXY", format!("http://127.0.0.1:{proxy_port}"));
-        env.set_var("ALL_PROXY", "socks5://127.0.0.1:1");
+        // hyper-util drops `socks://`, so without the hop check the https hop would go direct
+        env.set_var("ALL_PROXY", "socks://127.0.0.1:1");
         env.set_var("NO_PROXY", "");
         let h = env.host().no_session().build().await;
         let got: String = eval(
@@ -216,7 +217,7 @@ async fn a_redirect_hop_that_would_use_a_socks_env_proxy_is_refused() {
             return tostring(ok) .. ":" .. tostring(r)"#,
         )
         .await;
-        assert!(got.starts_with("false:") && got.contains("ALL_PROXY=socks5://127.0.0.1:1: SOCKS proxies"), "{got}");
+        assert!(got.starts_with("false:") && got.contains("ALL_PROXY=socks://127.0.0.1:1: SOCKS proxies"), "{got}");
         assert_eq!(seen.lock().unwrap().len(), 1, "only the first request reaches the HTTP proxy");
         h.shutdown().await;
     })

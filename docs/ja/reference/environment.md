@@ -68,7 +68,7 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 
 | 変数 | 効果 |
 |---|---|
-| `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY` (大文字小文字どちらでも) | mare 自身のリクエスト用の HTTP と HTTPS のプロキシ。OpenAI Responses WebSocket も含みます (`CONNECT` でトンネル)。mare が起動するコマンドは、これらをそのまま継承します。ただしネットワークを制限するサンドボックスでは、mare が自前のローカルフィルタリングプロキシをプロキシ変数に設定し、`NO_PROXY` を空にします。各リクエストは `https://` と `wss://` には `HTTPS_PROXY`、`http://` と `ws://` には `HTTP_PROXY` を使い、未設定なら `ALL_PROXY` を使います。`NO_PROXY` のホストにはプロキシを使いません。SOCKS プロキシと PAC ファイルには対応していません。それがリクエストに選ばれたプロキシである場合、直接接続せずにエラーで失敗します。リクエストが使わない変数 (`HTTPS_PROXY` と並ぶ SOCKS の `ALL_PROXY` など) では失敗しません。 |
+| `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY` (大文字小文字どちらでも) | mare 自身のリクエスト用の HTTP と HTTPS のプロキシ。OpenAI Responses WebSocket も含みます (`CONNECT` でトンネル)。mare が起動するコマンドは、これらをそのまま継承します。ただしネットワークを制限するサンドボックスでは、mare が自前のローカルフィルタリングプロキシをプロキシ変数に設定し、`NO_PROXY` を空にします。各リクエストは `https://` と `wss://` には `HTTPS_PROXY`、`http://` と `ws://` には `HTTP_PROXY` を使い、未設定なら `ALL_PROXY` を使います。`NO_PROXY` のホストにはプロキシを使いません。SOCKS プロキシと PAC ファイルには対応していません。それがリクエストに選ばれたプロキシである場合、直接接続せずにエラーで失敗します。リクエストが使わない変数 (`HTTPS_PROXY` と並ぶ SOCKS の `ALL_PROXY` など) では失敗しません。例外はループバックアドレス上の MCP サーバーの OAuth です。その検出リクエストの一部は個別に確認できないため、`NO_PROXY` の設定にかかわらず、どちらのスキームでも読まれうる変数をすべて確認します。 |
 | `NO_PROXY` (大文字小文字どちらでも) | プロキシを経由しないホスト。プロキシが設定されていて `NO_PROXY` がない場合、mare が起動するコマンドには `NO_PROXY=localhost,127.0.0.1,::1` が設定されます。 |
 | `MARE_CA_CERTIFICATE` | 追加で信頼する CA 証明書の PEM バンドル。設定した場合、これが唯一のカスタムの取得元になります。 |
 | `SSL_CERT_FILE` | PEM バンドル。`MARE_CA_CERTIFICATE` が設定されていない場合に使われます。 |

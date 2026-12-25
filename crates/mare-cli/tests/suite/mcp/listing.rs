@@ -218,6 +218,34 @@ async fn mcp_service_status_reports_state_tools_and_last_error() {
     .await
 }
 
+/// #1199: an HTTP MCP server is judged against the proxy its URL would use. A `pac+` value
+/// hyper-util can't parse is refused with the PAC error before anything connects, instead of the
+/// silent direct connection reqwest would make.
+#[tokio::test]
+async fn mcp_http_server_refuses_an_unparsed_pac_proxy_before_connecting() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        env.set_var("HTTP_PROXY", "pac+http://127.0.0.1:1/proxy");
+        env.set_var("NO_PROXY", "");
+        let cfg = servers(json!({ "web": { "url": format!("http://127.0.0.1:{port}/mcp"), "tier": "direct" } }));
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
+        global(&h, "M", h.service_table("mcp").unwrap());
+        wait_until(15, "the HTTP server settles", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return M:list_servers().data[1].state == 'error'").await }
+        })
+        .await;
+        let err: String = eval(&h, "return tostring(M:list_servers().data[1].error)").await;
+        assert!(err.contains("HTTP_PROXY=pac+http://127.0.0.1:1/proxy: PAC files are not supported"), "{err}");
+        assert!(listener.accept().is_err(), "nothing connected to the server directly");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// `mare mcp list` (the binary): connects to the user's servers and prints their state.
 #[test]
 fn mcp_cli_list_prints_servers() {

@@ -163,7 +163,12 @@ mod tests {
             assert!(check_any_host(&env(&[("https_proxy", bad), ("NO_PROXY", "*")])).is_err(), "{bad}");
         }
         // reqwest takes the blank HTTP_PROXY, so http falls back to the SOCKS ALL_PROXY
-        let blank = [("HTTP_PROXY", ""), ("http_proxy", "http://p:1"), ("ALL_PROXY", "socks://x:1")];
+        let blank = [
+            ("HTTPS_PROXY", "http://p:1"),
+            ("HTTP_PROXY", ""),
+            ("http_proxy", "http://p:1"),
+            ("ALL_PROXY", "socks://x:1"),
+        ];
         assert!(check_any_host(&env(&blank)).is_err());
         let clash = [("HTTPS_PROXY", "http://p:1"), ("HTTP_PROXY", "http://p:1"), ("ALL_PROXY", "socks5://p:1")];
         assert!(check_any_host(&env(&clash)).is_ok());

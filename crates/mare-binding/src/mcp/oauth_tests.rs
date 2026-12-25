@@ -2436,19 +2436,31 @@ fn oauth_loopback_endpoints_judge_the_proxy_reqwest_would_use() {
 #[tokio::test]
 async fn oauth_loopback_client_refuses_a_proxy_value_that_would_go_direct() {
     let mode = AuthManagerMode::ProductionPathNoOfflineGuard;
-    for (k, v, want) in [
-        ("HTTP_PROXY", "pac+http://127.0.0.1:1/proxy", "PAC files are not supported"),
-        ("https_proxy", "socks://127.0.0.1:1080/", "SOCKS proxies are not supported"),
+    // the last case: reqwest takes the blank HTTP_PROXY, so http falls back to the SOCKS ALL_PROXY
+    for (vars, want) in [
+        (&[("HTTP_PROXY", "pac+http://127.0.0.1:1/proxy")][..], "HTTP_PROXY=pac+http://127.0.0.1:1/proxy: PAC files"),
+        (&[("https_proxy", "socks://127.0.0.1:1080/")], "https_proxy=socks://127.0.0.1:1080/: SOCKS proxies"),
+        (
+            &[
+                ("HTTPS_PROXY", "http://p:1"),
+                ("HTTP_PROXY", ""),
+                ("http_proxy", "http://p:1"),
+                ("ALL_PROXY", "socks://x:1"),
+            ],
+            "ALL_PROXY=socks://x:1: SOCKS proxies",
+        ),
     ] {
         // SAFETY: nextest runs each test in its own process.
         unsafe {
             for name in crate::proxyenv::PROXY_VARS.iter().chain(&["NO_PROXY", "no_proxy"]) {
                 std::env::remove_var(name);
             }
-            std::env::set_var(k, v);
+            for (k, v) in vars {
+                std::env::set_var(k, v);
+            }
         }
         let err = auth_manager_with_env("http://127.0.0.1:9/mcp", "pac", mode, None, &|_| None).await.err().unwrap();
-        assert!(err.contains(&format!("{k}={v}: {want}")), "{err}");
+        assert!(err.contains(want), "{err}");
     }
 }
 
