@@ -95,6 +95,15 @@ return function(D)
 		end
 	end
 
+	--- The entry for a user-defined `[models."provider/id"]` that no seed or listing covers (also put
+	--- back by llm.catalog when such a model leaves the listing or on logout).
+	function D.user_only_model(ref)
+		local prov, id = string.match(ref, "^([^/]+)/(.+)$")
+		local m = { id = id, name = id, provider = prov, ref = ref, context_window = lib.DEFAULT_CONTEXT_WINDOW }
+		m.max_output, m.max_output_default = 16384, true
+		return apply_overrides(m)
+	end
+
 	local function populate_provider(pname, entry)
 		providers[pname] = entry
 		for _, m in ipairs(entry.models or {}) do
@@ -103,20 +112,9 @@ return function(D)
 			D.catalog.register_static(m.ref, m)
 			models[m.ref] = apply_overrides(m)
 		end
-		-- user-defined models for this provider: [models."provider/id"]
-		for ref, o in pairs(overrides) do
-			local prov, id = string.match(ref, "^([^/]+)/(.+)$")
-			if prov == pname and not models[ref] then
-				local m = {
-					id = id,
-					name = o.name or id,
-					provider = prov,
-					ref = ref,
-					context_window = lib.DEFAULT_CONTEXT_WINDOW,
-					max_output = 16384,
-					max_output_default = true,
-				}
-				models[ref] = apply_overrides(m)
+		for ref in pairs(overrides) do
+			if not models[ref] and string.match(ref, "^([^/]+)/.") == pname then
+				models[ref] = D.user_only_model(ref)
 			end
 		end
 		-- Defer disk catalog/auth reads out of apply(): hydrate lazily on first use or ui/ready.

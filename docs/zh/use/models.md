@@ -131,7 +131,7 @@ ChatGPT 的模型列表为许多模型给出两个窗口：列出的 `context_wi
 mare.plugin("provider-openai", { full_context_window = false })
 ```
 
-按模型设置的 `context_window` 仍然优先，限制见下文“按模型覆盖”，那里也说明了不使用列表窗口的情况。传给 `mare.provider("openai", ...)` 的 `model_defaults` 表会取代 provider 自己的那张表，包括这个设置，因此也会关闭较大的窗口。旧版 mare 缓存的模型列表会在下次刷新时（每天一次，或运行 `mare model refresh`）获得较大的窗口。
+按模型设置的 `context_window` 仍然优先，限制见下文“按模型覆盖”。传给 `mare.provider("openai", ...)` 的 `model_defaults` 表会取代 provider 自己的那张表，包括这个设置，因此也会关闭较大的窗口。旧版 mare 缓存的模型列表会在下次刷新时（每天一次，或运行 `mare model refresh`）获得较大的窗口。
 
 ## 按模型覆盖
 
@@ -148,7 +148,7 @@ mare.setup {
 
 常用字段有 `name`、`context_window`、`max_output`、`reasoning`、`efforts`、`input`（列表，例如 `{ "text", "image" }`）和 `cost`（`input`、`output`、`cache_read`，每百万 token）。其他方面未知的模型，在你设置之前，上下文窗口为 1,000,000 个 token，最大输出为 16,384。上下文窗口很重要：[自动压缩](sessions.md)由它触发。
 
-如果 provider 的模型列表给出了某个模型的 `max_context_window`（ChatGPT 的列表会给），你设置的超过它的 `context_window` 会被降到它。目前这要求该模型是 mare 内置的，或在 `models` 中没有条目。对于 mare 没有内置条目的列出模型（例如在你所用的 mare 版本之后发布的模型），`models` 中的条目会取代列表中的条目，包括其中的 `max_context_window`，所以请在该条目中自己设置 `context_window`。
+如果 provider 的模型列表给出了某个模型的 `max_context_window`（ChatGPT 的列表会给），你设置的超过它的 `context_window` 会被降到它。这适用于所有列出的模型，包括 mare 没有内置条目的模型（例如在你所用的 mare 版本之后发布的模型）：它在 `models` 中的条目只覆盖其中设置的字段，其余字段保留列表中的值。如果这样的模型从列表中消失，或你退出登录，它会回到上文所述未知模型的默认值。
 
 ## 添加自定义 provider
 
