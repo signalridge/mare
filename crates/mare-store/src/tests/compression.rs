@@ -1,6 +1,6 @@
 use super::*;
 use crate::compression::{
-    BEFORE_PUBLISH, BEFORE_VERIFY, CompressionConfig, CompressionOutcome, compress_cold_sessions,
+    BEFORE_MATERIALIZE, BEFORE_PUBLISH, BEFORE_VERIFY, CompressionConfig, CompressionOutcome, compress_cold_sessions,
     compress_file_if_cold, compressed_path,
 };
 use flate2::{Compression, write::GzEncoder};
@@ -300,6 +300,32 @@ fn corrupt_gzip_is_refused_without_losing_file_on_read_or_resume() {
     assert!(SessionFile::open_existing(&gz, None).err().unwrap().to_string().contains(CORRUPT));
     assert_eq!(std::fs::read(&gz).unwrap(), garbage, "corrupt .jsonl.gz must remain untouched");
     assert!(!crate::compression::plain_path(&gz).exists(), "no plain .jsonl may be materialized from corrupt gz");
+}
+
+/// Resuming a cold session while a sweep runs in the same root: the sweep's stale-temp cleanup
+/// must not delete the in-flight decompression temp (it used to carry the old source mtime), and
+/// the published file still keeps the source's age.
+#[test]
+fn materialization_survives_a_concurrent_sweep_and_keeps_the_source_age() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let gz = root.join("--work--/2026-01-01T00-00-00_race1.jsonl.gz");
+    write_gz(&gz, &[json!({"type":"session","version":3,"session_id":"race1","cwd":"/work"})]);
+    let ten_days = Duration::from_secs(10 * 24 * 60 * 60);
+    set_age(&gz, ten_days);
+    let sweep_root = root.clone();
+    BEFORE_MATERIALIZE.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |temp| {
+            let report = compress_cold_sessions(&sweep_root, CompressionConfig::default()).unwrap();
+            assert!(!report.skipped_throttled);
+            assert!(temp.exists(), "the sweep deleted the in-flight decompression temp");
+        }));
+    });
+    let mut writer = SessionFile::open_existing(&gz, None).unwrap();
+    assert!(!gz.exists());
+    let age = SystemTime::now().duration_since(std::fs::metadata(writer.path()).unwrap().modified().unwrap()).unwrap();
+    assert!(age > Duration::from_secs(9 * 24 * 60 * 60), "published file keeps the source mtime: {age:?}");
+    writer.append(&json!({"type":"name","name":"Resumed"}), true).unwrap();
 }
 
 #[test]
