@@ -2,6 +2,48 @@
 
 All notable changes to mare will be documented in this file.
 
+## [1.3.0](https://github.com/signalridge/mare/compare/v1.2.2...v1.3.0) (2026-12-25)
+
+
+### Features
+
+* **evals:** add an offline compaction-summary quality eval ([#1140](https://github.com/signalridge/mare/issues/1140)) ([82e3739](https://github.com/signalridge/mare/commit/82e3739c3e75cbdadcce87dee084f43160e6159f))
+* **evals:** add an offline compaction-summary quality eval ([#1184](https://github.com/signalridge/mare/issues/1184)) ([82e3739](https://github.com/signalridge/mare/commit/82e3739c3e75cbdadcce87dee084f43160e6159f))
+* let a policy deny carry a kind and add an endpoint sign hook ([#1183](https://github.com/signalridge/mare/issues/1183)) ([6add35c](https://github.com/signalridge/mare/commit/6add35ce205f4d6c9559f0b97b536244c60d95ce))
+* **llm:** add an endpoint sign hook for request-signing providers ([#1171](https://github.com/signalridge/mare/issues/1171)) ([6add35c](https://github.com/signalridge/mare/commit/6add35ce205f4d6c9559f0b97b536244c60d95ce))
+* **policy:** let a deny verdict carry a kind mapped to the headless exit ([#1135](https://github.com/signalridge/mare/issues/1135)) ([6add35c](https://github.com/signalridge/mare/commit/6add35ce205f4d6c9559f0b97b536244c60d95ce))
+* **provider-openai:** send incremental requests on the reused Responses WebSocket ([#1187](https://github.com/signalridge/mare/issues/1187)) ([2df6cab](https://github.com/signalridge/mare/commit/2df6cabf9b478b22ff7f585b85b54ef395dd3990))
+* **providers:** refresh all bundled models to current lineups ([#1197](https://github.com/signalridge/mare/issues/1197)) ([e2228e2](https://github.com/signalridge/mare/commit/e2228e238d64e6fb444ae77834d3671bf6a7591a))
+
+
+### Bug Fixes
+
+* **agent:** resolve agent loop, usage and LLM retry audit issues ([#1178](https://github.com/signalridge/mare/issues/1178)) ([b4d2efe](https://github.com/signalridge/mare/commit/b4d2efe8698b1184e5bfcadd3e3b83c2b06d2bc6))
+* **ci:** let the macOS and Windows test jobs build and pass again ([#1206](https://github.com/signalridge/mare/issues/1206)) ([c5aab42](https://github.com/signalridge/mare/commit/c5aab425f285812c550504fe1438ec952e042c57))
+* **http:** judge only the proxy a request would use for the SOCKS/PAC error ([#1202](https://github.com/signalridge/mare/issues/1202)) ([a9813c0](https://github.com/signalridge/mare/commit/a9813c0b463d1574fca49092f4029bcb40d644a8))
+* **http:** keep the Responses WebSocket behind a proxy ([#1195](https://github.com/signalridge/mare/issues/1195)) ([4a0c7a1](https://github.com/signalridge/mare/commit/4a0c7a15ab82b3ec1596f4f16b0901690c7ad939))
+* **llm:** keep a listed model's metadata under a partial user models entry ([#1201](https://github.com/signalridge/mare/issues/1201)) ([a57a25b](https://github.com/signalridge/mare/commit/a57a25bc08e3b53aee4731c8905fe3dcf971d020))
+* **plugins:** resolve plugin system audit issues ([#1177](https://github.com/signalridge/mare/issues/1177)) ([03484b1](https://github.com/signalridge/mare/commit/03484b1e473aaa73febc265c6663dbbbb89a4269))
+* **provider-openai:** stop early compaction and use ChatGPT models' full context window ([#1196](https://github.com/signalridge/mare/issues/1196)) ([f3e2b34](https://github.com/signalridge/mare/commit/f3e2b34816331f2d518dd61550a1fff27bbac90b))
+* **sandbox:** resolve permissions and sandbox audit issues ([#1179](https://github.com/signalridge/mare/issues/1179)) ([02ed9de](https://github.com/signalridge/mare/commit/02ed9dea8e0c8aa06d6863b6e804df71b87223b2))
+* **session:** resolve session, subagent and ACP audit issues ([#1181](https://github.com/signalridge/mare/issues/1181)) ([b0cc866](https://github.com/signalridge/mare/commit/b0cc8666e7f350dc385864ebe822af99e84e213d))
+* **store:** keep the decompression temp fresh until it is published ([#1208](https://github.com/signalridge/mare/issues/1208)) ([dbe1b6b](https://github.com/signalridge/mare/commit/dbe1b6b228a179ae1aa4b2f37d84f0f4a20dbe4b))
+* **tui:** resolve TUI resume, fullscreen and docs audit issues ([#1182](https://github.com/signalridge/mare/issues/1182)) ([e83c110](https://github.com/signalridge/mare/commit/e83c110a85af3bd7646412ff793715ccf8668ae4))
+
+
+### Refactoring
+
+* **mare_lib:** split mare_lib.lua into internal parts ([#1191](https://github.com/signalridge/mare/issues/1191)) ([2a4cb66](https://github.com/signalridge/mare/commit/2a4cb667bfba1053782c6509ad43d6b6e8aaaa78))
+* move inline tests of oversized files into sibling test files ([#1188](https://github.com/signalridge/mare/issues/1188)) ([57d2cb4](https://github.com/signalridge/mare/commit/57d2cb48b6cd8ade846193e9c0554a01a726d6ef))
+* split the T1 oversized Rust and Lua modules along their seams ([#1189](https://github.com/signalridge/mare/issues/1189)) ([250bbb7](https://github.com/signalridge/mare/commit/250bbb7198bd72f975e6839f516d89a87ad591c2))
+
+
+### Dependencies
+
+* **actions:** bump the actions group across 1 directory with 8 updates ([#1127](https://github.com/signalridge/mare/issues/1127)) ([043fb42](https://github.com/signalridge/mare/commit/043fb42117018283a8e3d236a72af8091b2b25b7))
+* **rust:** bump htmd from 0.7.0 to 0.8.0 ([#1126](https://github.com/signalridge/mare/issues/1126)) ([2357bec](https://github.com/signalridge/mare/commit/2357becf7e26c5185908c7ea417d7a59533fb0dc))
+* **rust:** bump jsonschema from 0.65.0 to 0.66.1 ([#1125](https://github.com/signalridge/mare/issues/1125)) ([bba34fc](https://github.com/signalridge/mare/commit/bba34fc74370b8702ca47ae7d4968d412c8cb4f2))
+
 ## [1.2.2](https://github.com/signalridge/mare/compare/v1.2.1...v1.2.2) (2026-12-20)
 
 
