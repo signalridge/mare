@@ -1514,6 +1514,16 @@ async fn children_and_pending_approvals_do_not_leak_effects_or_denied_entries() 
                 end
                 return n
             end
+            -- The startup index reconcile / cold compression is a session ctx:spawn task whose
+            -- effect is removed when it ends; under load it can end mid-probe and shift the
+            -- global count (#1203). Wait for it, then let the warm child's I/O cover the moment
+            -- between `done` and the effect's removal: keep this order (wait, warm child, base).
+            assert(mare.task.timeout(60000, function()
+                repeat
+                    mare.task.sleep(5)
+                until (mare.g["session.cold_compression"] or {}).done
+                return true
+            end), "startup session reconcile did not finish")
             local h0 = S:child({ run_id = "run_warm", seq = 0, label = "warm" })
             h0.close()
             local base = count_disposers()
