@@ -2430,6 +2430,16 @@ fn oauth_loopback_endpoints_judge_the_proxy_reqwest_would_use() {
     assert!(check().is_ok(), "reqwest takes the blank HTTPS_PROXY, never https_proxy");
 }
 
+/// rmcp's loopback discovery fetches metadata through the raw client unchecked, so a `pac+` value
+/// hyper-util drops (a silent direct connection there) refuses that client when it is built.
+#[tokio::test]
+async fn oauth_loopback_client_refuses_a_pac_value_that_would_go_direct() {
+    let env = |k: &str| (k == "HTTP_PROXY").then(|| "pac+http://127.0.0.1:1/proxy".to_string());
+    let mode = AuthManagerMode::ProductionPathNoOfflineGuard;
+    let err = auth_manager_with_env("http://127.0.0.1:9/mcp", "pac", mode, None, &env).await.err().unwrap();
+    assert!(err.contains("HTTP_PROXY=pac+http://127.0.0.1:1/proxy: PAC files are not supported"), "{err}");
+}
+
 /// Dynamic client registration for a loopback resource still follows its redirects (rmcp asks
 /// for `Follow` only here), while token exchange and refresh stay `Stop`.
 #[tokio::test]

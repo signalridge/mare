@@ -43,10 +43,43 @@ pub fn check_supported(url: &url::Url, env: &dyn Fn(&str) -> Option<String>) -> 
                 "{k}={v}: SOCKS proxies are not supported — set an HTTP or HTTPS proxy (e.g. http://host:port)"
             ));
         }
-        if lower.ends_with(".pac") || lower.starts_with("pac+") || lower.contains(".pac?") {
-            return Err(format!(
-                "{k}={v}: PAC files are not supported — set the proxy URL itself (e.g. http://host:port)"
-            ));
+        if is_pac(&lower) {
+            return Err(pac_error(k, &v));
+        }
+    }
+    Ok(())
+}
+
+fn is_pac(lower: &str) -> bool {
+    lower.ends_with(".pac") || lower.starts_with("pac+") || lower.contains(".pac?")
+}
+
+fn pac_error(k: &str, v: &str) -> String {
+    format!("{k}={v}: PAC files are not supported — set the proxy URL itself (e.g. http://host:port)")
+}
+
+/// For a client whose requests mare can't check one by one: Err when a PAC value hyper-util can't
+/// parse (e.g. `pac+http://…`) is what either scheme would read with no usable `ALL_PROXY` behind
+/// it, since reqwest would then connect directly. Independent of the host; a SOCKS or plain http
+/// PAC value still reaches reqwest as a proxy and fails there, so it is left alone.
+pub fn check_unparsed_pac(env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    use hyper_util::client::proxy::matcher::Matcher;
+    let uri = http::Uri::from_static("http://h/");
+    let parses = |v: &str| Matcher::builder().http(v).build().intercept(&uri).is_some();
+    let first_set = |names: [&'static str; 2]| names.into_iter().find_map(|k| env(k).map(|v| (k, v)));
+    let all = first_set(["ALL_PROXY", "all_proxy"]);
+    if all.as_ref().is_some_and(|(_, v)| parses(v)) {
+        return Ok(());
+    }
+    for names in [["HTTP_PROXY", "http_proxy"], ["HTTPS_PROXY", "https_proxy"]] {
+        let chosen = first_set(names);
+        if chosen.as_ref().is_some_and(|(_, v)| parses(v)) {
+            continue;
+        }
+        if let Some((k, v)) =
+            chosen.into_iter().chain(all.clone()).find(|(_, v)| is_pac(&v.trim().to_ascii_lowercase()))
+        {
+            return Err(pac_error(k, &v));
         }
     }
     Ok(())
@@ -139,6 +172,21 @@ mod tests {
         // a PAC value hyper-util can't parse would otherwise mean a silent direct connection
         let e = check("https://a.b/", &[("HTTPS_PROXY", "pac+http://wpad/x")]).unwrap_err();
         assert!(e.contains("PAC files are not supported"), "{e}");
+    }
+
+    /// rmcp's loopback metadata discovery is not checked per URL; only a PAC value hyper-util
+    /// drops (a silent direct connection) is refused for it, whatever the host.
+    #[test]
+    fn an_unparsed_pac_value_is_refused_without_a_url() {
+        let e = check_unparsed_pac(&env(&[("HTTP_PROXY", "pac+http://127.0.0.1:1/proxy")])).unwrap_err();
+        assert!(e.contains("HTTP_PROXY=pac+http://127.0.0.1:1/proxy: PAC files are not supported"), "{e}");
+        assert!(check_unparsed_pac(&env(&[("all_proxy", "pac+http://wpad/x")])).is_err());
+        for ok in [
+            &[("HTTP_PROXY", "pac+http://wpad/x"), ("ALL_PROXY", "http://p:1")][..],
+            &[("ALL_PROXY", "socks5://p:1"), ("HTTP_PROXY", "http://wpad/proxy.pac")],
+        ] {
+            assert!(check_unparsed_pac(&env(ok)).is_ok(), "{ok:?}");
+        }
     }
 
     #[test]

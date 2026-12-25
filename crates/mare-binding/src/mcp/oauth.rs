@@ -731,6 +731,9 @@ impl OAuthHttpClients {
         env: &dyn Fn(&str) -> Option<String>,
         observer: Arc<RefreshObserver>,
     ) -> Result<Self, String> {
+        if allow_private {
+            crate::proxyenv::check_unparsed_pac(env)?;
+        }
         let policy = OAuthAddressPolicy::for_resource(base, allow_private, env);
         let hop_policy = policy.clone();
         let follow = oauth_client(
@@ -1330,11 +1333,9 @@ pub(crate) async fn discover(
     Ok(())
 }
 
-/// The endpoints mare itself calls must also pass the metadata address policy and proxy check: a
-/// loopback resource's `new_allowing_private_addresses` manager takes a `with_client` client with
-/// no filter that skips the adapter, so a private authorization server could name a link-local
-/// token or registration endpoint (the browser opens the authorization one). rmcp's metadata
-/// fetches through it are unchecked: a SOCKS/PAC proxy there fails with reqwest's error, not mare's.
+/// Endpoints mare calls must pass the address policy and proxy check: the loopback `with_client` client has no
+/// filter, so a private authorization server could name a link-local token or registration endpoint. rmcp's own
+/// metadata fetches stay unchecked (SOCKS/PAC fail with reqwest's error; `build` refuses a `pac+` that goes direct).
 fn check_metadata_addresses(
     server_url: &str,
     meta: &AuthorizationMetadata,
@@ -1436,8 +1437,7 @@ async fn auth_manager_with_env_and_observer_and_gate(
         // including a private IP authorization server) is only set by
         // `new_allowing_private_addresses`, whose own client cannot carry mare's CA roots.
         // Install mare's client there instead: all requests keep the CA, the proxy and DNS
-        // policy and no redirects. `with_client` drops rmcp's per-request address filter, which
-        // `check_metadata_addresses` restores for every client-called endpoint before use.
+        // policy and no redirects; `check_metadata_addresses` restores the dropped address filter.
         let mut m = AuthorizationManager::new_allowing_private_addresses(url).await.map_err(|e| e.to_string())?;
         m.with_client(http.stop_client()).map_err(|e| e.to_string())?;
         m
