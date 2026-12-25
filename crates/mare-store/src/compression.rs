@@ -87,6 +87,8 @@ thread_local! {
     pub(crate) static BEFORE_VERIFY: std::cell::RefCell<Option<PathHook>> = const { std::cell::RefCell::new(None) };
     /// Runs after acquiring the session lock and verifying, right before publishing `.jsonl.gz`.
     pub(crate) static BEFORE_PUBLISH: std::cell::RefCell<Option<PathHook>> = const { std::cell::RefCell::new(None) };
+    /// Runs with the synced decompression temp path, right before `materialize_for_write` publishes it.
+    pub(crate) static BEFORE_MATERIALIZE: std::cell::RefCell<Option<PathHook>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Configuration for a cold-log compression sweep.
@@ -323,13 +325,20 @@ pub(crate) fn materialize_for_write(plain_path: &Path, gz_path: &Path) -> Result
         None
     };
 
-    if let Some(modified) = source_modified {
-        let _ = temp.as_file().set_modified(modified);
-    }
     temp.as_file().sync_all()?;
     let materialized_handle = temp.as_file().try_clone()?;
 
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_MATERIALIZE.with(|slot| slot.borrow_mut().take()) {
+        hook(temp.path());
+    }
+
+    // The temp keeps a fresh mtime until it is published: a concurrent sweep's stale-temp cleanup
+    // judges `.mare-decompress-*.tmp` files by mtime alone, and would delete a backdated one.
     persist_temp_noclobber(temp, plain_path)?;
+    if let Some(modified) = source_modified {
+        let _ = materialized_handle.set_modified(modified);
+    }
     crate::lock::sync_dir(plain_path)?;
     if let Some(committed_len) = preserved_commit {
         crate::lock::write_committed_prefix(plain_path, &materialized_handle, committed_len)?;
