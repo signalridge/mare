@@ -135,7 +135,7 @@ mare.http = {}
 --- `transport: stream idle …` when this long passes without another `mark_progress()` call, even
 --- while bytes or pings keep the `idle_timeout_ms` watchdog alive; `fresh`: a new connection instead
 --- of a pooled one. Proxies come from
---- HTTP(S)_PROXY / ALL_PROXY / NO_PROXY (SOCKS and PAC are a clear error); custom CAs from
+--- HTTP(S)_PROXY / ALL_PROXY / NO_PROXY (SOCKS or PAC as the proxy chosen for the request is a clear error); custom CAs from
 --- MARE_CA_CERTIFICATE, else SSL_CERT_FILE plus SSL_CERT_DIR (a directory of PEM / .crt files). `proxy`: this request's own HTTP(S) proxy (NO_PROXY
 --- still applies); `connect_timeout_ms`: its connect timeout (default 30 s). `sse_max_line_bytes`
 --- / `sse_max_event_bytes`: `next_event` fails with `malformed_response` once one SSE line, or one
@@ -241,7 +241,8 @@ function WebSocket:is_closed() end
 
 --- `proxy`: this connection's own HTTP(S) proxy, as for `mare.http.request` (NO_PROXY still
 --- applies); otherwise HTTP(S)_PROXY / ALL_PROXY / NO_PROXY. Through a proxy, `ws://` and `wss://`
---- are tunnelled with `CONNECT`; SOCKS and PAC are a clear error, never a direct connection.
+--- are tunnelled with `CONNECT`; SOCKS or PAC as the proxy chosen for the connection is a clear
+--- error, never a direct connection.
 ---@async
 ---@param opts {url: string, headers?: table<string,string>, timeout_ms?: number, cancel?: mare.Token, proxy?: string}
 ---@return mare.WebSocket

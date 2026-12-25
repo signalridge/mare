@@ -68,7 +68,7 @@ provider 按以下顺序读取密钥：`init.lua` 中的 `api_key` 选项、`mar
 
 | 变量 | 效果 |
 |---|---|
-| `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`（大小写均可） | mare 自身请求使用的 HTTP 和 HTTPS 代理，包括 OpenAI Responses WebSocket（通过 `CONNECT` 隧道）。mare 启动的命令原样继承它们，但在限制网络的沙箱中例外：那里 mare 会把代理变量设为自己的本地过滤代理，并清空 `NO_PROXY`。不支持 SOCKS 代理和 PAC 文件，会报错失败，而不是直接连接。 |
+| `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`（大小写均可） | mare 自身请求使用的 HTTP 和 HTTPS 代理，包括 OpenAI Responses WebSocket（通过 `CONNECT` 隧道）。mare 启动的命令原样继承它们，但在限制网络的沙箱中例外：那里 mare 会把代理变量设为自己的本地过滤代理，并清空 `NO_PROXY`。每个请求对 `https://` 和 `wss://` 使用 `HTTPS_PROXY`，对 `http://` 和 `ws://` 使用 `HTTP_PROXY`，未设置时用 `ALL_PROXY`，`NO_PROXY` 中的主机不走代理。不支持 SOCKS 代理和 PAC 文件：当它是为某个请求选中的代理时，该请求会报错失败，而不是直接连接。请求用不到的变量（例如与 `HTTPS_PROXY` 并存的 SOCKS `ALL_PROXY`）不会让它失败。 |
 | `NO_PROXY`（大小写均可） | 绕过代理的主机。设置了代理而没有设置 `NO_PROXY` 时，mare 启动的命令会得到 `NO_PROXY=localhost,127.0.0.1,::1`。 |
 | `MARE_CA_CERTIFICATE` | 额外受信任 CA 证书的 PEM 包。设置后，它是唯一的自定义来源。 |
 | `SSL_CERT_FILE` | PEM 包，在未设置 `MARE_CA_CERTIFICATE` 时使用。 |

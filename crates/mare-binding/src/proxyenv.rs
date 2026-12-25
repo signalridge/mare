@@ -1,8 +1,10 @@
 //! Proxy settings for `mare.http` and for child processes.
 //!
 //! - Supported: HTTP(S) proxies from `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` (either casing)
-//!   with `NO_PROXY`, read by reqwest itself. SOCKS proxies and PAC
-//!   files are not supported: that is a clear error, never a silent direct connection.
+//!   with `NO_PROXY`, read by reqwest itself. SOCKS proxies and PAC files are not supported:
+//!   when one is the proxy a request would use, that is a clear error, never a silent direct
+//!   connection. A variable the request would not read (e.g. a SOCKS `ALL_PROXY` next to an
+//!   `HTTPS_PROXY`) does not fail it.
 //! - Child processes inherit the proxy variables exactly as the user wrote them, in the user's
 //!   casing; when a proxy is set but no
 //!   `NO_PROXY` is, the loopback defaults are added.
@@ -10,23 +12,46 @@
 pub const PROXY_VARS: &[&str] = &["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
 pub const DEFAULT_NO_PROXY: &str = "localhost,127.0.0.1,::1";
 
-/// Err with a readable message when a proxy variable names something mare.http can't use.
-pub fn check_supported(env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
-    for k in PROXY_VARS {
-        let Some(v) = env(k) else { continue };
-        let lower = v.trim().to_ascii_lowercase();
-        if lower.starts_with("socks") {
-            return Err(format!(
-                "{k}={v}: SOCKS proxies are not supported — set an HTTP or HTTPS proxy (e.g. http://host:port)"
-            ));
-        }
-        if lower.ends_with(".pac") || lower.starts_with("pac+") || lower.contains(".pac?") {
-            return Err(format!(
-                "{k}={v}: PAC files are not supported — set the proxy URL itself (e.g. http://host:port)"
-            ));
-        }
+/// Err with a readable message when the proxy a request to `url` would use is something
+/// mare.http can't use. The proxy is picked as hyper-util's matcher (the one reqwest uses) picks
+/// it: `HTTP_PROXY` for `http://` / `ws://`, `HTTPS_PROXY` for `https://` / `wss://` (uppercase
+/// first; a set uppercase name hides the lowercase one), `ALL_PROXY` when that is unset or blank,
+/// and none for a `NO_PROXY` host.
+pub fn check_supported(url: &url::Url, env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    let scheme_vars = match url.scheme() {
+        "http" | "ws" => ["HTTP_PROXY", "http_proxy"],
+        "https" | "wss" => ["HTTPS_PROXY", "https_proxy"],
+        _ => return Ok(()),
+    };
+    let first_set = |names: [&'static str; 2]| {
+        names.into_iter().find_map(|k| env(k).map(|v| (k, v))).filter(|(_, v)| !v.trim().is_empty())
+    };
+    let Some((k, v)) = first_set(scheme_vars).or_else(|| first_set(["ALL_PROXY", "all_proxy"])) else {
+        return Ok(());
+    };
+    if crate::http::no_proxy_matches(url, env) {
+        return Ok(());
+    }
+    let lower = v.trim().to_ascii_lowercase();
+    if lower.starts_with("socks") {
+        return Err(format!(
+            "{k}={v}: SOCKS proxies are not supported — set an HTTP or HTTPS proxy (e.g. http://host:port)"
+        ));
+    }
+    if lower.ends_with(".pac") || lower.starts_with("pac+") || lower.contains(".pac?") {
+        return Err(format!("{k}={v}: PAC files are not supported — set the proxy URL itself (e.g. http://host:port)"));
     }
     Ok(())
+}
+
+/// [`check_supported`] for a request to `raw_url`, with the variables read from the process
+/// environment as reqwest reads them (a set but empty variable still hides its other casing). An
+/// unparseable URL is left to the request itself to reject.
+pub fn check_url(raw_url: &str) -> Result<(), String> {
+    match url::Url::parse(raw_url) {
+        Ok(url) => check_supported(&url, &|k| std::env::var(k).ok()),
+        Err(_) => Ok(()),
+    }
 }
 
 /// Variables to add to a child process's environment: nothing when no proxy is configured;
@@ -49,13 +74,46 @@ mod tests {
         move |k: &str| m.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
     }
 
+    fn check(raw_url: &str, pairs: &[(&str, &str)]) -> Result<(), String> {
+        check_supported(&url::Url::parse(raw_url).unwrap(), &env(pairs))
+    }
+
     #[test]
     fn socks_and_pac_are_refused_with_a_clear_message() {
-        assert!(check_supported(&env(&[("HTTPS_PROXY", "http://proxy:3128")])).is_ok());
-        let e = check_supported(&env(&[("ALL_PROXY", "socks5://127.0.0.1:1080")])).unwrap_err();
+        assert!(check("https://api.example.com/", &[("HTTPS_PROXY", "http://proxy:3128")]).is_ok());
+        let e = check("https://api.example.com/", &[("ALL_PROXY", "socks5://127.0.0.1:1080")]).unwrap_err();
         assert!(e.contains("SOCKS proxies are not supported"), "{e}");
-        let e = check_supported(&env(&[("https_proxy", "http://wpad/proxy.pac")])).unwrap_err();
+        let e = check("https://api.example.com/", &[("HTTPS_PROXY", "socks5://127.0.0.1:1080")]).unwrap_err();
+        assert!(e.contains("SOCKS proxies are not supported"), "{e}");
+        let e = check("https://api.example.com/", &[("https_proxy", "http://wpad/proxy.pac")]).unwrap_err();
         assert!(e.contains("PAC files are not supported"), "{e}");
+        let e = check("wss://api.example.com/", &[("all_proxy", "http://wpad/proxy.pac")]).unwrap_err();
+        assert!(e.contains("PAC files are not supported"), "{e}");
+    }
+
+    /// #1199: the Clash / V2Ray shell setup exports a SOCKS `all_proxy` next to HTTP
+    /// `http_proxy` / `https_proxy`; no request ever goes through the SOCKS value.
+    #[test]
+    fn only_the_proxy_the_request_would_use_is_judged() {
+        let clash = [
+            ("https_proxy", "http://127.0.0.1:7890"),
+            ("http_proxy", "http://127.0.0.1:7890"),
+            ("all_proxy", "socks5://127.0.0.1:7890"),
+        ];
+        for url in ["https://api.example.com/", "http://api.example.com/", "wss://api.example.com/", "ws://h/"] {
+            assert!(check(url, &clash).is_ok(), "{url}");
+        }
+        // a blank scheme variable is unset, and a set uppercase name hides the lowercase one
+        let blank = [("HTTPS_PROXY", ""), ("https_proxy", "http://127.0.0.1:7890"), ("ALL_PROXY", "socks5://h:1")];
+        assert!(check("https://api.example.com/", &blank).is_err());
+        // a SOCKS ALL_PROXY a NO_PROXY host never reaches
+        let bypass = [("ALL_PROXY", "socks5://127.0.0.1:1080"), ("NO_PROXY", "internal.example,localhost")];
+        assert!(check("https://svc.internal.example/", &bypass).is_ok());
+        assert!(check("https://api.example.com/", &bypass).is_err());
+        // PAC chosen for http, while https has its own HTTP proxy
+        let pac = [("HTTPS_PROXY", "http://proxy:3128"), ("HTTP_PROXY", "http://wpad/proxy.pac")];
+        assert!(check("https://api.example.com/", &pac).is_ok());
+        assert!(check("http://api.example.com/", &pac).unwrap_err().contains("PAC files are not supported"));
     }
 
     #[test]

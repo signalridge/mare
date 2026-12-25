@@ -153,7 +153,7 @@ fn cidr_matches(ip: std::net::IpAddr, pattern: &str) -> bool {
     }
 }
 
-fn no_proxy_matches(url: &url::Url, env: &dyn Fn(&str) -> Option<String>) -> bool {
+pub(crate) fn no_proxy_matches(url: &url::Url, env: &dyn Fn(&str) -> Option<String>) -> bool {
     let Some(raw) = env("NO_PROXY").or_else(|| env("no_proxy")) else { return false };
     let Some(host) = url.host_str() else { return false };
     let host = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
@@ -274,12 +274,12 @@ impl reqwest::dns::Resolve for OfflineDnsResolver {
 
 /// Every `mare.http` client starts here: user agent, connect timeout, the proxy variables
 /// reqwest reads itself (`HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY` via reqwest's NoProxy), and a
-/// custom CA bundle / preconfigured rustls verifier.
+/// custom CA bundle / preconfigured rustls verifier. The proxy a request would use is checked per
+/// request ([`crate::proxyenv::check_url`]), where its URL is known.
 pub(crate) fn base_builder_with_extra_ca(
     env: &dyn Fn(&str) -> Option<String>,
     extra_ca: Vec<rustls::pki_types::CertificateDer<'static>>,
 ) -> Result<reqwest::ClientBuilder, String> {
-    crate::proxyenv::check_supported(env)?;
     let mut certs = custom_ca_ders(env)?;
     certs.extend(extra_ca);
     let has_custom = !certs.is_empty() || crate::cacerts::custom_ca_configured();

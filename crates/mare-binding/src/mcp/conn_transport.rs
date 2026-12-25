@@ -899,7 +899,7 @@ pub(super) async fn connect_http_with_guard(
     handshake_guard: &AbandonedHandshakeGuard,
 ) -> Result<(Service, Option<Arc<super::oauth::RefreshObserver>>), McpError> {
     let url = spec.str("url").unwrap_or_default();
-    crate::http::check_offline_url(&url).map_err(McpError::Other)?;
+    crate::http::check_offline_url(&url).and_then(|()| crate::proxyenv::check_url(&url)).map_err(McpError::Other)?;
     let oauth = spec.raw.get("oauth").filter(|o| !o.is_null() && *o != &serde_json::Value::Bool(false));
     let mut attempt = 0;
     loop {

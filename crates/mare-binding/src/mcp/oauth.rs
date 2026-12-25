@@ -810,6 +810,7 @@ impl OAuthHttpClient for OAuthHttpClients {
         Box::pin(async move {
             let OAuthHttpRequest { request, redirect_policy, .. } = request;
             let url = url::Url::parse(&request.uri().to_string()).map_err(|e| Box::new(e) as OAuthHttpClientError)?;
+            crate::proxyenv::check_url(url.as_str())?;
             if !self.policy.allows_url(&url) {
                 let error = OAuthHttpPolicyError::DisallowedAddress(url);
                 tracing::warn!("{error}");
@@ -863,14 +864,13 @@ async fn fetch_metadata(
     enforce_offline: bool,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<AuthorizationMetadata, String> {
-    check_endpoint("auth_server_metadata_url", url)?;
+    check_endpoint("auth_server_metadata_url", url).and_then(|()| crate::proxyenv::check_url(url))?;
     if enforce_offline {
         crate::http::check_offline_url(url)?;
         crate::http::check_offline_proxy_for_url_with(url, None, env)?;
     }
     let extra_ca = ca_bundle.map(ca_bundle_certs).transpose()?.unwrap_or_default();
-    let b = crate::http::base_builder_with_extra_ca(env, extra_ca)?;
-    let http = crate::http::build_client(b)?;
+    let http = crate::http::build_client(crate::http::base_builder_with_extra_ca(env, extra_ca)?)?;
     let resp = http
         .get(url)
         .send()
@@ -1212,12 +1212,12 @@ async fn probe_challenge(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, String> {
     let base = url::Url::parse(server_url).map_err(|e| format!("invalid MCP server URL: {e}"))?;
+    crate::proxyenv::check_url(server_url)?;
     let extra_ca = ca_bundle.map(ca_bundle_certs).transpose()?.unwrap_or_default();
     let b = crate::http::base_builder_with_extra_ca(env, extra_ca)?
         .redirect(reqwest::redirect::Policy::none())
         .timeout(DISCOVERY_PROBE_TIMEOUT);
-    let http = crate::http::build_client(b)?;
-    let resp = http
+    let resp = crate::http::build_client(b)?
         .get(base.clone())
         .header("MCP-Protocol-Version", "2024-11-05")
         .send()

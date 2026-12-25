@@ -139,3 +139,28 @@ async fn http_redirect_policy_and_final_url_are_public() {
     })
     .await
 }
+
+/// #1199: the Clash / V2Ray shell setup exports a SOCKS `ALL_PROXY` next to an HTTP
+/// `HTTP_PROXY`. An `http://` request takes `HTTP_PROXY` and never the SOCKS value, so that value
+/// must not fail it.
+#[tokio::test]
+async fn an_unused_socks_all_proxy_does_not_block_the_scheme_proxy() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let (proxy_port, seen) = recording_http_proxy();
+        env.set_var("HTTP_PROXY", format!("http://127.0.0.1:{proxy_port}"));
+        env.set_var("ALL_PROXY", "socks5://127.0.0.1:1");
+        env.set_var("NO_PROXY", "");
+        let h = env.host().no_session().build().await;
+        let got: String = eval(
+            &h,
+            r#"local ok, r = pcall(function() return mare.http.request({ url = "http://localhost:9/x" }):text() end)
+            return tostring(ok) .. ":" .. tostring(r)"#,
+        )
+        .await;
+        assert_eq!(got, "true:ok");
+        assert_eq!(seen.lock().unwrap().clone(), ["GET http://localhost:9/x HTTP/1.1"]);
+        h.shutdown().await;
+    })
+    .await
+}

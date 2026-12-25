@@ -49,7 +49,9 @@ pub(crate) async fn dial(
 }
 
 fn route(target: &url::Url, explicit_proxy: Option<&str>) -> Result<Option<crate::http::ResolvedProxy>, String> {
-    crate::proxyenv::check_supported(&crate::cacerts::process_env).map_err(|e| format!("websocket: {e}"))?;
+    if explicit_proxy.is_none() {
+        crate::proxyenv::check_url(target.as_str()).map_err(|e| format!("websocket: {e}"))?;
+    }
     let mut as_http = target.clone();
     let scheme = if target.scheme() == "wss" { "https" } else { "http" };
     as_http.set_scheme(scheme).map_err(|()| format!("websocket: cannot route a {} URL", target.scheme()))?;
