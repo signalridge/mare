@@ -730,6 +730,9 @@ return m.efforts == nil, m.default_effort == "ultra", LLM:effort() == "ultra"
 /// starts from the listed model and applies config overrides; dsh `llm-deepseek/src/listed-catalog.ts`
 /// withOverride layers the override on a listed id this build has no entry for; Kimi Code
 /// `provider-catalog/catalog.ts` applyModelOverrides keeps unset fields from the refreshed model.
+/// Ported cases: dsh `llm-deepseek/tests/listed-catalog.spec.ts` "applies an override to a vouched
+/// model" (an override on a listed id with no bundled entry) and Codex
+/// `models-manager/src/model_info_tests.rs` model_context_window_override_clamps_to_max_context_window.
 #[tokio::test]
 async fn codex_listed_only_model_keeps_listing_under_a_partial_user_entry() {
     local(async {
