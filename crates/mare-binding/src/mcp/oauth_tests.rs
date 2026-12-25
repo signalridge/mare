@@ -2430,14 +2430,26 @@ fn oauth_loopback_endpoints_judge_the_proxy_reqwest_would_use() {
     assert!(check().is_ok(), "reqwest takes the blank HTTPS_PROXY, never https_proxy");
 }
 
-/// rmcp's loopback discovery fetches metadata through the raw client unchecked, so a `pac+` value
-/// hyper-util drops (a silent direct connection there) refuses that client when it is built.
+/// rmcp's loopback discovery fetches metadata through the raw client unchecked, so that client's
+/// proxies are judged from the raw process environment for any host when it is built: a `pac+` or
+/// `socks://` value hyper-util drops would otherwise be a silent direct connection.
 #[tokio::test]
-async fn oauth_loopback_client_refuses_a_pac_value_that_would_go_direct() {
-    let env = |k: &str| (k == "HTTP_PROXY").then(|| "pac+http://127.0.0.1:1/proxy".to_string());
+async fn oauth_loopback_client_refuses_a_proxy_value_that_would_go_direct() {
     let mode = AuthManagerMode::ProductionPathNoOfflineGuard;
-    let err = auth_manager_with_env("http://127.0.0.1:9/mcp", "pac", mode, None, &env).await.err().unwrap();
-    assert!(err.contains("HTTP_PROXY=pac+http://127.0.0.1:1/proxy: PAC files are not supported"), "{err}");
+    for (k, v, want) in [
+        ("HTTP_PROXY", "pac+http://127.0.0.1:1/proxy", "PAC files are not supported"),
+        ("https_proxy", "socks://127.0.0.1:1080/", "SOCKS proxies are not supported"),
+    ] {
+        // SAFETY: nextest runs each test in its own process.
+        unsafe {
+            for name in crate::proxyenv::PROXY_VARS.iter().chain(&["NO_PROXY", "no_proxy"]) {
+                std::env::remove_var(name);
+            }
+            std::env::set_var(k, v);
+        }
+        let err = auth_manager_with_env("http://127.0.0.1:9/mcp", "pac", mode, None, &|_| None).await.err().unwrap();
+        assert!(err.contains(&format!("{k}={v}: {want}")), "{err}");
+    }
 }
 
 /// Dynamic client registration for a loopback resource still follows its redirects (rmcp asks

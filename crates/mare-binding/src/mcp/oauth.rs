@@ -732,7 +732,7 @@ impl OAuthHttpClients {
         observer: Arc<RefreshObserver>,
     ) -> Result<Self, String> {
         if allow_private {
-            crate::proxyenv::check_unparsed_pac(env)?;
+            crate::proxyenv::check_any_host(&|k| std::env::var(k).ok())?;
         }
         let policy = OAuthAddressPolicy::for_resource(base, allow_private, env);
         let hop_policy = policy.clone();
@@ -1335,7 +1335,7 @@ pub(crate) async fn discover(
 
 /// Endpoints mare calls must pass the address policy and proxy check: the loopback `with_client` client has no
 /// filter, so a private authorization server could name a link-local token or registration endpoint. rmcp's own
-/// metadata fetches stay unchecked (SOCKS/PAC fail with reqwest's error; `build` refuses a `pac+` that goes direct).
+/// metadata fetches are not checked per URL; `build` judges that client's proxies for any host instead.
 fn check_metadata_addresses(
     server_url: &str,
     meta: &AuthorizationMetadata,

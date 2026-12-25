@@ -19,6 +19,17 @@ pub const DEFAULT_NO_PROXY: &str = "localhost,127.0.0.1,::1";
 /// proxy URL, and none for a `NO_PROXY` host. Each value it would read is tested on its raw text,
 /// so a SOCKS or PAC value it can't parse is refused too instead of meaning a direct connection.
 pub fn check_supported(url: &url::Url, env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    judge(url, env, true)
+}
+
+/// For a client whose requests mare can't check one by one (rmcp's loopback OAuth discovery):
+/// [`check_supported`] for both schemes as if for any host, without the `NO_PROXY` bypass, so it
+/// is never looser than the per-request check. Pass the raw environment, as reqwest reads it.
+pub fn check_any_host(env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    ["http://h/", "https://h/"].into_iter().try_for_each(|u| judge(&url::Url::parse(u).unwrap(), env, false))
+}
+
+fn judge(url: &url::Url, env: &dyn Fn(&str) -> Option<String>, no_proxy: bool) -> Result<(), String> {
     use hyper_util::client::proxy::matcher::Matcher;
     let (scheme, scheme_vars) = match url.scheme() {
         "http" | "ws" => ("http", ["HTTP_PROXY", "http_proxy"]),
@@ -29,7 +40,7 @@ pub fn check_supported(url: &url::Url, env: &dyn Fn(&str) -> Option<String>) -> 
     let Ok(()) = target.set_scheme(scheme) else { return Ok(()) };
     let Ok(uri) = target.as_str().parse::<http::Uri>() else { return Ok(()) };
     let first_set = |names: [&'static str; 2]| names.into_iter().find_map(|k| env(k).map(|v| (k, v)));
-    let no = first_set(["NO_PROXY", "no_proxy"]).map(|(_, v)| v).unwrap_or_default();
+    let no = first_set(["NO_PROXY", "no_proxy"]).map(|(_, v)| v).filter(|_| no_proxy).unwrap_or_default();
     if Matcher::builder().http("http://p").https("http://p").no(no).build().intercept(&uri).is_none() {
         return Ok(());
     }
@@ -38,48 +49,16 @@ pub fn check_supported(url: &url::Url, env: &dyn Fn(&str) -> Option<String>) -> 
     let all = chosen.as_ref().is_none_or(|(_, v)| !parses(v)).then(|| first_set(["ALL_PROXY", "all_proxy"]));
     for (k, v) in chosen.into_iter().chain(all.flatten()).filter(|(_, v)| !v.trim().is_empty()) {
         let lower = v.trim().to_ascii_lowercase();
+        let shown = mare_shared::redact::redact_str(&v);
         if lower.starts_with("socks") {
             return Err(format!(
-                "{k}={v}: SOCKS proxies are not supported — set an HTTP or HTTPS proxy (e.g. http://host:port)"
+                "{k}={shown}: SOCKS proxies are not supported — set an HTTP or HTTPS proxy (e.g. http://host:port)"
             ));
         }
-        if is_pac(&lower) {
-            return Err(pac_error(k, &v));
-        }
-    }
-    Ok(())
-}
-
-fn is_pac(lower: &str) -> bool {
-    lower.ends_with(".pac") || lower.starts_with("pac+") || lower.contains(".pac?")
-}
-
-fn pac_error(k: &str, v: &str) -> String {
-    format!("{k}={v}: PAC files are not supported — set the proxy URL itself (e.g. http://host:port)")
-}
-
-/// For a client whose requests mare can't check one by one: Err when a PAC value hyper-util can't
-/// parse (e.g. `pac+http://…`) is what either scheme would read with no usable `ALL_PROXY` behind
-/// it, since reqwest would then connect directly. Independent of the host; a SOCKS or plain http
-/// PAC value still reaches reqwest as a proxy and fails there, so it is left alone.
-pub fn check_unparsed_pac(env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
-    use hyper_util::client::proxy::matcher::Matcher;
-    let uri = http::Uri::from_static("http://h/");
-    let parses = |v: &str| Matcher::builder().http(v).build().intercept(&uri).is_some();
-    let first_set = |names: [&'static str; 2]| names.into_iter().find_map(|k| env(k).map(|v| (k, v)));
-    let all = first_set(["ALL_PROXY", "all_proxy"]);
-    if all.as_ref().is_some_and(|(_, v)| parses(v)) {
-        return Ok(());
-    }
-    for names in [["HTTP_PROXY", "http_proxy"], ["HTTPS_PROXY", "https_proxy"]] {
-        let chosen = first_set(names);
-        if chosen.as_ref().is_some_and(|(_, v)| parses(v)) {
-            continue;
-        }
-        if let Some((k, v)) =
-            chosen.into_iter().chain(all.clone()).find(|(_, v)| is_pac(&v.trim().to_ascii_lowercase()))
-        {
-            return Err(pac_error(k, &v));
+        if lower.ends_with(".pac") || lower.starts_with("pac+") || lower.contains(".pac?") {
+            return Err(format!(
+                "{k}={shown}: PAC files are not supported — set the proxy URL itself (e.g. http://host:port)"
+            ));
         }
     }
     Ok(())
@@ -174,19 +153,26 @@ mod tests {
         assert!(e.contains("PAC files are not supported"), "{e}");
     }
 
-    /// rmcp's loopback metadata discovery is not checked per URL; only a PAC value hyper-util
-    /// drops (a silent direct connection) is refused for it, whatever the host.
+    /// rmcp's loopback metadata discovery is not checked per URL: whatever either scheme would
+    /// read is judged for any host, including SOCKS forms hyper-util drops (a direct connection).
     #[test]
-    fn an_unparsed_pac_value_is_refused_without_a_url() {
-        let e = check_unparsed_pac(&env(&[("HTTP_PROXY", "pac+http://127.0.0.1:1/proxy")])).unwrap_err();
+    fn a_client_checked_once_judges_both_schemes_for_any_host() {
+        let e = check_any_host(&env(&[("HTTP_PROXY", "pac+http://127.0.0.1:1/proxy")])).unwrap_err();
         assert!(e.contains("HTTP_PROXY=pac+http://127.0.0.1:1/proxy: PAC files are not supported"), "{e}");
-        assert!(check_unparsed_pac(&env(&[("all_proxy", "pac+http://wpad/x")])).is_err());
-        for ok in [
-            &[("HTTP_PROXY", "pac+http://wpad/x"), ("ALL_PROXY", "http://p:1")][..],
-            &[("ALL_PROXY", "socks5://p:1"), ("HTTP_PROXY", "http://wpad/proxy.pac")],
-        ] {
-            assert!(check_unparsed_pac(&env(ok)).is_ok(), "{ok:?}");
+        for bad in ["socks://127.0.0.1:1080/", "SOCKS5://h:1"] {
+            assert!(check_any_host(&env(&[("https_proxy", bad), ("NO_PROXY", "*")])).is_err(), "{bad}");
         }
+        // reqwest takes the blank HTTP_PROXY, so http falls back to the SOCKS ALL_PROXY
+        let blank = [("HTTP_PROXY", ""), ("http_proxy", "http://p:1"), ("ALL_PROXY", "socks://x:1")];
+        assert!(check_any_host(&env(&blank)).is_err());
+        let clash = [("HTTPS_PROXY", "http://p:1"), ("HTTP_PROXY", "http://p:1"), ("ALL_PROXY", "socks5://p:1")];
+        assert!(check_any_host(&env(&clash)).is_ok());
+    }
+
+    #[test]
+    fn proxy_credentials_are_redacted_in_the_error() {
+        let e = check("https://a.b/", &[("HTTPS_PROXY", "socks5h://u:secretpw@s:1")]).unwrap_err();
+        assert!(!e.contains("secretpw"), "{e}");
     }
 
     #[test]
