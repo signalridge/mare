@@ -166,27 +166,34 @@ async fn an_unused_socks_all_proxy_does_not_block_the_scheme_proxy() {
 }
 
 /// #1199: a request's own `proxy` turns the environment's proxies off, so a SOCKS `ALL_PROXY`
-/// must not fail it, on the open path or under a restricted network.
+/// must not fail it, on the open path, under a restricted network, or on a followed redirect hop.
 #[tokio::test]
 async fn an_explicit_proxy_is_not_judged_by_the_proxy_environment() {
     local(async {
         let mut env = TestEnv::new().await;
         let (proxy_port, seen) = recording_http_proxy();
+        let (redirect_port, redirected) = http_server("http://localhost:9/y".into());
         env.set_var("ALL_PROXY", "socks5://127.0.0.1:1");
         env.set_var("NO_PROXY", "");
         let h = env.host().no_session().build().await;
         global(&h, "PROXY", format!("http://127.0.0.1:{proxy_port}"));
+        global(&h, "REDIRECT_PROXY", format!("http://127.0.0.1:{redirect_port}"));
         let got: String = eval(
             &h,
             r#"local function get() return mare.http.request({ url = "http://localhost:9/x", proxy = PROXY }):text() end
             local ctx = { sandbox = { level = "workspace-write", network = { allow = { "localhost" }, allow_local = true } } }
             local ok1, r1 = pcall(get)
             local ok2, r2 = mare.exec.run(ctx, function() return pcall(get) end)
-            return tostring(ok1) .. ":" .. tostring(r1) .. " " .. tostring(ok2) .. ":" .. tostring(r2)"#,
+            local ok3, r3 = pcall(function()
+                return mare.http.request({ url = "http://localhost:9/redirect", proxy = REDIRECT_PROXY }):text()
+            end)
+            return tostring(ok1) .. ":" .. tostring(r1) .. " " .. tostring(ok2) .. ":" .. tostring(r2)
+                .. " " .. tostring(ok3) .. ":" .. tostring(r3)"#,
         )
         .await;
-        assert_eq!(got, "true:ok true:ok");
+        assert_eq!(got, "true:ok true:ok true:ok");
         assert_eq!(seen.lock().unwrap().len(), 2);
+        assert_eq!(redirected.lock().unwrap().len(), 2, "the hop goes through the explicit proxy too");
         h.shutdown().await;
     })
     .await
