@@ -722,6 +722,95 @@ return m.efforts == nil, m.default_effort == "ultra", LLM:effort() == "ultra"
     })
     .await
 }
+/// mare#1198: a user `models["openai/<id>"]` entry for a model only the listing knows (no
+/// built-in seed) overlays the listed model field by field, like a seed's user entry: the listed
+/// window, maximum, reasoning and efforts stay, a user `context_window` is clamped to the listed
+/// maximum (llm/window.lua), and the model falls back to the user-only entry when it leaves the
+/// listing or on logout. References: Codex `models-manager/src/manager.rs` construct_model_info
+/// starts from the listed model and applies config overrides; dsh `llm-deepseek/src/listed-catalog.ts`
+/// withOverride layers the override on a listed id this build has no entry for; Kimi Code
+/// `provider-catalog/catalog.ts` applyModelOverrides keeps unset fields from the refreshed model.
+#[tokio::test]
+async fn codex_listed_only_model_keeps_listing_under_a_partial_user_entry() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let model = |slug: &str, name: &str| {
+            format!(
+                r#"{{"slug":"{slug}","display_name":"{name}","context_window":400000,"max_context_window":872000,"visibility":"list",
+                    "supported_reasoning_levels":[{{"effort":"low"}},{{"effort":"high"}}],"default_reasoning_level":"high"}}"#
+            )
+        };
+        let only = model("gpt-listed-only", "Listed Only");
+        let ctrl = model("gpt-listed-ctrl", "Listed Ctrl");
+        let window = model("gpt-listed-window", "Listed Window");
+        let full = format!(r#"{{"models":[{only},{ctrl},{window}]}}"#);
+        server.route(
+            "/codex/codex/models",
+            vec![
+                Resp::status(200, &full),
+                Resp::status(200, format!(r#"{{"models":[{ctrl}]}}"#)),
+                Resp::status(200, &full),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "models": {
+                    "openai/gpt-listed-only": { "name": "Mine" },
+                    "openai/gpt-listed-window": { "context_window": 2000000 }
+                },
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 0 },
+                    "provider-openai": { "codex_base_url": format!("{}/codex", server.base) }
+                }
+            }),
+        )
+        .await;
+        global(&h, "C", mare_kernel::test_ctx(&h.kernel).unwrap());
+        let rows: Vec<String> = eval(
+            &h,
+            r#"
+local function row(id)
+  local m = assert(LLM:resolve("openai/" .. id))
+  return table.concat({ m.name, tostring(m.listed), tostring(m.context_window), tostring(m.max_context_window),
+    table.concat(m.efforts or {}, ","), tostring(m.default_effort), tostring(m.reasoning) }, "|")
+end
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
+  ["openai-codex"] = { type = "oauth", access = "tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
+}), { mode = 384 })
+LLM:refresh_catalog({ name = "openai", force = true })
+local out = { row("gpt-listed-only"), row("gpt-listed-ctrl"), row("gpt-listed-window") }
+LLM:refresh_catalog({ name = "openai", force = true })
+out[#out + 1] = row("gpt-listed-only")
+LLM:refresh_catalog({ name = "openai", force = true })
+out[#out + 1] = row("gpt-listed-only")
+LLM:logout("openai")
+out[#out + 1] = row("gpt-listed-only")
+return out
+"#,
+        )
+        .await;
+        let listed = "true|872000|872000|low,high|high|true";
+        let user_only = "Mine|nil|1000000|nil||nil|nil";
+        assert_eq!(
+            rows,
+            vec![
+                format!("Mine|{listed}"),
+                format!("Listed Ctrl|{listed}"),
+                format!("Listed Window|{listed}"),
+                user_only.to_string(),
+                format!("Mine|{listed}"),
+                user_only.to_string(),
+            ],
+            "listed-only models: user name over the listing, control, user window clamped to the listed maximum; \
+             pruned from the listing; listed again; after logout"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
 /// Self-authored: same-name built-in models must merge server fields
 /// (`max_output`, `input`, `hidden`), keep the seed's `context_window` over an invalid listed
 /// one, and not clamp a server `default_effort` when `efforts` was omitted by the server.

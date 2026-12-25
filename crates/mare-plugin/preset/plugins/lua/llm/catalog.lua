@@ -765,10 +765,10 @@ return function(D)
 
 	--- a listed model keeps what the listing (merged with models.dev) says — reasoning, efforts,
 	--- input modalities, price, limits; only what nobody knows gets the conservative defaults.
-	--- A static entry keeps its curated metadata and merges server capabilities/defaults.
-	--- When `replace` is true and the live listing is non-empty, the live list is authoritative:
-	--- static seed entries omitted by the provider are pruned (unless pinned by user overrides)
-	--- and act only as an offline fallback.
+	--- A static entry keeps its curated metadata and merges server capabilities/defaults; in both
+	--- the user's fields win. With `replace` and a non-empty live listing, the live list is
+	--- authoritative: static seeds it omits are pruned (unless pinned by user overrides) and act only
+	--- as an offline fallback, and a listed model the user configured falls back to its user-only entry.
 	local function add_listed(p, list, replace, md_table)
 		if has_catalog(p) and active_scopes[p.name] == nil and not replace then
 			active_scopes[p.name] = catalog_scope(p)
@@ -787,8 +787,8 @@ return function(D)
 			for ref, m in pairs(models) do
 				if m.provider == p.name and not keep[ref] then
 					if m.listed then
-						models[ref] = nil
 						model_sources[ref] = nil
+						models[ref] = overrides[ref] and D.user_only_model(ref) or nil
 						removed = removed + 1
 					elseif static_models[ref] then
 						if has_live and p._builtin_seeds ~= false and not overrides[ref] then
@@ -829,7 +829,7 @@ return function(D)
 					changed = changed + 1
 				end
 				models[ref] = merged
-			elseif ref and (not models[ref] or models[ref].listed) then
+			elseif ref then
 				local prev = models[ref]
 				if not prev then
 					added = added + 1
@@ -939,8 +939,8 @@ return function(D)
 		local changed = false
 		for ref, m in pairs(models) do
 			if m.provider == name and m.listed then
-				models[ref] = nil
 				model_sources[ref] = nil
+				models[ref] = overrides[ref] and D.user_only_model(ref) or nil
 				changed = true
 			end
 		end
