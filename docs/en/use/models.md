@@ -131,7 +131,7 @@ ChatGPT's model list gives many models two windows: the listed `context_window` 
 mare.plugin("provider-openai", { full_context_window = false })
 ```
 
-A per-model `context_window` still wins, within the limits described under Per-model overrides below, which also names the case where the list's windows are not used. A `model_defaults` table given to `mare.provider("openai", ...)` replaces the provider's own, this setting included, so it also turns the larger window off. A model list cached by an older mare gets the larger window at its next refresh (daily, or `mare model refresh`).
+A per-model `context_window` still wins, within the limits described under Per-model overrides below. A `model_defaults` table given to `mare.provider("openai", ...)` replaces the provider's own, this setting included, so it also turns the larger window off. A model list cached by an older mare gets the larger window at its next refresh (daily, or `mare model refresh`).
 
 ## Per-model overrides
 
@@ -148,7 +148,7 @@ mare.setup {
 
 Common fields are `name`, `context_window`, `max_output`, `reasoning`, `efforts`, `input` (a list such as `{ "text", "image" }`) and `cost` (`input`, `output`, `cache_read`, per million tokens). A model that is not otherwise known gets a 1,000,000-token context window and 16,384 maximum output until you set them. The context window matters: [automatic compaction](sessions.md) triggers from it.
 
-When a provider's model list gives a model a `max_context_window` (ChatGPT's does), a `context_window` you set above it is lowered to it. For now this needs the model to be built into mare or to have no entry in `models`. A listed model mare has no built-in entry for, such as one released after your mare version, takes its entry in `models` in place of the list's entry, `max_context_window` included, so give that entry a `context_window` yourself.
+When a provider's model list gives a model a `max_context_window` (ChatGPT's does), a `context_window` you set above it is lowered to it. This holds for every listed model, including one mare has no built-in entry for, such as one released after your mare version: its entry in `models` overrides only the fields it sets, and the rest keep the list's values. If such a model leaves the list, or you log out, it falls back to the defaults above for a model that is not otherwise known.
 
 ## Adding a custom provider
 
