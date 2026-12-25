@@ -729,11 +729,14 @@ async fn permission_streak_offer_supports_seven_day_snooze() {
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.until("suggestion dialog closed", |s| !s.contains("similar requests")).await;
 
-        let snooze_until: i64 = eval(
-            &t.vt.host,
-            "local st = mare.state.read() or {}; return tonumber(st.permission_suggest_snooze_until) or 0",
-        )
+        // The choice is saved after the dialog closes (an async state.json write), so wait for it.
+        let read_snooze = "local st = mare.state.read() or {}; return tonumber(st.permission_suggest_snooze_until) or 0";
+        wait_until(WAIT_SECS, "snooze persisted in state.json", || {
+            let h = t.vt.host.clone();
+            async move { eval::<i64>(&h, read_snooze).await != 0 }
+        })
         .await;
+        let snooze_until: i64 = eval(&t.vt.host, read_snooze).await;
         let now: i64 = eval(&t.vt.host, "return os.time()").await;
         let delta = snooze_until - now;
         assert!(

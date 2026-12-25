@@ -3721,7 +3721,12 @@ async fn at_completion_and_refs_of_roundtrip_whitespace_and_trailing_backslash()
             "accepting space dir leaves cursor before closing quote"
         );
         t.vt.type_str("foo");
-        t.until("space + trailing backslash completion", |s| s.contains(r"dir name/foo\")).await;
+        // the popup reopened by the directory accept already lists `foo\`; wait for the one computed
+        // for the typed `foo`, which no longer lists the directory itself
+        t.until("space + trailing backslash completion", |s| {
+            s.contains(r"dir name/foo\") && !s.contains(r#"@"dir name/""#)
+        })
+        .await;
         t.key(KeyCode::Tab, Modifiers::NONE);
         t.step().await;
         assert_eq!(
@@ -3740,7 +3745,10 @@ async fn at_completion_and_refs_of_roundtrip_whitespace_and_trailing_backslash()
             "accepting dq dir switches to single quotes and leaves cursor before closing quote"
         );
         t.vt.type_str("bar");
-        t.until("dq + trailing backslash completion", |s| s.contains(r#"quoted "dq"/bar\"#)).await;
+        t.until("dq + trailing backslash completion", |s| {
+            s.contains(r#"quoted "dq"/bar\"#) && !s.contains(r#"@'quoted "dq"/'"#)
+        })
+        .await;
         t.key(KeyCode::Tab, Modifiers::NONE);
         t.step().await;
         assert_eq!(
@@ -3759,7 +3767,10 @@ async fn at_completion_and_refs_of_roundtrip_whitespace_and_trailing_backslash()
             "mixed-quote dir completion must leave cursor before closing quote"
         );
         t.vt.type_str("baz");
-        t.until("mix + trailing backslash completion", |s| s.contains(r#"mix 'sq' \"dq\"/baz\\"#)).await;
+        t.until("mix + trailing backslash completion", |s| {
+            s.contains(r#"mix 'sq' \"dq\"/baz\\"#) && !s.contains(r#"@"mix 'sq' \"dq\"/""#)
+        })
+        .await;
         t.key(KeyCode::Tab, Modifiers::NONE);
         t.step().await;
         assert_eq!(
