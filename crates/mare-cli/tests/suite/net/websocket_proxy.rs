@@ -39,7 +39,7 @@ async fn websocket_follows_the_proxy_environment() {
         global(&h, "WS_URL", format!("ws://127.0.0.1:{ws_port}/"));
         let echo = r#"
             local ok, e = pcall(function()
-                local c = mare.http.websocket({ url = WS_URL })
+                local c = mare.http.websocket({ url = WS_URL, proxy = WS_PROXY })
                 c:send("hi")
                 return c:recv({ idle_ms = 5000 })
             end)
@@ -82,6 +82,12 @@ async fn websocket_follows_the_proxy_environment() {
         env.set_var("HTTP_PROXY", format!("http://127.0.0.1:{proxy_port}"));
         assert_eq!(eval::<String>(&h, echo).await, "true:hi");
         assert_eq!(seen.lock().unwrap().len(), 3);
+
+        // an explicit `proxy` turns the environment's proxies off, so that SOCKS value is not judged
+        env.set_var("HTTP_PROXY", "");
+        global(&h, "WS_PROXY", format!("http://127.0.0.1:{proxy_port}"));
+        assert_eq!(eval::<String>(&h, echo).await, "true:hi");
+        assert_eq!(seen.lock().unwrap().len(), 4);
         h.shutdown().await;
     })
     .await

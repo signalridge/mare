@@ -153,7 +153,7 @@ fn cidr_matches(ip: std::net::IpAddr, pattern: &str) -> bool {
     }
 }
 
-pub(crate) fn no_proxy_matches(url: &url::Url, env: &dyn Fn(&str) -> Option<String>) -> bool {
+fn no_proxy_matches(url: &url::Url, env: &dyn Fn(&str) -> Option<String>) -> bool {
     let Some(raw) = env("NO_PROXY").or_else(|| env("no_proxy")) else { return false };
     let Some(host) = url.host_str() else { return false };
     let host = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
@@ -295,7 +295,7 @@ pub(crate) fn base_builder_with_extra_ca(
         .user_agent(concat!("mare/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(30))
         .dns_resolver(std::sync::Arc::new(OfflineDnsResolver))
-        .redirect(redirect_policy(Redirect::Follow, MAX_REDIRECTS))
+        .redirect(redirect_policy(Redirect::Follow, MAX_REDIRECTS, true))
         .use_preconfigured_tls(tls))
 }
 
@@ -419,7 +419,7 @@ pub(crate) fn test_client() -> TestClient {
 #[cfg(test)]
 pub(crate) fn test_client_no_redirect() -> TestClient {
     TestClient(
-        build_client(base_builder().unwrap().redirect(redirect_policy(Redirect::Manual, MAX_REDIRECTS))).unwrap(),
+        build_client(base_builder().unwrap().redirect(redirect_policy(Redirect::Manual, MAX_REDIRECTS, true))).unwrap(),
     )
 }
 
@@ -483,10 +483,12 @@ enum Redirect {
 }
 
 pub(crate) fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
-    redirect_policy(Redirect::SameOrigin, MAX_REDIRECTS)
+    redirect_policy(Redirect::SameOrigin, MAX_REDIRECTS, true)
 }
 
-fn redirect_policy(mode: Redirect, max: usize) -> reqwest::redirect::Policy {
+/// `env_proxy`: the client goes through the environment's proxies (no explicit `proxy`), so each
+/// hop reqwest follows itself gets [`follow_hop`]'s proxy check.
+fn redirect_policy(mode: Redirect, max: usize, env_proxy: bool) -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(move |attempt| {
         if offline_guard_active() && !is_loopback_url(attempt.url()) {
             let msg = format!(
@@ -509,8 +511,18 @@ fn redirect_policy(mode: Redirect, max: usize) -> reqwest::redirect::Policy {
             }
             return attempt.error("cross-origin redirect blocked");
         }
-        attempt.follow()
+        if env_proxy { follow_hop(attempt) } else { attempt.follow() }
     })
+}
+
+/// Follow a redirect hop through the environment's proxies unless the proxy that hop would use is
+/// one mare can't use ([`crate::proxyenv::check_url`]): a hop to another scheme or host can pick
+/// another variable than the first request did.
+pub(crate) fn follow_hop(attempt: reqwest::redirect::Attempt<'_>) -> reqwest::redirect::Action {
+    match crate::proxyenv::check_url(attempt.url().as_str()) {
+        Ok(()) => attempt.follow(),
+        Err(e) => attempt.error(e),
+    }
 }
 
 fn safe_redirect_url(url: &url::Url) -> Option<String> {
@@ -577,10 +589,8 @@ fn route_client(r: &Route, redirect: Redirect, max_redirects: usize, fresh: bool
     if !fresh && let Some(c) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return Ok(c.clone());
     }
-    let mut b = base_builder().map_err(rt_err)?;
-    if redirect != Redirect::Follow || max_redirects != MAX_REDIRECTS {
-        b = b.redirect(redirect_policy(redirect, max_redirects));
-    }
+    // an explicit proxy turns the environment's proxies off, so its hops skip their check
+    let b = base_builder().map_err(rt_err)?.redirect(redirect_policy(redirect, max_redirects, r.proxy.is_none()));
     let b = apply_route(b, r, fresh)?;
     let c = build_client(b).map_err(rt_err)?;
     if !fresh {

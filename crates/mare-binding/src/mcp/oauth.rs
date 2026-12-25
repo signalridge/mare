@@ -747,7 +747,7 @@ impl OAuthHttpClients {
                 if attempt.previous().len() > MAX_OAUTH_REDIRECTS {
                     return attempt.error(OAuthHttpPolicyError::TooManyRedirects(MAX_OAUTH_REDIRECTS));
                 }
-                attempt.follow()
+                crate::http::follow_hop(attempt)
             }),
         )?;
         let stop = oauth_client(base, allow_private, ca_bundle, env, reqwest::redirect::Policy::none())?;
@@ -801,7 +801,7 @@ fn registration_redirect_policy(
         if attempt.previous().len() > MAX_OAUTH_REDIRECTS {
             return attempt.error(OAuthHttpPolicyError::TooManyRedirects(MAX_OAUTH_REDIRECTS));
         }
-        attempt.follow()
+        crate::http::follow_hop(attempt)
     })
 }
 
@@ -1362,7 +1362,7 @@ fn check_metadata_addresses(
                 mare_shared::redact::redact_str(endpoint)
             ));
         }
-        crate::proxyenv::check_supported(&url, env).map_err(|e| format!("{field}: {e}"))?;
+        crate::proxyenv::check_url(url.as_str()).map_err(|e| format!("{field}: {e}"))?;
     }
     Ok(())
 }

@@ -2398,8 +2398,12 @@ fn oauth_metadata_addresses_follow_the_used_endpoints_only() {
 
     // Non-loopback resources keep the adapter's per-request check; nothing is refused up front.
     assert!(check_metadata_addresses("https://mcp.example.test/mcp", &meta, &env, true).is_ok());
+}
 
-    // The loopback manager's raw client skips the adapter, so the endpoints' proxy is judged here.
+/// The loopback manager's raw client skips the adapter, so its endpoints' proxy is judged up front,
+/// from the variables as reqwest reads them: a set but blank `HTTPS_PROXY` hides `https_proxy`.
+#[test]
+fn oauth_loopback_endpoints_judge_the_proxy_reqwest_would_use() {
     let meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
         "issuer": "http://127.0.0.1:9/mcp",
         "authorization_endpoint": "https://auth.example.com/authorize",
@@ -2408,9 +2412,22 @@ fn oauth_metadata_addresses_follow_the_used_endpoints_only() {
         "code_challenge_methods_supported": ["S256"]
     }))
     .unwrap();
-    let socks = |k: &str| (k == "HTTPS_PROXY").then(|| "socks5://127.0.0.1:1080".to_string());
-    let err = check_metadata_addresses("http://127.0.0.1:9/mcp", &meta, &socks, false).unwrap_err();
-    assert!(err.contains("SOCKS proxies are not supported"), "{err}");
+    let check = || check_metadata_addresses("http://127.0.0.1:9/mcp", &meta, &crate::cacerts::process_env, false);
+    // SAFETY: nextest runs each test in its own process, and this synchronous test starts no thread.
+    unsafe {
+        for k in crate::proxyenv::PROXY_VARS.iter().chain(&["NO_PROXY", "no_proxy"]) {
+            std::env::remove_var(k);
+        }
+        std::env::set_var("HTTPS_PROXY", "socks5://127.0.0.1:1080");
+    }
+    let err = check().unwrap_err();
+    assert!(err.contains("token_endpoint: HTTPS_PROXY=socks5://127.0.0.1:1080: SOCKS proxies"), "{err}");
+    // SAFETY: as above.
+    unsafe {
+        std::env::set_var("HTTPS_PROXY", "");
+        std::env::set_var("https_proxy", "socks5://127.0.0.1:1080");
+    }
+    assert!(check().is_ok(), "reqwest takes the blank HTTPS_PROXY, never https_proxy");
 }
 
 /// Dynamic client registration for a loopback resource still follows its redirects (rmcp asks
