@@ -84,6 +84,7 @@ impl FullscreenState {
     }
 
     /// Rendered rows of the cached finished blocks.
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::app) fn cached_prefix(&self) -> Option<std::sync::Arc<Vec<Line>>> {
         self.cache.as_ref().map(|c| c.prefix.clone())
     }
