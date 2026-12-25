@@ -1330,11 +1330,11 @@ pub(crate) async fn discover(
     Ok(())
 }
 
-/// The OAuth client endpoints the client itself will call must also pass the metadata address
-/// policy and the proxy check. `AuthorizationManager::new_allowing_private_addresses` (used for a
-/// loopback resource) installs rmcp's address filter through `with_client`, which has no filter
-/// and skips the adapter, so a private IP authorization server could otherwise name a link-local
-/// token or registration endpoint. The authorization endpoint is opened by the browser, not mare.
+/// The endpoints mare itself calls must also pass the metadata address policy and proxy check: a
+/// loopback resource's `new_allowing_private_addresses` manager takes a `with_client` client with
+/// no filter that skips the adapter, so a private authorization server could name a link-local
+/// token or registration endpoint (the browser opens the authorization one). rmcp's metadata
+/// fetches through it are unchecked: a SOCKS/PAC proxy there fails with reqwest's error, not mare's.
 fn check_metadata_addresses(
     server_url: &str,
     meta: &AuthorizationMetadata,
