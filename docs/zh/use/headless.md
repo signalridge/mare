@@ -48,6 +48,12 @@ mare -p --json "..." | jq -r 'select(.type == "settled") | "\(.data.reason) \(.d
 
 需要长期存在的双向连接时，请改用 `--rpc`；见 [RPC](../integrate/rpc.md)。
 
+### 后台任务
+
+提示词启动的后台子智能体、工作流运行或后台 shell 任务会让运行保持打开。它们结束时，完成通知会像在 TUI 中一样把智能体唤醒，开始新的一轮；等到没有任何东西在运行、也没有待处理的通知时，运行才结束。结果是最后一轮的回答：`-p` 只打印这个回答；`--json` 会逐一输出每个被唤醒的轮次的事件，`settled` 只在最后出现一次，带有最后一轮的文本和退出码。`settled.usage` 中的 token 计数涵盖整个运行的所有轮次。被唤醒的轮次失败时，运行也失败。
+
+永不结束的后台任务（开发服务器、文件监视器）会让运行一直保持打开，直到 `--timeout` 或 Ctrl+C；唤醒次数已用完（`jobs.max_wakeups`）的任务也会让运行保持打开，直到它结束。带 `--output-schema` 的运行在提示词自己的轮次结束后就结束，因为被唤醒的轮次不受该 schema 约束；仍在后台运行的东西会被停止。
+
 ### 结构化输出（`--output-schema`）
 
 在无界面模式（`-p` 或 `--json`）下传入 `--output-schema FILE`，可以把最终回复约束到指定的 JSON Schema，并在退出前完成校验。
@@ -89,7 +95,7 @@ mare -p --no-session --output-schema summary.schema.json \
 | 选项 | 效果 |
 | --- | --- |
 | `--max-turns N` | 一个提示词内经过 `N` 个模型轮次后停止。退出码 4。 |
-| `--timeout DURATION` | 运行这么长时间后停止。接受 `90`、`90s`、`1500ms`、`5m`、`1h`。退出码 4。仅限无界面模式。 |
+| `--timeout DURATION` | 运行这么长时间后停止，包括等待后台任务的时间。接受 `90`、`90s`、`1500ms`、`5m`、`1h`。退出码 4。仅限无界面模式。 |
 | `--output-schema FILE` | 按 JSON Schema 文件校验最终回复（`--json` 模式下写入 `settled.data.structured`）。仅限无界面模式。 |
 | `--tools a,b` | 只向模型提供这些工具，例如 `--tools read,ls`。 |
 | `--exclude-tools TOOLS` | 排除匹配的工具（可重复传入或用逗号分隔，支持 `*` 通配符），例如 `--exclude-tools bash,write`。被排除的工具不会发送给模型，执行时也会被拒绝。 |
