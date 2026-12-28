@@ -245,7 +245,7 @@ end)
 
 - 投票者返回 `nil`（无异议）、`"allow"`、`"deny"`、`"ask"`，或表 `{ decision = "deny", reason = "..." }`。未知的字段或决定会使投票无效，而无效的投票视为拒绝。
 - 第一个 `deny` 结束分发且为最终结果。否则 `ask` 胜过 `allow`。
-- deny 可以带 `kind`：一个非空字符串，供决定点的所有者区分拒绝的类别。`agent/step-ready` 的 deny 会把它原样写成本次运行的 `error_kind`，前端也用这个字段读取核心自己的 kind。`kind = "limit"`（花费或 token 上限）时，headless 运行和 `--max-turns` 一样以退出码 4、`reason = "limit"` 结束。核心 kind 保持原有含义：`max_turns`、`save_failed`、`aborted`、`invalid_output` 和 `refusal` 会被报告为核心因该原因停止了运行，所以你自己的拒绝请换一个名字。没有任何映射的 kind 和普通 deny 一样结束运行（退出码 1）。
+- deny 可以带 `kind`：一个非空字符串，供决定点的所有者区分拒绝的类别。`agent/step-ready` 或 `request/ready` 的 deny 会把它原样写成本次运行的 `error_kind`，前端也用这个字段读取核心自己的 kind。`kind = "limit"`（花费或 token 上限）时，headless 运行和 `--max-turns` 一样以退出码 4、`reason = "limit"` 结束。核心 kind 保持原有含义：`max_turns`、`save_failed`、`aborted`、`invalid_output` 和 `refusal` 会被报告为核心因该原因停止了运行，所以你自己的拒绝请换一个名字。没有任何映射的 kind 和普通 deny 一样结束运行（退出码 1）。
 - 抛出错误，或在超时内没有回答的投票者，计为 `deny`。默认超时是 30 秒。在投票者的选项中设置 `timeout_ms` 可以更改；`0` 取消限制，需要等待人的投票者就需要这样。
 - `slot = "name"` 给有状态的检查一个决定槽位。该槽位只有第一个注册的投票者会运行。
 - 投票从不重写任何内容。参数在投票前已被冻结。
@@ -294,7 +294,7 @@ end)
 | `agent/settled` | 通知 | `{ turn_id, busy }`，在该次运行的 `turn/completed` 监听器全部返回之后发出；另一次运行或外层 `turn/completed` 派发仍在进行时 `busy` 为 true。 |
 | `agent/turn-stopping` | bail | 返回字符串或 `{ message, source? }` 可使循环继续（携带 `source` 时续接消息会带上 `source` 与 `notification = true`）。 |
 | `request/prepare` | 受检通知 | `{ model, cancel }`，在一个提示词的第一个请求之前。错误会停止请求。 |
-| `request/ready` | 策略 | 拒绝会停止请求：显示为 `not sent: <reason>`。 |
+| `request/ready` | 策略 | 拒绝会停止请求：显示为 `not sent: <reason>`（其 `kind` 成为本次运行的 `error_kind`）。 |
 | `input/submit` | 通知 | 用户提交了输入。 |
 | `input/transform` | waterfall | 在发送之前修改输入。 |
 | `context/transform` | waterfall | 在请求之前修改消息。 |

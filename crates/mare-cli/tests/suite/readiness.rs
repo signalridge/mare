@@ -494,3 +494,24 @@ async fn wall_clock_rollback_does_not_stall_catch_up_prepare_or_catalog_cache() 
     })
     .await
 }
+
+/// A `request/ready` deny's `kind` becomes the run's `error_kind`, as an `agent/step-ready` deny's
+/// already does: frontends tell the refusal apart without parsing its reason.
+#[tokio::test]
+async fn a_request_ready_deny_kind_becomes_the_runs_error_kind() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r#"mare.policy.voter("request/ready", function() return { decision = "deny", reason = "fixture says no", kind = "fixture" } end)"#,
+        )
+        .unwrap();
+        let h = env.host().user_config(false).faux(json!([{ "text": "must not run" }])).no_session().build().await;
+        let prompt = h.prompt("hello", json!({})).await.unwrap();
+        assert_eq!((prompt["not_sent"].as_bool(), prompt["error_kind"].as_str()), (Some(true), Some("fixture")), "{prompt}");
+        assert_eq!(prompt["error"]["message"], "fixture says no", "{prompt}");
+        h.shutdown().await;
+    })
+    .await
+}

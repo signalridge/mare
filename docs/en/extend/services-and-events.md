@@ -245,7 +245,7 @@ A decision point asks plugins to allow or refuse something. It fails closed.
 
 - A voter returns `nil` (no objection), `"allow"`, `"deny"`, `"ask"`, or a table `{ decision = "deny", reason = "..." }`. Unknown fields or decisions make the vote invalid, and an invalid vote is a deny.
 - The first `deny` ends the dispatch and is final. Otherwise `ask` beats `allow`.
-- A deny may carry `kind`, a non-empty string that classifies the refusal for the point's owner. An `agent/step-ready` deny writes it verbatim into the run's `error_kind`, the field frontends already read for core's own kinds. With `kind = "limit"` (a spend or token cap) a headless run ends with exit code 4 and `reason = "limit"`, like `--max-turns`. Core kinds keep their meaning: `max_turns`, `save_failed`, `aborted`, `invalid_output` and `refusal` are reported as if core had stopped the run for that reason, so pick another name for your own refusal. A kind nothing maps ends the run like a plain deny (exit code 1).
+- A deny may carry `kind`, a non-empty string that classifies the refusal for the point's owner. An `agent/step-ready` or `request/ready` deny writes it verbatim into the run's `error_kind`, the field frontends already read for core's own kinds. With `kind = "limit"` (a spend or token cap) a headless run ends with exit code 4 and `reason = "limit"`, like `--max-turns`. Core kinds keep their meaning: `max_turns`, `save_failed`, `aborted`, `invalid_output` and `refusal` are reported as if core had stopped the run for that reason, so pick another name for your own refusal. A kind nothing maps ends the run like a plain deny (exit code 1).
 - A voter that raises an error, or does not answer within its timeout, counts as a `deny`. The default timeout is 30 seconds. Set `timeout_ms` in the voter's options to change it; `0` removes the limit, which a voter that waits for a person needs.
 - `slot = "name"` gives a stateful check one decision slot. Only the first registered voter of that slot runs.
 - Votes never rewrite anything. Arguments are frozen before voting.
@@ -294,7 +294,7 @@ Public stream and protocol events are generated from the registry in [Event refe
 | `agent/settled` | notify | `{ turn_id, busy }`, after every `turn/completed` listener of that run returned; `busy` is true while another run or an outer `turn/completed` dispatch is still in progress. |
 | `agent/turn-stopping` | bail | Return a string or `{ message, source? }` to keep the loop going (`source` marks the continuation with `source` and `notification = true`). |
 | `request/prepare` | checked notify | `{ model, cancel }`, before the first request of a prompt. An error stops the request. |
-| `request/ready` | policy | A deny stops the request: shown as `not sent: <reason>`. |
+| `request/ready` | policy | A deny stops the request: shown as `not sent: <reason>` (its `kind` becomes the run's `error_kind`). |
 | `input/submit` | notify | The user submitted input. |
 | `input/transform` | waterfall | Change the input before it is sent. |
 | `context/transform` | waterfall | Change the messages before the request. |
