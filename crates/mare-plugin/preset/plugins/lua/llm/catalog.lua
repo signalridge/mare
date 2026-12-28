@@ -110,6 +110,11 @@ return function(D)
 		if m.max_context_window ~= nil then
 			require("llm.window").resolve(m, o, src, llm)
 		end
+		-- dim's output_allowance: a max_output the user did not set is at most half the window
+		local half = math.floor((tonumber(m.context_window) or 0) / 2)
+		if src.max_output ~= "user" and half >= 1 and (tonumber(m.max_output) or 0) > half then
+			m.max_output = half
+		end
 		if m.tool_update == false then
 			m.tool_update = nil
 		end

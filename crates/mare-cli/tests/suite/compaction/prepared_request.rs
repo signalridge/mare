@@ -524,7 +524,12 @@ async fn default_headroom_keeps_a_full_64k_output_reserve_with_a_128k_window() {
 async fn default_headroom_scales_for_small_windows_while_keeping_explicit_and_impossible_errors() {
     local(async {
         let env = TestEnv::new().await;
+        // Only a user `models` max_output stays above half the window (llm/window.lua finalize).
         let cfg = json!({
+            "models": {
+                "small/impossible-msg": { "max_output": 4096 },
+                "small/impossible-1": { "max_output": 4096 },
+            },
             "plugins": {
                 "compact": {
                     "model_thresholds": {
