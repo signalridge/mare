@@ -304,6 +304,7 @@ jobs:
       - run: python3 scripts/check_release_policy.py
       - run: python3 scripts/verify_release_archive.py --self-test
       - run: python3 -m unittest discover -s evals -p 'test_*.py'
+      - run: python3 -m unittest scripts/test_prerelease_explore.py scripts/test_bench_protocol.py
 
   deny:
     name: cargo-deny
