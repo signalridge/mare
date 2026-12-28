@@ -4,7 +4,11 @@
 
 - Rust `1.100.0+` (matching `Cargo.toml`)
 - `cargo-nextest` (`0.9.138+`), `cargo-deny`, `stylua`, `python3`, and `just`
+- `lua-language-server` and `ast-grep` (with Lua support): `just lint` and `just check` run `scripts/check_lua_public_api.py`, which exits without them on every platform (`just accept` skips that check on Windows)
+- A Lua 5.4+ interpreter (`lua`): `just docs-check` runs it through `scripts/gen_options.py` and `scripts/gen_docs.py`, and `just accept` requires it on Linux/macOS (on Windows without `lua`, accept marks "generated docs current" n/a)
 - Node.js (`>=22.23.4`) and npm (`>=9.6.5`) for `docs-site/` builds
+
+CI pins the versions of `stylua`, `lua-language-server`, `ast-grep` and `lua` in `.github/ci-tools.json`. Use the same `stylua` version: a different one can format Lua differently from CI.
 
 ## Common Checks
 
