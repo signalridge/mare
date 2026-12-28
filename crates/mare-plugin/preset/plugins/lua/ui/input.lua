@@ -148,7 +148,7 @@ return function(D)
 		if not ok or type(m) ~= "table" or require("mare_lib").model_images(m) ~= false then
 			return
 		end
-		local name = m.ref or ((m.provider or "?") .. "/" .. (m.model_id or "?"))
+		local name = m.ref or ((m.provider or "?") .. "/" .. (m.id or "?"))
 		U.notify(
 			name
 				.. " does not accept images; it gets only a text placeholder (path or reference) for the attached image(s)."
