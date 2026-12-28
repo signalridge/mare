@@ -111,6 +111,8 @@ description: Draft release notes from the commits since the last tag. Use when a
 
 技能的指令会作为一条消息发送，后面跟着你的文本。`/skills` 打开一个可浏览的技能列表，并显示扫描产生的任何警告。没有 `description` 的技能会被跳过；其他问题（名称不是小写字母、数字和连字符，描述超过 1,024 个字符）只是警告，技能仍会加载。`mare doctor` 也会报告它们。`allowed-tools` 会被读取，但不会被强制执行。
 
+也可以在消息的任意位置写 `$<name>` 来附加技能，见[在消息任意位置提及技能](skills.md#在消息任意位置提及技能)。
+
 ## 提示词模板
 
 `~/.config/mare/prompts/` 或 `.mare/prompts/` 中的 Markdown 文件（项目中的需要项目受信任）会成为以文件名命名的斜杠命令。包可以在它们的 `prompts/` 目录中提供模板。模板绝不会替换已有的命令。

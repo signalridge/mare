@@ -111,6 +111,8 @@ To load a skill yourself, run `/skill:<name>` with optional text after it:
 
 The skill's instructions are sent as a message, followed by your text. `/skills` opens a browsable list of skills and shows any warnings from the scan. A skill without a `description` is skipped; other problems (a name that is not lowercase letters, digits and hyphens, a description over 1,024 characters) are warnings and the skill still loads. `mare doctor` reports them too. `allowed-tools` is read but not enforced.
 
+To bring a skill into the middle of a message instead, write `$<name>` anywhere in it; see [Mention a skill anywhere](skills.md#mention-a-skill-anywhere).
+
 ## Prompt templates
 
 A Markdown file in `~/.config/mare/prompts/` or `.mare/prompts/` (project ones need a trusted project) becomes a slash command named after the file. Packages can ship templates in their `prompts/` directory. A template never replaces an existing command.

@@ -60,7 +60,7 @@ mare.plugin("context", { disabled_skills = { "plugin-authoring" } })
 | `name` | 否 | 默认取目录名。仅限小写 `a-z`、`0-9` 和连字符 `-`，最长 64 个字符。 |
 | `description` | 是 | 展示给模型和 `/skills`。缺少 `description` 的技能会被跳过。最长 1024 个字符；超长时给出警告，并在提示词中截短。 |
 | `argument-hint` | 否 | 在 `/` 补全菜单里跟在 `/skill:<name>` 后面提示参数。 |
-| `disable-model-invocation` | 否 | 设为 `true` 时不放进系统提示词，只能手动输入 `/skill:<name>` 调用。 |
+| `disable-model-invocation` | 否 | 设为 `true` 时不放进系统提示词，只能手动输入 `/skill:<name>` 或提及 `$<name>` 调用。 |
 | `compatibility` | 否 | 长度上限 500 个字符，超出时给出诊断警告。 |
 | `allowed-tools` | 否 | 会解析记录，但 mare 不按该字段限制工具权限。 |
 
@@ -75,6 +75,20 @@ mare.plugin("context", { disabled_skills = { "plugin-authoring" } })
 ```
 
 直接输入 `/skills` 会打开可搜索的技能列表，并打印扫描阶段收集到的警告。每次发提示前，mare 会比对 `SKILL.md` 的修改时间和文件大小，有变化就重建缓存的系统提示词。`/skill:` 和提示词模板命令也随之更新：磁盘上新增或删除的技能、模板会在当前轮结束后（或打开 `/skills` 时）出现或消失，命令每次运行时都会重新读取文件。
+
+### 在消息任意位置提及技能
+
+在消息的任意位置写 `$<name>`，就会把该技能的指令随消息一起发送：
+
+```text
+check $release-notes before tagging, then follow $changelog
+```
+
+提及是指位于消息开头或空白之后的 `$`，后面跟字母、数字、`_` 和 `-`。名称在第一个其他字符处结束，所以 `$release-notes.` 和 `$release-notes,` 都提及 `release-notes`，而 `$release-notes-v2` 是另一个名称。只有与已启用技能完全同名才算数：`$HOME`、`$5`、`a$release-notes` 以及不对应任何技能的名称都原样保留。你的原文不变，每个被提及的技能的指令按首次提及的顺序跟在后面，各只附加一次。技能自身的指令里的提及不会再展开。
+
+`/skill:<name>` 后面的文本，以及通过插件定时发送的提示词，也支持提及。来自 peer 和不受信任来源的消息不会以这种方式加载技能。
+
+名称中含有字母、数字、`_`、`-` 以外字符（例如点、空格或冒号）的技能无法被提及，请用 `/skill:<name>` 加载。
 
 ## 提示词模板
 
