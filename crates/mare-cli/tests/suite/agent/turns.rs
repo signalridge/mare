@@ -615,6 +615,32 @@ async fn repeated_truncated_tool_steps_end_the_run() {
     .await
 }
 
+/// Regression: with no `max_turns` set, a long run is not cut by an implicit step cap (it used to
+/// end with `turn_limit` after 200 steps). Kimi treats an unset max_steps_per_turn as unlimited
+/// (docs/en/configuration/config-files.md:400); Codex core has no step cap.
+#[tokio::test]
+async fn unset_max_turns_does_not_cap_a_long_run() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut steps: Vec<_> =
+            (1..=205).map(|i| json!({ "tool_calls": [{ "name": "probe", "arguments": { "i": i } }] })).collect();
+        steps.push(json!({ "text": "done after 205 tool steps" }));
+        let h = env.host().builtins(&["compact", "copy"]).faux(json!(steps)).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"T:register("probe", { description = "x", parameters = { type = "object", properties = {} },
+                execute = function() return "ok" end })"#,
+        )
+        .await;
+        let res = h.prompt("go", json!({})).await.unwrap();
+        assert_eq!(res["termination_reason"], "completed", "{}", res["error"]);
+        assert_eq!(res["text"], "done after 205 tool steps");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn parallel_safe_calls_respect_max_parallel_and_keep_model_order() {
     local(async {
