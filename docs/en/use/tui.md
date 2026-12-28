@@ -144,7 +144,7 @@ You can keep typing while the agent works.
 | `PageUp` / `PageDown`, `Shift+PageUp` / `Shift+PageDown` | Scroll the conversation a page. |
 | `Ctrl+Home` / `Ctrl+End`, `Alt+<` / `Alt+>` | Top / bottom. |
 
-The mouse wheel scrolls the conversation. Drag with the left button to select text; releasing copies it to the clipboard (through OSC 52 over SSH). While you are scrolled up, new output does not move the view, and a pill on the bottom row (`↓ Back to bottom`, or `↓ New output` once something new arrived) shows that you are not following it; click it or press `Ctrl+End` to jump back to the bottom.
+Code lines wider than the window wrap onto the next row instead of being cut. The mouse wheel scrolls the conversation. Drag with the left button to select text; releasing copies it to the clipboard (through OSC 52 over SSH). While you are scrolled up, new output does not move the view, and a pill on the bottom row (`↓ Back to bottom`, or `↓ New output` once something new arrived) shows that you are not following it; click it or press `Ctrl+End` to jump back to the bottom.
 
 Quitting restores the terminal as it was before mare started, so the conversation is not left in its scrollback; mare prints only the command to resume the session (`mare -r <id>`). Reopen it with that command or `mare -c`, or run `/export` before quitting to keep a Markdown copy.
 

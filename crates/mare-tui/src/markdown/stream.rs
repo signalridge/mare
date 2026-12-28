@@ -65,6 +65,7 @@ struct OpenFence {
     card_style: super::code::CodeCardStyle,
     nw: usize,
     completed_cards: Vec<Line>,
+    completed_src: usize,
     highlight: super::super::highlight::StreamingHighlight,
 }
 
@@ -878,31 +879,24 @@ impl StreamingMarkdown {
         let (completed, tail_line) = open.highlight.update(code_text, &open.lang, theme, true);
         let total_lines = (completed.len() + usize::from(tail_line.is_some())).max(1);
         let nw = total_lines.to_string().len();
-        if nw != open.nw || open.completed_cards.len() > completed.len() {
-            open.completed_cards.clear();
-            open.completed_cards.reserve(completed.len());
-            for (i, l) in completed.iter().enumerate() {
-                open.completed_cards.push(super::code::format_code_card_line(l.spans.clone(), i, nw, &open.card_style));
-            }
-            open.nw = nw;
-        } else if open.completed_cards.len() < completed.len() {
-            for (i, l) in completed.iter().enumerate().skip(open.completed_cards.len()) {
-                open.completed_cards.push(super::code::format_code_card_line(l.spans.clone(), i, nw, &open.card_style));
-            }
+        // `completed_cards`: the rows of the first `completed_src` code lines (several if wrapped)
+        if nw != open.nw || open.completed_src > completed.len() {
+            (open.completed_cards, open.completed_src, open.nw) = (Vec::new(), 0, nw);
         }
-        let tail_card = if let Some(tl) = tail_line {
-            Some(super::code::format_code_card_line(tl.spans, completed.len(), nw, &open.card_style))
-        } else if open.completed_cards.is_empty() {
-            Some(super::code::format_code_card_line(Vec::new(), 0, nw, &open.card_style))
-        } else {
-            None
-        };
+        for (i, l) in completed.iter().enumerate().skip(open.completed_src) {
+            open.completed_cards.extend(super::code::code_card_rows(l.spans.clone(), i, nw, avail, &open.card_style));
+        }
+        open.completed_src = completed.len();
+        let tail =
+            tail_line.map(|tl| (tl.spans, completed.len())).or(open.completed_cards.is_empty().then(|| (vec![], 0)));
+        let tail_rows =
+            tail.map_or_else(Vec::new, |(sp, i)| super::code::code_card_rows(sp, i, nw, avail, &open.card_style));
         let label = super::code::code_label(&open.lang, true, &open.card_style);
         let extra_label = super::code::top_label_row(avail, &label, &open.card_style);
         let has_extra_label = extra_label.is_some();
         let has_lead_blank = !cache.is_empty();
         let has_notes = !cache_notes.is_empty();
-        let body_len = open.completed_cards.len() + usize::from(tail_card.is_some());
+        let body_len = open.completed_cards.len() + tail_rows.len();
         let total = cache.len()
             + usize::from(has_lead_blank)
             + 1
@@ -942,8 +936,8 @@ impl StreamingMarkdown {
             out.extend(open.completed_cards[start..].iter().cloned());
         }
         pos += open.completed_cards.len();
-        if let Some(tc) = tail_card {
-            push_one(&mut out, &mut pos, skip, tc);
+        for row in tail_rows {
+            push_one(&mut out, &mut pos, skip, row);
         }
         push_one(
             &mut out,
@@ -1235,6 +1229,7 @@ impl StreamingMarkdown {
                 card_style: super::code::code_card_style(theme),
                 nw: 0,
                 completed_cards: Vec::new(),
+                completed_src: 0,
                 highlight: Default::default(),
             };
             let out = match slice {

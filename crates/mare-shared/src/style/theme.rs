@@ -36,6 +36,9 @@ pub struct MdConfig {
     pub glyphs: HashMap<String, String>,
     /// `mare.o.markdown.code_line_numbers` (default off)
     pub code_line_numbers: bool,
+    /// hard-wrap code rows to the width: set by a TUI that owns the whole screen (fullscreen),
+    /// where no terminal soft-wrap shows the rest of a cut row
+    pub wrap_code: bool,
     /// links show only their text (the URL goes into OSC 8) when the terminal supports it
     pub osc8: bool,
 }

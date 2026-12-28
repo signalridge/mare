@@ -537,3 +537,25 @@ async fn fullscreen_wheel_over_an_approval_scrolls_the_diff_not_the_decision() {
     })
     .await;
 }
+
+/// Fullscreen owns every row, so a fenced code line wider than the pane is wrapped instead of cut
+/// with `…`: its tail stays on screen (inline mode leaves it to the terminal's soft-wrap).
+/// Ported from dim crates/dim-cli/src/ui/render/markdown.rs:896-901 and Codex
+/// codex-rs/tui/src/transcript_view/text_tests.rs:18-50 (a wrapped code block in the owned view).
+#[tokio::test]
+async fn fullscreen_wraps_a_code_line_wider_than_the_pane() {
+    local(async {
+        let reply = format!("Run this:\n\n```sh\nprintf {}TAILMARKER42\n```\n\ndone", "a".repeat(70));
+        let mut t = Term::fullscreen(json!([{ "text": reply }]), 60, 16).await;
+        t.submit("show me").await;
+        t.idle().await;
+        t.until("the reply", |s| s.contains("done")).await;
+        t.vt.dismiss_notices();
+        t.step().await;
+        let screen = t.screen();
+        let joined: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(joined.contains(&format!("printf{}TAILMARKER42", "a".repeat(70))), "{screen}");
+        assert!(!screen.lines().any(|l| l.contains("aaaa") && l.contains('…')), "no code row may be cut:\n{screen}");
+    })
+    .await;
+}
