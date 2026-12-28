@@ -132,7 +132,7 @@ jobs:
     name: Check CI Gate
     needs: [validate-tag]
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 70
     permissions:
       contents: read
       actions: read
@@ -151,7 +151,7 @@ jobs:
           python3 scripts/check_release_gate.py \
             --commit "${{ needs.validate-tag.outputs.commit_oid }}" \
             --repo "${{ github.repository }}" \
-            --wait-minutes 45
+            --wait-minutes 60
 
   build:
     needs: [validate-tag, gate, rust-notices]
