@@ -91,6 +91,41 @@ async fn mcp_large_result_spill_failure_is_a_tool_error() {
     .await
 }
 
+/// With the spill service, the full text of a cut result goes to the session's spill store
+/// (swept after `cleanup_period_days` and released with the session), not `<state>/mcp-output`,
+/// which nothing removes.
+#[tokio::test]
+async fn mcp_large_result_spill_is_owned_by_the_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "session-spill");
+        let entry = with(fake.entry(json!({ "rich": true, "tools": ["big"] })), json!({ "tier": "direct" }));
+        let h =
+            env.host().builtins(&["mcp", "spill"]).config(servers(json!({ "fake": entry }))).no_session().build().await;
+        expose(&h);
+        wait_until(15, "the tool", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__big') ~= nil").await }
+        })
+        .await;
+        let (owner_key, text): (String, String) = eval(
+            &h,
+            r#"local r = T:execute({ id = "b1", name = "mcp__fake__big", arguments = {} }, {})
+               local text = type(r.content) == "table" and r.content[1].text or mare.json.encode(r)
+               return mare.crypto.sha256(S:info().session_id), text"#,
+        )
+        .await;
+        let path = text.split("the full result is in ").nth(1).expect(&text).split('…').next().unwrap();
+        let path = std::path::Path::new(path);
+        let state = mare_shared::paths::state_dir();
+        assert_eq!(path.parent(), Some(state.join("spill-results").join(owner_key).as_path()), "{}", path.display());
+        assert!(std::fs::read_to_string(path).unwrap().contains("MIDDLE"), "full text saved");
+        assert!(!state.join("mcp-output").exists(), "nothing written to the unowned MCP output directory");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn mcp_resource_errors_and_prompt_unregistration() {
     local(async {

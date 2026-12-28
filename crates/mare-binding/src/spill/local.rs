@@ -96,6 +96,8 @@ impl Store {
 pub(super) struct Config {
     pub root: PathBuf,
     pub bash_spill_dir: Option<PathBuf>,
+    /// `<state>/mcp-output`: fallback copies of truncated MCP results, swept with bash spills.
+    pub mcp_output_dir: Option<PathBuf>,
     pub cleanup_period_days: u32,
 }
 
@@ -131,7 +133,13 @@ impl Config {
         }
         let include_bash_spills = sweep_bash_spills.unwrap_or(root.is_none());
         let bash_spill_dir = include_bash_spills.then(|| mare_shared::paths::state_dir().join("spill"));
-        Ok(Self { root: resolved, bash_spill_dir, cleanup_period_days: days.unwrap_or(DEFAULT_CLEANUP_DAYS) })
+        let mcp_output_dir = include_bash_spills.then(|| mare_shared::paths::state_dir().join("mcp-output"));
+        Ok(Self {
+            root: resolved,
+            bash_spill_dir,
+            mcp_output_dir,
+            cleanup_period_days: days.unwrap_or(DEFAULT_CLEANUP_DAYS),
+        })
     }
 }
 
@@ -344,6 +352,23 @@ fn managed_bash_spill_file(path: &Path) -> bool {
         .is_some_and(|name| name.starts_with("bash-") && name.ends_with(".log") && name.len() > "bash-.log".len())
 }
 
+/// `mcp-<pid>-<ms>-<8 hex>.(txt|bin)`, as `mare.mcp.spill` names its files.
+fn managed_mcp_output_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|p| p.to_str()) else {
+        return false;
+    };
+    let Some(stem) = name.strip_prefix("mcp-").and_then(|n| n.strip_suffix(".txt").or_else(|| n.strip_suffix(".bin")))
+    else {
+        return false;
+    };
+    let mut parts = stem.split('-');
+    let digits = |p: Option<&str>| p.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    digits(parts.next())
+        && digits(parts.next())
+        && parts.next().is_some_and(|p| p.len() == 8 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+        && parts.next().is_none()
+}
+
 /// A bash spill is named `bash-<pid>-s<start>-...log` (or `bash-<pid>-...log` without a start
 /// time) by the process that streams into it; it stays while that process is still running, however
 /// long the command has been silent.
@@ -389,7 +414,15 @@ fn remove_expired_private_file(
     Ok(true)
 }
 
-fn sweep_bash_spills(dir: &Path, cutoff: SystemTime, scope: &Scope, report: &mut Sweep) {
+/// Expired private files directly in `dir` that `sweepable` accepts; `label` names them in warnings.
+fn sweep_state_files(
+    dir: &Path,
+    label: &str,
+    sweepable: fn(&Path) -> bool,
+    cutoff: SystemTime,
+    scope: &Scope,
+    report: &mut Sweep,
+) {
     let mut run = || -> io::Result<()> {
         scope.check(dir)?;
         match trusted_root(dir) {
@@ -398,20 +431,20 @@ fn sweep_bash_spills(dir: &Path, cutoff: SystemTime, scope: &Scope, report: &mut
         }
         for file in fs::read_dir(dir)? {
             let path = file?.path();
-            if !managed_bash_spill_file(&path) || bash_spill_owner_alive(&path) {
+            if !sweepable(&path) {
                 continue;
             }
             match remove_expired_private_file(&path, cutoff, scope, &mut || trusted_root(dir)) {
                 Ok(true) => report.removed += 1,
                 Ok(false) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => report.warnings.push(format!("bash spill cleanup skipped {}: {error}", path.display())),
+                Err(error) => report.warnings.push(format!("{label} cleanup skipped {}: {error}", path.display())),
             }
         }
         Ok(())
     };
     if let Err(error) = run() {
-        report.warnings.push(format!("bash spill cleanup failed: {error}"));
+        report.warnings.push(format!("{label} cleanup failed: {error}"));
     }
 }
 
@@ -469,7 +502,11 @@ fn sweep_scoped(config: &Config, now: SystemTime, scope: &Scope) -> Sweep {
         report.warnings.push(format!("spill cleanup failed: {error}"));
     }
     if let Some(bash_dir) = &config.bash_spill_dir {
-        sweep_bash_spills(bash_dir, cutoff, scope, &mut report);
+        let sweepable = |path: &Path| managed_bash_spill_file(path) && !bash_spill_owner_alive(path);
+        sweep_state_files(bash_dir, "bash spill", sweepable, cutoff, scope, &mut report);
+    }
+    if let Some(mcp_dir) = &config.mcp_output_dir {
+        sweep_state_files(mcp_dir, "MCP output", managed_mcp_output_file, cutoff, scope, &mut report);
     }
     report
 }
@@ -762,5 +799,30 @@ mod tests {
         assert!(!old_log.exists());
         assert!(fresh_log.exists());
         assert!(other_log.exists());
+    }
+
+    #[test]
+    fn sweeps_aged_mcp_output_and_keeps_recent_or_unmanaged_files() {
+        let (tmp, mut config, _owner) = fixture();
+        let mcp_dir = tmp.path().join("state/mcp-output");
+        mare_shared::private::create_dir_all(&mcp_dir).unwrap();
+        config.mcp_output_dir = Some(mcp_dir.clone());
+        let aged = |name: &str, age: Duration| {
+            let path = mcp_dir.join(name);
+            let f = mare_shared::private::create_new(&path).unwrap();
+            f.set_times(fs::FileTimes::new().set_modified(SystemTime::now() - age)).unwrap();
+            path
+        };
+        let old = Duration::from_secs(40 * 86400);
+        let old_txt = aged("mcp-4242-1767225600000-0a1b2c3d.txt", old);
+        let old_bin = aged("mcp-4242-1767225600001-deadbeef.bin", old);
+        let fresh = aged("mcp-4242-1767225600002-01234567.txt", Duration::ZERO);
+        let unmanaged = aged("notes.txt", old);
+        let near_miss = aged("mcp-4242-1767225600003-0a1b2c3d.log", old);
+
+        let report = sweep(&config, SystemTime::now());
+        assert_eq!(report.removed, 2, "{:?}", report.warnings);
+        assert!(!old_txt.exists() && !old_bin.exists());
+        assert!(fresh.exists() && unmanaged.exists() && near_miss.exists());
     }
 }

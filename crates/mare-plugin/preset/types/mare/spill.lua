@@ -91,6 +91,8 @@ function mare.spill.read_bytes(spill_id, opts) end
 --- cleanup_period_days defaults to 30; integer 0 disables cleanup. A one-shot background
 --- sweep removes only strictly expired managed private regular files, never follows links,
 --- preserves active directories and reports failures as warnings without blocking saves.
+--- `sweep_bash_spills` (default: on when `root` is not given) extends that sweep to the
+--- `<state>/spill` bash spill logs and the `<state>/mcp-output` files of `mare.mcp.spill`.
 --- Maintenance freezes its originating policy and optional cancellation token; it never
 --- reads a later wider global policy. Supply the operation token when constructing inside
 --- cancelable work; an available execution-context cancel token is inherited by default.

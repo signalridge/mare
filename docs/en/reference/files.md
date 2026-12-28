@@ -69,7 +69,7 @@ Runtime state written by mare. Rebuildable session indexes are marked below. Kee
 | `mcp-approvals.json` | Saved project and `$MARE_MCP_CONFIG` MCP server approvals (keyed by server name and config hash). |
 | `mcp-disabled.json` | Per-project disabled MCP servers. |
 | `mcp-tools/` | Cached tool schemas for MCP servers. |
-| `mcp-output/` | The full form of truncated MCP results. |
+| `mcp-output/` | Fallback copies of truncated MCP results and binary MCP resources, written only when the `spill` plugin is off or cannot save them (normally they go to the session-owned `spill-results/`). The `spill` plugin removes them after its `cleanup_period_days`. |
 | `mcp-oauth/<server>-<hash>.json` | OAuth tokens for MCP servers. |
 | `peers/<pid>.json`, `peers/<pid>.sock` | The session registry and peer sockets of running sessions. Removed on exit; stale entries are pruned. See [RPC](../integrate/rpc.md). |
 | `pgroups/` | Registry of process groups started by mare, used to clean up after a crash. |

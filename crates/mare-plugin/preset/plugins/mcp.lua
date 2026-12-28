@@ -245,7 +245,7 @@ return {
 	},
 	apply = function(ctx, cfg)
 		-- the optional services, read on each call
-		local svc = require("mare_lib").followers(ctx, { "agent", "llm", "approvals", "commands" })
+		local svc = require("mare_lib").followers(ctx, { "agent", "llm", "approvals", "commands", "session", "spill" })
 		local servers = {} -- name → entry (see new_entry)
 		local owned = {} -- tool name → server, for every tool this plugin registered
 		local config_errors = {}

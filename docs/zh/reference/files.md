@@ -69,7 +69,7 @@ mare 写入的运行时状态。可重建的会话索引在下表单独标明；
 | `mcp-approvals.json` | 已保存的项目和 `$MARE_MCP_CONFIG` MCP 服务器审批记录（按服务器名与配置哈希索引）。 |
 | `mcp-disabled.json` | 按项目记录的已禁用 MCP 服务器。 |
 | `mcp-tools/` | MCP 服务器的工具 schema 缓存。 |
-| `mcp-output/` | 被截断的 MCP 结果的完整形式。 |
+| `mcp-output/` | 被截断的 MCP 结果和二进制 MCP 资源的后备副本，只在 `spill` 插件关闭或保存失败时写入（通常保存在归会话所有的 `spill-results/` 中）。`spill` 插件会在其 `cleanup_period_days` 之后删除它们。 |
 | `mcp-oauth/<server>-<hash>.json` | MCP 服务器的 OAuth 令牌。 |
 | `peers/<pid>.json`、`peers/<pid>.sock` | 运行中会话的会话注册表和对等套接字。退出时移除；过期条目会被清理。见 [RPC](../integrate/rpc.md)。 |
 | `pgroups/` | mare 启动的进程组的注册表，用于崩溃后的清理。 |
