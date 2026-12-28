@@ -300,9 +300,11 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
         Ok((m.map(|m| m.name()), list))
     })?;
     // shell_parse(cmd, {shell = "bash"|"powershell", budget_ms?, max_nodes?, safe_sinks?, cwd?, home?}) ->
-    //   {analyzable, reason?, segments = {{argv, op?}}, script?, literal_paths = {{path, cwd?}}}:
-    //   plain-word segments joined by && ||; |; anything dynamic is not analyzable (see shellparse.rs)
+    //   {analyzable, reason?, segments = {{argv, op?}}, script?, literal_paths = {{path, cwd?}}, background}:
+    //   plain-word segments joined by && ||; |; anything dynamic is not analyzable (see shellparse.rs);
+    //   background: bash puts something in the background with `&` (see shell_background.rs)
     reg::set_sync_fn(lua, t, "mare.text", "shell_parse", |lua, (cmd, opts): (Value, Option<mlua::Table>)| {
+        use crate::shell_background::has_background_operator;
         use crate::shellparse::{
             Budget, Shell, literal_argv_candidates_with_cwd, literal_candidates_with_cwd, parse_argv, parse_with,
         };
@@ -341,9 +343,12 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
                     .or_else(|| std::env::var_os("USERPROFILE"))
                     .map(|s| s.to_string_lossy().into_owned())
             });
+        let bash = shell == Shell::Bash;
+        let mut background = false;
         let (p, mut literals) = match cmd {
             Value::String(s) => {
                 let src = s.to_str()?;
+                background = bash && has_background_operator(&src, &budget);
                 (
                     parse_with(&src, shell, budget, &sinks),
                     literal_candidates_with_cwd(&src, shell, budget, cwd.as_deref(), home.as_deref()),
@@ -363,6 +368,7 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
             }
         };
         if let Some(script) = p.script.as_deref() {
+            background = background || (bash && has_background_operator(script, &budget));
             for candidate in literal_candidates_with_cwd(script, shell, budget, cwd.as_deref(), home.as_deref()) {
                 if !literals.iter().any(|existing| existing == &candidate) {
                     literals.push(candidate);
@@ -385,6 +391,7 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
         out.set("analyzable", p.analyzable)?;
         out.set("reason", p.reason)?;
         out.set("script", p.script)?;
+        out.set("background", background)?;
         out.set("literal_paths", literal_tbl)?;
         let segs = lua.create_table()?;
         for s in p.segments {

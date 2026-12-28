@@ -46,6 +46,7 @@ mod session_lineage;
 mod session_query;
 mod session_surface;
 pub mod shell;
+pub mod shell_background;
 pub mod shellparse;
 pub mod snapshot;
 pub mod spill;
