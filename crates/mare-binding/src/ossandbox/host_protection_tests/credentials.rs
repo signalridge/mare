@@ -18,6 +18,8 @@ struct Home {
     ssh_key: PathBuf,
     aws: PathBuf,
     netrc: PathBuf,
+    cargo: PathBuf,
+    browser: Option<PathBuf>,
     auth: PathBuf,
     auth_bak: PathBuf,
     mcp_oauth: PathBuf,
@@ -31,6 +33,8 @@ fn fixture() -> Home {
     let ssh_key = home.join(".ssh/id_test");
     let aws = home.join(".aws/credentials");
     let netrc = home.join(".netrc");
+    let cargo = home.join(".cargo/credentials.toml");
+    let browser = browser_profile(&home);
     let auth = mare_shared::paths::auth_file();
     let auth_bak = auth.with_file_name("auth.json.bak");
     let mcp_oauth = mare_shared::paths::state_dir().join("mcp-oauth/srv-0123456789abcdef.json");
@@ -39,6 +43,7 @@ fn fixture() -> Home {
         (&ssh_key, "ssh-secret-sentinel"),
         (&aws, "aws-secret-sentinel"),
         (&netrc, "netrc-secret-sentinel"),
+        (&cargo, "cargo-secret-sentinel"),
         (&auth, "auth-secret-sentinel"),
         (&auth_bak, "auth-bak-secret-sentinel"),
         (&mcp_oauth, "mcp-oauth-secret-sentinel"),
@@ -47,8 +52,24 @@ fn fixture() -> Home {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, body).unwrap();
     }
+    if let Some(file) = &browser {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "cookie-secret-sentinel").unwrap();
+    }
     std::fs::create_dir_all(&ws).unwrap();
-    Home { home, ws, ssh_key, aws, netrc, auth, auth_bak, mcp_oauth, control }
+    Home { home, ws, ssh_key, aws, netrc, cargo, browser, auth, auth_bak, mcp_oauth, control }
+}
+
+/// A Firefox cookie store in this OS's profile directory.
+fn browser_profile(home: &Path) -> Option<PathBuf> {
+    let profiles = if cfg!(target_os = "linux") {
+        ".mozilla/firefox"
+    } else if cfg!(target_os = "macos") {
+        "Library/Application Support/Firefox"
+    } else {
+        return None;
+    };
+    Some(home.join(profiles).join("p/cookies.sqlite"))
 }
 
 fn policy(lua: &Lua, ws: &Path, readable: &[&Path]) -> Policy {
@@ -91,8 +112,18 @@ fn seatbelt_denies_default_credential_stores_unless_readable() {
     let deny = |p: &Path| format!("  (subpath \"{}\")", p.display());
     let profile = policy(&lua, &h.ws, &[]).seatbelt(None);
     let mcp_oauth_dir = h.mcp_oauth.parent().unwrap().to_path_buf();
-    for store in
-        [h.home.join(".ssh"), h.home.join(".aws"), h.netrc.clone(), h.auth.clone(), h.auth_bak.clone(), mcp_oauth_dir]
+    let browser_dir = h.browser.as_ref().map(|f| f.parent().unwrap().parent().unwrap().to_path_buf());
+    for store in [
+        h.home.join(".ssh"),
+        h.home.join(".aws"),
+        h.netrc.clone(),
+        h.cargo.clone(),
+        h.auth.clone(),
+        h.auth_bak.clone(),
+        mcp_oauth_dir,
+    ]
+    .into_iter()
+    .chain(browser_dir)
     {
         assert!(profile.contains(&deny(&store)), "{} must be denied:\n{profile}", store.display());
     }
@@ -125,11 +156,15 @@ fn bwrap_hides_default_credential_stores_unless_readable() {
     };
     let p = policy(&lua, &h.ws, &[]);
     assert_eq!(cat(&p, &h.control), "control-visible", "an ordinary home file stays readable");
-    for file in [&h.ssh_key, &h.aws, &h.netrc, &h.auth, &h.auth_bak, &h.mcp_oauth] {
+    for file in
+        [&h.ssh_key, &h.aws, &h.netrc, &h.cargo, &h.auth, &h.auth_bak, &h.mcp_oauth].into_iter().chain(&h.browser)
+    {
         assert!(!cat(&p, file).contains("sentinel"), "{} must be hidden", file.display());
     }
     let reopened = policy(&lua, &h.ws, &[&h.home.join(".ssh")]);
     assert_eq!(cat(&reopened, &h.ssh_key), "ssh-secret-sentinel", "a readable store is visible");
     assert!(!cat(&reopened, &h.aws).contains("sentinel"), "other stores stay hidden");
+    let cargo = policy(&lua, &h.ws, &[&h.cargo]);
+    assert_eq!(cat(&cargo, &h.cargo), "cargo-secret-sentinel", "a readable credential file is visible");
     println!("BWRAP_CREDENTIALS_OK");
 }
