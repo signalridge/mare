@@ -112,6 +112,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0 # the file size ratchet compares against the origin/main merge-base
       - uses: ./.github/actions/setup-rust
         if: needs.plan.outputs.rust_lint == 'true'
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -150,6 +152,11 @@ jobs:
         run: |
           python3 scripts/lua_api_wrapper_lint.py --self-test
           python3 scripts/lua_api_wrapper_lint.py
+      - if: needs.plan.outputs.rust_lint == 'true' || needs.plan.outputs.scripts == 'true'
+        name: File size ratchet
+        run: |
+          python3 scripts/check_file_size.py --self-test
+          python3 scripts/check_file_size.py
       - if: needs.plan.outputs.scripts == 'true' || needs.plan.outputs.workflows == 'true'
         run: |
           python3 scripts/ci_plan.py --self-test
@@ -159,6 +166,7 @@ jobs:
           python3 scripts/check_release_policy.py
           python3 scripts/verify_release_archive.py --self-test
           python3 -m unittest discover -s evals -p 'test_*.py'
+          python3 -m unittest scripts/test_prerelease_explore.py scripts/test_bench_protocol.py
 
   deny:
     name: cargo-deny
@@ -225,6 +233,10 @@ jobs:
         run: |
           python3 scripts/check_lua_public_api.py --self-test
           python3 scripts/check_lua_public_api.py
+      - name: File size ratchet
+        run: |
+          python3 scripts/check_file_size.py --self-test
+          python3 scripts/check_file_size.py
 
   test-linux:
     name: test (ubuntu-latest, shard ${{ matrix.shard }}/4)

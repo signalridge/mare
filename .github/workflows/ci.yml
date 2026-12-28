@@ -7,7 +7,9 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.ref }}
+  # each push gets its own group: a shared one keeps one pending run and cancels the rest,
+  # which drops exact-SHA CI for intermediate main commits, the release commit included
+  group: ci-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_TERM_COLOR: always
@@ -252,6 +254,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0 # the file size ratchet compares against the origin/main merge-base
       - uses: ./.github/actions/setup-rust
         if: needs.changes.outputs.rust == 'true'
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -290,6 +294,11 @@ jobs:
         run: |
           python3 scripts/lua_api_wrapper_lint.py --self-test
           python3 scripts/lua_api_wrapper_lint.py
+      - if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true'
+        name: File size ratchet
+        run: |
+          python3 scripts/check_file_size.py --self-test
+          python3 scripts/check_file_size.py
       - run: python3 scripts/ci_plan.py --self-test
       - run: python3 scripts/check_release_gate.py --self-test
       - run: python3 scripts/release_manifests.py --self-test
@@ -297,6 +306,7 @@ jobs:
       - run: python3 scripts/check_release_policy.py
       - run: python3 scripts/verify_release_archive.py --self-test
       - run: python3 -m unittest discover -s evals -p 'test_*.py'
+      - run: python3 -m unittest scripts/test_prerelease_explore.py scripts/test_bench_protocol.py
 
   deny:
     name: cargo-deny
@@ -364,6 +374,10 @@ jobs:
         run: |
           python3 scripts/check_lua_public_api.py --self-test
           python3 scripts/check_lua_public_api.py
+      - name: File size ratchet
+        run: |
+          python3 scripts/check_file_size.py --self-test
+          python3 scripts/check_file_size.py
 
   build-linux-tests:
     name: build tests (ubuntu-latest)
@@ -505,7 +519,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-rust
@@ -519,7 +533,6 @@ jobs:
         with:
           tool: nextest
       - name: Create a private test parent (Unix)
-        if: runner.os != 'Windows'
         shell: bash
         run: |
           python - <<'PY'
@@ -528,8 +541,69 @@ jobs:
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
               fh.write("MARE_TMPDIR=" + p + "\n")
           PY
+      - run: cargo build -p mare-cli --bin mare
+      - run: python scripts/test_nextest_test_home.py
+      # one process per test (MARE_HOME is process-wide); profile in .config/nextest.toml
+      - run: cargo nextest run --workspace --lib --profile ci
+        env:
+          NEXTEST_TEST_THREADS: '3'
+      - run: python scripts/nextest_test_home.py --doc
+      - name: Remove the private test parent
+        if: always()
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, pathlib, shutil, stat, sys
+          raw = os.environ.get("MARE_TMPDIR")
+          if not raw:
+              sys.exit(0)
+          p = pathlib.Path(raw)
+          parent = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve()
+          s = p.lstat()
+          assert (
+              p.parent.resolve() == parent
+              and p.name.startswith(("mare-tests-", "mt-"))
+              and not stat.S_ISLNK(s.st_mode)
+              and not (getattr(s, "st_file_attributes", 0) & 0x400)
+          )
+          def ro(fn, path, exc):
+              if not isinstance(exc, PermissionError):
+                  raise exc
+              st = os.lstat(path)
+              if stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0) & 0x400):
+                  raise exc
+              os.chmod(path, stat.S_IWRITE | stat.S_IREAD | (stat.S_IEXEC if stat.S_ISDIR(st.st_mode) else 0))
+              fn(path)
+          shutil.rmtree(p, onexc=ro)
+          PY
+
+  # The Windows lib tests are the slowest required work, so they run in four shards
+  # (as pr-ci.yml does); shard 1 also carries the Windows-only host checks.
+  test-windows:
+    name: test (windows-latest, shard ${{ matrix.shard }}/4)
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.lua == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      RUST_MIN_STACK: '8388608'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/setup-rust
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: nextest
       - name: Create a private test parent (Windows)
-        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           git config --global core.longpaths true
@@ -553,16 +627,17 @@ jobs:
           Set-Acl -Path $path -AclObject $acl
           "MARE_TMPDIR=$path" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - run: cargo build -p mare-cli --bin mare
-      - run: python scripts/test_nextest_test_home.py
+      - if: matrix.shard == 1
+        run: python scripts/test_nextest_test_home.py
       # #259: a long one-shot script reaches Git Bash and PowerShell through the environment, on the
       # jobs and direct paths; only a real Windows host has the command-line limits it works around
       - name: Windows long one-shot scripts (Git Bash and PowerShell)
-        if: runner.os == 'Windows'
+        if: matrix.shard == 1
         run: >-
           cargo nextest run -p mare-cli --profile ci --no-capture
           -E 'test(/long_one_shot_scripts/)'
       - name: Windows AltGr input regressions
-        if: runner.os == 'Windows'
+        if: matrix.shard == 1
         run: >-
           cargo nextest run -p mare-cli --test all --profile ci --no-capture
           -E 'test(suite::tui::input::windows_altgr_bindings_precede_editor_and_global_text_fallbacks)
@@ -575,23 +650,24 @@ jobs:
         env:
           NEXTEST_TEST_THREADS: '3'
       # one process per test (MARE_HOME is process-wide); profile in .config/nextest.toml
-      - run: cargo nextest run --workspace --lib --profile ci
+      - run: cargo nextest run --workspace --lib --profile ci --partition count:${{ matrix.shard }}/4
         env:
           NEXTEST_TEST_THREADS: '3'
-      - run: python scripts/nextest_test_home.py --doc
+      - if: matrix.shard == 1
+        run: python scripts/nextest_test_home.py --doc
       # the restricted-token + ACL sandbox (default tier) only means something on real Windows:
       # writes inside the workspace / private temp succeed, outside fail, PowerShell pipelines work
       - name: Windows sandbox (default tier)
-        if: runner.os == 'Windows'
+        if: matrix.shard == 1
         run: cargo nextest run -p mare-cli --profile ci --no-capture -E 'test(/suite::win_sandbox::/)'
       # Issue #244: the real TUI under ConPTY must keep the terminal's CSI-u base layout key.
       - name: Windows CSI-u base layout input (ConPTY)
-        if: runner.os == 'Windows'
+        if: matrix.shard == 1
         run: cargo nextest run -p mare-cli --profile ci --no-capture -E 'test(issue244)'
       # Probe the actual runner station. Only WinSta0 exercises enhanced confinement;
       # service/SSH stations instead verify the explicit unavailable diagnostic.
       - name: Windows sandbox (enhanced tier or unsupported-station diagnosis)
-        if: runner.os == 'Windows'
+        if: matrix.shard == 1
         shell: pwsh
         run: ./scripts/windows_sandbox_ci.ps1
       - name: Remove the private test parent
