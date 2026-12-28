@@ -79,6 +79,7 @@ Reload after editing: `/reload` reloads plugins, `/reload <plugin>` one plugin a
 | The model list is old or a model is missing | `mare model refresh` re-reads the model list of every logged-in provider |
 | `auth.json` is corrupt | Saved credentials cannot be read or changed until it is fixed. Fix the file, or delete it and log in again; `auth.json.bak` holds the copy mare made |
 | `mare logout` removed the login but the provider still works | The credential also comes from an environment variable or `init.lua`; `logout` tells you which one to remove |
+| Provider requests fail and the error does not say why | Run once with `MARE_WIRE_LOG=<dir>`: each HTTP request with its response, or the error that stopped it, is written redacted to `<dir>/wire-<pid>.jsonl`. It contains prompts and model output, so review it before sharing (see [Environment variables](../reference/environment.md)) |
 
 The first-run flow starts by itself in the interactive UI whenever no provider has a credential.
 

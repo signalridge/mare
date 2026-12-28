@@ -79,6 +79,7 @@ mare 区分警告和错误。
 | 模型列表过旧或缺少某个模型 | `mare model refresh` 会重新读取每个已登录 provider 的模型列表 |
 | `auth.json` 已损坏 | 在修复之前，已保存的凭据既不能读取也不能修改。修复该文件，或删除后重新登录；`auth.json.bak` 保存着 mare 做的副本 |
 | `mare logout` 删除了登录，但 provider 仍然可用 | 凭据还来自环境变量或 `init.lua`；`logout` 会告诉你该删除哪一个 |
+| 对 provider 的请求失败，错误信息没说明原因 | 用 `MARE_WIRE_LOG=<dir>` 运行一次：每个 HTTP 请求及其响应，或中止它的错误，都会脱敏后写入 `<dir>/wire-<pid>.jsonl`。其中包含提示词和模型输出，分享前请先检查（见[环境变量](../reference/environment.md)） |
 
 只要没有任何 provider 有凭据，交互式 UI 就会自动启动首次运行引导。
 

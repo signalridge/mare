@@ -37,6 +37,7 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 | `MARE_WATCHDOG_MS` | yield しない Lua コードに対する、コールバックごとのミリ秒単位の上限。既定は 10000。ウォッチドッグは `init.lua` の前に起動するため、ここか `--set watchdog_ms=...` でしか設定できません。 |
 | `MARE_LUA_MEMORY_MB` | Lua VM のメモリ上限 (MiB)。Lua VM は `init.lua` の前に作成されるため、ここか `--set lua_memory_mb=...` でのみ有効になります。 |
 | `MARE_APPROVAL_POLICY` | `approvals` プラグインの `policy` 承認ポリシー (`ask`、`never`、`untrusted`、または細粒度 JSON) を上書きします。 |
+| `MARE_APPROVAL_RECONNECT_GRACE_MS` | 応答中の接続のトランスポートが切れたあと、保留中の承認や UI リクエストが RPC クライアントの再接続を待つ時間 (ミリ秒、[RPC](../integrate/rpc.md) を参照)。既定は 5000 です。`0` で待機を無効にし、整数でない値は既定値として扱われます。 |
 | `MARE_WEB_SEARCH_PROVIDER`、`MARE_WEB_FETCH_PROVIDER` | `web` プラグインの `search_provider` と `fetch_provider` オプションを上書きします。 |
 | `MARE_MCP_CONFIG` | 追加の MCP 設定ファイルのパス。そのサーバーは承認後にのみ起動します (`--approve-mcps` を指定すると、確認なしで承認されます)。 |
 | `MARE_DEV_PLUGINS` | バイナリに埋め込まれたコピーの代わりに、ディスクから読み込む組み込みプラグインのソースのディレクトリ。mare 自体の開発用です。 |
@@ -115,6 +116,7 @@ mare は、キー、画像、クリップボードの動作を選ぶために、
 | 変数 | 効果 |
 |---|---|
 | `MARE_LOG` | `<state>/log/mare.log` のログフィルター。レベル (`debug`、`trace`) またはモジュールごとのフィルター (`mare_binding=trace`)。既定は `info`。 |
+| `MARE_WIRE_LOG` | ディレクトリ。オプトインのワイヤーログで、リリースビルドでも動作します。すべての `mare.http` リクエスト (プロバイダーの HTTP 呼び出しを含む) が、レスポンスとタイミングとともに `<dir>/wire-<pid>.jsonl` に追記されます。レスポンスヘッダーより前にリクエストを止めたトランスポートエラーや認可エラーも記録されます。URL とボディ内のシークレットは伏せられ、シークレットを含まない少数のヘッダーだけが残り、ディレクトリはプライベートな権限で作成され、検出されたシークレットがまだ含まれるエントリは書き込まれません。プロンプト、ファイルの内容、モデルの出力は記録されるので、共有する前にファイルを確認してください。OpenAI Responses WebSocket は記録されません。 |
 | `MARE_NO_HARDENING` | `1` で起動時のハードニングをスキップします。コアダンプの禁止、デバッガーのアタッチの禁止、mare とそのコマンドからの `LD_*` / `DYLD_*` 変数の削除が行われなくなります。 |
 | `MARE_FRAME_LOG` | ファイルパス。TUI の実行中、mare は 1 行につき 1 回分の描画時間 (マイクロ秒) を書き込みます。 |
 | `MARE_SANDBOX_BACKEND` | `none` で OS サンドボックスのバックエンドを無効にし、Linux で `landlock` を指定すると Landlock バックエンドを強制します。 |
