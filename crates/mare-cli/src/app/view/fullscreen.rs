@@ -406,6 +406,9 @@ impl App {
         let (prefix, suffix, total, top, unseen, scrolled_up) = {
             let _vp = mare_tui::image::viewport_rows(viewport_h.max(1));
             let fs = self.fullscreen.as_mut().expect("fullscreen active");
+            // Drop last frame's share of the cached prefix so the `make_mut` calls below append in
+            // place instead of deep-copying the whole transcript.
+            fs.last_rows = None;
             let stale = fs.cache.as_ref().is_none_or(|c| {
                 c.width != w
                     || c.theme_gen != theme_gen
