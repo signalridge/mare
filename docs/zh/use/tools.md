@@ -6,7 +6,7 @@ mare 的全部内置工具都由 Lua 插件（`tools`、`tools-apply-patch`、`j
 
 | 工具 | 所属插件 | 用途 |
 |---|---|---|
-| `read` | `tools` | 读取 UTF-8 文本文件（支持 `offset` / `limit`）、目录列表或图片（`png`、`jpg`、`jpeg`、`gif`、`webp`）。 |
+| `read` | `tools` | 读取 UTF-8 文本文件（支持 `offset` / `limit`）、目录列表或图片（`png`、`jpg`、`jpeg`、`gif`、`webp`）。文本按行返回为 `<行号>\t<内容>`，行号和制表符不属于文件内容。 |
 | `write` | `tools` | 创建或覆盖文件，覆盖前自动记录快照。普通文件采用原子写入；目标已有多个硬链接时改为原地覆盖（`atomic = false`），以保留硬链接关系。 |
 | `edit` | `tools` | 精确字符串替换（`old_string`、`new_string`、`replace_all`）。`edit_mode = "replace"` 时启用，或在 `"auto"` 下模型 `edit_tool` 与 provider 默认值均未选用 `apply_patch` 时回退启用。 |
 | `apply_patch` | `tools-apply-patch` | 多文件补丁格式（`*** Begin Patch` / `*** End Patch`）。显式 `edit_mode` 优先；`edit_mode = "auto"` 时按模型的 `edit_tool` 或 provider 默认值选用（内置匹配覆盖 GPT 和 Codex），否则回退到 `replace`。 |

@@ -139,7 +139,8 @@ return function(D)
 		snippet = "Read file contents",
 		guidelines = { "Use read to examine files instead of cat or sed." },
 		description = function(_, mode)
-			return "Read a file. Output is truncated to "
+			return "Read a file. Text comes back as `<line number><TAB><content>` per line; the line number and"
+				.. " tab are not part of the file. Output is truncated to "
 				.. MAX_LINES
 				.. " lines or 50KB; use offset/limit for large files. Read a file before editing it. "
 				.. "After a successful edit or write, do not re-read the file solely to confirm the change landed."
@@ -250,8 +251,10 @@ return function(D)
 			for i = 1, #sel do
 				local line = sel[i]
 				if truncated_line_set[i] or #line > line_cap then
-					sel[i] = mare.text.cut(line, line_cap) .. " ... [line truncated at " .. line_cap .. " bytes]"
+					line = mare.text.cut(line, line_cap) .. " ... [line truncated at " .. line_cap .. " bytes]"
 				end
+				-- the absolute line number, before the byte budget below so it counts the prefixes
+				sel[i] = tostring(offset + i - 1) .. "\t" .. line
 			end
 			local body = table.concat(sel, "\n")
 			-- head truncation by bytes too
@@ -398,7 +401,8 @@ return function(D)
 			path = { type = "string", description = "Path to the file to edit" },
 			old_string = {
 				type = "string",
-				description = "Exact text to replace (must be unique unless replace_all)",
+				description = "Exact text to replace, copied without read's line-number prefix and tab (must be unique"
+					.. " unless replace_all)",
 			},
 			new_string = { type = "string", description = "Replacement text" },
 			replace_all = {
