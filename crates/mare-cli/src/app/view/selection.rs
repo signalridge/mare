@@ -208,6 +208,10 @@ impl App {
                 (Modal::Select { kind, .. }, MouseEventKind::ScrollDown) if kind == "confirm" => {
                     Some("confirm.scroll_down")
                 }
+                // an approval's wheel scrolls its diff / command (preview pane, else the clipped
+                // body), never the decision Enter would pick; the keyboard still moves that
+                (Modal::Select { approval: true, .. }, MouseEventKind::ScrollUp) => Some("select.preview_up"),
+                (Modal::Select { approval: true, .. }, MouseEventKind::ScrollDown) => Some("select.preview_down"),
                 (Modal::Select { .. }, MouseEventKind::ScrollUp) => Some("select.up"),
                 (Modal::Select { .. }, MouseEventKind::ScrollDown) => Some("select.down"),
                 (Modal::Help { .. }, MouseEventKind::ScrollUp) => Some("help.up"),
@@ -216,8 +220,12 @@ impl App {
                 (Modal::Info { .. }, MouseEventKind::ScrollDown) => Some("info.down"),
                 _ => None,
             };
+            // three rows a notch, as the fullscreen transcript scrolls
+            let times = if action.is_some_and(|a| a.starts_with("select.preview_")) { 3 } else { 1 };
             if let Some(action) = action {
-                let _ = self.modal_action(action);
+                for _ in 0..times {
+                    let _ = self.modal_action(action);
+                }
             }
             return;
         }

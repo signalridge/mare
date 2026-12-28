@@ -482,3 +482,58 @@ async fn fullscreen_dock_height_change_and_external_output_reuse_finished_block_
     })
     .await;
 }
+
+/// The wheel over an approval scrolls its diff and never moves the highlighted decision, so the
+/// next Enter still answers with the choice the user saw (and a typed-ahead guard stays armed).
+/// Ported from Kimi apps/kimi-code/test/tui/components/dialogs/approval-panel-element.test.ts:480-500
+/// (the wheel scrolls, the choice stays) and dim crates/dim-cli/src/ui/render/fullscreen.rs:3749
+/// (an overlay owns the wheel).
+#[tokio::test]
+async fn fullscreen_wheel_over_an_approval_scrolls_the_diff_not_the_decision() {
+    local(async {
+        let content: String = (1..=60).map(|i| format!("wheel-row-{i:02}\n")).collect();
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "a.txt", "content": content } }] },
+            { "text": "wrote a" },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "b.txt", "content": content } }] },
+            { "text": "wrote b" }
+        ]);
+        let cfg = json!({
+            "reduce_motion": true,
+            "terminal": { "alternate_screen": "always" },
+            "plugins": { "permissions": { "enabled": true, "preset": "read-only" } }
+        });
+        let mut t = Term::with(script, cfg, 80, 30).await;
+        let cwd = t._env.cwd.clone();
+        t.submit("write a").await;
+        t.until("the approval with its diff", |s| s.contains("1 of 5") && s.contains("wheel-row-01")).await;
+        for _ in 0..3 {
+            t.vt.mouse(MouseEventKind::ScrollDown, 20, 10);
+        }
+        t.step().await;
+        let scrolled = t.screen();
+        assert!(scrolled.contains("1 of 5"), "the wheel must not move the decision:\n{scrolled}");
+        assert!(!scrolled.contains("wheel-row-01"), "the wheel must scroll the diff:\n{scrolled}");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert!(cwd.join("a.txt").exists(), "Enter answers with \"Allow once\"");
+
+        // a typed key arms the approval guard; the wheel must not disarm it
+        t.submit("write b").await;
+        t.until("the second approval", |s| s.contains("1 of 5") && s.contains("b.txt")).await;
+        t.key(KeyCode::Char('z'), Modifiers::NONE);
+        t.step().await;
+        for _ in 0..3 {
+            t.vt.mouse(MouseEventKind::ScrollDown, 20, 10);
+        }
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        t.step().await;
+        assert!(t.screen().contains("1 of 5"), "a guarded Enter must not answer:\n{}", t.screen());
+        assert!(!cwd.join("b.txt").exists(), "nothing was decided yet");
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.idle().await;
+        assert!(cwd.join("b.txt").exists(), "y still answers the approval");
+    })
+    .await;
+}
