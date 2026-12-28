@@ -17,11 +17,13 @@ mare 在所有平台（包括 Windows 和 macOS）上都使用 XDG 风格的位�
 | `XDG_CACHE_HOME` | 缓存目录为 `$XDG_CACHE_HOME/mare`。默认 `~/.cache/mare`。 |
 | `HOME`、`USERPROFILE` | 上述默认值以及路径中 `~` 所依据的主目录。`USERPROFILE` 是 Windows 上的后备。 |
 | `XDG_RUNTIME_DIR` | Unix 运行时目录，用于 askpass 套接字和沙箱网络命名空间路径。 |
-| `TMPDIR` | 纳入沙箱可写/允许路径的临时目录根。 |
+| `TMPDIR` | 纳入可写/允许路径的临时目录根；启用时会在沙箱命令内绑定或创建。 |
 | `MARE_INSTALL_DIR` | 覆盖 `mare update` 与安装渠道检测所使用的安装目录。 |
 | `HOMEBREW_PREFIX`、`SCOOP`、`SCOOP_GLOBAL`、`LOCALAPPDATA` | 检测安装渠道（Homebrew、Scoop）或 Windows Terminal 配置时检查的目录。 |
 
 空值视为未设置。
+
+> **Linux 上 `/tmp` 与 `TMPDIR` 的隔离：** 在 Linux（`bwrap`）的 `workspace-write` 下，沙箱命令内的 `/tmp` 是一个私有的临时 `--tmpfs /tmp`。宿主侧工具（`read`、`write`、`edit`）在 `/tmp` 中创建的文件，沙箱命令在 `/tmp` 下看不到；命令直接写入 `/tmp` 的文件也不会保留在宿主上。当 `TMPDIR` 设为 `/tmp` 以外的绝对路径（且未被 `exclude_tmpdir_env_var` 排除）时，mare 会绑定挂载已存在的目录（无论位于 `/tmp` 之外还是 `/tmp` 之下），或在沙箱的私有 `/tmp` 内创建缺失的 `TMPDIR` 子目录，同时让 `/tmp` 的其余部分保持隔离。
 
 ## 配置
 

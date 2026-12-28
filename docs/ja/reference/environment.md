@@ -17,11 +17,13 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 | `XDG_CACHE_HOME` | キャッシュディレクトリは `$XDG_CACHE_HOME/mare` になります。既定は `~/.cache/mare`。 |
 | `HOME`、`USERPROFILE` | 上記の既定値の元になるホームディレクトリで、パス中の `~` の元でもあります。`USERPROFILE` は Windows でのフォールバックです。 |
 | `XDG_RUNTIME_DIR` | Unix のランタイムディレクトリ。askpass ソケットやサンドボックスのネットワーク名前空間パスに使われます。 |
-| `TMPDIR` | サンドボックスの書き込み可能 / 許可パスに含まれる一時ディレクトリのルート。 |
+| `TMPDIR` | 書き込み可能 / 許可パスに含まれる一時ディレクトリのルート。有効な場合はサンドボックス化されたコマンド内にバインドまたは作成されます。 |
 | `MARE_INSTALL_DIR` | `mare update` やインストールチャネル検出が参照するインストールディレクトリを上書きします。 |
 | `HOMEBREW_PREFIX`、`SCOOP`、`SCOOP_GLOBAL`、`LOCALAPPDATA` | インストールチャネル (Homebrew、Scoop) や Windows Terminal 設定の検出時に参照されるディレクトリ。 |
 
 空の値は、未設定として扱われます。
+
+> **Linux での `/tmp` と `TMPDIR` の分離:** Linux (`bwrap`) の `workspace-write` では、サンドボックス化されたコマンド内の `/tmp` はプライベートな一時的 `--tmpfs /tmp` です。ホスト側のツール (`read`、`write`、`edit`) が `/tmp` に作成したファイルはサンドボックス化されたコマンドの `/tmp` からは見えず、コマンドが `/tmp` に直接書き込んだファイルはホストに残りません。`TMPDIR` が `/tmp` 以外の絶対パスに設定されている場合 (かつ `exclude_tmpdir_env_var` で除外されていない場合)、mare は既存のディレクトリを (`/tmp` の外でも `/tmp` の下でも) バインドマウントするか、存在しない `TMPDIR` サブディレクトリをサンドボックスのプライベートな `/tmp` 内に作成し、`/tmp` の残りは分離したままにします。
 
 ## 設定
 
