@@ -187,7 +187,7 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 | コールバック | パラメーター | 結果 |
 |---|---|---|
 | `callback.call` | `{registration_id, callback, session_id?, turn_id?, tool_call_id?, caller_id?, arguments}` | 登録時に宣言された戻り値（ツールは `{content, is_error?, terminate?}`。バッチのすべてが `terminate: true` なら `agent/turn-stopping` が続行しない限り停止。フックはモードに応じ、`emit` は `null`（無視）、`serial`・`parallel`・`policy` は `{"value"?: ...}`（省略・`null` は `nil` または棄権）、`waterfall`・`tool/rewrite` は `{"next":true}`・`{"next":true,"value":...}`・`{"value":...}`。サービス/プロバイダー/Web/レンダラーは宣言済み JSON 結果） |
-| `approval.request` | `{session_id, turn_id?, kind: "tool"\|"network", approval_id?, tool_call_id?, tool?, arguments, command?, diff?, host?, cwd, reason?, side_effect?, unconfined, proposed_amendment?, requested_permissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
+| `approval.request` | `{session_id, turn_id?, kind: "tool"\|"network", approval_id?, tool_call_id?, tool?, arguments, command?, diff?, host?, cwd, reason?, side_effect?, unconfined, proposed_amendment?, session_allowed?, requested_permissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
 | `mcp.elicitation` | `{session_id, turn_id?, server, request_id?, mode?, message, requested_schema?, url?, elicitation_id?, _meta?}` | `{action, content?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}` (`null` = 取り消し) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (`null` = 取り消し) |
@@ -208,6 +208,8 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 | `allow_amend` | 実行し、`amendment` を permissions プラグインに渡して、ルールとして永続化させます。 |
 | `deny` | 拒否します。 |
 | `abort` | 拒否して、現在のターンを終了します。 |
+
+`session_allowed` が `false` のとき（引数が保護されている場合や、範囲がこのターンの権限リクエストの場合）、mare は `allow_session` と `allow_amend` を `allow` として扱います。1 回だけ実行し、`request_permissions` の呼び出しではこのターンだけ許可します。このときクライアントは `allow`、`deny`、`abort` だけを提示してください。このフィールドがない場合（古い mare）は `true` として扱います。
 
 応答がない、応答が不正、タイムアウト、切断はいずれも `deny` として扱われます。mare が知らない判断の値は拒否され、`deny` として扱われます。ネットワークアクセスには明示的な肯定の回答が必要で、棄権したリスナーは許可を与えません。
 

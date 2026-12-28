@@ -214,6 +214,19 @@ pub fn format_argv(argv: &[String]) -> Option<String> {
     shlex::try_join(argv.iter().map(String::as_str)).ok().or_else(|| Some(argv.join(" ")))
 }
 
+/// Whether the host honours a reusable answer (`allow_session` / `allow_amend`) for a tool
+/// approval `(call, info, verdict)`: the policy's `approval_detail.scope.session_allowed` when
+/// present, else not for protected arguments or a non-session permission request. Every client
+/// surface (ACP, RPC) derives its offered choices from this one function.
+pub fn session_allowed(call: &J, info: &J, verdict: &J) -> bool {
+    info.pointer("/approval_detail/scope/session_allowed").and_then(J::as_bool).unwrap_or_else(|| {
+        let protected = call.get("protected_arguments").and_then(J::as_bool).unwrap_or(false);
+        let scope = verdict.get("permission_scope").filter(|v| !v.is_null());
+        let scoped = info.get("permission_request").and_then(J::as_bool).unwrap_or(false) || scope.is_some();
+        !protected && (!scoped || scope.and_then(J::as_str) == Some("session"))
+    })
+}
+
 pub fn describe_rule(rule: &J) -> String {
     let show = |v: &J| match v {
         J::String(s) => s.clone(),
@@ -656,5 +669,21 @@ mod tests {
         }));
         assert_eq!(out["call"], serde_json::json!({ "tool_call_id": "call-7", "name": "bash" }));
         assert!(out["call"].get("id").is_none(), "{out}");
+    }
+
+    #[test]
+    fn session_allowed_follows_the_policy_scope_and_refuses_protected_calls() {
+        let j = |v: &str| serde_json::from_str::<J>(v).unwrap();
+        let null = J::Null;
+        let denied_by_scope = j(r#"{"approval_detail":{"scope":{"session_allowed":false}}}"#);
+        assert!(!session_allowed(&j("{}"), &denied_by_scope, &null));
+        assert!(!session_allowed(&j(r#"{"protected_arguments":true}"#), &j("{}"), &null));
+        assert!(!session_allowed(&j("{}"), &j(r#"{"permission_request":true}"#), &j(r#"{"permission_scope":"turn"}"#)));
+        assert!(session_allowed(
+            &j("{}"),
+            &j(r#"{"permission_request":true}"#),
+            &j(r#"{"permission_scope":"session"}"#)
+        ));
+        assert!(session_allowed(&j(r#"{"name":"bash"}"#), &j("{}"), &null));
     }
 }
