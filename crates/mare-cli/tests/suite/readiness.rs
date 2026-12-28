@@ -59,7 +59,7 @@ async fn a_temporary_prepare_failure_is_retried_then_the_prompt_goes() {
 }
 
 /// A failure needing a new login (401, refresh token expired/reused/revoked) is not retried: the
-/// prompt is "not sent", saying how to log in.
+/// prompt is "not sent" as `auth`, saying how to log in.
 #[tokio::test]
 async fn a_permanent_prepare_failure_refuses_without_retrying() {
     local(async {
@@ -71,6 +71,7 @@ async fn a_permanent_prepare_failure_refuses_without_retrying() {
         let error = prompt["error"]["message"].as_str().unwrap();
         assert!(error.starts_with("model faux/echo: refresh token was revoked — "), "{error}");
         assert!(error.contains("mare login faux"), "says how to log in: {error}");
+        assert_eq!(prompt["error_kind"], "auth", "a new login fixes it: {prompt}");
         assert_eq!(eval::<i64>(&h, "return PREPARES").await, 1, "not retried");
         h.shutdown().await;
     })
@@ -495,6 +496,23 @@ async fn wall_clock_rollback_does_not_stall_catch_up_prepare_or_catalog_cache() 
     .await
 }
 
+/// A config-declared openai-compat provider `compat` keyed by `FIXTURE_KEY` with `models` and no
+/// listing, at a closed localhost port: a request that went out would fail to connect.
+fn compat_provider(models: serde_json::Value) -> serde_json::Value {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    json!({ "providers": { "compat": {
+        "wire": "openai-chat",
+        "base_url": format!("http://127.0.0.1:{port}/v1"),
+        "api_key_env": "FIXTURE_KEY",
+        "list_models": false,
+        "models": models,
+    } } })
+}
+
+fn one_model() -> serde_json::Value {
+    json!([{ "model_id": "chat", "context_window": 128000, "max_output": 8192 }])
+}
+
 /// A `request/ready` deny's `kind` becomes the run's `error_kind`, as an `agent/step-ready` deny's
 /// already does: frontends tell the refusal apart without parsing its reason.
 #[tokio::test]
@@ -512,6 +530,83 @@ async fn a_request_ready_deny_kind_becomes_the_runs_error_kind() {
         assert_eq!((prompt["not_sent"].as_bool(), prompt["error_kind"].as_str()), (Some(true), Some("fixture")), "{prompt}");
         assert_eq!(prompt["error"]["message"], "fixture says no", "{prompt}");
         h.shutdown().await;
+    })
+    .await
+}
+
+/// The selected model's provider has no credentials: the prompt is refused before anything is
+/// sent with `error_kind = "auth"`, and `llm.ready` says the same in its third value. Kimi
+/// packages/acp-server/test/removed-model.test.ts:192-204 (a default model without credentials
+/// asks to sign in).
+#[tokio::test]
+async fn missing_credentials_refuse_the_prompt_as_auth() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .config(compat_provider(one_model()))
+            .config(json!({ "model": "compat/chat" }))
+            .no_session()
+            .build()
+            .await;
+        let prompt = h.prompt("hello", json!({})).await.unwrap();
+        assert_eq!(
+            (prompt["not_sent"].as_bool(), prompt["error_kind"].as_str()),
+            (Some(true), Some("auth")),
+            "{prompt}"
+        );
+        let error = prompt["error"]["message"].as_str().unwrap();
+        assert!(error.starts_with("model compat/chat: ") && error.contains("mare login compat"), "{error}");
+        global(&h, "L", h.service_table("llm").unwrap());
+        let (ready, kind): (bool, Option<String>) = eval(&h, "local ok, _, kind = L:ready(); return ok, kind").await;
+        assert_eq!((ready, kind.as_deref()), (false, Some("auth")));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// An explicit model that does not resolve is not something a login fixes: no `auth` kind.
+#[tokio::test]
+async fn an_unresolvable_explicit_model_is_not_auth() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().config(json!({ "model": "nope/x" })).no_session().build().await;
+        let prompt = h.prompt("hello", json!({})).await.unwrap();
+        assert_eq!(prompt["not_sent"], true, "{prompt}");
+        assert_ne!(prompt["error_kind"], "auth", "{prompt}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// No model while nobody is logged in is `auth`; no model while a provider with a login is
+/// configured (it just offers no usable model) is not: logging in would not fix it, the user
+/// must choose a model. Port of Kimi packages/acp-server/test/removed-model.test.ts:160 ("asks
+/// the user to choose one, not to sign in") and :181-190 (no model with credentials: sign in).
+#[tokio::test]
+async fn no_model_is_auth_only_while_no_provider_is_logged_in() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        for logged_in in [false, true] {
+            if logged_in {
+                env.set_var("FIXTURE_KEY", "test-key");
+            }
+            // no model selected (the test host's default is faux/echo)
+            let h = env
+                .host()
+                .config(compat_provider(json!([])))
+                .config(json!({ "model": null }))
+                .no_session()
+                .build()
+                .await;
+            let prompt = h.prompt("hello", json!({})).await.unwrap();
+            assert_eq!(prompt["not_sent"], true, "{prompt}");
+            let error = prompt["error"]["message"].as_str().unwrap();
+            assert!(error.starts_with("no model configured"), "{logged_in}: {error}");
+            let kind = prompt["error_kind"].as_str();
+            assert_eq!(kind, (!logged_in).then_some("auth"), "logged in: {logged_in}: {prompt}");
+            h.shutdown().await;
+        }
     })
     .await
 }

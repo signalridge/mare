@@ -245,7 +245,7 @@ end)
 
 - 投票者返回 `nil`（无异议）、`"allow"`、`"deny"`、`"ask"`，或表 `{ decision = "deny", reason = "..." }`。未知的字段或决定会使投票无效，而无效的投票视为拒绝。
 - 第一个 `deny` 结束分发且为最终结果。否则 `ask` 胜过 `allow`。
-- deny 可以带 `kind`：一个非空字符串，供决定点的所有者区分拒绝的类别。`agent/step-ready` 或 `request/ready` 的 deny 会把它原样写成本次运行的 `error_kind`，前端也用这个字段读取核心自己的 kind。`kind = "limit"`（花费或 token 上限）时，headless 运行和 `--max-turns` 一样以退出码 4、`reason = "limit"` 结束。核心 kind 保持原有含义：`max_turns`、`save_failed`、`aborted`、`invalid_output` 和 `refusal` 会被报告为核心因该原因停止了运行，所以你自己的拒绝请换一个名字。没有任何映射的 kind 和普通 deny 一样结束运行（退出码 1）。
+- deny 可以带 `kind`：一个非空字符串，供决定点的所有者区分拒绝的类别。`agent/step-ready` 或 `request/ready` 的 deny 会把它原样写成本次运行的 `error_kind`，前端也用这个字段读取核心自己的 kind。`kind = "limit"`（花费或 token 上限）时，headless 运行和 `--max-turns` 一样以退出码 4、`reason = "limit"` 结束。`kind = "auth"` 表示登录某个模型提供方就能解决这次拒绝：llm 插件自己的 `request/ready` deny 在缺少凭据或登录已失效时使用它，没有模型且没有任何提供方已登录时也用它（与回合中提供方返回 401 时的 kind 相同）。核心 kind 保持原有含义：`max_turns`、`save_failed`、`aborted`、`invalid_output`、`refusal` 和 `auth` 会被报告为核心因该原因停止了运行，所以你自己的拒绝请换一个名字。没有任何映射的 kind 和普通 deny 一样结束运行（退出码 1）。
 - 抛出错误，或在超时内没有回答的投票者，计为 `deny`。默认超时是 30 秒。在投票者的选项中设置 `timeout_ms` 可以更改；`0` 取消限制，需要等待人的投票者就需要这样。
 - `slot = "name"` 给有状态的检查一个决定槽位。该槽位只有第一个注册的投票者会运行。
 - 投票从不重写任何内容。参数在投票前已被冻结。

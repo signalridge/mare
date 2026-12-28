@@ -507,13 +507,13 @@ return {
 				lua_result = "mare.Model|nil",
 			},
 			ready = {
-				doc = "Synchronously check readiness of `model` (default current); returns `ready, reason?` without sending requests or refreshing auth.",
+				doc = 'Synchronously check readiness of `model` (default current); returns `ready, reason?, kind?` without sending requests or refreshing auth (`kind` classifies a refusal, `"auth"` when logging in would fix it).',
 				lua_unchecked = true,
 				params = object({}),
 				lua = { model = "mare.Model?" },
 				order = { "model" },
 				result = boolean,
-				lua_result = { "boolean", "string?" },
+				lua_result = { "boolean", "string?", "string?" },
 			},
 			prepare = {
 				doc = "Prepare `model` (default current) via credential refresh/retry and check readiness; returns `ready, reason?`.",
