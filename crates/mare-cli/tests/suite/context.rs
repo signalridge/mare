@@ -1245,6 +1245,90 @@ async fn a_full_reload_picks_up_a_skill_added_on_disk() {
     .await
 }
 
+/// `/skill:` and prompt-template commands follow the files without a reload: a skill added or
+/// removed on disk appears or goes after a turn, and a template edit is used on its next run.
+#[tokio::test]
+async fn skill_and_template_commands_follow_the_files_without_a_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let skills = env.home.path().join("live-skills");
+        let prompts = env.home.path().join("live-prompts");
+        write(&skills.join("first/SKILL.md"), "---\nname: first\ndescription: the first skill\n---\nbody\n");
+        write(&prompts.join("explain.md"), "OLD $ARGUMENTS\n");
+        let cfg = json!({ "plugins": { "context": {
+            "skill_dirs": [skills.display().to_string()],
+            "prompt_dirs": [prompts.display().to_string()],
+        } } });
+        let h = env
+            .host()
+            .builtins(&["file-ref"])
+            .faux(json!([{ "text": "ok" }, { "text": "ok" }, { "text": "ok" }]))
+            .config(cfg)
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "CMD", h.service_table("commands").unwrap());
+
+        write(&prompts.join("explain.md"), "NEW $ARGUMENTS\n");
+        exec(&h, r#"CMD:run("/explain src/a.rs")"#).await;
+        wait_until(WAIT_SECS, "the template prompt", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return #A:list_messages().data >= 2").await }
+        })
+        .await;
+        let sent: String = eval(&h, "return A:list_messages().data[1].content[1].text").await;
+        assert_eq!(sent.trim(), "NEW src/a.rs", "the template is read when it runs");
+
+        write(&skills.join("second/SKILL.md"), "---\nname: second\ndescription: added later\n---\nbody\n");
+        h.prompt("a turn", json!({})).await.unwrap();
+        wait_until(WAIT_SECS, "/skill:second after a turn", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, r#"return CMD:get("skill:second") ~= nil"#).await }
+        })
+        .await;
+
+        std::fs::remove_dir_all(skills.join("second")).unwrap();
+        h.prompt("another turn", json!({})).await.unwrap();
+        wait_until(WAIT_SECS, "/skill:second gone after a turn", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, r#"return CMD:get("skill:second") == nil"#).await }
+        })
+        .await;
+        assert!(eval::<bool>(&h, r#"return CMD:get("skill:first") ~= nil"#).await);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Running the command of a skill whose file is gone submits nothing and says so, instead of
+/// sending an empty skill block.
+#[tokio::test]
+async fn running_the_command_of_a_removed_skill_submits_nothing() {
+    local(async {
+        let env = TestEnv::new().await;
+        let skills = env.home.path().join("gone-skills");
+        write(&skills.join("first/SKILL.md"), "---\nname: first\ndescription: the first skill\n---\nbody\n");
+        let cfg = json!({ "plugins": { "context": { "skill_dirs": [skills.display().to_string()] } } });
+        let h = context_host(&env, cfg).await;
+        assert!(eval::<bool>(&h, r#"return CMD:get("skill:first") ~= nil"#).await);
+        std::fs::remove_dir_all(skills.join("first")).unwrap();
+        let notified: String = eval(
+            &h,
+            r#"
+            local notified = {}
+            mare.ui.notify = function(msg, lvl) notified[#notified + 1] = tostring(lvl) .. ":" .. tostring(msg) end
+            local res = CMD:run("/skill:first")
+            return mare.json.encode({ notified = mare.json.array(notified), submitted = res.result ~= nil })
+            "#,
+        )
+        .await;
+        let v: Value = serde_json::from_str(&notified).unwrap();
+        assert_eq!(v, json!({ "notified": ["warning:skill first was removed"], "submitted": false }));
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn file_ref_and_skill_blocks_escape_closing_tags_and_scanners_respect_code_fences() {
     local(async {

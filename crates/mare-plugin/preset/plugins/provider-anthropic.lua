@@ -414,8 +414,13 @@ return {
 				methods = { "api_key" },
 				run = function(lio)
 					lio = llm:login_io(lio)
-					local key = lio.key
-						or lio.ask("Anthropic API key", { secret = true, placeholder = "sk-ant-api..." })
+					local key, why = lio.key, nil
+					if key == nil then
+						key, why = lio.ask("Anthropic API key", { secret = true, placeholder = "sk-ant-api..." })
+					end
+					if key == nil and (why == "cancelled" or why == "interrupted") then
+						lib.fail("llm.login_failed", "login cancelled", { cancelled = true })
+					end
 					key = key and key:match("^%s*(.-)%s*$")
 					if not key or key == "" then
 						lib.fail("llm.login_failed", "no API key given")

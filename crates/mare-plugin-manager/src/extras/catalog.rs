@@ -49,16 +49,34 @@ impl CatalogEntry {
 
 /// Every catalog's extras (empty until a catalog is installed), including names from different sources.
 pub fn catalog_for(cfg: &serde_json::Value) -> Result<Vec<CatalogEntry>> {
-    Ok(scan_catalog(cfg)?.0)
+    Ok(scan_catalog(cfg)?.compatible)
 }
 
-pub(crate) fn scan_catalog(cfg: &serde_json::Value) -> Result<(Vec<CatalogEntry>, Vec<ManifestDiagnostic>)> {
+/// [`catalog_for`] followed by the entries this mare can't run (`requires` / `platforms`). The
+/// catalog checkout floats to the newest tag, so an extra that is already enabled keeps its
+/// package; whether it loads is judged on its installed, locked checkout.
+pub(crate) fn catalog_with_incompatible(cfg: &serde_json::Value) -> Result<Vec<CatalogEntry>> {
+    let mut scan = scan_catalog(cfg)?;
+    scan.compatible.append(&mut scan.incompatible);
+    Ok(scan.compatible)
+}
+
+pub(crate) struct CatalogScan {
+    pub(crate) compatible: Vec<CatalogEntry>,
+    /// Entries skipped only because their manifest doesn't match this mare or platform.
+    pub(crate) incompatible: Vec<CatalogEntry>,
+    pub(crate) diagnostics: Vec<ManifestDiagnostic>,
+}
+
+pub(crate) fn scan_catalog(cfg: &serde_json::Value) -> Result<CatalogScan> {
     let o = PkgOptions::from_config(cfg);
     let mut out: Vec<CatalogEntry> = vec![];
+    let mut incompatible: Vec<CatalogEntry> = vec![];
     let mut diagnostics = Vec::new();
     for repo in catalog_sources(&o) {
         let root = catalog_dir_of(&repo).join("plugins");
         let mut source_names = BTreeSet::new();
+        let mut skipped: Vec<CatalogEntry> = vec![];
         let mut dirs: Vec<PathBuf> =
             std::fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path()).collect();
         dirs.sort();
@@ -87,6 +105,9 @@ pub(crate) fn scan_catalog(cfg: &serde_json::Value) -> Result<(Vec<CatalogEntry>
                     constraint: Some(constraint),
                     message,
                 });
+                if let Some(name) = m.name.clone().filter(|name| !name.is_empty() && !name.contains('.')) {
+                    skipped.push(CatalogEntry { name, repo: repo.clone(), dir: d, manifest: m });
+                }
                 continue;
             }
             // A nameless or duplicate entry is skipped and diagnosed like a bad manifest, so the
@@ -106,8 +127,13 @@ pub(crate) fn scan_catalog(cfg: &serde_json::Value) -> Result<(Vec<CatalogEntry>
                 message,
             });
         }
+        for entry in skipped {
+            if source_names.insert(entry.name.clone()) {
+                incompatible.push(entry);
+            }
+        }
     }
-    Ok((out, diagnostics))
+    Ok(CatalogScan { compatible: out, incompatible, diagnostics })
 }
 
 /// The default catalog as `(name, dir, manifest)`.
@@ -133,6 +159,13 @@ pub fn fetch_catalog_for(cfg: &serde_json::Value, log: Log) -> Result<()> {
         let r = (|| {
             let catalog_dir = catalog_dir_of(&repo);
             let _pkg_lock = crate::lock::checkout_lock(&catalog_dir)?;
+            // Offline, a cached catalog stays as it is and a missing one is not cloned.
+            if mare_shared::env::is_offline_env() {
+                if mare_shared::git::git_dir(&catalog_dir).is_some() {
+                    return Ok(());
+                }
+                bail!("offline mode is active (MARE_OFFLINE); the plugins catalog {repo} is not downloaded");
+            }
             let (dir, _) = ensure_clone_at(&o, &s, &catalog_dir, log)?;
             fetch(&o, &dir)?;
             let target = resolve(&o, &dir, &s.target)?;

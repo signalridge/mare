@@ -41,7 +41,7 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 | `MARE_WEB_SEARCH_PROVIDER`、`MARE_WEB_FETCH_PROVIDER` | `web` プラグインの `search_provider` と `fetch_provider` オプションを上書きします。 |
 | `MARE_MCP_CONFIG` | 追加の MCP 設定ファイルのパス。そのサーバーは承認後にのみ起動します (`--approve-mcps` を指定すると、確認なしで承認されます)。 |
 | `MARE_DEV_PLUGINS` | バイナリに埋め込まれたコピーの代わりに、ディスクから読み込む組み込みプラグインのソースのディレクトリ。mare 自体の開発用です。 |
-| `MARE_OFFLINE` | 真値 (`1`、`true`、`yes`、`on`) でオフラインモードとなり、バックグラウンドと CLI の更新確認を無効にします。 |
+| `MARE_OFFLINE` | 真値 (`1`、`true`、`yes`、`on`) でオフラインモードとなり、バックグラウンドと CLI の更新確認を無効にし、リモートのパッケージとプラグインカタログのクローンを行いません (ダウンロード済みのカタログは引き続き一覧に表示されます)。 |
 | `MARE_NO_UPDATE_CHECK` | 真値でオフラインモードを強制せずにバックグラウンドと CLI の更新確認を無効にします。 |
 | `MARE_UPDATE_URL`、`MARE_UPDATE_DOWNLOAD_URL` | `mare update` や更新確認が使うリリース参照 API URL とアーカイブ / チェックサムのダウンロードベース URL を上書きします。 |
 
