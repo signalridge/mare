@@ -5,24 +5,23 @@ labels:
 body:
   - type: markdown
     attributes:
-      value: >
+      value: |
         Search [existing issues](https://github.com/signalridge/mare/issues?q=is%3Aissue) first.
         If one matches, add your details there.
-
 
         Check that you run the [latest release](https://github.com/signalridge/mare/releases/latest):
         the bug may already be fixed. The
         [troubleshooting guide](https://signalridge.github.io/mare/en/get-started/troubleshooting/)
         covers common problems.
 
-
         Suspected security vulnerabilities do not belong here: report them privately as described in
         [SECURITY.md](https://github.com/signalridge/mare/blob/main/SECURITY.md).
-  - type: input
+  - type: textarea
     id: version
     attributes:
       label: mare version
-      description: Output of `mare --version`. For a source build, also give the commit.
+      description: Output of `mare --version`.
+      render: text
     validations:
       required: true
   - type: dropdown
