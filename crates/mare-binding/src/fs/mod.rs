@@ -12,6 +12,7 @@ mod read;
 mod tests;
 #[cfg(test)]
 mod tests_portable;
+mod text_bom;
 mod watch;
 mod write;
 
