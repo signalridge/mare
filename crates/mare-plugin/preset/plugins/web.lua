@@ -21,7 +21,11 @@ return {
 		search_summary_max_chars = { type = "integer", default = 800, desc = "Characters kept of a result summary." },
 		search_timeout_ms = { type = "integer", default = 30000, desc = "Search timeout." },
 		fetch_timeout_ms = { type = "integer", default = 30000, desc = "Fetch timeout." },
-		fetch_max_output_chars = { type = "integer", default = 200000, desc = "Most characters a fetch returns." },
+		fetch_max_output_chars = {
+			type = "integer",
+			default = 50000,
+			desc = "Most characters one web_fetch call returns.",
+		},
 		native_max_uses = {
 			type = "integer",
 			default = 5,

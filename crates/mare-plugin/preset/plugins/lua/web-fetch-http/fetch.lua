@@ -267,7 +267,7 @@ end
 return function(request, call, config)
 	local cfg = config or {}
 	local MAX_RESPONSE = cfg.max_response_bytes or 5000000
-	local MAX_OUTPUT = cfg.max_output_bytes or 100000
+	local MAX_OUTPUT = cfg.max_output_bytes or 1000000
 	local response
 	local ok, result = pcall(function()
 		local url = normalize_url(request.url, MAX_URL_LENGTH)

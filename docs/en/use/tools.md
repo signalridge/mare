@@ -79,7 +79,7 @@ Configure limits in `init.lua`:
 mare.plugin("web", {
   web_search = "cached",
   search_timeout_ms = 30000,
-  fetch_max_output_chars = 200000,
+  fetch_max_output_chars = 50000,
 })
 ```
 

@@ -966,3 +966,58 @@ async fn web_fetch_fresh_calls_refetch_live_while_pagination_uses_cache() {
     })
     .await
 }
+
+/// A long page comes back one bounded slice at a time with a continuation hint, and a later
+/// `start_char` reaches text far into the page from the cache, without a new request.
+#[tokio::test]
+async fn web_fetch_pages_a_long_document_from_the_cache() {
+    local(async {
+        let server = MockServer::start().await;
+        let port = host_port(&server.base);
+        let words = |n: usize| "word ".repeat(n / 5);
+        let page = format!(
+            "<html><body><p>{}</p><p>{}MARKER-FAR-IN{}</p></body></html>",
+            words(150_000),
+            words(100_000),
+            words(50_000)
+        );
+        server.route("/long", vec![resp_with(200, "text/html; charset=utf-8", page)]);
+        let url = format!("http://127.0.0.1:{port}/long");
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": url } }] },
+            { "text": "t1" },
+            { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": url, "start_char": 240_000 } }] },
+            { "text": "t2" }
+        ]);
+        let mut b =
+            env.host().builtins(&["web", "web-fetch-http"]).faux(script).args(json!({ "no_session": true })).config(
+                json!({
+                    "plugins": {
+                        "permissions": { "enabled": true, "preset": "auto" },
+                        "approvals": { "policy": "never" },
+                        "web-fetch-http": { "allow_private_hosts": ["127.0.0.1"] }
+                    }
+                }),
+            );
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+
+        let r1 = h.prompt("first slice", json!({})).await.unwrap().to_string();
+        let range = r1.split("Characters: ").nth(1).and_then(|s| s.split(" of ").next()).expect(&r1);
+        let total: usize =
+            r1.split(" of ").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap();
+        let end: usize = range.split('-').nth(1).unwrap().parse().unwrap();
+        assert!(
+            end < total && total > 240_000,
+            "the first call returns one slice of the whole page: {range} of {total}"
+        );
+        assert!(r1.contains(&format!("start_char={end} to continue")) && !r1.contains("MARKER-FAR-IN"), "{r1:.300}");
+
+        let r2 = h.prompt("far slice", json!({})).await.unwrap().to_string();
+        assert!(r2.contains("MARKER-FAR-IN"), "start_char reaches text far into the page: {r2:.300}");
+        assert_eq!(server.count("/long"), 1, "a continuation slice is served from the cache");
+        h.shutdown().await;
+    })
+    .await
+}
