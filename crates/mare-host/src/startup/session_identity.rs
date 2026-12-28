@@ -30,8 +30,9 @@ pub trait RuntimeSet {
     /// Release an active reservation held by `host` for `session_id` (no-op if absent).
     fn release(&self, host: &Arc<Host>, session_id: &str);
 
-    /// Snapshot of currently loaded sessions across all runtimes in this set.
-    fn list(&self) -> Vec<LoadedSessionEntry>;
+    /// Snapshot of currently loaded sessions across all runtimes in this set, with each
+    /// runtime's agent busy state except for `local_session_id` (the caller knows its own).
+    fn list(&self, local_session_id: Option<&str>) -> Vec<LoadedSessionEntry>;
 }
 
 /// RAII guard holding one bound session call on a [`Host`]; while any guard is live,
@@ -129,7 +130,7 @@ impl RuntimeSet for NoopRuntimeSet {
         Ok(())
     }
     fn release(&self, _host: &Arc<Host>, _session_id: &str) {}
-    fn list(&self) -> Vec<LoadedSessionEntry> {
+    fn list(&self, _local_session_id: Option<&str>) -> Vec<LoadedSessionEntry> {
         Vec::new()
     }
 }
@@ -564,12 +565,13 @@ pub(crate) fn register_identity_methods(
             mare_shared::KERNEL_SERVICE_NAME,
             "list_sessions",
             move |lua, ()| {
+                let local = mare_kernel::Kernel::from_weak(&list_kernel).map(|k| k.event_log().session_identity());
                 let mut entries = if let Some(set) = list_identity.runtime_set() {
-                    set.list()
-                } else if let Some(kernel) = mare_kernel::Kernel::from_weak(&list_kernel) {
-                    match kernel.event_log().session_identity() {
-                        (Some(sid), epoch) if !sid.is_empty() => {
-                            vec![LoadedSessionEntry { session_id: sid, session_epoch: Some(epoch) }]
+                    set.list(local.as_ref().and_then(|(sid, _)| sid.as_deref()))
+                } else if let Some((sid, epoch)) = local {
+                    match sid {
+                        Some(sid) if !sid.is_empty() => {
+                            vec![LoadedSessionEntry { session_id: sid, session_epoch: Some(epoch), busy: None }]
                         }
                         _ => Vec::new(),
                     }
@@ -583,6 +585,9 @@ pub(crate) fn register_identity_methods(
                     row.set("session_id", entry.session_id)?;
                     if let Some(epoch) = entry.session_epoch {
                         row.set("session_epoch", epoch)?;
+                    }
+                    if let Some(busy) = entry.busy {
+                        row.set("busy", busy)?;
                     }
                     tbl.set(i + 1, row)?;
                 }

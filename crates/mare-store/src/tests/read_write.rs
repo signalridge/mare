@@ -351,6 +351,43 @@ fn failed_batch_is_truncated_back_to_before_it() {
     assert_eq!(SessionFile::open(&p).unwrap().checkpoint().unwrap().unwrap(), c);
 }
 
+#[test]
+fn failed_flush_fsync_poisons_writer() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("s.jsonl");
+    let mut f = SessionFile::open(&p).unwrap();
+    f.append(&json!({"type":"session","session_id":"s","version":3}), true).unwrap();
+    f.append(&json!({"type":"message","entry_id":"a"}), false).unwrap();
+    FAIL_NEXT_SYNC.with(|f| f.set(true));
+    assert!(f.flush().is_err());
+    // the kernel may have dropped the failed pages: a retried fsync must not vouch for them
+    assert!(f.flush().is_err(), "a retried flush must not report the lost write as durable");
+    assert_eq!(f.checkpoint().unwrap(), None);
+    assert!(f.append(&json!({"type":"message","entry_id":"b"}), true).is_err());
+    drop(f);
+    // reopening re-validates the file from disk and accepts writes again
+    let mut reopened = SessionFile::open(&p).unwrap();
+    reopened.append(&json!({"type":"message","entry_id":"c"}), true).unwrap();
+}
+
+#[test]
+fn failed_sync_batch_after_unsynced_writes_poisons() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("s.jsonl");
+    let mut f = SessionFile::open(&p).unwrap();
+    f.append(&json!({"type":"session","session_id":"s","version":3}), true).unwrap();
+    f.append(&json!({"type":"message","entry_id":"a"}), false).unwrap();
+    let before = std::fs::metadata(&p).unwrap().len();
+    FAIL_NEXT_SYNC.with(|f| f.set(true));
+    assert!(f.append_batch(&[json!({"type":"message","entry_id":"b"})], true).is_err());
+    assert_eq!(std::fs::metadata(&p).unwrap().len(), before, "the failed batch is still rolled back");
+    // the failed fsync also covered unsynced `a`: no later fsync may acknowledge it
+    assert!(f.append(&json!({"type":"message","entry_id":"c"}), true).is_err());
+    assert!(f.flush().is_err());
+}
+
 fn checkpointed(dir: &Path) -> (PathBuf, Checkpoint) {
     std::fs::create_dir_all(dir).unwrap();
     let p = dir.join("s.jsonl");

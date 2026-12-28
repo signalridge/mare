@@ -33,7 +33,8 @@ pub struct SessionFile {
     dirty: bool,
     /// file or lock identity was lost on disk: no further writes until reopened
     identity_lost: bool,
-    /// rollback truncate failed: refuse further appends until reopened
+    /// rollback truncate failed, or an fsync failed with unsynced earlier writes: refuse
+    /// further writes until reopened
     poisoned: bool,
     /// a torn final write starts here; cut before the next append
     torn_at: Option<u64>,
@@ -348,7 +349,15 @@ impl SessionFile {
         if let Some(hook) = BEFORE_DURABLE_SYNC.with(|h| h.borrow_mut().take()) {
             hook();
         }
-        self.sync_file_data()?;
+        if let Err(e) = self.sync_file_data() {
+            // Linux reports a writeback error to one fsync only and then treats the pages as
+            // clean, so a retried fsync would acknowledge unsynced earlier writes that never
+            // reached disk. Latch the failure until the file is reopened and re-validated.
+            if self.dirty {
+                self.poisoned = true;
+            }
+            return Err(e);
+        }
         self.durable_syncs += 1;
         self.ensure_live_identity()?;
         // JSONL is authoritative. If this rebuildable projection cannot advance, retain the last
@@ -367,7 +376,8 @@ impl SessionFile {
     /// (before a model call, before a side-effecting tool, at each step start); without, a
     /// plain O_APPEND write, marked dirty until the next sync / [`flush`](Self::flush). If the write
     /// or its fsync fails, the file is truncated back to its length before the batch
-    /// and the error returned; if truncate itself fails, the writer is poisoned until reopened.
+    /// and the error returned; if truncate itself fails, or the failed fsync also covered
+    /// earlier unsynced writes, the writer is poisoned until reopened.
     pub fn append_batch(&mut self, entries: &[Value], sync: bool) -> Result<()> {
         if self.identity_lost {
             anyhow::bail!("session file identity changed before durable acknowledgement; reopen it");
@@ -457,8 +467,8 @@ impl SessionFile {
         Ok(())
     }
 
-    /// fsync pending writes. Returns whether anything was flushed. On
-    /// failure the writes stay in place and `dirty`, so the next flush retries them.
+    /// fsync pending writes. Returns whether anything was flushed. A failed fsync poisons the
+    /// writer until reopened: a retry could report lost writes as durable.
     pub fn flush(&mut self) -> Result<bool> {
         if self.poisoned {
             anyhow::bail!("session writer is poisoned; reopen it");

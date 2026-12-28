@@ -154,7 +154,7 @@ mare --no-trust       # distrust it for this run, whatever was saved
 
 | 平台 | 后端 | 说明 |
 | --- | --- | --- |
-| Linux | bubblewrap（`bwrap`），然后是 Landlock | 必须安装 `bwrap` 并且它能够创建命名空间。它以只读方式挂载主机根目录，带有私有的 `/proc`、`/dev` 和 PID 命名空间，并绑定可写根目录。网络通过网络命名空间阻止；过滤式联网使用仅含回环的命名空间，桥接到代理。如果 `bwrap` 不可用，则使用 Landlock：限制文件的写入和读取，并用 seccomp 阻止套接字，但它无法保护 `.git` 和 `.mare`，也无法提供域名过滤。 |
+| Linux | bubblewrap（`bwrap`），然后是 Landlock | 必须安装 `bwrap` 并且它能够创建命名空间。它以只读方式挂载主机根目录，带有私有的 `/proc`、`/dev` 和 PID 命名空间，并绑定可写根目录。网络通过网络命名空间阻止；过滤式联网使用仅含回环的命名空间，桥接到代理。如果 `bwrap` 不可用，则使用 Landlock：限制文件的写入和读取，并用 seccomp 阻止套接字，但它无法保护 `.git` 和 `.mare`，也无法提供域名过滤。如果已安装 `bwrap` 但其探测失败，`mare doctor` 和 `/permission caps` 会说明原因（例如用户命名空间受限）。 |
 | macOS | Seatbelt（`/usr/bin/sandbox-exec`） | 一份配置文件，拒绝除可写根目录外的文件写入，并可限制读取、出站网络和 Unix 套接字。 |
 | Windows，默认层级 | 受限令牌、低完整性级别、ACL 授权 | 写入受限。读取和网络不受控制，mare 会将其报告为部分生效。mare 默认接受缺少的网络控制（见上文关于审批的段落）。 |
 | Windows，增强层级 | 专用沙箱账户、安装时拒绝读取 ACL、防火墙过滤器 | 用 `mare sandbox setup` 安装一次（会请求提权）。安装程序会给沙箱账户在凭据和浏览器路径上配置拒绝读取 ACL，但 `windows-user` 后端不声明每次调用的 `fs_deny_read`（也不声明白名单 `fs_read`），因此带显式 `deny_read` 的严格调用在未接受部分保护时会被拒绝。网络经过过滤，但过滤器的代理端口由沙箱账户在所有被沙箱化的调用之间共享，因此不强制每次调用的网络隔离，沙箱也不会报告 `net_block` 或 `net_proxy`。`mare sandbox status` 运行自检；`--require-full` 在并非全部强制执行时以非零状态退出；由于每次调用的网络隔离并未强制执行，它目前即使自检通过也会以非零状态退出。`mare sandbox setup --remove` 撤销设置。如果自检失败，mare 会回退到默认层级并报告原因。 |

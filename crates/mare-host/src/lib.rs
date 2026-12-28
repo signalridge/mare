@@ -63,6 +63,9 @@ pub use workspace::{
 pub struct LoadedSessionEntry {
     pub session_id: String,
     pub session_epoch: Option<String>,
+    /// Whether that runtime's agent is running a turn; `None` when not probed (the listing
+    /// runtime's own session) or when the probe could not answer.
+    pub busy: Option<bool>,
 }
 
 /// What the interactive frontend gets when startup is about to install packages
