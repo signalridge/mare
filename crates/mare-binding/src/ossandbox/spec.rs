@@ -1,4 +1,5 @@
-//! The Lua `sandbox` spec: parsing it into a [`Policy`] and the round-trippable table.
+//! The Lua `sandbox` option: reading it into a [`Policy`] (through [`SandboxSpec`]) and the
+//! round-trippable table.
 
 use std::path::{Path, PathBuf};
 
@@ -7,7 +8,46 @@ use mlua::{Lua, Table, Value};
 
 use super::level::Level;
 use super::session::current;
+use super::spec_core::{FULL_ACCESS_DENY_READ, NetworkSpec, SandboxSpec};
 use super::{Network, Policy};
+use crate::netauth::NetRules;
+
+/// Read a `sandbox` table into its data form. Only Lua type errors surface here; the values are
+/// validated by [`Policy::from_spec`].
+pub fn spec_from_table(t: &Table) -> mlua::Result<SandboxSpec> {
+    let list = |k: &str| -> mlua::Result<Vec<String>> { Ok(t.get::<Option<Vec<String>>>(k)?.unwrap_or_default()) };
+    let strict_flag = |name: &str| -> mlua::Result<bool> {
+        match t.get::<Value>(name)? {
+            Value::Nil => Ok(false),
+            Value::Boolean(value) => Ok(value),
+            _ => Err(rt_err(format!("sandbox.{name}: expected boolean"))),
+        }
+    };
+    let network = match t.get::<Value>("network")? {
+        Value::Nil => None,
+        Value::Boolean(b) => Some(NetworkSpec::Enabled(b)),
+        Value::Table(n) => {
+            Some(NetworkSpec::Rules(NetRules::from_lua(&n).map_err(|e| rt_err(format!("sandbox.network: {e}")))?))
+        }
+        _ => return Err(rt_err("sandbox.network: expected boolean or table")),
+    };
+    Ok(SandboxSpec {
+        level: t.get("level")?,
+        cwd: t.get("cwd")?,
+        write: t.get("write")?,
+        writable: list("writable")?,
+        network,
+        exclude_tmpdir_env_var: strict_flag("exclude_tmpdir_env_var")?,
+        exclude_slash_tmp: strict_flag("exclude_slash_tmp")?,
+        readable: list("readable")?,
+        deny_read: list("deny_read")?,
+        restrict_read: t.get::<Option<bool>>("restrict_read")?.unwrap_or(false),
+        profile: t.get("profile")?,
+        unix_sockets: list("unix_sockets")?,
+        accept_partial: list("accept_partial")?,
+        reads_pinned: t.get::<Option<bool>>("reads_pinned")?.unwrap_or(false),
+    })
+}
 
 /// A resolved policy as a Lua value: accepted wherever a `sandbox` spec is (spawn options), so
 /// core can force the context's policy onto a process without re-resolving paths.
@@ -37,7 +77,9 @@ impl Policy {
             Value::Nil | Value::Boolean(false) => return Ok(None),
             // every dimension at its strictest default: files read-only, network restricted
             Value::Boolean(true) => {
-                return Self::build(Level::ReadOnly, cwd, None, &Value::Nil).map(|p| Some(apply_fresh(p)));
+                return Self::build(Level::ReadOnly, cwd, &SandboxSpec::default())
+                    .map(|p| Some(apply_fresh(p)))
+                    .map_err(rt_err);
             }
             Value::String(s) => {
                 let s = s.to_str()?;
@@ -50,29 +92,26 @@ impl Policy {
                     }
                     return Ok(cur);
                 }
-                return match Level::parse(&s)? {
+                return match Level::parse(&s).map_err(rt_err)? {
                     Level::FullAccess => Ok(None),
-                    level => Self::build(level, cwd, None, &Value::Nil).map(|p| Some(apply_fresh(p))),
+                    level => {
+                        Self::build(level, cwd, &SandboxSpec::default()).map(|p| Some(apply_fresh(p))).map_err(rt_err)
+                    }
                 };
             }
             Value::Table(t) => t,
             _ => return Err(rt_err("sandbox: expected false, a level string, \"current\" or a table")),
         };
-        // a missing dimension is its strictest value: files read-only
-        let level = match t.get::<Option<String>>("level")? {
-            Some(l) => Level::parse(&l)?,
-            None => Level::ReadOnly,
-        };
-        if level == Level::FullAccess {
+        // a full-access table reads nothing but `deny_read`: its other fields are never checked
+        if let Some(l) = t.get::<Option<String>>("level")?
+            && Level::parse(&l).map_err(rt_err)? == Level::FullAccess
+        {
             if !t.get::<Option<Vec<String>>>("deny_read")?.unwrap_or_default().is_empty() {
-                return Err(rt_err("sandbox: danger-full-access cannot enforce deny_read"));
+                return Err(rt_err(FULL_ACCESS_DENY_READ));
             }
             return Ok(None);
         }
-        let root = t.get::<Option<String>>("cwd")?.map(PathBuf::from).unwrap_or_else(|| cwd.to_path_buf());
-        let mut policy = apply_fresh(Self::build(level, &root, Some(t), &t.get::<Value>("network")?)?);
-        policy.reads_pinned = t.get::<Option<bool>>("reads_pinned")?.unwrap_or(false);
-        Ok(Some(policy))
+        Ok(Self::from_spec(&spec_from_table(t)?, cwd).map_err(rt_err)?.map(apply_fresh))
     }
 
     /// Round-trippable table: feeding it back to `from_lua` / `set_current` gives the same

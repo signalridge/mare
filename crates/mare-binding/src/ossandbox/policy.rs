@@ -1,17 +1,14 @@
-//! Policy algebra (no Lua state): building, required dimensions, writable and protected roots,
+//! Policy algebra (no Lua state): required dimensions, writable and protected roots,
 //! intersection.
 
 use std::path::{Path, PathBuf};
-
-use mare_shared::lua::rt_err;
-use mlua::{Table, Value};
 
 use super::caps::Cap;
 use super::level::Level;
 use super::roots::{dedup, temp_roots, validate_root};
 use super::{Network, Policy};
 use crate::netproxy::NetPolicy;
-use crate::realpath::{expand, read_commondir_from_gitdir, read_gitdir_from_file, resolve};
+use crate::realpath::{read_commondir_from_gitdir, read_gitdir_from_file, resolve};
 
 fn push_with_target(out: &mut Vec<PathBuf>, path: PathBuf) -> std::io::Result<()> {
     if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -60,7 +57,7 @@ pub(super) fn protected_when_missing(p: &Path) -> bool {
     p.file_name().is_some_and(|n| n == ".mare" || n == ".agents")
 }
 
-fn project_resource_protected(root: &Path) -> std::io::Result<Vec<PathBuf>> {
+pub(super) fn project_resource_protected(root: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut v = vec![];
     let rr = mare_shared::project::resource_root(root);
     if let Some(mare) = rr.mare_dir() {
@@ -92,90 +89,6 @@ pub(crate) fn root_protected_subpaths(root: &Path) -> std::io::Result<Vec<PathBu
 }
 
 impl Policy {
-    pub(super) fn build(level: Level, cwd: &Path, t: Option<&Table>, net: &Value) -> mlua::Result<Self> {
-        let list = |k: &str| -> mlua::Result<Vec<String>> {
-            Ok(match t {
-                Some(t) => t.get::<Option<Vec<String>>>(k)?.unwrap_or_default(),
-                None => vec![],
-            })
-        };
-        let exclude = |name: &str| -> mlua::Result<bool> {
-            match t.map(|t| t.get::<Value>(name)).transpose()?.unwrap_or(Value::Nil) {
-                Value::Nil => Ok(false),
-                Value::Boolean(value) => Ok(value),
-                _ => Err(rt_err(format!("sandbox.{name}: expected boolean"))),
-            }
-        };
-        // `write = {...}` replaces the workspace root as the root set; `writable` adds to it
-        let replaced: Option<Vec<String>> = match t {
-            Some(t) => t.get("write")?,
-            None => None,
-        };
-        let mut extra_raw: Vec<PathBuf> = list("writable")?.iter().map(|p| mare_shared::paths::expand(p)).collect();
-        extra_raw.extend(replaced.iter().flatten().map(|p| expand(p, cwd)));
-        let extra = dedup(extra_raw.iter().map(|p| validate_root(p)).collect::<Result<Vec<_>, _>>().map_err(rt_err)?);
-        // a missing field is the strictest value: no `network` = blocked,
-        // at every level — "not written" never means "open"
-        let network = match net {
-            Value::Nil => Network::Proxy(NetPolicy::deny_all()),
-            Value::Boolean(true) => Network::Open,
-            Value::Boolean(false) => Network::Proxy(NetPolicy::deny_all()),
-            Value::Table(t) => {
-                Network::Proxy(NetPolicy::from_lua(t).map_err(|e| rt_err(format!("sandbox.network: {e}")))?)
-            }
-            _ => return Err(rt_err("sandbox.network: expected boolean or table")),
-        };
-        let mut p = Self {
-            level,
-            root: resolve(cwd).map_err(rt_err)?,
-            extra,
-            root_writable: replaced.is_none(),
-            exclude_tmpdir_env_var: exclude("exclude_tmpdir_env_var")?,
-            exclude_slash_tmp: exclude("exclude_slash_tmp")?,
-            writable: vec![],
-            readable: dedup(
-                list("readable")?
-                    .iter()
-                    .map(|p| resolve(&expand(p, cwd)))
-                    .collect::<std::io::Result<Vec<_>>>()
-                    .map_err(rt_err)?,
-            ),
-            deny_read: list("deny_read")?
-                .iter()
-                .map(|p| super::deny_path::build(p, cwd).map_err(rt_err))
-                .collect::<mlua::Result<Vec<_>>>()?,
-            restrict_read: match t {
-                Some(t) => t.get::<Option<bool>>("restrict_read")?.unwrap_or(false),
-                None => false,
-            },
-            reads_pinned: false,
-            network,
-            profile: match t {
-                Some(t) => t.get("profile")?,
-                None => None,
-            },
-            unix_sockets: dedup(
-                list("unix_sockets")?
-                    .iter()
-                    .map(|p| resolve(&expand(p, cwd)))
-                    .collect::<std::io::Result<Vec<_>>>()
-                    .map_err(rt_err)?,
-            ),
-            accept_partial: {
-                let mut v = vec![];
-                for n in list("accept_partial")? {
-                    v.extend(Cap::parse_accept(&n).map_err(rt_err)?);
-                }
-                v.sort();
-                v.dedup();
-                v
-            },
-            project_protected: project_resource_protected(cwd).map_err(rt_err)?,
-        };
-        p.writable = p.compute_writable();
-        Ok(p)
-    }
-
     /// Dimensions this policy needs enforced.
     pub fn required(&self) -> Vec<Cap> {
         self.required_for_paths(&self.protected_subpaths())
@@ -430,24 +343,24 @@ mod tests {
 
     #[test]
     fn intersect_pinned_handles_both_restricted_and_both_unrestricted() {
-        let mut a = Policy::build(Level::WorkspaceWrite, Path::new("/tmp"), None, &Value::Nil).unwrap();
+        let mut a = Policy::build(Level::WorkspaceWrite, Path::new("/tmp"), &Default::default()).unwrap();
         a.writable.clear();
         a.restrict_read = true;
         a.readable = vec![PathBuf::from("/tmp/a")];
         a.reads_pinned = true;
-        let mut b = Policy::build(Level::WorkspaceWrite, Path::new("/tmp"), None, &Value::Nil).unwrap();
+        let mut b = Policy::build(Level::WorkspaceWrite, Path::new("/tmp"), &Default::default()).unwrap();
         b.writable.clear();
         b.restrict_read = true;
         b.readable = vec![PathBuf::from("/tmp/a/sub")];
-        let mut out = Policy::build(Level::WorkspaceWrite, Path::new("/tmp"), None, &Value::Nil).unwrap();
+        let mut out = Policy::build(Level::WorkspaceWrite, Path::new("/tmp"), &Default::default()).unwrap();
         intersect_pinned(&a, &b, &mut out);
         assert!(out.restrict_read && out.reads_pinned);
         assert_eq!(out.readable, vec![PathBuf::from("/tmp/a/sub")]);
 
-        let mut c = Policy::build(Level::WorkspaceWrite, Path::new("/tmp"), None, &Value::Nil).unwrap();
+        let mut c = Policy::build(Level::WorkspaceWrite, Path::new("/tmp"), &Default::default()).unwrap();
         c.reads_pinned = true;
-        let d = Policy::build(Level::WorkspaceWrite, Path::new("/tmp"), None, &Value::Nil).unwrap();
-        let mut out2 = Policy::build(Level::WorkspaceWrite, Path::new("/tmp"), None, &Value::Nil).unwrap();
+        let d = Policy::build(Level::WorkspaceWrite, Path::new("/tmp"), &Default::default()).unwrap();
+        let mut out2 = Policy::build(Level::WorkspaceWrite, Path::new("/tmp"), &Default::default()).unwrap();
         intersect_pinned(&c, &d, &mut out2);
         assert!(!out2.restrict_read);
     }

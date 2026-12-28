@@ -67,7 +67,8 @@ fn windows_enhanced_does_not_claim_per_call_network_isolation() {
 #[test]
 fn protected_paths_participate_in_capability_matching() {
     let dir = tempfile::tempdir().unwrap();
-    let policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &mlua::Value::Boolean(true)).unwrap();
+    let policy =
+        Policy::build(Level::WorkspaceWrite, dir.path(), &crate::ossandbox::SandboxSpec::network_only(true)).unwrap();
     assert!(policy.required().contains(&Cap::FsProtect), "missing .mare still needs protection");
     std::fs::create_dir(dir.path().join(".git")).unwrap();
     assert!(policy.required().contains(&Cap::FsProtect));
@@ -82,7 +83,8 @@ fn regular_mare_file_at_mcp_project_root_remains_protected() {
     std::fs::write(dir.path().join(".mcp.json"), "{}").unwrap();
     let protected = dir.path().join(".mare");
     std::fs::write(&protected, "do not write").unwrap();
-    let policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &mlua::Value::Boolean(true)).unwrap();
+    let policy =
+        Policy::build(Level::WorkspaceWrite, dir.path(), &crate::ossandbox::SandboxSpec::network_only(true)).unwrap();
     assert!(policy.project_protected.contains(&protected), "{policy:?}");
 }
 
@@ -90,7 +92,8 @@ fn regular_mare_file_at_mcp_project_root_remains_protected() {
 #[test]
 fn bubblewrap_masks_missing_mare_and_rejects_symlinked_metadata() {
     let dir = tempfile::tempdir().unwrap();
-    let p = Policy::build(Level::WorkspaceWrite, dir.path(), None, &mlua::Value::Boolean(true)).unwrap();
+    let p =
+        Policy::build(Level::WorkspaceWrite, dir.path(), &crate::ossandbox::SandboxSpec::network_only(true)).unwrap();
     assert!(p.required().contains(&Cap::FsProtect));
     assert!(!p.bwrap_metadata_gap());
     std::fs::create_dir(dir.path().join(".git")).unwrap();
@@ -98,7 +101,8 @@ fn bubblewrap_masks_missing_mare_and_rejects_symlinked_metadata() {
     assert!(!p.bwrap_metadata_gap());
     std::os::unix::fs::symlink(dir.path().join(".git"), dir.path().join(".mare")).unwrap();
     assert!(p.bwrap_metadata_gap());
-    let readonly = Policy::build(Level::ReadOnly, dir.path(), None, &mlua::Value::Boolean(true)).unwrap();
+    let readonly =
+        Policy::build(Level::ReadOnly, dir.path(), &crate::ossandbox::SandboxSpec::network_only(true)).unwrap();
     assert!(!readonly.required().contains(&Cap::FsProtect));
 }
 

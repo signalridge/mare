@@ -54,7 +54,8 @@ fn openssh_system_include_works_inside_bwrap_userns() {
 
     let sys_cfg_target = dunce::canonicalize(sys_cfg).unwrap();
     let sys_cfg_target_s = sys_cfg_target.to_string_lossy().into_owned();
-    let policy = Policy::build(Level::WorkspaceWrite, &cwd, None, &mlua::Value::Boolean(true)).unwrap();
+    let policy =
+        Policy::build(Level::WorkspaceWrite, &cwd, &crate::ossandbox::SandboxSpec::network_only(true)).unwrap();
     let base_args = policy.bwrap_args(&cwd);
     assert!(base_args.contains(&"--unshare-user".to_string()), "expected --unshare-user in {base_args:?}");
     assert!(
@@ -139,7 +140,8 @@ fn openssh_staging_respects_deny_read_and_blocked_network() {
     let cwd = dunce::canonicalize(dir.path()).unwrap();
 
     // Network blocked (deny-all): must NOT stage /etc/ssh/ssh_config and must still unshare net.
-    let blocked = Policy::build(Level::WorkspaceWrite, &cwd, None, &mlua::Value::Boolean(false)).unwrap();
+    let blocked =
+        Policy::build(Level::WorkspaceWrite, &cwd, &crate::ossandbox::SandboxSpec::network_only(false)).unwrap();
     let blocked_args = blocked.bwrap_args(&cwd);
     assert!(blocked_args.contains(&"--unshare-net".to_string()));
     assert!(
@@ -236,7 +238,8 @@ fn openssh_staging_resolves_symlinked_config_d_target_and_skips_dangling() {
     let collected = collect_openssh_system_configs(&[], &[&cfg_d]);
     assert_eq!(collected, vec![symlink_entry.clone()]);
 
-    let mut policy = Policy::build(Level::WorkspaceWrite, &root, None, &mlua::Value::Boolean(true)).unwrap();
+    let mut policy =
+        Policy::build(Level::WorkspaceWrite, &root, &crate::ossandbox::SandboxSpec::network_only(true)).unwrap();
     policy.exclude_slash_tmp = true;
 
     // Resolving produces the canonical physical target (never the symlink path itself).
@@ -360,7 +363,8 @@ fn tmpdir_symlink_under_slash_tmp_emits_setenv_to_mounted_target() {
     let tmp_link_ws = link_holder.path().join("ws-link");
     std::os::unix::fs::symlink(&ws_sub, &tmp_link_ws).unwrap();
 
-    let policy = Policy::build(Level::WorkspaceWrite, &ws_canon, None, &mlua::Value::Boolean(false)).unwrap();
+    let policy =
+        Policy::build(Level::WorkspaceWrite, &ws_canon, &crate::ossandbox::SandboxSpec::network_only(false)).unwrap();
     let ws_roots = policy.workspace_roots();
 
     // Symlink under /tmp pointing to external dir: binds target AND sets TMPDIR to mounted target.
@@ -425,7 +429,8 @@ fn tmpdir_symlink_to_slash_tmp_emits_setenv_slash_tmp() {
     let tmp_link_slash_tmp = link_holder.path().join("slash-tmp-link");
     std::os::unix::fs::symlink("/tmp", &tmp_link_slash_tmp).unwrap();
 
-    let policy = Policy::build(Level::WorkspaceWrite, &ws_canon, None, &mlua::Value::Boolean(false)).unwrap();
+    let policy =
+        Policy::build(Level::WorkspaceWrite, &ws_canon, &crate::ossandbox::SandboxSpec::network_only(false)).unwrap();
     let ws_roots = policy.workspace_roots();
 
     let act = bwrap_tmpdir_actions_for(&policy, &ws_roots, Some(tmp_link_slash_tmp.as_os_str()), None);
@@ -487,7 +492,8 @@ fn tmpdir_dotdot_through_slash_tmp_alias_emits_setenv_slash_tmp() {
     std::os::unix::fs::symlink(target_in_tmp.path(), &alias).unwrap();
     let raw_tmpdir = alias.join("..");
 
-    let policy = Policy::build(Level::WorkspaceWrite, &ws_canon, None, &mlua::Value::Boolean(false)).unwrap();
+    let policy =
+        Policy::build(Level::WorkspaceWrite, &ws_canon, &crate::ossandbox::SandboxSpec::network_only(false)).unwrap();
     let ws_roots = policy.workspace_roots();
 
     let act = bwrap_tmpdir_actions_for(&policy, &ws_roots, Some(raw_tmpdir.as_os_str()), None);
@@ -517,7 +523,8 @@ fn tmpdir_dotdot_via_parent_into_slash_tmp_alias_emits_setenv_slash_tmp() {
     std::os::unix::fs::symlink("/tmp", &alias).unwrap();
     let raw_tmpdir = PathBuf::from(format!("/var/../tmp/{alias_name}"));
 
-    let policy = Policy::build(Level::WorkspaceWrite, &ws_canon, None, &mlua::Value::Boolean(false)).unwrap();
+    let policy =
+        Policy::build(Level::WorkspaceWrite, &ws_canon, &crate::ossandbox::SandboxSpec::network_only(false)).unwrap();
     let ws_roots = policy.workspace_roots();
 
     let act = bwrap_tmpdir_actions_for(&policy, &ws_roots, Some(raw_tmpdir.as_os_str()), None);
@@ -548,7 +555,8 @@ fn tmpdir_dotdot_through_slash_tmp_workspace_symlink_emits_setenv_workspace() {
     let _ = std::fs::remove_file(&alias);
     std::os::unix::fs::symlink(&ws_sub, &alias).unwrap();
 
-    let policy = Policy::build(Level::WorkspaceWrite, &ws_canon, None, &mlua::Value::Boolean(false)).unwrap();
+    let policy =
+        Policy::build(Level::WorkspaceWrite, &ws_canon, &crate::ossandbox::SandboxSpec::network_only(false)).unwrap();
     let ws_roots = policy.workspace_roots();
     let ws_s = ws_canon.to_string_lossy().into_owned();
 
@@ -589,7 +597,8 @@ fn tmpdir_double_dotdot_through_var_and_slash_tmp_symlink_emits_setenv_workspace
     let _ = std::fs::remove_file(&alias);
     std::os::unix::fs::symlink(&ws_nested, &alias).unwrap();
 
-    let policy = Policy::build(Level::WorkspaceWrite, &ws_canon, None, &mlua::Value::Boolean(false)).unwrap();
+    let policy =
+        Policy::build(Level::WorkspaceWrite, &ws_canon, &crate::ossandbox::SandboxSpec::network_only(false)).unwrap();
     let ws_roots = policy.workspace_roots();
     let ws_s = ws_canon.to_string_lossy().into_owned();
 

@@ -1,5 +1,4 @@
 use super::*;
-use mlua::Value;
 
 #[test]
 fn registry_failure_is_checked_only_when_synthetic_protection_is_needed() {
@@ -8,9 +7,11 @@ fn registry_failure_is_checked_only_when_synthetic_protection_is_needed() {
     }
     let dir = tempfile::tempdir().unwrap();
     super::super::bwrap_guard::FAIL_REGISTRY.with(|f| f.set(true));
-    let readonly = Policy::build(Level::ReadOnly, dir.path(), None, &Value::Boolean(true)).unwrap();
+    let readonly =
+        Policy::build(Level::ReadOnly, dir.path(), &crate::ossandbox::SandboxSpec::network_only(true)).unwrap();
     assert!(Prepared::from_policy(readonly, dir.path()).is_ok(), "read-only does not need the registry");
-    let workspace = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
+    let workspace =
+        Policy::build(Level::WorkspaceWrite, dir.path(), &crate::ossandbox::SandboxSpec::network_only(true)).unwrap();
     assert!(
         Prepared::from_policy(workspace.clone(), dir.path()).err().unwrap().to_string().contains("fs_protect"),
         "a direct policy without an accepted capability remains strict"
@@ -24,7 +25,8 @@ fn registry_failure_is_checked_only_when_synthetic_protection_is_needed() {
     for metadata in [".mare", ".agents"] {
         std::fs::create_dir(dir.path().join(metadata)).unwrap();
     }
-    let existing = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
+    let existing =
+        Policy::build(Level::WorkspaceWrite, dir.path(), &crate::ossandbox::SandboxSpec::network_only(true)).unwrap();
     let existing = Prepared::from_policy(existing, dir.path()).expect("existing paths need no synthetic registry");
     assert_eq!(existing.report(&lua).unwrap().get::<String>("enforcement").unwrap(), "full");
     super::super::bwrap_guard::FAIL_REGISTRY.with(|f| f.set(false));
@@ -36,7 +38,8 @@ fn unavailable_lifecycle_inspection_reports_partial() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
+    let policy =
+        Policy::build(Level::WorkspaceWrite, dir.path(), &crate::ossandbox::SandboxSpec::network_only(true)).unwrap();
     super::super::bwrap_guard::FAIL_PROC_INSPECTION.with(|f| f.set(true));
     assert!(policy.missing(Backend::Bwrap).contains(&Cap::FsProtect), "status must report the lifecycle gap");
     assert!(
@@ -65,7 +68,9 @@ async fn monitor_faults_do_not_leak_or_leave_a_running_child() {
     let mut workspaces = Vec::new();
     for fault in [1, 2, 3, 4] {
         let dir = tempfile::tempdir().unwrap();
-        let policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
+        let policy =
+            Policy::build(Level::WorkspaceWrite, dir.path(), &crate::ossandbox::SandboxSpec::network_only(true))
+                .unwrap();
         let prepared = Prepared::from_policy(policy, dir.path()).unwrap();
         let wrapped = prepared.wrap_monitored("sh", &["-c".into(), "sleep 1; touch continued".into()]);
         MONITOR_FAULT.with(|f| f.set(fault));
@@ -119,7 +124,8 @@ async fn monitor_panic_retains_the_target_after_a_child_is_started() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
+    let policy =
+        Policy::build(Level::WorkspaceWrite, dir.path(), &crate::ossandbox::SandboxSpec::network_only(true)).unwrap();
     let prepared = Prepared::from_policy(policy, dir.path()).unwrap();
     let wrapped = prepared.wrap_monitored("sh", &["-c".into(), "sleep 30".into()]);
     MONITOR_FAULT.with(|f| f.set(5));
@@ -151,7 +157,8 @@ async fn monitor_releases_the_target_when_spawn_never_started() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
+    let policy =
+        Policy::build(Level::WorkspaceWrite, dir.path(), &crate::ossandbox::SandboxSpec::network_only(true)).unwrap();
     let prepared = Prepared::from_policy(policy, dir.path()).unwrap();
     let _wrapped = prepared.wrap_monitored("true", &[]);
     let monitor = prepared.start_monitor().unwrap().unwrap();
@@ -172,7 +179,9 @@ fn changed_mount_target_is_rechecked_and_reported_consistently() {
         let old = dir.path().join("old-target");
         let destination = dir.path().join("destination");
         std::fs::create_dir(&destination).unwrap();
-        let mut policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
+        let mut policy =
+            Policy::build(Level::WorkspaceWrite, dir.path(), &crate::ossandbox::SandboxSpec::network_only(true))
+                .unwrap();
         if accepted {
             policy.accept_partial.push(Cap::FsProtect);
         }
