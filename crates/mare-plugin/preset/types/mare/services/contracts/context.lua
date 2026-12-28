@@ -130,7 +130,7 @@ return {
 				result = string,
 			},
 			invalidate = {
-				doc = "Drop the cached prompt; the next request assembles it again.",
+				doc = "Drop the cached prompt; the next request assembles it again. The prompt precedes the whole history, so changed section text re-prefills it uncached: keep per-step state in `ctx.agent:step_participant` disclosures, not in a section.",
 				lua_unchecked = true,
 				params = object({}),
 				order = {},

@@ -15,7 +15,7 @@ function M:expand_template(body, args) end
 ---@return {content: string, path: string, [string]: any}[]
 function M:files() end
 
---- Drop the cached prompt; the next request assembles it again.
+--- Drop the cached prompt; the next request assembles it again. The prompt precedes the whole history, so changed section text re-prefills it uncached: keep per-step state in `ctx.agent:step_participant` disclosures, not in a section.
 ---@return table
 function M:invalidate() end
 

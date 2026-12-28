@@ -2,7 +2,8 @@
 -- sandbox is the permissions plugin's) and the built-in prompt variables (`{{model}}`,
 -- `{{provider}}`, `{{cwd}}`, `{{os}}`, `{{shell}}`); part of the `context` plugin
 -- (plugins/context.lua), loaded at the start of its apply.
--- Runtime facts go last (order >= 10000), so everything above stays a stable cacheable prefix.
+-- Runtime facts go last (order >= 10000): a change to one (/add-dir, a preset switch) rebuilds the
+-- prompt once, and everything above it still matches the provider's cached prefix.
 local OS_NAMES = { macos = "macOS", linux = "Linux", windows = "Windows" }
 
 return function(D)

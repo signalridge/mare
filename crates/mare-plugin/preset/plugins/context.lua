@@ -1,9 +1,12 @@
 -- context: system prompt assembly-style: a short preamble, one-line tool
 -- snippets, rules, AGENTS.md / CLAUDE.md, skills as name + description only, cwd.
--- The prompt is built once per session/model and never changes mid-session (cache-friendly):
--- no dates or other per-turn data. It keeps the section registry (context.registry); every
--- section is registered by the plugin that owns it (tools: the tool list, permissions: the
--- sandbox, tools-apply-patch, mcp, user-config) and assembled in (order, tag) order.
+-- The prompt is cached per session/model/agent and rebuilt after an invalidation; it precedes
+-- the whole history, so a rebuild whose text differs re-prefills that history uncached. The core
+-- changes it once per user-initiated preset, workspace or model change; per-step state (dates,
+-- checklists, modes) belongs in `ctx.agent:step_participant` disclosures, not in a section.
+-- It keeps the section registry (context.registry); every section is registered by the plugin
+-- that owns it (tools: the tool list, permissions: the sandbox, tools-apply-patch, mcp,
+-- user-config) and assembled in (order, tag) order.
 
 --- frontmatter(text) -> fields, body, warning?: SKILL.md and prompt templates share one real YAML
 --- parser: `>` / `|` blocks, quoted escapes, maps, comments.
@@ -363,7 +366,9 @@ return {
 			local wf = ctx.bus:waterfall("context/system", { text = text, model = model })
 			return (type(wf) == "table" and type(wf.text) == "string" and wf.text) or text
 		end
-		--- Built once per session/model/agent/skill-reader; never changes mid-session (cache-friendly).
+		--- Cached per session/model/agent/skill-reader until something invalidates it (context.invalidate,
+		--- the listeners below); a rebuild with changed section text costs an uncached prefill of the
+		--- whole history, so per-step state goes into step_participant disclosures instead.
 		function context.system_prompt(_, _, model, agent, opts)
 			agent = agent or own_agent
 			local req_tools = type(opts) == "table" and opts.tools or nil
