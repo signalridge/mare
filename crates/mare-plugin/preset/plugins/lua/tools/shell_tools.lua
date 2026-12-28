@@ -265,6 +265,9 @@ return function(D)
 						return head
 							.. "a command still running then keeps running as a background job. "
 							.. "run_in_background = true returns a job id at once (read output with job_output, write input with job_write). "
+							.. "Do not end commands with `&`; use run_in_background = true for servers and watchers (a command"
+							.. " line that backgrounds with `&` runs in a separate shell, and what it leaves running becomes a"
+							.. " background job). "
 							.. "tty = true allocates a per-call PTY; stdin = true keeps stdin open for job_write."
 					end
 					return head .. "a command still running then is terminated."
