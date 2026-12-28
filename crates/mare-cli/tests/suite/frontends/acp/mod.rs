@@ -57,4 +57,5 @@ mod core_and_media;
 mod fork;
 mod lifecycle;
 mod permissions_and_config;
+mod session_meta;
 mod session_updates;

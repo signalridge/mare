@@ -4,8 +4,12 @@
 
 mod approvals;
 mod created;
+mod delete;
 mod fork;
 mod helpers;
+mod initialize;
+mod replay;
+mod session_info;
 mod turns;
 mod wire;
 
@@ -18,16 +22,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    AgentCapabilities, AuthenticateRequest, AuthenticateResponse, CancelNotification, CloseSessionRequest,
-    CloseSessionResponse, ForkSessionRequest, ForkSessionResponse, Implementation, InitializeRequest,
-    InitializeResponse, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
-    McpCapabilities, McpServer, NewSessionRequest, NewSessionResponse, PromptCapabilities, PromptRequest,
-    PromptResponse, ResumeSessionRequest, ResumeSessionResponse, SessionAdditionalDirectoriesCapabilities,
-    SessionCapabilities, SessionCloseCapabilities, SessionConfigOption, SessionConfigOptionValue,
-    SessionForkCapabilities, SessionListCapabilities, SessionResumeCapabilities, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, StopReason,
+    AuthenticateRequest, AuthenticateResponse, CancelNotification, CloseSessionRequest, CloseSessionResponse,
+    DeleteSessionRequest, DeleteSessionResponse, ForkSessionRequest, ForkSessionResponse, InitializeRequest,
+    ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse, McpServer, NewSessionRequest,
+    NewSessionResponse, PromptRequest, PromptResponse, ResumeSessionRequest, ResumeSessionResponse,
+    SessionConfigOption, SessionConfigOptionValue, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
+    StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, ByteStreams, Client, JsonRpcResponse};
@@ -261,6 +262,10 @@ enum Req {
         session: String,
         reply: oneshot::Sender<Result<(), AcpErr>>,
     },
+    DeleteSession {
+        session: String,
+        reply: oneshot::Sender<Result<(), AcpErr>>,
+    },
     SetConfigOption {
         session: String,
         config_id: String,
@@ -405,6 +410,7 @@ async fn serve(
     let tx_resume = tx.clone();
     let tx_list = tx.clone();
     let tx_close = tx.clone();
+    let tx_delete = tx.clone();
     let tx_cfg = tx.clone();
     let tx_prompt = tx;
 
@@ -413,26 +419,7 @@ async fn serve(
         .name("mare")
         .on_receive_request(
             async move |init: InitializeRequest, responder, _conn| {
-                let supports_compaction =
-                    init.client_capabilities.session.as_ref().and_then(|s| s.compaction.as_ref()).is_some();
-                client_compaction.store(supports_compaction, Ordering::Relaxed);
-                let caps = AgentCapabilities::new()
-                    .load_session(true)
-                    .mcp_capabilities(McpCapabilities::new().http(true))
-                    .prompt_capabilities(PromptCapabilities::new().image(true).embedded_context(true))
-                    .session_capabilities(
-                        SessionCapabilities::new()
-                            .list(SessionListCapabilities::new())
-                            .resume(SessionResumeCapabilities::new())
-                            .close(SessionCloseCapabilities::new())
-                            .fork(SessionForkCapabilities::new())
-                            .additional_directories(SessionAdditionalDirectoriesCapabilities::new()),
-                    );
-                responder.respond(
-                    InitializeResponse::new(init.protocol_version.min(ProtocolVersion::LATEST))
-                        .agent_info(Implementation::new("mare", env!("CARGO_PKG_VERSION")))
-                        .agent_capabilities(caps),
-                )
+                responder.respond(initialize::response(&init, &client_compaction))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -552,6 +539,17 @@ async fn serve(
                 // close result in a separate task so slow session shutdown never blocks other
                 // sessions' requests or approval replies
                 spawn_reply(rrx, responder, |()| (CloseSessionResponse::new(), Vec::new()));
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: DeleteSessionRequest, responder, _conn| {
+                let (rtx, rrx) = oneshot::channel();
+                let delete = Req::DeleteSession { session: req.session_id.to_string(), reply: rtx };
+                if let Some(responder) = try_enqueue_req(&tx_delete, delete, responder) {
+                    spawn_reply(rrx, responder, |()| (DeleteSessionResponse::new(), Vec::new()));
+                }
                 Ok(())
             },
             agent_client_protocol::on_receive_request!(),
@@ -1279,17 +1277,8 @@ pub async fn run(opts: HostOptions, strict_config: bool, startuptime: Option<std
                         };
                         let compaction_updates = client_compaction.load(Ordering::Relaxed);
                         let updates = if replay {
-                            let tool_info = helpers::tool_metadata_map(&rt.host).await;
-                            match helpers::collect_replay_messages(&rt.host).await {
-                                Ok(msgs) => helpers::messages_to_updates_with_context(
-                                    &msgs,
-                                    &tool_info,
-                                    helpers::TranslateOpts {
-                                        cwd: Some(rt.host.cwd()),
-                                        compaction_updates,
-                                        context_window: None,
-                                    },
-                                ),
+                            match replay::history_updates(&rt.host, compaction_updates).await {
+                                Ok(updates) => updates,
                                 Err(e) => {
                                     let err = AcpErr::Internal(e.to_string()).with_projector(&rt.host);
                                     let _ = manager.close_session(&rt.session_id).await;
@@ -1376,6 +1365,9 @@ pub async fn run(opts: HostOptions, strict_config: bool, startuptime: Option<std
                     cancels.close(&session);
                     pending_aborts.borrow_mut().remove(&session);
                 }
+            }
+            Req::DeleteSession { session, reply } => {
+                delete::spawn(&manager, &aliases.borrow().resolve_internal(&session), session, reply)
             }
             Req::SetConfigOption { session, config_id, value, reply } => {
                 let internal_sid = aliases.borrow().resolve_internal(&session);

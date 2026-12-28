@@ -52,14 +52,15 @@ The server implements these messages:
 
 | Message | Kind | Behavior |
 |---|---|---|
-| `initialize` | request | Returns the lower of the client's requested protocol version and the server's `ProtocolVersion::LATEST`; advertises HTTP MCP, image and embedded-context prompts, `loadSession`, and session list, resume, close and fork. |
+| `initialize` | request | Returns the lower of the client's requested protocol version and the server's `ProtocolVersion::LATEST`; advertises HTTP MCP, image and embedded-context prompts, `loadSession`, and session list, resume, close, delete and fork. |
 | `authenticate` | request | The server does not require authentication and returns an empty success response. |
 | `session/new` | request | Starts a new mare session in the `cwd` the client sends and returns its id. |
-| `session/load` | request | Reopens a saved, inactive session in its original `cwd` and replays its history via `session/update` before responding. For compacted sessions, only the compacted context is replayed. |
+| `session/load` | request | Reopens a saved, inactive session in its original `cwd` and replays its history via `session/update` before responding: the current branch, including the conversation from before any compaction. |
 | `session/resume` | request | Reopens a saved, inactive session in its original `cwd`. |
 | `session/fork` | request | Starts a new session in the source session's `cwd` from the history of a session that is active in this server or saved and inactive, and returns the new id. The source session does not change. The history is not replayed; close the fork and call `session/load` to see it. This method is still marked unstable in ACP. |
 | `session/list` | request | Lists saved, inactive sessions, optionally filtered by `cwd`. |
 | `session/close` | request | Closes an active session. |
+| `session/delete` | request | Permanently deletes a saved, inactive session listed by `session/list`, together with its child agent sessions. A session that is active in this server is refused as busy; close it first. |
 | `session/set_config_option` | request | Changes a session's model or reasoning effort. |
 | `session/prompt` | request | Runs one turn and returns the stop reason when it ends. |
 | `session/cancel` | notification | Aborts the running turn of that session. |
@@ -85,7 +86,7 @@ A turn ends with one of these stop reasons:
 | `max_turn_requests` | The turn reached `agent.max_turns`. |
 | `refusal` | The provider refused or filtered the response. |
 
-A provider error or persistence failure is returned as a JSON-RPC internal error, never as a successful `end_turn`. An unknown session id returns JSON-RPC error `-32002` (Resource not found). Calling `session/load` or `session/resume` for a session that is already active in this server or locked by another mare process returns JSON-RPC error `-32602` (`Invalid params`) with structured `error.data`: `{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`.
+A provider error or persistence failure is returned as a JSON-RPC internal error, never as a successful `end_turn`. An unknown session id returns JSON-RPC error `-32002` (Resource not found). Calling `session/load`, `session/resume` or `session/delete` for a session that is already active in this server or locked by another mare process returns JSON-RPC error `-32602` (`Invalid params`) with structured `error.data`: `{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`.
 
 ### Streaming updates
 
@@ -99,6 +100,7 @@ While a turn runs, mare sends `session/update` notifications:
 | `tool_call_update` | A tool call finishing. `status` is `completed` or `failed`, and the content carries the tool's text and image output. |
 | `usage_update` | Emitted when `usage/changed` reports `last_context` and a positive `context_window`, carrying `used` and `size`. |
 | `config_option_update` | Emitted when the session's model or reasoning effort changes in-session, carrying updated `configOptions`. |
+| `session_info_update` | Emitted when the session is renamed (for example with `/name` or by a title plugin), carrying the new `title`; an empty name sends `title: null`. |
 
 The `kind` of a tool call is derived from kernel tool metadata (`execute` when `command_tool` is set, `read` / `edit` from `side_effect`, and `other` otherwise or when metadata is unavailable during history replay).
 

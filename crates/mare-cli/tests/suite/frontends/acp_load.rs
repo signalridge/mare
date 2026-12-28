@@ -261,3 +261,157 @@ fn acp_session_list_paginates_with_cursor() {
 
     rpc.kill_and_wait();
 }
+
+/// `session/load` replays the whole current branch, also from before each compaction, with a
+/// compaction marker where each one happened (only when the client advertised compaction
+/// updates) and without the abandoned branch; the model context stays the compacted one. Port of
+/// Kimi packages/acp-server/test/loaded-conversation.test.ts:44 ("replays the whole
+/// conversation of a compacted session").
+#[test]
+fn acp_load_replays_the_conversation_from_before_compactions() {
+    let run_case = |advertise_cap: bool| {
+        let home = tempfile::tempdir().unwrap();
+        let config_dir = home.path().join("config");
+        let plugins_dir = config_dir.join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            config_dir.join("init.lua"),
+            "mare.plugin(\"compact\", { keep_recent_tokens = 1, recent_user_tokens = 0 })\n\
+             mare.plugin(\"session\", { branch_summary = false })\n",
+        )
+        .unwrap();
+        std::fs::write(
+            plugins_dir.join("branch-probe.lua"),
+            r#"return {
+    name = "branch-probe",
+    inject = { "agent", "commands", "compact", "session" },
+    apply = function(ctx)
+        local marked
+        ctx.commands:register("compact-now", {
+            description = "Compact and wait for it",
+            run = function()
+                local res, err = ctx.compact:run(nil, { reason = "manual" })
+                assert(res, "manual compaction failed: " .. tostring(err))
+                return "compacted"
+            end,
+        })
+        ctx.commands:register("mark", {
+            description = "Remember the current leaf",
+            run = function()
+                marked = ctx.session:leaf()
+                return "marked"
+            end,
+        })
+        ctx.commands:register("back", {
+            description = "Move the leaf back to the remembered one",
+            run = function()
+                assert(ctx.session:set_leaf(marked))
+                return "back"
+            end,
+        })
+        ctx.commands:register("context-has", {
+            description = "Whether the model context holds a text",
+            args = "<text>",
+            run = function(text)
+                for _, m in ipairs(ctx.agent:messages()) do
+                    local blocks = type(m.content) == "table" and m.content or { { text = m.content } }
+                    for _, b in ipairs(blocks) do
+                        if type(b.text) == "string" and b.text:find(text, 1, true) then
+                            return "yes"
+                        end
+                    end
+                end
+                return "no"
+            end,
+        })
+    end,
+}"#,
+        )
+        .unwrap();
+        // Long replies, so each compaction shrinks the context; a compaction makes two requests.
+        let detail = " historical detail".repeat(80);
+        let script = json!([
+            { "text": format!("early reply{detail}") },
+            { "text": format!("middle reply{detail}") },
+            { "text": "Summary one." },
+            { "text": "Summary one." },
+            { "text": "abandoned reply" },
+            { "text": "late reply" },
+            { "text": "Summary two." },
+            { "text": "Summary two." },
+            { "text": "final reply" }
+        ]);
+        let mut rpc = acp_in_home(home.path(), script, &[], &[]);
+        let client_caps = if advertise_cap { json!({ "session": { "compaction": {} } }) } else { json!({}) };
+        let init = json!({ "protocolVersion": 1, "clientCapabilities": client_caps });
+        let _ = rpc.call_raw("initialize", init.clone(), |_| json!(null));
+        let cwd = dunce::canonicalize(home.path()).unwrap();
+        let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+        let sid = s["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s}")).to_string();
+        // Each compaction summarizes all but the latest turn; /mark and /back leave ABANDONED-X
+        // on a branch the session moved away from.
+        let prompts = [
+            "EARLY-1",
+            "MIDDLE-2",
+            "/compact-now",
+            "/mark",
+            "ABANDONED-X",
+            "/back",
+            "LATE-3",
+            "/compact-now",
+            "FINAL-4",
+        ];
+        for text in prompts {
+            let id = rpc
+                .request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] }));
+            let (resp, _) = read_until(&mut rpc, id, Some(&sid));
+            assert_eq!(resp["result"]["stopReason"], "end_turn", "{text}: {resp}");
+        }
+        let closed = rpc.call_raw("session/close", json!({ "sessionId": sid }), |_| json!(null));
+        assert!(closed.get("result").is_some(), "{closed}");
+        rpc.kill_and_wait();
+
+        let mut rpc2 = acp_in_home(home.path(), json!([]), &[], &[]);
+        let _ = rpc2.call_raw("initialize", init, |_| json!(null));
+        let load_id = rpc2.request("session/load", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }));
+        let (loaded, updates) = read_until(&mut rpc2, load_id, Some(&sid));
+        assert!(loaded.get("error").is_none(), "{loaded}");
+        let shown: Vec<String> = updates
+            .iter()
+            .filter_map(|u| match u["sessionUpdate"].as_str() {
+                Some("user_message_chunk") => Some(format!("user: {}", u["content"]["text"].as_str()?)),
+                Some("agent_message_chunk") => {
+                    let text = u["content"]["text"].as_str()?;
+                    Some(format!("agent: {}", text.strip_suffix(detail.as_str()).unwrap_or(text)))
+                }
+                Some("compaction_update") => Some(format!("compaction: {}", u["status"].as_str()?)),
+                _ => None,
+            })
+            .collect();
+        let mut expected = vec!["user: EARLY-1", "agent: early reply", "user: MIDDLE-2", "agent: middle reply"];
+        if advertise_cap {
+            expected.push("compaction: completed");
+        }
+        expected.extend(["user: LATE-3", "agent: late reply"]);
+        if advertise_cap {
+            expected.push("compaction: completed");
+        }
+        expected.extend(["user: FINAL-4", "agent: final reply"]);
+        assert_eq!(shown, expected, "{updates:?}");
+
+        for (text, held) in [("EARLY-1", "no"), ("MIDDLE-2", "no"), ("FINAL-4", "yes")] {
+            let id = rpc2.request(
+                "session/prompt",
+                json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": format!("/context-has {text}") }] }),
+            );
+            let (resp, reply) = read_until(&mut rpc2, id, Some(&sid));
+            assert_eq!(resp["result"]["stopReason"], "end_turn", "{resp}");
+            let said: String = reply.iter().filter_map(|u| u["content"]["text"].as_str()).collect();
+            assert_eq!(said, held, "model context after load holds {text}: {reply:?}");
+        }
+        rpc2.kill_and_wait();
+    };
+
+    run_case(true);
+    run_case(false);
+}
