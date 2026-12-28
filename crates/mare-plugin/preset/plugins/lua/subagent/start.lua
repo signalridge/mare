@@ -150,10 +150,12 @@ return function(ctx, lib, svc, state, types, discovery, cli_type, READ_ONLY_SAND
 			tool_ceiling_denied = opts.tool_ceiling_denied ~= nil and lib.copy_deep(opts.tool_ceiling_denied) or nil,
 		}
 		if resolved.system == nil then
-			resolved.system = def.system
-		end
-		if resolved.system == nil then
-			resolved.sections = role_sections(type_name, resolved.sections) or resolved.sections
+			local layered = role_sections(type_name, resolved.sections)
+			if layered then
+				resolved.sections = layered
+			else
+				resolved.system = def.system
+			end
 		end
 		if resolved.model == nil then
 			resolved.model = def.model

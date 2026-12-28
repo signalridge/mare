@@ -28,7 +28,7 @@
 | `explore` | 检索代码、追踪行为但不改文件 | `read`、`ls`、`bash`（只读沙箱） |
 | `plan` | 基于源码制定实施方案但不改文件 | `read`、`ls`、`bash`（只读沙箱） |
 
-`explore`、`plan` 和 `/review` 的审查者保留默认系统提示词（工作目录、环境、AGENTS.md、规则（含不可信内容规则）、技能和沙箱），并在其上加入各自的角色说明。启用 `SYSTEM.md` 替换时，它们和 `general` 一样使用 `SYSTEM.md`，不再加入角色说明；只读仍由其权限保证。
+`explore` 或 `plan` 类型的子代理和 `/review` 的审查者保留默认系统提示词（工作目录、环境、AGENTS.md、规则（含不可信内容规则）、技能和沙箱），并在其上加入各自的角色说明。启用 `SYSTEM.md` 替换时，这些子代理和 `general` 一样使用 `SYSTEM.md`，不再加入角色说明；只读仍由其权限保证。用 `--agent explore` 或 `--agent plan` 启动的会话会把角色说明加到系统提示词中，`SYSTEM.md` 也一样。
 
 ### 自定义子代理类型
 

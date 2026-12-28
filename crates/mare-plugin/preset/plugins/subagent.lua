@@ -515,16 +515,19 @@ return {
 				if reason then
 					lib.fail(state.cli_error and "invalid_arguments" or "subagent.unknown_type", reason)
 				end
-				if def.system ~= nil then
-					req.system = def.system
-				else
-					-- a built-in role is added to the default prompt (this session is not read-only)
-					local role = types.role(cli_name)
-					if role and type(req.system) == "string" and req.system ~= "" then
-						req.system = req.system .. "\n\n" .. role
-					elseif role then
+				-- a layered built-in role is added to the default prompt (this session is not
+				-- read-only); request/build reruns on an already-built request (model fallback),
+				-- so the role is added only once
+				local role = types.role(cli_name)
+				if role then
+					local base = type(req.system) == "string" and req.system or ""
+					if base == "" then
 						req.system = role
+					elseif base ~= role and not base:find("\n\n" .. role, 1, true) then
+						req.system = base .. "\n\n" .. role
 					end
+				elseif def.system ~= nil then
+					req.system = def.system
 				end
 				if def.tools ~= nil or #(def.disallowed_tools or {}) > 0 then
 					local allow, deny, filtered = {}, {}, {}

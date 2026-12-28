@@ -176,14 +176,13 @@ return function(lib, svc, state, types, discovery, recorder, start, cli_type, RE
 			-- A disk transcript does not carry the type prompt; rebuild it like the start path.
 			-- In-memory resumes keep their original spec (system and sections included) untouched.
 			if disk_resume and def then
-				local system = def.system
+				local layered = start.role_sections(target_type, nil)
+				local system = not layered and def.system or nil
 				if types.is_read_only(target_type) and type(system) == "string" and system ~= "" then
 					system = system .. " " .. READ_ONLY_SANDBOX_NOTE
 				end
 				resume_opts.system = system
-				if system == nil then
-					resume_opts.sections = start.role_sections(target_type, nil)
-				end
+				resume_opts.sections = layered
 			end
 			if types.is_read_only(target_type) then
 				resume_opts.permission = "read-only"

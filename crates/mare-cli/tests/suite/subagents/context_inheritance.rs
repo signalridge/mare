@@ -323,6 +323,47 @@ async fn explore_child_keeps_the_default_prompt_and_adds_its_role() {
     .await;
 }
 
+/// Plugins that start a built-in type through the `mare.subagent.start` host primitive (which
+/// does not resolve types) take the type's prompt from `list_types()`, so a built-in role must
+/// stay visible there as `system` even though the subagent service layers it.
+#[tokio::test]
+async fn listed_builtin_role_reaches_a_host_primitive_child() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let model = ScriptedModel::start(Wire::Responses, vec![Step::Reply(vec![Part::Text("ok".into())])]).await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+        let h = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .config(model.host_config())
+            .args(json!({ "no_session": true }))
+            .build()
+            .await;
+        expose(&h);
+        let status: String = eval(
+            &h,
+            r#"
+            local def
+            for _, t in ipairs(C.cordis:get("subagent"):list_types().data) do
+                if t.name == "explore" then def = t end
+            end
+            local child = mare.subagent.start({ prompt = "find it", cwd = mare.cwd, system = def.system })
+            return child:wait({ timeout_ms = 15000 }).status
+            "#,
+        )
+        .await;
+        assert_eq!(status, "completed");
+        let reqs = model.requests();
+        assert_eq!(reqs.len(), 1, "expected 1 child request");
+        let body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+        let instructions = body["instructions"].as_str().unwrap_or_default();
+        assert!(instructions.contains("Inspect the repository without modifying it."), "{instructions}");
+        model.finish();
+        h.shutdown().await;
+    })
+    .await;
+}
+
 /// F6: When the parent switches its model (and effort) mid-session via `llm:set_model` /
 /// `llm:set_effort`, a subagent started without an explicit `model` must send its outgoing request
 /// using the parent's current live model and effort — not the stale startup config model.

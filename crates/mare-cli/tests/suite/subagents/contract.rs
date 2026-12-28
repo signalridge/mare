@@ -1244,6 +1244,50 @@ async fn cli_agent_type_remains_active_after_reloading_the_same_session() {
     .await;
 }
 
+/// A model fallback reruns `request/build` on the already-built request, so the `--agent`
+/// role must be added once, not once per build. Kimi profiles.test.ts:89 (the explore role is
+/// rendered once).
+#[tokio::test]
+async fn cli_agent_role_is_sent_once_on_a_fallback_request() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .faux(json!([]))
+            .config(json!({ "fallback_models": ["agentfb-fallback/m"] }))
+            .args(json!({"agent":"explore"}))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(
+            &h,
+            r#"
+            L:register_provider({ provider = "agentfb-primary", is_configured = function() return true end,
+                models = { { model_id = "m", context_window = 100000, max_output = 4096 } },
+                stream = function() error({ message = "quota exhausted", kind = "quota", retryable = false }) end })
+            L:register_provider({ provider = "agentfb-fallback", is_configured = function() return true end,
+                models = { { model_id = "m", context_window = 100000, max_output = 4096 } },
+                stream = function(req)
+                    FALLBACK_SYSTEM = req.system
+                    return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } }
+                end })
+            L:set_model("agentfb-primary/m", { save = false })
+            "#,
+        )
+        .await;
+        let res = h.prompt("go", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        let system: String = eval(&h, "return FALLBACK_SYSTEM or ''").await;
+        let role = "Inspect the repository without modifying it.";
+        assert_eq!(system.matches(role).count(), 1, "the fallback request carries the role once: {system}");
+        assert!(system.contains("<cwd>"), "{system}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn unknown_cli_agent_refuses_before_consuming_first_input() {
     local(async {

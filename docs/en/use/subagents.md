@@ -28,7 +28,7 @@ A background subagent belongs to the mare process that started it. If that proce
 | `explore` | Inspect code and locate evidence without modifying files | `read`, `ls`, `bash` (read-only sandbox) |
 | `plan` | Design a concrete implementation plan without modifying files | `read`, `ls`, `bash` (read-only sandbox) |
 
-`explore`, `plan` and the `/review` reviewer keep the default system prompt (working directory, environment, AGENTS.md, rules including the untrusted-content rule, skills and the sandbox) and add their role to it. With a `SYSTEM.md` replacement active, they use `SYSTEM.md` like `general` does and their role text is not added; they stay read-only through their permission.
+Subagents of type `explore` or `plan` and the `/review` reviewer keep the default system prompt (working directory, environment, AGENTS.md, rules including the untrusted-content rule, skills and the sandbox) and add their role to it. With a `SYSTEM.md` replacement active, these subagents use `SYSTEM.md` like `general` does and their role text is not added; they stay read-only through their permission. A session started with `--agent explore` or `--agent plan` adds the role to its system prompt, `SYSTEM.md` included.
 
 ### Custom subagent types
 
