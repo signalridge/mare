@@ -8,9 +8,13 @@ return {
 			type = "enum",
 			choices = { "disabled", "cached", "indexed", "live" },
 			default = "cached",
-			desc = "Web search mode.",
+			desc = "Search mode passed to the search backend (OpenAI hosted search is provider-openai web_search / web_search_config).",
 		},
-		search = { type = "boolean", default = true, desc = "Offer the web search tool." },
+		search = {
+			type = "boolean",
+			default = true,
+			desc = "Offer the web search tool; it appears only when a search backend is registered.",
+		},
 		fetch = { type = "boolean", default = true, desc = "Offer the web fetch tool." },
 		search_max_queries = { type = "integer", default = 10, desc = "Most queries in one search call." },
 		search_max_results = { type = "integer", default = 10, desc = "Most results per query." },
@@ -21,7 +25,7 @@ return {
 		native_max_uses = {
 			type = "integer",
 			default = 5,
-			desc = "Most uses of a provider's native search per request.",
+			desc = "Most native-search uses per request, passed to the search backend (no built-in backend reads it).",
 		},
 		search_provider = {
 			type = "string",
@@ -31,20 +35,26 @@ return {
 		allowed_domains = {
 			type = "list",
 			items = { type = "string" },
-			desc = "Native search: only these domains (exclusive with blocked_domains).",
+			desc = "Search backend: only these domains (exclusive with blocked_domains; no built-in backend reads it).",
 		},
 		blocked_domains = {
 			type = "list",
 			items = { type = "string" },
-			desc = "Native search: never these domains (exclusive with allowed_domains).",
+			desc = "Search backend: never these domains (exclusive with allowed_domains; no built-in backend reads it).",
 		},
 		context_size = {
 			type = "enum",
 			choices = { "low", "medium", "high" },
-			desc = "Native search context size.",
+			desc = "Search context size passed to the search backend (no built-in backend reads it).",
 		},
-		location = { type = "map", desc = "Approximate user location passed to native search." },
-		native_version = { type = "string", desc = "Version of the provider-native search tool." },
+		location = {
+			type = "map",
+			desc = "Approximate user location passed to the search backend (no built-in backend reads it).",
+		},
+		native_version = {
+			type = "string",
+			desc = "Native search tool version passed to the search backend (no built-in backend reads it).",
+		},
 	},
 	apply = function(ctx, cfg)
 		cfg.search_provider = mare.env("MARE_WEB_SEARCH_PROVIDER") or cfg.search_provider

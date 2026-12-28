@@ -495,23 +495,23 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `allowed_domains` | list |  | Native search: only these domains (exclusive with blocked_domains). |
-| `blocked_domains` | list |  | Native search: never these domains (exclusive with allowed_domains). |
-| `context_size` | low\|medium\|high |  | Native search context size. |
+| `allowed_domains` | list |  | Search backend: only these domains (exclusive with blocked_domains; no built-in backend reads it). |
+| `blocked_domains` | list |  | Search backend: never these domains (exclusive with allowed_domains; no built-in backend reads it). |
+| `context_size` | low\|medium\|high |  | Search context size passed to the search backend (no built-in backend reads it). |
 | `fetch` | boolean | `true` | Offer the web fetch tool. |
 | `fetch_max_output_chars` | integer | `200000` | Most characters a fetch returns. |
 | `fetch_provider` | string |  | Fetch provider name (overridden by MARE_WEB_FETCH_PROVIDER). |
 | `fetch_timeout_ms` | integer | `30000` | Fetch timeout. |
-| `location` | map |  | Approximate user location passed to native search. |
-| `native_max_uses` | integer | `5` | Most uses of a provider's native search per request. |
-| `native_version` | string |  | Version of the provider-native search tool. |
-| `search` | boolean | `true` | Offer the web search tool. |
+| `location` | map |  | Approximate user location passed to the search backend (no built-in backend reads it). |
+| `native_max_uses` | integer | `5` | Most native-search uses per request, passed to the search backend (no built-in backend reads it). |
+| `native_version` | string |  | Native search tool version passed to the search backend (no built-in backend reads it). |
+| `search` | boolean | `true` | Offer the web search tool; it appears only when a search backend is registered. |
 | `search_max_queries` | integer | `10` | Most queries in one search call. |
 | `search_max_results` | integer | `10` | Most results per query. |
 | `search_provider` | string |  | Search provider name (overridden by MARE_WEB_SEARCH_PROVIDER). |
 | `search_summary_max_chars` | integer | `800` | Characters kept of a result summary. |
 | `search_timeout_ms` | integer | `30000` | Search timeout. |
-| `web_search` | disabled\|cached\|indexed\|live | `"cached"` | Web search mode. |
+| `web_search` | disabled\|cached\|indexed\|live | `"cached"` | Search mode passed to the search backend (OpenAI hosted search is provider-openai web_search / web_search_config). |
 
 ### `web-fetch-http`
 

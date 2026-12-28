@@ -14,7 +14,7 @@ mare の組み込みツールはすべて Lua プラグイン (`tools`、`tools-
 | `bash` | `tools` | OS サンドボックス内の永続シェルまたはジョブ管理シェルでコマンドを実行します。 |
 | `powershell` | `tools` | Windows 上で PowerShell コマンドを実行します (`powershell` オプションは既定 `"auto"`、`"replace"` で `bash` を置き換えます)。 |
 | `job_output`, `job_list`, `job_write`, `job_kill` | `jobs` | バックグラウンドジョブの出力取得、一覧表示、標準入力・EOF 送信、停止を行います。 |
-| `web_search`, `web_fetch` | `web` | Web 検索や HTTP(S) ページ取得を行います (`web-fetch-http` の `http-text` バックエンドまたはプロバイダー標準検索を使用)。 |
+| `web_search`, `web_fetch` | `web` | Web 検索や HTTP(S) ページ取得を行います (`web_fetch` は組み込みの `web-fetch-http` の `http-text` バックエンドを使用。`web_search` はプラグインが検索バックエンドを登録したときだけ提供されます)。 |
 | `tool_search` | `tools` | 遅延ロード対象のツール (遅延 MCP ツールなど) をキーワードまたは `select:<name>` で検索し、入力スキーマを取得します。 |
 | `call_tool` | `tools` | ネイティブの会話途中ツール追加 (`tool_update = "addition_only"`) に非対応のモデルで、名前と引数を指定して遅延ツールを呼び出します (`tools[]` を固定しプロンプトキャッシュを保ちます)。 |
 | `subagent`, `subagent_*` | `subagent` | 子エージェントの起動と管理 ([サブエージェントとサイドスレッド](subagents.md) を参照)。 |
@@ -65,6 +65,8 @@ mare.tool.command {
 ## Web 検索とページ取得
 
 `web` と `web-fetch-http` プラグインが `web_search` と `web_fetch` を提供します。`web-fetch-http` は認証情報を埋め込んだ URL や、プライベート・ループバック・リンクローカル・クラウドメタデータ IP アドレスへの接続をブロックし (`auto` プリセットでも有効)、取得された本文は信頼できない外部データであることを示す境界マーク付きでモデルへ渡されます。
+
+`web_fetch` は組み込みの `http-text` バックエンドでそのまま使えます。mare は `web_search` のバックエンドを同梱していません。プラグインが [`ctx.web:register_search`](../extend/lua-api.md) でバックエンドを登録するか、RPC クライアントが [`web.register_search`](../reference/rpc.md) を呼んだときだけ、このツールが提供されます。OpenAI モデルでは、`provider-openai` の [`web_search`](../configure/options.md) オプションで OpenAI のホスト型検索を有効にできます。これは `web` プラグインのオプションとは別のものです。
 
 セッション中に `/web` コマンドで現在の状態確認やバックエンド切り替えができます。
 
