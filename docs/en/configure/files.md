@@ -135,7 +135,7 @@ To start without any of your configuration, use `--clean`. It skips `init.lua`, 
 
 ## Sensitive values
 
-Do not write API keys into `init.lua`. `mare login` stores credentials in `~/.config/mare/auth.json`. For a provider, `api_key` accepts an environment variable name or a command that prints the key:
+Do not write API keys into `init.lua`. `mare login` stores credentials in `~/.config/mare/auth.json`. For a provider, `api_key`, and each value in `headers` and `query_params`, accepts an environment variable name or a command that prints the value (see [Models](../use/models.md)):
 
 ```lua
 mare.provider("openai", {

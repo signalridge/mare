@@ -14,7 +14,7 @@ Every built-in tool in mare is registered by Lua plugins (`tools`, `tools-apply-
 | `bash` | `tools` | Run commands in a persistent or job-tracked shell inside the OS sandbox. |
 | `powershell` | `tools` | Run PowerShell commands on Windows (`powershell = "auto"` by default, or `"replace"` to swap in for `bash`). |
 | `job_output`, `job_list`, `job_write`, `job_kill` | `jobs` | Read, list, feed stdin/EOF to, or stop background jobs. |
-| `web_search`, `web_fetch` | `web` | Search the web or fetch HTTP(S) pages (fetched via `web-fetch-http` `http-text` backend or provider-native search). |
+| `web_search`, `web_fetch` | `web` | Search the web or fetch HTTP(S) pages (`web_fetch` uses the built-in `web-fetch-http` `http-text` backend; `web_search` appears only when a plugin registers a search backend). |
 | `tool_search` | `tools` | Discover deferred tools (such as deferred MCP tools) and inspect their input schemas by keyword or `select:<name>`. |
 | `call_tool` | `tools` | Invoke a deferred tool by name and arguments on models without native mid-conversation tool updates (`tool_update = "addition_only"`), keeping `tools[]` fixed for prompt caching. |
 | `subagent`, `subagent_*` | `subagent` | Spawn and manage child agents (see [Subagents and side threads](subagents.md)). |
@@ -65,6 +65,8 @@ Commands registered with `mare.tool.command` inherit the credential-scrubbed env
 ## Web search and fetch
 
 The `web` and `web-fetch-http` plugins provide `web_search` and `web_fetch`. `web-fetch-http` blocks URLs with embedded credentials as well as private, loopback, link-local, and metadata IP addresses (even under `auto`), and returned content is wrapped with an untrusted-data notice before reaching the model.
+
+`web_fetch` works out of the box through the built-in `http-text` backend. mare ships no `web_search` backend: the tool is offered only when a plugin registers one with [`ctx.web:register_search`](../extend/lua-api.md) or an RPC client calls [`web.register_search`](../reference/rpc.md). On OpenAI models, the `provider-openai` [`web_search`](../configure/options.md) option enables OpenAI's hosted search instead; it is separate from the `web` plugin's options.
 
 - Inspect or switch backends inside a session with `/web`:
   - `/web` shows the current mode (`cached` by default) and available backends.

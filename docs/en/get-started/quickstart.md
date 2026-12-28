@@ -4,7 +4,7 @@ Log in to a provider, start `mare` in a repository, approve a tool call, and cre
 
 ## Log in to a provider
 
-mare needs one model provider. The built-in providers are:
+mare needs one model provider. Common built-in providers are listed below; see [Models](../use/models.md) for the full list:
 
 | Provider name | Credential | Environment variable |
 | --- | --- | --- |
@@ -35,7 +35,7 @@ mare opens a browser. On a machine without one, for example over SSH, use a devi
 mare login openai --device-auth
 ```
 
-For any provider that uses an API key, pipe the key in on stdin. mare never prompts for a key on the terminal:
+For any provider that uses an API key, pipe the key in on stdin. `mare login` never prompts for a key on the terminal (inside mare, `/login` and the first-run flow ask for it in a masked field):
 
 ```sh
 printenv ANTHROPIC_API_KEY | mare login anthropic --with-api-key
