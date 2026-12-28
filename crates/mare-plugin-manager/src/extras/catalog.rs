@@ -133,6 +133,13 @@ pub fn fetch_catalog_for(cfg: &serde_json::Value, log: Log) -> Result<()> {
         let r = (|| {
             let catalog_dir = catalog_dir_of(&repo);
             let _pkg_lock = crate::lock::checkout_lock(&catalog_dir)?;
+            // Offline, a cached catalog stays as it is and a missing one is not cloned.
+            if mare_shared::env::is_offline_env() {
+                if mare_shared::git::git_dir(&catalog_dir).is_some() {
+                    return Ok(());
+                }
+                bail!("offline mode is active (MARE_OFFLINE); the plugins catalog {repo} is not downloaded");
+            }
             let (dir, _) = ensure_clone_at(&o, &s, &catalog_dir, log)?;
             fetch(&o, &dir)?;
             let target = resolve(&o, &dir, &s.target)?;

@@ -40,7 +40,7 @@ Config layers apply in this order, later ones winning: option defaults, `state.j
 | `MARE_WEB_SEARCH_PROVIDER`, `MARE_WEB_FETCH_PROVIDER` | Override the `web` plugin's `search_provider` and `fetch_provider` options. |
 | `MARE_MCP_CONFIG` | Path of an extra MCP configuration file. Its servers start only after approval (`--approve-mcps` approves them without asking). |
 | `MARE_DEV_PLUGINS` | A directory of built-in plugin sources to load from disk instead of the copies embedded in the binary. For working on mare itself. |
-| `MARE_OFFLINE` | Truthy (`1`, `true`, `yes`, `on`) runs in offline mode and disables background and CLI update checks. |
+| `MARE_OFFLINE` | Truthy (`1`, `true`, `yes`, `on`) runs in offline mode: disables background and CLI update checks and skips remote package and plugins-catalog clones (an already downloaded catalog stays listed). |
 | `MARE_NO_UPDATE_CHECK` | Truthy disables background and CLI update checks without forcing offline mode. |
 | `MARE_UPDATE_URL`, `MARE_UPDATE_DOWNLOAD_URL` | Override the release lookup API URL and archive/checksum download base URL used by `mare update` and update checks. |
 

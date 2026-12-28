@@ -38,7 +38,7 @@ mare 在所有平台（包括 Windows 和 macOS）上都使用 XDG 风格的位�
 | `MARE_WEB_SEARCH_PROVIDER`、`MARE_WEB_FETCH_PROVIDER` | 覆盖 `web` 插件的 `search_provider` 与 `fetch_provider` 选项。 |
 | `MARE_MCP_CONFIG` | 额外的 MCP 配置文件的路径。其中的服务器只有在批准后才会启动（`--approve-mcps` 无需询问即可批准它们）。 |
 | `MARE_DEV_PLUGINS` | 内置插件源码的目录，从磁盘加载，而不是使用嵌入二进制文件的副本。用于开发 mare 本身。 |
-| `MARE_OFFLINE` | 设为真值（`1`、`true`、`yes`、`on`）时进入离线模式，并禁用后台与 CLI 更新检查。 |
+| `MARE_OFFLINE` | 设为真值（`1`、`true`、`yes`、`on`）时进入离线模式：禁用后台与 CLI 更新检查，并跳过远程包和插件目录的克隆（已下载的目录仍会列出）。 |
 | `MARE_NO_UPDATE_CHECK` | 设为真值时禁用后台与 CLI 更新检查，而不强制进入离线模式。 |
 | `MARE_UPDATE_URL`、`MARE_UPDATE_DOWNLOAD_URL` | 覆盖 `mare update` 与更新检查所使用的发布查询 API URL 及归档/校验和下载基址 URL。 |
 
