@@ -1070,27 +1070,50 @@ async fn long_bash_approval_shows_tail_marker_cwd_exact_scope_and_generic_tool_a
             tiny_screen.contains("Preview") && tiny_screen.contains("cwd:"),
             "narrow+short approval modal must still render Preview pane with cwd:\n{tiny_screen}"
         );
-        let mut saw_work_sub_at_76x10 = tiny_screen.contains("work-sub");
-        for _ in 0..8 {
-            if saw_work_sub_at_76x10 {
-                break;
+        // The 76x10 Preview pane may show a single row, and the wrapped `cwd:` line can break after
+        // `cwd:` or split `work-sub` across two rows (which depends on the temp-dir length), so
+        // reassemble the pane's rows while scrolling it one row per Shift+Down and check the
+        // reassembled cwd instead of any single frame.
+        fn preview_rows(screen: &str) -> Vec<String> {
+            let mut rows = Vec::new();
+            let mut inside = false;
+            for l in screen.lines().map(str::trim) {
+                if l.starts_with("╭─ Preview") {
+                    inside = true;
+                } else if inside && l.starts_with('╰') {
+                    break;
+                } else if inside {
+                    rows.push(l.trim_matches(|ch: char| ch == ' ' || ch == '│' || ch == '┃').to_string());
+                }
             }
+            rows
+        }
+        let mut prev_screen = tiny_screen.clone();
+        let mut prev_rows = preview_rows(&tiny_screen);
+        let mut reassembled = prev_rows.concat();
+        for _ in 0..24 {
             t.key(KeyCode::Down, Modifiers::SHIFT);
             t.step().await;
             let s = t.screen();
-            let c: String = s
-                .lines()
-                .filter(|l| l.contains('│'))
-                .map(|l| l.trim_matches(|ch: char| ch == ' ' || ch == '│').trim())
-                .collect::<Vec<_>>()
-                .join("");
-            if c.contains("work-sub") {
-                saw_work_sub_at_76x10 = true;
+            if s == prev_screen {
+                break;
             }
+            let rows = preview_rows(&s);
+            if rows != prev_rows
+                && let Some(last) = rows.last()
+            {
+                reassembled.push_str(last);
+            }
+            (prev_screen, prev_rows) = (s, rows);
         }
+        let cwd_text = reassembled
+            .split_once("cwd:")
+            .and_then(|(_, rest)| rest.split_once("echo first_line_head"))
+            .map(|(cwd, _)| cwd.trim_start())
+            .unwrap_or_default();
         assert!(
-            saw_work_sub_at_76x10,
-            "narrow+short 76x10 approval modal must reach wrapped cwd tail segment (`work-sub`) via preview scroll:\n{}",
+            cwd_text.ends_with("work-sub"),
+            "narrow+short 76x10 approval modal must reach the whole wrapped cwd (tail `work-sub`) via preview scroll; reassembled preview: {reassembled:?}\n{}",
             t.screen()
         );
         t.resize(110, 30).await;
