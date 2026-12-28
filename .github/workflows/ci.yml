@@ -7,7 +7,9 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.ref }}
+  # each push gets its own group: a shared one keeps one pending run and cancels the rest,
+  # which drops exact-SHA CI for intermediate main commits, the release commit included
+  group: ci-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_TERM_COLOR: always
