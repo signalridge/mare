@@ -66,6 +66,8 @@ describe("read line numbers", function()
 			local body, next_offset =
 				string.match(out, "^(.-)\n\n%[lines %d+%-%d+ of %d+; continue with offset=(%d+)%]$")
 			body = body or out
+			-- the 50 KiB default budget counts the line-number prefixes, not only the file text
+			expect.truthy(#body <= 50 * 1024, "page " .. guard .. " is over the byte budget: " .. #body)
 			local expect_n = offset
 			local stripped = {}
 			for line in (body .. "\n"):gmatch("(.-)\n") do
