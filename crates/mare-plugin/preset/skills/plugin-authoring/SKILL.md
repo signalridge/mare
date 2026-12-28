@@ -5,7 +5,7 @@ description: Write a local Lua plugin tool for mare, register it in an approved 
 
 # Writing and reloading a local mare plugin tool
 
-Use only mare's public plugin entry points (`mare.plugins.add`, `ctx.tools:register`, `/reload`, `/plugins`, and `mare test`). `/reload` is a user slash command: you cannot run it yourself, so ask the user to run it and wait for them to confirm. For service and API signatures, read the type stubs under `<mare.paths.runtime>/types/mare/`. Every tool registered by a plugin goes through the same schema check, `tool/before` vote, and permission/approval pipeline as built-in tools.
+Use only mare's public plugin entry points (`mare.plugins.add`, `ctx.tools:register`, `/reload`, `/plugins`, and `mare test`). `/reload` is a user slash command: you cannot run it yourself, so ask the user to run it and wait for them to confirm. For service and API signatures, read the type stubs under `../../types/mare/`, relative to this skill's directory, which sits inside mare's runtime directory (the directory `mare.paths.runtime` names; `mare runtime` prints it). Every tool registered by a plugin goes through the same schema check, `tool/before` vote, and permission/approval pipeline as built-in tools.
 
 ## 1. Write the plugin into an approved local dev package
 
