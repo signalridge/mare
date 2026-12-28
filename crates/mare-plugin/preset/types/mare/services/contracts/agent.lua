@@ -262,7 +262,7 @@ return {
 				result = turn_result,
 			},
 			get = {
-				doc = "Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `model`, `effort`, `activity`).",
+				doc = "Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `wake_pending`, `model`, `effort`, `activity`).",
 				expose = "both",
 				access = "peer",
 				scope = "session",
@@ -273,6 +273,10 @@ return {
 					turn_id = string,
 					session_id = string,
 					queued = integer,
+					wake_pending = {
+						type = "boolean",
+						description = "A notification is waiting to wake the idle agent into a new turn.",
+					},
 					message_count = integer,
 					model = string,
 					effort = string,

@@ -13,6 +13,7 @@ mod doctor;
 mod errors_and_themes;
 mod headless;
 mod headless_audit;
+mod headless_background;
 mod rpc;
 mod rpc_lifecycle;
 mod rpc_options_and_media;

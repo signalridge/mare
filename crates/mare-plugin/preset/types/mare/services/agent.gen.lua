@@ -56,8 +56,8 @@ function M:delete_queued(input_id) end
 ---@return {duplicate?: boolean, durable?: boolean, error?: string, input_id?: string, session_epoch?: string, session_id?: string, status: "queued"|"stale"|"rejected"|"cancelled"|"indeterminate", [string]: any}
 function M:enqueue(input, owner, opts) end
 
---- Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `model`, `effort`, `activity`).
----@return {activity?: {extra: table, extra_errors: table}, busy: boolean, effort?: string, interrupted?: boolean, message_count?: integer, model?: string, queued: integer, session_id?: string, turn_cancelled?: boolean, turn_id?: string}
+--- Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `wake_pending`, `model`, `effort`, `activity`).
+---@return {activity?: {extra: table, extra_errors: table}, busy: boolean, effort?: string, interrupted?: boolean, message_count?: integer, model?: string, queued: integer, session_id?: string, turn_cancelled?: boolean, turn_id?: string, wake_pending?: boolean}
 function M:get() end
 
 --- Return the `turn_id` that claimed a queued `input_id` in the current session, independent of model context compaction.

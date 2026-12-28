@@ -270,6 +270,7 @@
 ---@field version integer currently 1
 ---@field busy boolean
 ---@field queued integer
+---@field wake_pending boolean a notification is waiting to wake the idle agent into a new turn
 ---@field turn_cancelled boolean
 ---@field session_id? string
 ---@field turn_id? string

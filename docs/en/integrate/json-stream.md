@@ -83,8 +83,8 @@ Always the last line. Nothing follows it.
 
 | Field | Meaning |
 |---|---|
-| `text` | The final assistant text. |
-| `usage` | Token counts, plus `cost` when the usage plugin reported one. |
+| `text` | The final assistant text: the last turn's, when background work woke the agent into more turns. |
+| `usage` | Token counts for the whole run, plus `cost` when the usage plugin reported one. |
 | `error` | Structured error object `{code, message, data?}`, when the run failed. |
 | `exit_code` | The process exit code. |
 | `reason` | Why the run ended. |
@@ -111,6 +111,7 @@ Always the last line. Nothing follows it.
 - Records are written by one writer, in order, and each one is flushed before the next is admitted.
 - Event order is the order the agent produced them. `lagged` markers keep their place in the sequence.
 - `settled.exit_code` equals the process exit code.
+- Background subagents, workflow runs and jobs keep the run open: each turn their completion notices wake is streamed like the first one (its `turn/started` has `trigger: "notification"`), and `settled` is written once, after the last turn, with that turn's text and exit code. A background job that never ends keeps the stream open until `--timeout` or SIGINT. See [Headless mode](../use/headless.md).
 - If the reader goes away (`mare --json ... | head`), mare stops the turn instead of spending tokens for nobody, and exits with 141.
 - `--timeout` covers output delivery as well as agent work. If a reader blocks forever, the stream can end without a `settled` record, with a message on stderr and a non-zero exit code. Treat a missing `settled` as a failed run.
 - The first SIGINT cancels the turn and still writes `settled` with `interrupted`. A second one exits at once with code 130 and no `settled`.

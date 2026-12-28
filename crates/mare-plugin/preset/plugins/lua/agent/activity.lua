@@ -299,6 +299,7 @@ return function(D)
 			version = 1,
 			busy = A.busy,
 			queued = #A.steer + #A.follow,
+			wake_pending = A.wake == true and #A.notes > 0,
 			turn_cancelled = A.token ~= nil and A.token:is_cancelled() or false,
 			session_id = A.session_id,
 			turn_id = A.busy and A.turn_id or nil,

@@ -368,6 +368,7 @@ return function(S)
 			turn_id = A.busy and A.turn_id or nil,
 			session_id = A.session_id,
 			queued = #A.steer + #A.follow,
+			wake_pending = A.wake == true and #A.notes > 0,
 			message_count = #A.messages,
 			model = m and m.ref or nil,
 			effort = ctx.llm:effort(),

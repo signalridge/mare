@@ -35,7 +35,7 @@ Defined in `types/mare/services/agent.gen.lua`.
 | `ctx.agent:continue(opts)` | Resume an interrupted turn or run queued inputs (`steer` and `follow_up`). |
 | `ctx.agent:delete_queued(input_id)` | Remove one queued input item by `input_id`. |
 | `ctx.agent:enqueue(input, owner, opts)` | Durably enqueue an input item into the active session inbox without starting a turn, returning a receipt scoped to the active session owner. |
-| `ctx.agent:get()` | Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `model`, `effort`, `activity`). |
+| `ctx.agent:get()` | Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `wake_pending`, `model`, `effort`, `activity`). |
 | `ctx.agent:input_turn(input_id)` | Return the `turn_id` that claimed a queued `input_id` in the current session, independent of model context compaction. |
 | `ctx.agent:interrupted()` | True when the conversation context ends mid-turn and the loop can resume via `continue()`. |
 | `ctx.agent:list_messages(opts)` | Current conversation messages visible to the model (optionally paginated by cursor and limit). |
@@ -1667,7 +1667,7 @@ Defined in `types/mare/ui.lua`. Also reachable as `mare.ui.*` (`mare.ui = ui`).
 | `ui.theme(colors)` |  |
 | `ui.clear()` |  |
 | `ui.exit(opts)` | Leave mare. Without `force`, an exit guard (`ui.exit_guard`) gets to ask first. |
-| `ui.exit_guard(on)` | While on, a user's exit (quit keys, /exit) emits `app/exit-requested` instead of quitting; the guard's owner calls `ui.exit{ force = true }` once confirmed (the jobs plugin does this while background jobs run). |
+| `ui.exit_guard(on)` | While on, a user's exit (quit keys, /exit) emits `app/exit-requested` instead of quitting; the guard's owner calls `ui.exit{ force = true }` once confirmed (the jobs plugin does this while background jobs, subagents or workflow runs are running). |
 | `ui.render_text(node, width)` |  |
 | `ui.style(name, spec)` | Set (or with one argument, read) a named style. |
 | `ui.styles()` |  |

@@ -205,7 +205,7 @@
     }
   },
   "agent.get": {
-    "description": "Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `model`, `effort`, `activity`).",
+    "description": "Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `wake_pending`, `model`, `effort`, `activity`).",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -268,6 +268,10 @@
         },
         "turn_id": {
           "type": "string"
+        },
+        "wake_pending": {
+          "description": "A notification is waiting to wake the idle agent into a new turn.",
+          "type": "boolean"
         }
       },
       "required": [
