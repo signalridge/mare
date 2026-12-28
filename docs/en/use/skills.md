@@ -45,6 +45,12 @@ mare.plugin("context", {
 })
 ```
 
+To hide one skill without removing its directory, list its `name` in `disabled_skills`. This works for bundled, package, and shared `~/.agents/skills` skills too. A disabled skill leaves the system prompt and the `/skill:<name>` command; a same-named skill it shadows stays hidden as well.
+
+```lua
+mare.plugin("context", { disabled_skills = { "plugin-authoring" } })
+```
+
 > With a `.mare/` or `.mcp.json` resource root, startup trust detection still walks ancestors up to `.git` for `.agents/skills/`, so an ancestor can trigger a trust prompt even though the loader scans only the project directory resolved against `mare.project.root`.
 
 ### Frontmatter fields and validation

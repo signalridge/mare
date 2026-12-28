@@ -99,6 +99,11 @@ return {
 			items = { type = "string" },
 			desc = "Directories skills are loaded from; nil = `<config dir>/skills`, `~/.agents/skills`, `.mare/skills`, `.agents/skills`.",
 		},
+		disabled_skills = {
+			type = "list",
+			items = { type = "string" },
+			desc = "Skill names hidden from the model and from /skill: commands.",
+		},
 		-- "" = unset (a string default, so `mare.plugin("context", { … })` knows these keys)
 		append = {
 			type = "string",
@@ -258,6 +263,9 @@ return {
 			pkg_prompt_dirs = package_dirs("prompts"),
 			load_skills = function(...)
 				return scan.load_skills(...)
+			end,
+			enabled_skills = function()
+				return scan.enabled_skills()
 			end,
 			freshness_stamp = function(...)
 				return scan.freshness_stamp(...)

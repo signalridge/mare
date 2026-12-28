@@ -145,6 +145,7 @@
 | 选项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `append` | string | `""` | Extra text appended to the system prompt (with APPEND_SYSTEM.md). |
+| `disabled_skills` | list |  | Skill names hidden from the model and from /skill: commands. |
 | `files` | list | `{ "AGENTS.override.md", "AGENTS.md", "CLAUDE.md" }` | Project instruction file names; per directory the first existing one wins. |
 | `persona` | string | `""` | Replaces only the identity line; `{{model}}` etc. are interpolated. |
 | `project_doc_max_bytes` | integer | `32768` | Byte cap of the project documents. |

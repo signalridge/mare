@@ -522,6 +522,27 @@ return function(D)
 		error("skills changed while they were being read; retry the request", 0)
 	end
 
+	--- the loaded skills without the `disabled_skills` names, for the prompt and the /skill:
+	--- commands. Filtered after the scan (where the first of two same-named skills wins), so
+	--- disabling a name hides that skill and never brings back a shadowed one.
+	local function enabled_skills()
+		local skills = load_skills()
+		local off = {}
+		for _, name in ipairs(cfg.disabled_skills or {}) do
+			off[name] = true
+		end
+		if next(off) == nil then
+			return skills
+		end
+		local out = {}
+		for _, sk in ipairs(skills) do
+			if not off[sk.name] then
+				out[#out + 1] = sk
+			end
+		end
+		return out
+	end
+
 	--- what the last skill scan warned about or skipped, for /skills and `mare doctor`
 	local function skill_problems()
 		local _, problems = load_skills(true)
@@ -582,7 +603,7 @@ return function(D)
 	-- the skills section: name, description and location of each model-invocable skill
 	local function section_text(model, request_tools)
 		local visible = {}
-		for _, sk in ipairs(load_skills()) do
+		for _, sk in ipairs(enabled_skills()) do
 			if sk.model_invocation then
 				visible[#visible + 1] = sk
 			end
@@ -617,6 +638,7 @@ return function(D)
 	return {
 		freshness_stamp = freshness_stamp,
 		load_skills = load_skills,
+		enabled_skills = enabled_skills,
 		deactivate = deactivate,
 		skill_problems = skill_problems,
 		doctor_check = doctor_check,

@@ -1245,6 +1245,37 @@ async fn a_full_reload_picks_up_a_skill_added_on_disk() {
     .await
 }
 
+/// `disabled_skills` hides a skill by name from the system prompt and the `/skill:` commands,
+/// bundled ones included, and never brings back a same-named skill it shadowed.
+#[tokio::test]
+async fn disabled_skills_hides_them_from_the_prompt_and_the_commands() {
+    local(async {
+        let env = TestEnv::new().await;
+        let first = env.home.path().join("first-skills");
+        let second = env.home.path().join("second-skills");
+        write(&first.join("a/SKILL.md"), "---\nname: a\ndescription: skill a\n---\nbody\n");
+        write(&first.join("b/SKILL.md"), "---\nname: b\ndescription: skill b\n---\nbody\n");
+        write(&second.join("b/SKILL.md"), "---\nname: b\ndescription: shadowed b\n---\nbody\n");
+        let cfg = json!({ "plugins": { "context": {
+            "skill_dirs": [first.display().to_string(), second.display().to_string()],
+            "disabled_skills": ["b", "plugin-authoring"],
+        } } });
+        let h = context_host(&env, cfg).await;
+        let prompt: String = eval(&h, "return X:system_prompt(C.cordis:get('llm'):current())").await;
+        let commands: Vec<bool> = eval(
+            &h,
+            r#"return { CMD:get("skill:a") ~= nil, CMD:get("skill:b") ~= nil, CMD:get("skill:plugin-authoring") ~= nil }"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert!(prompt.contains("<name>a</name>"), "{prompt}");
+        assert!(!prompt.contains("<name>b</name>") && !prompt.contains("shadowed b"), "{prompt}");
+        assert!(!prompt.contains("plugin-authoring"), "{prompt}");
+        assert_eq!(commands, [true, false, false]);
+    })
+    .await
+}
+
 /// `/skill:` and prompt-template commands follow the files without a reload: a skill added or
 /// removed on disk appears or goes after a turn, and a template edit is used on its next run.
 #[tokio::test]

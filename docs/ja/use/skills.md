@@ -45,6 +45,12 @@ mare.plugin("context", {
 })
 ```
 
+ディレクトリを消さずに特定のスキルだけを隠すには、その `name` を `disabled_skills` に書きます。同梱スキル、パッケージのスキル、共有の `~/.agents/skills` のスキルにも使えます。無効にしたスキルはシステムプロンプトから外れ、`/skill:<name>` コマンドもなくなります。そのスキルが隠していた同名スキルも表示されません。
+
+```lua
+mare.plugin("context", { disabled_skills = { "plugin-authoring" } })
+```
+
 > Mare リソースルート（`.mare/` または `.mcp.json`）がある場合も、起動時の信頼プローブは `.git` 境界まで親ディレクトリを確認します。そのため祖先の `.agents/skills/` で信頼確認が表示されることがありますが、スキルローダーは `mare.project.root` で解決したプロジェクトディレクトリだけをスキャンします。
 
 ### フロントマターのフィールドと検証

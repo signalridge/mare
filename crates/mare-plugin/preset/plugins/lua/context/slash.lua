@@ -3,7 +3,7 @@
 return function(D)
 	local ctx, cfg, context = D.ctx, D.cfg, D.context
 	local frontmatter, one_line = D.frontmatter, D.one_line
-	local load_skills, pkg_prompt_dirs = D.skills.load_skills, D.skills.pkg_prompt_dirs
+	local enabled_skills, pkg_prompt_dirs = D.skills.enabled_skills, D.skills.pkg_prompt_dirs
 	local lib = require("mare_lib")
 
 	-- prompt templates: `/name [args]` sends the template with
@@ -485,7 +485,7 @@ return function(D)
 				end
 			end
 		end
-		for _, sk in ipairs(load_skills()) do
+		for _, sk in ipairs(enabled_skills()) do
 			local name = "skill:" .. sk.name
 			wanted[name] = {
 				path = sk.path,

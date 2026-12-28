@@ -81,6 +81,7 @@
 ---@class (exact) mare.PluginOpts.Context
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field append? string Extra text appended to the system prompt (with APPEND_SYSTEM.md).
+---@field disabled_skills? string[] Skill names hidden from the model and from /skill: commands.
 ---@field files? string[] Project instruction file names; per directory the first existing one wins.
 ---@field persona? string Replaces only the identity line; `{{model}}` etc. are interpolated.
 ---@field project_doc_max_bytes? integer Byte cap of the project documents.

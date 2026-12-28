@@ -45,6 +45,12 @@ mare.plugin("context", {
 })
 ```
 
+要隐藏某个技能而不删除它的目录，把它的 `name` 写进 `disabled_skills`。内置技能、包中的技能和共享的 `~/.agents/skills` 技能同样适用。被禁用的技能不再进入系统提示词，也不再有 `/skill:<name>` 命令；被它遮蔽的同名技能同样保持隐藏。
+
+```lua
+mare.plugin("context", { disabled_skills = { "plugin-authoring" } })
+```
+
 > 存在 `.mare/` 或 `.mcp.json` 资源根目录时，启动时的项目信任探测仍会向上检查到 `.git` 边界；因此祖先目录中的 `.agents/skills/` 可能触发信任提示，但技能加载器只扫描按 `mare.project.root` 解析出的项目目录。
 
 ### Frontmatter 字段与校验
