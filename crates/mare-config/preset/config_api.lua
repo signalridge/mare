@@ -1,4 +1,4 @@
-local mare, C, core, ui_layout_factory, validate_factory = ...
+local mare, C, core, ui_layout_factory, validate_factory, appearance_factory = ...
 local cfg = (core and core.config) or {}
 cfg.split_dots = cfg.split_dots
 	or function(s)
@@ -188,7 +188,9 @@ end
 
 --- Core options: name -> { type, default, desc }. All option writes via RPC `options.set` are
 --- primary-only (owner).
---- Plugins' options are declared in their `config_schema`.
+--- Plugins' options are declared in their `config_schema`. The appearance options live in
+--- config_api_appearance.lua and are merged in when the registry is first built.
+local fresh_options = mare.options == nil
 mare.options = mare.options
 	or {
 		model = { type = "string", desc = "model as provider/id" },
@@ -265,27 +267,6 @@ mare.options = mare.options
 			},
 			desc = "Host HTTP/WebSocket RPC listener: { enabled, auto_install?, ui_package?, host, port, token?, trusted_hosts, allowed_origins, tls_cert?, tls_key?, plain_http?, accept_partial }",
 		},
-		border = {
-			type = "enum",
-			choices = { "rounded", "single", "plain", "double", "thick", "hidden", "none" },
-			luals_type = '"rounded"|"single"|"plain"|"double"|"thick"|"hidden"|"none"',
-			default = "rounded",
-			desc = "panel/popup borders: rounded|single|plain|double|thick|hidden|none",
-		},
-		icons = {
-			type = "enum",
-			choices = { "nerd", "unicode", "ascii" },
-			luals_type = '"nerd"|"unicode"|"ascii"',
-			desc = "icon set: nerd|unicode|ascii (default: auto-detect)",
-		},
-		spinner = {
-			type = "table",
-			desc = 'spinner glyphs: a list { "a", "b", … } or { frames = {…}, still = "•" } (still: the marker under reduce_motion); default braille',
-		},
-		markdown = {
-			type = "table",
-			desc = 'Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false }',
-		},
 		images_protocol = {
 			type = "enum",
 			choices = { "kitty", "iterm2", "sixel", "none", "off", "false" },
@@ -295,21 +276,6 @@ mare.options = mare.options
 		copy = {
 			type = "table",
 			desc = "/copy: { always_full = true } skips the code-block picker and copies the whole response",
-		},
-		flavor = {
-			type = "string",
-			default = "auto",
-			desc = "theme flavor: auto (OSC 11 background query)|dark|light|installed name",
-		},
-		flavor_dark = {
-			type = "string",
-			default = "dark",
-			desc = "flavor selected by auto on a dark or unknown terminal background",
-		},
-		flavor_light = {
-			type = "string",
-			default = "light",
-			desc = "flavor selected by auto on a light terminal background",
 		},
 		logo = {
 			type = "union",
@@ -676,6 +642,11 @@ mare.options = mare.options
 			desc = "maximum number of (plugin, event) rows shown in the /profile callback timing table",
 		},
 	}
+if fresh_options then
+	for name, spec in pairs(appearance_factory()) do
+		mare.options[name] = spec
+	end
+end
 -- structural keys written by config functions (not user-facing options)
 local STRUCT = {
 	plugins = true,

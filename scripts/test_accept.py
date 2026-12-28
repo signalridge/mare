@@ -564,6 +564,7 @@ class AcceptanceCounterProofTests(FixtureTestCase):
                         "scripts/gen_options.py",
                         "scripts/plugin_options.py",
                         "crates/mare-config/preset/config_api.lua",
+                        "crates/mare-config/preset/config_api_appearance.lua",
                         "crates/mare-config/preset/config_api_validate.lua",
                         "crates/mare-config/src/options_gen.rs",
                         "crates/mare-plugin/preset/types/mare/config.lua",
