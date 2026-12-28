@@ -517,6 +517,14 @@ return {
 				end
 				if def.system ~= nil then
 					req.system = def.system
+				else
+					-- a built-in role is added to the default prompt (this session is not read-only)
+					local role = types.role(cli_name)
+					if role and type(req.system) == "string" and req.system ~= "" then
+						req.system = req.system .. "\n\n" .. role
+					elseif role then
+						req.system = role
+					end
 				end
 				if def.tools ~= nil or #(def.disallowed_tools or {}) > 0 then
 					local allow, deny, filtered = {}, {}, {}

@@ -1229,9 +1229,13 @@ async fn cli_agent_type_remains_active_after_reloading_the_same_session() {
         assert!(second["error"].is_null(), "{second}");
         let encoded: String = eval(&h, "return RELOADED_REQUEST").await;
         let request: Value = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(
-            request["system"],
-            "Inspect the repository without modifying it. Return the relevant evidence and file locations."
+        // the built-in role is added to the default prompt, which keeps the cwd
+        let system = request["system"].as_str().unwrap_or_default();
+        assert!(
+            system.contains(
+                "Inspect the repository without modifying it. Return the relevant evidence and file locations."
+            ) && system.contains("<cwd>"),
+            "{system}"
         );
         let names: Vec<_> = request["tools"].as_array().unwrap().iter().filter_map(|d| d["name"].as_str()).collect();
         assert_eq!(names, vec!["read", "bash", "ls"]);

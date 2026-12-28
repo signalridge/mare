@@ -197,6 +197,7 @@ return function(ctx, lib)
 			scope = owner_scope or current,
 			builtin = owner_scope == base and not notify,
 			read_only = meta and meta.read_only == true or false,
+			role = meta and meta.role or nil,
 		}
 		stack[#stack + 1] = item
 		if notify then
@@ -222,14 +223,16 @@ return function(ctx, lib)
 	local empty = function()
 		return mare.json.array()
 	end
+	-- A built-in role is a prompt section layered over the child's default prompt (start.lua),
+	-- not a `system` replacement: the child keeps cwd, environment, AGENTS.md, rules and skills.
 	for _, spec in ipairs({
 		{
 			read_only = true,
+			role = "Inspect the repository without modifying it. Return the relevant evidence and file locations.",
 			def = {
 				name = "explore",
 				description = "Inspect code and report findings.",
 				when_to_use = "Locate files, trace behavior, or inspect code in a non-interactive read-only sandbox (no writes, temp dirs, or network; use general for tests or CLIs that write files).",
-				system = "Inspect the repository without modifying it. Return the relevant evidence and file locations.",
 				tools = mare.json.array({ "read", "ls", "bash" }),
 				disallowed_tools = empty(),
 			},
@@ -244,17 +247,17 @@ return function(ctx, lib)
 		},
 		{
 			read_only = true,
+			role = "Do not change files. Return an actionable plan grounded in the inspected code.",
 			def = {
 				name = "plan",
 				description = "Design an implementation without changing files.",
 				when_to_use = "Develop a concrete implementation plan and identify risks in a non-interactive read-only sandbox (no writes, temp dirs, or network).",
-				system = "Do not change files. Return an actionable plan grounded in the inspected code.",
 				tools = mare.json.array({ "read", "ls", "bash" }),
 				disallowed_tools = empty(),
 			},
 		},
 	}) do
-		push(spec.def, false, false, base, { read_only = spec.read_only })
+		push(spec.def, false, false, base, { read_only = spec.read_only, role = spec.role })
 	end
 
 	return {
@@ -262,6 +265,13 @@ return function(ctx, lib)
 			local stack = stacks[name]
 			local entry = stack and visible(stack, scope())
 			return entry and lib.copy_deep(entry.definition) or nil
+		end,
+		-- the built-in role text, only while the built-in definition is the visible one (an
+		-- override of the same name keeps its own `system` semantics)
+		role = function(name)
+			local stack = stacks[name]
+			local entry = stack and visible(stack, scope())
+			return entry and entry.builtin and entry.role or nil
 		end,
 		is_read_only = function(name)
 			local stack = stacks[name]

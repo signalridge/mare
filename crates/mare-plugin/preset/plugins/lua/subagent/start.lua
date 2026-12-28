@@ -23,6 +23,38 @@ return function(ctx, lib, svc, state, types, discovery, cli_type, READ_ONLY_SAND
 		error(err, 0)
 	end
 
+	-- A built-in type's role (types.role) as agent-layer sections appended to `sections`: the
+	-- child keeps its default prompt (cwd, environment, AGENTS.md, rules, skills, sandbox) and
+	-- gets the role on top. A read-only role also blanks the default `approach` and
+	-- `deliverables` sections, whose "make the change" guidance contradicts it (an empty
+	-- agent-layer section shadows the global one). Names the caller already set are kept.
+	-- -> the sections, or nil when the type has no built-in role
+	local function role_sections(type_name, sections)
+		local role = types.role(type_name)
+		if not role then
+			return nil
+		end
+		local out, taken = {}, {}
+		for _, s in ipairs(type(sections) == "table" and sections or {}) do
+			out[#out + 1] = s
+			if type(s) == "table" and type(s.name) == "string" then
+				taken[s.name] = true
+			end
+		end
+		local read_only = types.is_read_only(type_name)
+		local function add(name, order, text)
+			if not taken[name] then
+				out[#out + 1] = { name = name, order = order, interpolate = false, text = text }
+			end
+		end
+		add("subagent_role", 10, read_only and (role .. " " .. READ_ONLY_SANDBOX_NOTE) or role)
+		if read_only then
+			add("approach", nil, "")
+			add("deliverables", nil, "")
+		end
+		return out
+	end
+
 	local function fail_steer(err)
 		mare.log("debug", ("subagent steer error: %s"):format(tostring(err)))
 		local msg = lib.clean_error(err)
@@ -119,6 +151,9 @@ return function(ctx, lib, svc, state, types, discovery, cli_type, READ_ONLY_SAND
 		}
 		if resolved.system == nil then
 			resolved.system = def.system
+		end
+		if resolved.system == nil then
+			resolved.sections = role_sections(type_name, resolved.sections) or resolved.sections
 		end
 		if resolved.model == nil then
 			resolved.model = def.model
@@ -368,6 +403,7 @@ return function(ctx, lib, svc, state, types, discovery, cli_type, READ_ONLY_SAND
 	return {
 		fail_start = fail_start,
 		fail_steer = fail_steer,
+		role_sections = role_sections,
 		start_impl = start_impl,
 	}
 end
