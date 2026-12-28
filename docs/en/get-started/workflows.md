@@ -164,7 +164,7 @@ A model whose `input` does not include `image` never receives the pixels: the re
 
 ```lua
 mare.setup {
-  models = { ["openrouter/qwen/qwen3-coder"] = { input = { "text", "image" } } },
+  models = { ["my-gateway/qwen2.5-vl-72b-instruct"] = { input = { "text", "image" } } },
 }
 ```
 

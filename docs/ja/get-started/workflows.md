@@ -164,7 +164,7 @@ mare は、どのツールであっても、ファイルを書き込み、削除
 
 ```lua
 mare.setup {
-  models = { ["openrouter/qwen/qwen3-coder"] = { input = { "text", "image" } } },
+  models = { ["my-gateway/qwen2.5-vl-72b-instruct"] = { input = { "text", "image" } } },
 }
 ```
 

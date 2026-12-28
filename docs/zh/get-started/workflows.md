@@ -164,7 +164,7 @@ mare -c --all            # most recent session in any directory
 
 ```lua
 mare.setup {
-  models = { ["openrouter/qwen/qwen3-coder"] = { input = { "text", "image" } } },
+  models = { ["my-gateway/qwen2.5-vl-72b-instruct"] = { input = { "text", "image" } } },
 }
 ```
 
