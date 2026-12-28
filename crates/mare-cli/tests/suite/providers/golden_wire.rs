@@ -1280,11 +1280,18 @@ async fn openai_chat_max_tokens_key_and_structured_output_downgrade() {
     local(async {
         let mut env = TestEnv::new().await;
         env.set_var("MOONSHOT_API_KEY", "test-kimi");
+        env.set_var("KIMI_API_KEY", "test-kimi-code");
 
         let server = MockServer::start().await;
         let base = &server.base;
         let compat = Resp::sse(compat_events(&[compat_text(r#"{"ok":true}"#), compat_stop()]));
-        for path in ["/mt-default/chat/completions", "/mt-comp/chat/completions", "/kimi/chat/completions"] {
+        for path in [
+            "/mt-default/chat/completions",
+            "/mt-comp/chat/completions",
+            "/kimi/chat/completions",
+            "/kimi-cn/chat/completions",
+            "/kimi-code-global/chat/completions",
+        ] {
             server.route(path, vec![compat.clone(), compat.clone()]);
         }
 
@@ -1295,6 +1302,12 @@ async fn openai_chat_max_tokens_key_and_structured_output_downgrade() {
                 "providers": {
                     "kimi": {
                         "base_url": format!("{base}/kimi"),
+                    },
+                    "kimi-cn": {
+                        "base_url": format!("{base}/kimi-cn"),
+                    },
+                    "kimi-code-global": {
+                        "base_url": format!("{base}/kimi-code-global"),
                     },
                     "mt-default": {
                         "wire": "openai-chat",
@@ -1364,6 +1377,12 @@ async fn openai_chat_max_tokens_key_and_structured_output_downgrade() {
             local r4 = LLM:stream({ model = m_kimi, messages = msgs, max_tokens = 700, no_fallback = true }, function() end)
             assert(not r4.error, tostring(r4.error))
 
+            for _, ref in ipairs({ "kimi-cn/kimi-k3", "kimi-code-global/k3" }) do
+              local m = assert(LLM:resolve(ref))
+              local r = LLM:stream({ model = m, messages = msgs, max_tokens = 700, no_fallback = true }, function() end)
+              assert(not r.error, ref .. ": " .. tostring(r.error))
+            end
+
             local bad_status = require("llm.directory").status("mt-bad") or {}
             local log = LLM:params_log() or {}
             return mare.json.encode({
@@ -1396,7 +1415,7 @@ async fn openai_chat_max_tokens_key_and_structured_output_downgrade() {
         );
 
         let reqs = server.requests();
-        assert_eq!(reqs.len(), 4, "expected 4 requests, got {}", reqs.len());
+        assert_eq!(reqs.len(), 6, "expected 6 requests, got {}", reqs.len());
 
         // 1. max_tokens_key="max_tokens" + default structured_output (true -> json_schema strict)
         let b1 = reqs[0].json();
@@ -1415,10 +1434,12 @@ async fn openai_chat_max_tokens_key_and_structured_output_downgrade() {
         assert_eq!(b3["max_completion_tokens"], 512, "{b3}");
         assert!(b3.get("max_tokens").is_none(), "{b3}");
 
-        // 4. built-in kimi preset uses max_completion_tokens
-        let b4 = reqs[3].json();
-        assert_eq!(b4["max_completion_tokens"], 700, "{b4}");
-        assert!(b4.get("max_tokens").is_none(), "{b4}");
+        // 4-6. built-in kimi presets use max_completion_tokens in every region
+        for (i, req) in reqs.iter().enumerate().skip(3) {
+            let body = req.json();
+            assert_eq!(body["max_completion_tokens"], 700, "request {i}: {body}");
+            assert!(body.get("max_tokens").is_none(), "request {i}: {body}");
+        }
     })
     .await
 }
