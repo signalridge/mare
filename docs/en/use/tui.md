@@ -192,7 +192,7 @@ See [UI](../configure/ui.md) for layouts and themes.
 
 ## Notifications
 
-When a turn that took at least five seconds finishes, or mare is waiting for you (a question or an approval), it sends a terminal notification (OSC 9, 777 or 99, or a bell) while the terminal is unfocused. Tune it with the `notify` plugin:
+When a turn that took at least five seconds finishes, or mare is waiting for you (a question or an approval), it sends a terminal notification while the terminal is unfocused: OSC 9, 777 or 99 on a terminal known to show it, and a bell on any other terminal. Tune it with the `notify` plugin:
 
 ```lua
 mare.plugin("notify", { min_turn_ms = 10000, only_unfocused = true })

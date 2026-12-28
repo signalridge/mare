@@ -192,7 +192,7 @@ mare.plugin("statusline", { command = "~/bin/sl" })
 
 ## 通知
 
-当耗时至少五秒的一轮结束，或 mare 在等你（一个问题或一次审批）时，若终端未获得焦点，它会发送终端通知（OSC 9、777 或 99，或响铃）。用 `notify` 插件调节：
+当耗时至少五秒的一轮结束，或 mare 在等你（一个问题或一次审批）时，若终端未获得焦点，它会发送终端通知：已知能显示的终端收到 OSC 9、777 或 99，其他终端则响铃。用 `notify` 插件调节：
 
 ```lua
 mare.plugin("notify", { min_turn_ms = 10000, only_unfocused = true })

@@ -127,7 +127,7 @@ mare.plugin("notify", {
 
 ### Notifications inside `tmux`
 
-When `TMUX` is set, mare wraps OSC notifications (`OSC 9`, `OSC 777`, Kitty `OSC 99`) in a tmux DCS passthrough (`\x1bPtmux;...\x1b\\`). Because tmux disables passthrough by default and `notify` defaults to `bell = false`, a default tmux session emits neither desktop notifications nor a bell unless you configure one of the following:
+When `TMUX` is set, mare wraps OSC notifications (`OSC 9`, `OSC 777`, Kitty `OSC 99`) in a tmux DCS passthrough (`\x1bPtmux;...\x1b\\`). Because tmux disables passthrough by default, a default tmux session shows no desktop notification. When mare does not recognize the outer terminal, it rings a bell instead; when it does (for example from an inherited `LC_TERMINAL=iTerm2` or `KITTY_WINDOW_ID`), it sends only the OSC passthrough, which tmux drops. To get a notification, configure one of the following:
 
 - **Allow DCS passthrough in tmux** (`~/.tmux.conf`, then reload with `tmux source-file ~/.tmux.conf`):
 
@@ -135,7 +135,7 @@ When `TMUX` is set, mare wraps OSC notifications (`OSC 9`, `OSC 777`, Kitty `OSC
   set -g allow-passthrough on
   ```
 
-  Set `allow-passthrough all` if you also want notifications from non-visible or background panes/windows to reach the outer terminal.
+  Set `allow-passthrough all` if you also want notifications from non-visible or background panes/windows to reach the outer terminal. If mare does not recognize the outer terminal and rings a bell, set `protocol = "osc9"` (or `"osc777"` / `"osc99"`) to send that OSC notification anyway.
 - **Use the terminal bell instead**: set `bell = true` (also sends `BEL` after the OSC sequence) or `protocol = "bel"` (sends `BEL` only, without OSC passthrough) in `mare.plugin("notify", { ... })`.
 - **Use an external command**: configure `notify.cmd` below to run a desktop notifier directly without relying on terminal escape passthrough.
 

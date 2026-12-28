@@ -185,7 +185,8 @@ impl App {
                 if mare_tui::modes::handed_off() {
                     return;
                 }
-                // OSC 9 / 777 / 99 with tmux & screen passthrough; BEL as a fallback nudge
+                // OSC 9 / 777 / 99 with tmux & screen passthrough; "auto" on a terminal that shows
+                // none of them rings a plain BEL instead
                 mare_tui::out::notify("mare", &text, &protocol, bell);
             }
         }

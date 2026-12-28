@@ -20,7 +20,8 @@ return {
 		on_input = { type = "boolean", default = true, desc = "Notify when input is needed." },
 		only_unfocused = { type = "boolean", default = true, desc = "Notify only while the terminal is unfocused." },
 		min_turn_ms = { type = "integer", default = 5000, desc = "Shortest turn that notifies." },
-		-- "auto" picks "native" on Windows outside Windows Terminal, where OSC notifications don't show
+		-- "auto" picks "native" on Windows outside Windows Terminal; elsewhere the OSC protocol the
+		-- terminal is known to show, or the bell when it shows none (Windows Terminal included)
 		protocol = {
 			-- a string, not an enum: the frontends' handling (mare-tui out.rs) is looser than the
 			-- documented values, so they are not a closed set yet
