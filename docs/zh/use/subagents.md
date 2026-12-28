@@ -10,13 +10,14 @@
 
 | 工具 | 作用 |
 |---|---|
-| `subagent` | 启动子代理，参数包括 `prompt`、可选的 `type`、`fork`（`"none"`、`"all"` 或轮数）、`name`、`cwd`、`model`、`effort`、`tools`、`system` 和 `wait`（默认 `false`）。 |
+| `subagent` | 启动子代理，参数包括 `prompt`、可选的 `type`、`fork`（`"none"`、`"all"` 或轮数）、`description`（任务的简短概述，没有 `name` 时也用作标签）、`name`、`cwd`、`model`、`effort`、`tools`、`system` 和 `wait`（默认 `false`）。 |
 | `subagent_wait` | 阻塞等待指定子代理完成（或到 `timeout_ms` 超时），返回最终输出。 |
 | `subagent_steer` | 向运行中的子代理发送引导消息。 |
+| `subagent_resume` | 按 `id`（或唯一名称）用后续 `prompt` 继续一个已完成的子代理，保留它之前的对话；`wait` 默认 `false`。只能继续当前会话中已完成的子代理：运行中、失败、已取消和已中断的都会被拒绝。 |
 | `subagent_cancel` | 取消指定子代理及其后代线程。 |
 | `subagent_list` | 列出当前会话派生的子代理及其 id、名称、状态和任务说明。 |
 
-默认情况下，`subagent` 在后台启动子代理。结束后，mare 会向父会话投递一行完成摘要（`[subagent <id> finished: <status>...]`），仅在有输出正文或错误信息时附带 `<subagent-output agent="…">` 标签块。把 `wait = true` 传入就会同步等它跑完。
+默认情况下，`subagent` 在后台启动子代理。结束后，mare 会向父会话投递一行完成摘要（`[subagent <id> finished: <status>...]`），仅在有输出正文或错误信息时附带 `<subagent-output agent="…">` 标签块。把 `wait = true` 传入就会同步等它跑完。`subagent_resume` 的行为相同。
 
 后台子代理属于启动它的 mare 进程。如果该进程在子代理完成前退出或崩溃，恢复父会话时未完成的子代理会被标为 `interrupted`：`subagent_list` 和 `subagent_wait` 可查到该状态，父会话会收到一条带子代理标识及其对话记录位置的通知，以便重新发起任务。
 

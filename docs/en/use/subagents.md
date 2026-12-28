@@ -10,13 +10,14 @@ The `subagent` plugin lets the model spawn independent child sessions with their
 
 | Tool | Role |
 |---|---|
-| `subagent` | Start a child agent with `prompt`, optional `type`, `fork` (`"none"`, `"all"`, or turn count), `name`, `cwd`, `model`, `effort`, `tools`, `system`, and `wait` (`false` by default). |
+| `subagent` | Start a child agent with `prompt`, optional `type`, `fork` (`"none"`, `"all"`, or turn count), `description` (a short summary of the task, also used as its label when there is no `name`), `name`, `cwd`, `model`, `effort`, `tools`, `system`, and `wait` (`false` by default). |
 | `subagent_wait` | Block until a child finishes (or until `timeout_ms`), returning its final output. |
 | `subagent_steer` | Send a steering message into a running child agent. |
+| `subagent_resume` | Continue a completed child by `id` (or unique name) with a follow-up `prompt`, keeping its earlier conversation; `wait` is `false` by default. Only completed subagents of the current session can be resumed: running, failed, cancelled and interrupted ones are refused. |
 | `subagent_cancel` | Cancel a subagent and its descendants. |
 | `subagent_list` | List subagents spawned in the current session with their ids, names, statuses, and tasks. |
 
-By default, `subagent` starts the child in the background. When it finishes, mare delivers a one-line completion summary (`[subagent <id> finished: <status>...]`) to the parent, attaching a `<subagent-output agent="…">` block only when the child produced output or error text. Set `wait = true` to block on the result inline.
+By default, `subagent` starts the child in the background. When it finishes, mare delivers a one-line completion summary (`[subagent <id> finished: <status>...]`) to the parent, attaching a `<subagent-output agent="…">` block only when the child produced output or error text. Set `wait = true` to block on the result inline. `subagent_resume` behaves the same way.
 
 A background subagent belongs to the mare process that started it. If that process exits or crashes before the subagent finishes, resuming the session marks it `interrupted`: `subagent_list` and `subagent_wait` report that status, and the model gets one notice naming the subagent and its transcript so it can start the work again.
 
