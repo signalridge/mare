@@ -975,19 +975,14 @@ async fn web_fetch_pages_a_long_document_from_the_cache() {
         let server = MockServer::start().await;
         let port = host_port(&server.base);
         let words = |n: usize| "word ".repeat(n / 5);
-        let page = format!(
-            "<html><body><p>{}</p><p>{}MARKER-FAR-IN{}</p></body></html>",
-            words(150_000),
-            words(100_000),
-            words(50_000)
-        );
+        let page = format!("<html><body><p>{}MARKER-FAR-IN{}</p></body></html>", words(150_000), words(25_000));
         server.route("/long", vec![resp_with(200, "text/html; charset=utf-8", page)]);
         let url = format!("http://127.0.0.1:{port}/long");
         let env = TestEnv::new().await;
         let script = json!([
             { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": url } }] },
             { "text": "t1" },
-            { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": url, "start_char": 240_000 } }] },
+            { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": url, "start_char": 140_000 } }] },
             { "text": "t2" }
         ]);
         let mut b =
@@ -1004,12 +999,12 @@ async fn web_fetch_pages_a_long_document_from_the_cache() {
         let h = b.build().await;
 
         let r1 = h.prompt("first slice", json!({})).await.unwrap().to_string();
-        let range = r1.split("Characters: ").nth(1).and_then(|s| s.split(" of ").next()).expect(&r1);
-        let total: usize =
-            r1.split(" of ").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap();
+        let header = r1.split("Characters: ").nth(1).expect(&r1);
+        let (range, rest) = header.split_once(" of ").expect(&r1);
+        let total: usize = rest.split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap();
         let end: usize = range.split('-').nth(1).unwrap().parse().unwrap();
         assert!(
-            end < total && total > 240_000,
+            end < total && total > 150_000,
             "the first call returns one slice of the whole page: {range} of {total}"
         );
         assert!(r1.contains(&format!("start_char={end} to continue")) && !r1.contains("MARKER-FAR-IN"), "{r1:.300}");
