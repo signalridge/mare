@@ -324,7 +324,8 @@ return {
 			end
 			local label
 			if s.state == "idle" then
-				label = (mare.cwd or ""):match("([^/]+)/*$") or "mare"
+				local pat = mare.os == "windows" and "([^/\\]+)[/\\]*$" or "([^/]+)/*$"
+				label = (mare.cwd or ""):match(pat) or "mare"
 			else
 				label = s.message ~= "" and s.message or s.state
 			end

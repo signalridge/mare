@@ -3443,3 +3443,41 @@ async fn idle_reload_does_not_flicker_full_ephemeral_or_zero_context_on_statusli
     })
     .await
 }
+
+/// The idle terminal title (OSC 2) names the project directory, not its whole path. Windows cwds use
+/// `\`, so a `/`-only basename pattern there titled the window with the full path; this test only
+/// fails without the fix on Windows (the other platforms already split on `/`).
+#[tokio::test]
+async fn idle_terminal_title_is_the_project_leaf_name() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let leaf = "title-leaf-proj";
+        env.cwd = env.cwd.join(leaf);
+        std::fs::create_dir_all(&env.cwd).unwrap();
+        let cfg = json!({ "plugins": { "status": { "enabled": true } } });
+        let mut t = Term::in_env(env, json!([]), cfg, json!({}), 80, 16).await;
+        t.until_vt("startup to finish", |t| !t.vt.starting()).await;
+        let ended = t.vt.turns_ended();
+        t.vt.type_str("hi");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        let want = format!("\x1b]2;{leaf} — mare\x07");
+        let mut seen = String::new();
+        let end = Instant::now() + WAIT;
+        loop {
+            t.vt.frame().await;
+            let out = t.vt.output();
+            t.parser.process(&out);
+            seen.push_str(&String::from_utf8_lossy(&out));
+            if t.vt.turns_ended() > ended && !t.vt.busy() && seen.contains(&want) {
+                break;
+            }
+            assert!(Instant::now() < end, "idle title {want:?} never written; titles seen: {seen:?}");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let titles: Vec<&str> = seen.split("\x1b]2;").skip(1).filter_map(|rest| rest.split('\x07').next()).collect();
+        let idle = titles.last().copied().unwrap_or_default();
+        assert_eq!(idle, format!("{leaf} — mare"), "titles: {titles:?}");
+        assert!(!idle.contains('\\') && !idle.contains('/'), "title holds a path: {idle:?}");
+    })
+    .await
+}
