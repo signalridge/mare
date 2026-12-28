@@ -350,10 +350,10 @@ async fn a_backgrounded_command_becomes_a_job_and_never_leaks_into_the_next_call
         let env = TestEnv::new().await;
         let h = env.host().builtins(&["jobs"]).no_session().build_exposed().await;
         // still running when job_output reads it (a finished job's short output goes to its notice)
-        let r = call(&h, "bash", json!({ "command": "(sleep 1; echo LEAK-FROM-BG; sleep 30) &" })).await;
+        let r = call(&h, "bash", json!({ "command": "(sleep 2; echo LEAK-FROM-BG; sleep 30) &" })).await;
         let id = r["details"]["job_id"].as_str().unwrap_or_default().to_string();
         assert!(!id.is_empty() && text(&r).contains(&format!("background job {id}")), "{r}");
-        let r = call(&h, "bash", json!({ "command": "sleep 2; echo second" })).await;
+        let r = call(&h, "bash", json!({ "command": "sleep 3; echo second" })).await;
         let t = text(&r);
         assert!(t.contains("second") && !t.contains("LEAK-FROM-BG"), "{t}");
         let out =
