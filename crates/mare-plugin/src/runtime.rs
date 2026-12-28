@@ -194,7 +194,6 @@ const DEFAULT_INIT: &str = r##"-- mare configuration (Lua 5.5). Types: see .luar
 
 mare.setup {
   -- model = "openai/gpt-6.1-terra",
-  -- effort = "high",
 }
 
 -- Override plugin defaults:
@@ -207,7 +206,7 @@ mare.setup {
 -- mare.tool.command {
 --   name = "grep",
 --   description = "Search file contents with ripgrep.",
---   command = { "rg", "--line-number", "--no-heading", "--max-columns=500", "{pattern}", "{path}" },
+--   command = { "rg", "--line-number", "--no-heading", "--max-columns=500", "--regexp={pattern}", "--", "{path}" },
 --   params = { pattern = { type = "string", required = true }, path = { type = "string", default = "." } },
 -- }
 
