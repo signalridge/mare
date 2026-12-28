@@ -129,6 +129,7 @@ async fn async_clipboard_paste_result_delivers_image_text_error_and_drops_stale_
             );
             assert!(app.ed().text().contains("[Image #1]"), "editor={:?}", app.ed().text());
             assert_eq!(app.attachments.len(), 1);
+            assert!(app.attachments[0].2.get("path").is_none(), "a clipboard bitmap has no file path");
 
             // Submitting the draft advances `draft_generation`, so late paste replies (text or image)
             // started against the old draft are dropped instead of landing in the new empty draft.
@@ -1089,6 +1090,8 @@ async fn dropped_file_url_attaches_valid_image_via_paste_into_main_editor() {
             assert_eq!(app.ed().text(), "[Image #1]");
             assert_eq!(app.attachments.len(), 1);
             assert_eq!(app.attachments[0].2["mime"], "image/png");
+            // the dropped file's path stays on the block, so a text-only model can name the file
+            assert_eq!(app.attachments[0].2["path"], img_path.to_str().unwrap());
 
             host.shutdown().await;
         })
