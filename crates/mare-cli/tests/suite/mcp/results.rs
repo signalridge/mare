@@ -64,6 +64,62 @@ async fn mcp_resources_prompts_instructions_and_result_shaping() {
     .await
 }
 
+/// A successful result whose text block is the JSON form of its structuredContent (what the MCP
+/// spec asks servers to send) reaches the model once; a text that differs in value, type, order
+/// or fields, carries more than the JSON, or belongs to an error result keeps both.
+#[tokio::test]
+async fn mcp_structured_content_with_its_json_text_copy_is_sent_once() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "dual");
+        let entry = with(fake.entry(json!({ "tools": ["dual"] })), json!({ "tier": "direct" }));
+        let h = env.host().builtins(&["mcp"]).config(servers(json!({ "fake": entry }))).no_session().build().await;
+        expose(&h);
+        wait_until(15, "the tool", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__dual') ~= nil").await }
+        })
+        .await;
+        let reformatted = "{\n  \"total\": 1,\n  \"rows\": [ { \"id\": 1 } ]\n}";
+        let cases = json!([
+            { "text": "{\"n\":1}", "structured": { "n": 1 } },
+            { "text": reformatted, "structured": { "rows": [{ "id": 1 }], "total": 1 } },
+            { "text": "{\"n\":1}", "structured": { "n": 1 }, "error": true },
+            { "text": "{\"n\":2}", "structured": { "n": 1 } },
+            { "text": "{\"id\":9007199254740993}", "structured": { "id": 9_007_199_254_740_992_u64 } },
+            { "text": "{\"id\":\"1\"}", "structured": { "id": 1 } },
+            { "text": "{\"ids\":[2,1]}", "structured": { "ids": [1, 2] } },
+            { "text": "{\"id\":1}", "structured": { "id": 1, "name": "Example" } },
+            { "text": "{\"n\":1} notes", "structured": { "n": 1 } },
+            { "text": "```json\n{\"n\":1}\n```", "structured": { "n": 1 } },
+        ]);
+        let got: Vec<Vec<String>> = eval(
+            &h,
+            &format!(
+                r#"local out = {{}}
+                   for i, args in ipairs(mare.json.decode([==[{cases}]==])) do
+                     local r = T:execute({{ id = "d" .. i, name = "mcp__fake__dual", arguments = args }}, {{}})
+                     local texts = {{}}
+                     for _, c in ipairs(r.content) do texts[#texts + 1] = c.text or c.type end
+                     out[i] = texts
+                   end
+                   return out"#
+            ),
+        )
+        .await;
+        let text = |i: usize| cases[i]["text"].as_str().unwrap().to_string();
+        assert_eq!(got[0], vec![text(0)], "an exact copy is sent once");
+        assert_eq!(got[1], vec![text(1)], "a reformatted copy is sent once");
+        for (i, parts) in got.iter().enumerate().skip(2) {
+            assert_eq!(parts.len(), 2, "case {i} keeps both: {parts:?}");
+            assert_eq!(parts[0], text(i), "case {i}");
+            assert!(parts[1].starts_with("structuredContent: "), "case {i}: {parts:?}");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn mcp_large_result_spill_failure_is_a_tool_error() {
     local(async {
