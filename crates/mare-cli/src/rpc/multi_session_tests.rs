@@ -3498,6 +3498,89 @@ async fn multi_session_side_isolation_turn_cancel_idempotency_continue_and_missi
         .await;
 }
 
+/// `session.list` served by one runtime reports the live status of sessions loaded in sibling
+/// runtimes, not only its own.
+#[tokio::test]
+async fn session_list_reports_status_of_sibling_runtimes() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _home_guard, dir1, _guard, rpc, mut cr, mut cw, task, s1) =
+                setup_manager_rpc_mode(mare_plugin::Mode::Rpc).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{"cwd":dir1.path().to_string_lossy()}}),
+            )
+            .await;
+            let s2 = read_reply(&mut cr, 2).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0","id":3,"method":"llm.register_provider",
+                    "params":{"scope":"session","session_id":s2,"provider":"holdp","default_model":"m","models":[{"model_id":"m"}],"callbacks":["stream"]}
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 3).await.get("error").is_none());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"llm.set_model","params":{"session_id":s2,"ref":"holdp/m"}}))
+                .await;
+            assert!(read_reply(&mut cr, 4).await.get("error").is_none());
+
+            // s2's turn stays open until its stream callback is answered
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"agent.prompt","params":{"session_id":s2,"input":"hold"}}))
+                .await;
+            let mut cb = None;
+            let prompt = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "callback.call" && msg["params"]["callback"] == "stream" {
+                    cb = Some(msg);
+                } else if msg.get("method").is_none() && msg["id"] == 5 {
+                    break msg;
+                }
+            };
+            let turn_id = prompt["result"]["turn_id"].as_str().unwrap().to_string();
+            let cb = match cb {
+                Some(cb) => cb,
+                None => loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["method"] == "callback.call" && msg["params"]["callback"] == "stream" {
+                        break msg;
+                    }
+                },
+            };
+
+            async fn status_of(
+                cr: &mut (impl AsyncBufReadExt + Unpin),
+                cw: &mut (impl AsyncWriteExt + Unpin),
+                id: i64,
+                sid: &str,
+            ) -> J {
+                rpc_send(cw, json!({"jsonrpc":"2.0","id":id,"method":"session.list","params":{}})).await;
+                let list = read_reply(cr, id).await;
+                let row = list["result"]["data"].as_array().unwrap().iter().find(|r| r["session_id"] == sid).cloned();
+                row.unwrap_or_else(|| panic!("{sid} missing from {list}"))["status"].clone()
+            }
+            // the list is served by s1's runtime, for which s2 is a sibling
+            *rpc.anchor_session_id.borrow_mut() = Some(s1.clone());
+            assert_eq!(status_of(&mut cr, &mut cw, 6, &s2).await, "busy");
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":cb["id"],"result":{"role":"assistant","content":[{"type":"text","text":"done"}]}}))
+                .await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":8,"method":"agent.wait","params":{"session_id":s2,"turn_id":turn_id}}))
+                .await;
+            assert_eq!(read_reply(&mut cr, 8).await["result"]["status"], "completed");
+            assert_eq!(status_of(&mut cr, &mut cw, 9, &s2).await, "idle");
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
 #[test]
 fn peer_session_single_host_five_restrictions() {
     std::thread::Builder::new()

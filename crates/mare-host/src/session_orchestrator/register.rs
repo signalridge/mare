@@ -5,7 +5,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use super::SessionOrchestrator;
-use super::host_methods::{host_session_id, host_session_info_field};
+use super::host_methods::{agent_busy, host_session_id, host_session_info_field};
 use super::runtime::{
     LoadingGuard, SessionError, SessionRuntime, abort_and_shutdown, detach_runtime_host, teardown_closed_host_lua,
 };
@@ -245,14 +245,16 @@ impl crate::RuntimeSet for SessionOrchestrator {
         }
     }
 
-    fn list(&self) -> Vec<crate::LoadedSessionEntry> {
-        let mut out: Vec<crate::LoadedSessionEntry> = self
-            .sessions
-            .borrow()
-            .values()
-            .map(|rt| crate::LoadedSessionEntry {
-                session_id: rt.session_id.clone(),
-                session_epoch: Some(rt.host.kernel.event_log().session_identity().1),
+    fn list(&self, local_session_id: Option<&str>) -> Vec<crate::LoadedSessionEntry> {
+        // the probe calls into each runtime's Lua: never hold the registry borrow across it
+        let runtimes: Vec<(String, Arc<Host>)> =
+            self.sessions.borrow().values().map(|rt| (rt.session_id.clone(), Arc::clone(&rt.host))).collect();
+        let mut out: Vec<crate::LoadedSessionEntry> = runtimes
+            .into_iter()
+            .map(|(session_id, host)| crate::LoadedSessionEntry {
+                busy: (local_session_id != Some(session_id.as_str())).then(|| agent_busy(&host)).flatten(),
+                session_epoch: Some(host.kernel.event_log().session_identity().1),
+                session_id,
             })
             .collect();
         out.sort_by(|a, b| a.session_id.cmp(&b.session_id));
