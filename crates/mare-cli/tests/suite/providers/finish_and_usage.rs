@@ -945,6 +945,61 @@ async fn compat_usage_reads_alibaba_prompt_tokens_details_cache_creation_input_t
     .await
 }
 
+/// xAI-style Chat Completions usage reports reasoning outside `completion_tokens`
+/// (total = prompt + completion + reasoning): output counts the reasoning too. Only a matching
+/// total takes that branch, so OpenAI / DeepSeek totals (reasoning inside completion) are not
+/// double counted. Ported from dim crates/dim-agent-aimux/src/driver/tests/usage.rs:66-99.
+#[tokio::test]
+async fn compat_usage_adds_reasoning_only_when_total_counts_it_separately() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/compat",
+            vec![Resp::sse(compat_events(&[
+                compat_text("ok"),
+                json!({
+                    "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }],
+                    "usage": {
+                        "prompt_tokens": 32,
+                        "completion_tokens": 9,
+                        "completion_tokens_details": { "reasoning_tokens": 94 },
+                        "total_tokens": 135
+                    }
+                }),
+            ]))],
+        );
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+
+        let msg = stream(&h, "compat/chat-model").await;
+        assert_eq!(msg["usage"]["input"], 32, "{msg}");
+        assert_eq!(msg["usage"]["output"], 103, "9 completion + 94 reasoning: {msg}");
+        assert_eq!(msg["usage"]["reasoning"], 94, "{msg}");
+
+        let direct: String = eval(
+            &h,
+            r#"
+            local w = require("provider-openai-compat.wire")
+            local function out(total)
+              return w.parse_usage({
+                prompt_tokens = 32,
+                completion_tokens = 9,
+                completion_tokens_details = { reasoning_tokens = 94 },
+                total_tokens = total,
+              }).output
+            end
+            return mare.json.encode({ inside = out(41), unrelated = out(150), absent = out(nil) })
+            "#,
+        )
+        .await;
+        let v: Value = serde_json::from_str(&direct).unwrap();
+        assert_eq!(v, json!({ "inside": 9, "unrelated": 9, "absent": 9 }));
+
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Regression (#692): conflicting streamed Google `partialArgs` path structures (scalar vs nested
 /// field, container vs scalar overwrite, or array vs object mismatch) must classify through the
 /// provider `malformed_response` error path instead of raising an unclassified Lua exception.

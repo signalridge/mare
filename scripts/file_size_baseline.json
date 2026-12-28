@@ -48,7 +48,7 @@
   "crates/mare-plugin/preset/plugins/lua/provider-anthropic/wire.lua": 953,
   "crates/mare-plugin/preset/plugins/lua/provider-google/wire.lua": 1065,
   "crates/mare-plugin/preset/plugins/lua/provider-openai-compat/markup_healing.lua": 1261,
-  "crates/mare-plugin/preset/plugins/lua/provider-openai-compat/wire.lua": 1305,
+  "crates/mare-plugin/preset/plugins/lua/provider-openai-compat/wire.lua": 1271,
   "crates/mare-plugin/preset/plugins/lua/provider-openai/requests.lua": 1350,
   "crates/mare-plugin/preset/plugins/lua/provider-openai/wire.lua": 1532,
   "crates/mare-plugin/preset/plugins/lua/session/commands.lua": 847,
