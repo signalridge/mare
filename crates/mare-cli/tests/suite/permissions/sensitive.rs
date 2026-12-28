@@ -524,9 +524,33 @@ async fn sensitive_defaults_cover_windows_home_directory_set() {
         env.set_var("USERPROFILE", &home);
         let paths: Vec<_> = mare_binding::winsandbox_user::default_deny_read(&home, None, None)
             .into_iter()
+            // the home directories: not the credential files, nor the Linux / macOS keyring and
+            // browser profile directories the sandbox masks on those systems only
             .filter(|p| {
-                ![".netrc", ".git-credentials", "auth.json", "auth.json.bak"]
-                    .contains(&p.file_name().unwrap().to_string_lossy().as_ref())
+                let rel = p.strip_prefix(&home).unwrap_or(p).to_string_lossy().replace('\\', "/");
+                let os_only = [
+                    ".local/share/keyrings",
+                    ".mozilla/firefox",
+                    ".config/google-chrome",
+                    ".config/chromium",
+                    ".config/BraveSoftware",
+                    "Library/Safari",
+                    "Library/Application Support/Google/Chrome",
+                    "Library/Application Support/Chromium",
+                    "Library/Application Support/BraveSoftware",
+                    "Library/Application Support/Arc",
+                    "Library/Application Support/Firefox",
+                ];
+                let file = [
+                    ".netrc",
+                    ".git-credentials",
+                    "credentials",
+                    "credentials.toml",
+                    ".pypirc",
+                    "auth.json",
+                    "auth.json.bak",
+                ];
+                !file.contains(&p.file_name().unwrap().to_string_lossy().as_ref()) && !os_only.contains(&rel.as_str())
             })
             .collect();
         for path in &paths {

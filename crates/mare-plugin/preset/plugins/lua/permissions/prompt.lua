@@ -4,6 +4,16 @@
 -- loaded at the end of its apply.
 return function(D)
 	local ctx, P = D.ctx, D.P
+	-- bwrap mounts a private tmpfs on /tmp in every confined shell (the host /tmp the file tools
+	-- write stays unbound). The backend is probed once per process: look it up lazily, once.
+	local private_tmp
+	local function bwrap_private_tmp()
+		if private_tmp == nil then
+			local ok, caps = pcall(mare.proc.sandbox.capabilities)
+			private_tmp = ok and type(caps) == "table" and caps.mechanism == "bwrap"
+		end
+		return private_tmp
+	end
 	-- permissions doesn't depend on context: registered through mare_lib.prompt_section (now if
 	-- context is up, and again for each new provider of it); context rebuilds the prompt on
 	-- permission/changed and sandbox/changed
@@ -41,6 +51,14 @@ return function(D)
 				lines[#lines + 1] = "- writing anywhere"
 			elseif p.level == "workspace-write" then
 				lines[#lines + 1] = "- writing inside: " .. table.concat(p.roots or {}, ", ")
+				if p.exclude_slash_tmp ~= true and bwrap_private_tmp() then
+					lines[#lines + 1] = "- In sandboxed commands /tmp is a private mount for each shell and is deleted when "
+						.. "that shell ends. Files that read, write and edit put in /tmp are generally not visible to "
+						.. "commands, and files commands write there do not reach the host. The persistent shell keeps "
+						.. "its /tmp across calls, but background jobs, workdir/tty/stdin calls, fresh-shell calls and "
+						.. "other agents' shells start with a fresh one. Put files that must outlive one command, or be "
+						.. "shared with file tools, in the workspace."
+				end
 			end
 			local net = p.network
 			if net == true then
