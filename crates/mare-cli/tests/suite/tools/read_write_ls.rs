@@ -571,3 +571,79 @@ async fn read_clamps_explicit_limit_to_configured_max_lines() {
     })
     .await;
 }
+
+fn utf16_with_bom(text: &str, little_endian: bool) -> Vec<u8> {
+    let mut raw = if little_endian { vec![0xff, 0xfe] } else { vec![0xfe, 0xff] };
+    for unit in text.encode_utf16() {
+        raw.extend_from_slice(&if little_endian { unit.to_le_bytes() } else { unit.to_be_bytes() });
+    }
+    raw
+}
+
+/// Text marked by a UTF-16 BOM (what Windows PowerShell 5.1 `>` writes) is read decoded, not
+/// refused as binary. Ported from Kimi Code read.test.ts ("reads a UTF-16 LE file with BOM by
+/// transcoding to UTF-8"; "a BOM-marked UTF-16 file whose content has no zero bytes").
+#[tokio::test]
+async fn read_decodes_text_with_a_utf16_bom() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("le.txt"), utf16_with_bom("hello\nworld\n", true)).unwrap();
+        std::fs::write(env.cwd.join("be.txt"), utf16_with_bom("hello\nworld\n", false)).unwrap();
+        // no zero byte at all: refused as invalid UTF-8 before
+        std::fs::write(env.cwd.join("cjk.txt"), utf16_with_bom("你好世界", true)).unwrap();
+        let h = host(&env).await;
+        for path in ["le.txt", "be.txt"] {
+            let r = call(&h, "read", json!({ "path": path })).await;
+            assert!(r["is_error"] != true && text(&r) == "hello\nworld", "{path}: {r}");
+        }
+        let r = call(&h, "read", json!({ "path": "cjk.txt" })).await;
+        assert!(r["is_error"] != true && text(&r) == "你好世界", "{r}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Only a UTF-16 BOM opens the decoding path: malformed UTF-16 is not text, while a UTF-32
+/// BOM, a NUL character after a UTF-16 BOM, or NUL bytes without a BOM stay binary.
+#[tokio::test]
+async fn read_refuses_malformed_utf16_and_keeps_other_nul_files_binary() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut odd = utf16_with_bom("ab", true);
+        odd.push(b'c');
+        std::fs::write(env.cwd.join("odd.txt"), odd).unwrap();
+        std::fs::write(env.cwd.join("utf32.txt"), b"\xff\xfe\0\0a\0\0\0").unwrap();
+        std::fs::write(env.cwd.join("nul16.txt"), utf16_with_bom("a\0b", true)).unwrap();
+        std::fs::write(env.cwd.join("nul.txt"), b"a\0b\n").unwrap();
+        let h = host(&env).await;
+        let r = call(&h, "read", json!({ "path": "odd.txt" })).await;
+        assert!(r["is_error"] == true && r["error_code"] == "not_text", "{r}");
+        for path in ["utf32.txt", "nul16.txt", "nul.txt"] {
+            let r = call(&h, "read", json!({ "path": path })).await;
+            assert!(r["is_error"] == true && r["error_code"] == "binary_file", "{path}: {r}");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Once a UTF-16 file can be read, `write` and `edit` must not silently rewrite it as UTF-8.
+#[tokio::test]
+async fn write_and_edit_refuse_to_transcode_a_utf16_file() {
+    local(async {
+        let env = TestEnv::new().await;
+        let raw = utf16_with_bom("keep\n", true);
+        let path = env.cwd.join("out.txt");
+        std::fs::write(&path, &raw).unwrap();
+        let h = host(&env).await;
+        let r = call(&h, "read", json!({ "path": "out.txt" })).await;
+        assert!(r["is_error"] != true, "{r}");
+        let w = call(&h, "write", json!({ "path": "out.txt", "content": "new\n" })).await;
+        assert!(w["is_error"] == true && w["error_code"] == "fs_guard" && text(&w).contains("UTF-16LE"), "{w}");
+        let e = call(&h, "edit", json!({ "path": "out.txt", "old_string": "keep", "new_string": "new" })).await;
+        assert!(e["is_error"] == true && text(&e).contains("(not_text)"), "{e}");
+        assert_eq!(std::fs::read(&path).unwrap(), raw, "the file is unchanged");
+        h.shutdown().await;
+    })
+    .await
+}

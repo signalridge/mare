@@ -10,6 +10,7 @@
 ---@field hash string
 ---@field truncated boolean
 ---@field truncated_lines integer[]
+---@field encoding "utf-8"|"utf-16le"|"utf-16be" the file's encoding; UTF-16 (marked by a BOM) is decoded to UTF-8 lines
 
 ---@class mare.FsStat
 ---@field kind "file"|"dir"|"other"
@@ -46,14 +47,15 @@ function mare.fs.relative(p) end
 ---@field cwd? string
 
 --- Read all bytes of `p`, returning `content` on success or `nil, err, kind` on failure.
---- Failure kinds (`mare.FsErrorKind`): `"denied"` (explicit `opts.policies` refusal), `"too_large"` (exceeded `max_bytes`), `"not_found"`, `"already_exists"` (`create_new` conflict), `"not_text"` (invalid UTF-8 in `read_window`), `"io_failed"` (`EACCES`, `ELOOP`, `ENOTDIR`, non-regular file).
+--- Failure kinds (`mare.FsErrorKind`): `"denied"` (explicit `opts.policies` refusal), `"too_large"` (exceeded `max_bytes`), `"not_found"`, `"already_exists"` (`create_new` conflict), `"not_text"` (invalid UTF-8 in `read_window`, or invalid UTF-16 in a file with a UTF-16 BOM), `"io_failed"` (`EACCES`, `ELOOP`, `ENOTDIR`, non-regular file).
 --- Active tool execution context policy refusals and malformed arguments raise a Lua error.
 ---@async
 ---@param p string
 ---@param opts? mare.FsReadOpts Reject oversized files before reading and bound concurrent growth
 ---@return string|nil content, string|nil err, mare.FsErrorKind|nil kind
 function mare.fs.read(p, opts) end
---- Read a 1-based line slice of `p`, returning `{lines, total, size, hash, truncated, truncated_lines}` or `nil, err, kind`.
+--- Read a 1-based line slice of `p`, returning `{lines, total, size, hash, truncated, truncated_lines, encoding}` or `nil, err, kind`.
+--- A file starting with a UTF-16LE/BE byte order mark is decoded strictly to UTF-8 lines without the BOM; `size`, `hash` and `max_bytes` stay over the raw bytes.
 --- Active tool execution context policy refusals and malformed arguments raise a Lua error.
 ---@async
 ---@param p string
@@ -131,9 +133,10 @@ function mare.fs.stat(p, opts) end
 ---@return string|nil
 function mare.fs.identity(p) end
 --- Async bounded content sniff for `p` (`binary`, `"text"`/`"empty"`/`"image"`/`"pdf"`/`"binary"`, and byte `size`).
+--- A UTF-16LE/BE byte order mark makes it text (`kind` `"UTF-16LE text"`/`"UTF-16BE text"`, `encoding` `"utf-16le"`/`"utf-16be"`) unless the decoded start holds a NUL character; `encoding` is absent otherwise.
 ---@async
 ---@param p string
----@return {binary: boolean, kind: string, size: integer}|nil info, string|nil err
+---@return {binary: boolean, kind: string, size: integer, encoding?: "utf-16le"|"utf-16be"}|nil info, string|nil err
 function mare.fs.sniff(p) end
 ---@param p string
 function mare.fs.mkdir(p) end
