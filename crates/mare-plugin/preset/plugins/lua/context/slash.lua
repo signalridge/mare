@@ -549,9 +549,13 @@ return function(D)
 		end
 		sync()
 		-- a skill the agent wrote, a git pull, a new workspace; the readiness check before a
-		-- prompt calls D.sync_commands when an instruction file or skill changed
-		sub:on("turn/completed", sync)
-		sub:on("workspace/changed", sync)
+		-- prompt calls D.sync_commands when an instruction file or skill changed. The scans
+		-- yield, so event listeners run them in their own fiber, never inside the dispatch.
+		local function sync_later()
+			ctx:spawn(sync)
+		end
+		sub:on("turn/completed", sync_later)
+		sub:on("workspace/changed", sync_later)
 		D.sync_commands = sync
 		sub:effect(function()
 			return function()
