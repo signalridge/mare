@@ -880,32 +880,6 @@ pub(super) async fn tool_metadata_map(host: &Host) -> HashMap<String, J> {
     map
 }
 
-/// Read restored `agent.messages` paired with each message's persisted `session.entry_id`,
-/// querying `session.entry_id` before converting Lua tables to JSON so table identity matches.
-pub(super) async fn collect_replay_messages(host: &Host) -> anyhow::Result<Vec<ReplayMessage>> {
-    let lua = host.lua();
-    let res = host.call_service("agent", "messages", mlua::MultiValue::new()).await?;
-    let Some(mlua::Value::Table(tbl)) = res.into_iter().next() else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::new();
-    for item in tbl.sequence_values::<mlua::Value>() {
-        let val = item?;
-        let entry_id = host
-            .call_service("session", "entry_id", mlua::MultiValue::from_vec(vec![val.clone()]))
-            .await
-            .ok()
-            .and_then(|mv| mv.into_iter().next())
-            .and_then(|v| match v {
-                mlua::Value::String(s) => s.to_str().ok().map(|s| s.to_string()).filter(|s| !s.is_empty()),
-                _ => None,
-            });
-        let message = mare_shared::lua::lua_to_json(lua, val)?;
-        out.push(ReplayMessage { message, entry_id });
-    }
-    Ok(out)
-}
-
 /// Project restored `agent:messages` entries into ordered ACP `SessionUpdate` replay items for `session/load`.
 #[cfg(test)]
 pub(super) fn messages_to_updates(messages: &[J]) -> Vec<J> {

@@ -55,7 +55,7 @@ The server implements these messages:
 | `initialize` | request | Returns the lower of the client's requested protocol version and the server's `ProtocolVersion::LATEST`; advertises HTTP MCP, image and embedded-context prompts, `loadSession`, and session list, resume, close, delete and fork. |
 | `authenticate` | request | The server does not require authentication and returns an empty success response. |
 | `session/new` | request | Starts a new mare session in the `cwd` the client sends and returns its id. |
-| `session/load` | request | Reopens a saved, inactive session in its original `cwd` and replays its history via `session/update` before responding. For compacted sessions, only the compacted context is replayed. |
+| `session/load` | request | Reopens a saved, inactive session in its original `cwd` and replays its history via `session/update` before responding: the current branch, including the conversation from before any compaction. |
 | `session/resume` | request | Reopens a saved, inactive session in its original `cwd`. |
 | `session/fork` | request | Starts a new session in the source session's `cwd` from the history of a session that is active in this server or saved and inactive, and returns the new id. The source session does not change. The history is not replayed; close the fork and call `session/load` to see it. This method is still marked unstable in ACP. |
 | `session/list` | request | Lists saved, inactive sessions, optionally filtered by `cwd`. |

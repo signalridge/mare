@@ -8,6 +8,7 @@ mod delete;
 mod fork;
 mod helpers;
 mod initialize;
+mod replay;
 mod session_info;
 mod turns;
 mod wire;
@@ -1276,17 +1277,8 @@ pub async fn run(opts: HostOptions, strict_config: bool, startuptime: Option<std
                         };
                         let compaction_updates = client_compaction.load(Ordering::Relaxed);
                         let updates = if replay {
-                            let tool_info = helpers::tool_metadata_map(&rt.host).await;
-                            match helpers::collect_replay_messages(&rt.host).await {
-                                Ok(msgs) => helpers::messages_to_updates_with_context(
-                                    &msgs,
-                                    &tool_info,
-                                    helpers::TranslateOpts {
-                                        cwd: Some(rt.host.cwd()),
-                                        compaction_updates,
-                                        context_window: None,
-                                    },
-                                ),
+                            match replay::history_updates(&rt.host, compaction_updates).await {
+                                Ok(updates) => updates,
                                 Err(e) => {
                                     let err = AcpErr::Internal(e.to_string()).with_projector(&rt.host);
                                     let _ = manager.close_session(&rt.session_id).await;

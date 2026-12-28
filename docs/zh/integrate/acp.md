@@ -55,7 +55,7 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 | `initialize` | 请求 | 返回客户端请求版本与服务端 `ProtocolVersion::LATEST` 中的较低值；声明 HTTP MCP、图片和嵌入上下文提示词、`loadSession`，以及会话列表、恢复、关闭、删除和分叉能力。 |
 | `authenticate` | 请求 | 服务端不要求认证，收到 `authenticate` 时返回空成功响应。 |
 | `session/new` | 请求 | 在客户端发送的 `cwd` 中启动一个新的 mare 会话并返回其 id。 |
-| `session/load` | 请求 | 在原来的 `cwd` 中重新打开已保存且未活动的会话，并在返回前通过 `session/update` 回放历史；对于已压缩的会话，仅回放压缩后的上下文。 |
+| `session/load` | 请求 | 在原来的 `cwd` 中重新打开已保存且未活动的会话，并在返回前通过 `session/update` 回放历史：回放当前分支，包括压缩之前的对话。 |
 | `session/resume` | 请求 | 在原来的 `cwd` 中重新打开已保存且未活动的会话。 |
 | `session/fork` | 请求 | 以源会话的历史在其 `cwd` 中启动一个新会话并返回新 id；源会话可以是当前服务端中的活动会话，也可以是已保存且未活动的会话。源会话保持不变。不会回放历史；要查看历史，先关闭分叉再调用 `session/load`。该方法在 ACP 中仍标记为不稳定。 |
 | `session/list` | 请求 | 列出已保存且未活动的会话，可按 `cwd` 筛选。 |
