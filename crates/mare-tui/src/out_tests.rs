@@ -122,6 +122,50 @@ fn notifications_ring_the_bell_only_when_asked() {
     }
 }
 
+fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+    let pairs: Vec<(String, String)> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    move |k: &str| pairs.iter().find(|(name, _)| name == k).map(|(_, v)| v.clone())
+}
+
+/// "auto" sends OSC 9 only to terminals known to show it; one that would drop it silently
+/// (Apple Terminal, Alacritty, VS Code, Konsole, Windows Terminal, an unknown one) gets a bell.
+/// Same terminal lists as Codex tui/src/notifications/mod.rs:91-121.
+#[test]
+fn auto_notification_protocol_falls_back_to_the_bell_for_terminals_without_osc9() {
+    let cases: &[(&[(&str, &str)], &str)] = &[
+        (&[("TERM_PROGRAM", "Apple_Terminal"), ("TERM", "xterm-256color")], "bel"),
+        (&[("TERM_PROGRAM", "vscode"), ("TERM", "xterm-256color")], "bel"),
+        (&[("TERM", "alacritty")], "bel"),
+        (&[("KONSOLE_VERSION", "230804"), ("TERM", "xterm-256color")], "bel"),
+        (&[("WT_SESSION", "0f7c")], "bel"),
+        (&[], "bel"),
+        (&[("TERM_PROGRAM", "iTerm.app")], "osc9"),
+        (&[("TERM_PROGRAM", "WezTerm")], "osc9"),
+        (&[("TERM_PROGRAM", "ghostty")], "osc9"),
+        (&[("TERM_PROGRAM", "WarpTerminal")], "osc9"),
+        (&[("TERM_PROGRAM", "tmux"), ("LC_TERMINAL", "iTerm2"), ("TMUX", "/tmp/t,1,0")], "osc9"),
+        (&[("TERM", "xterm-ghostty")], "osc9"),
+        (&[("KITTY_WINDOW_ID", "1")], "osc99"),
+        (&[("TERM", "foot")], "osc777"),
+        (&[("VTE_VERSION", "7600")], "osc777"),
+    ];
+    for (env, want) in cases {
+        assert_eq!(notification_protocol_for(&env_of(env)), *want, "{env:?}");
+    }
+}
+
+/// An "auto" notification on a terminal without OSC 9 is exactly one BEL: not doubled by
+/// `bell`, and not wrapped in a tmux passthrough (tmux forwards a plain BEL itself).
+#[test]
+fn auto_notification_on_an_unknown_terminal_is_one_plain_bell() {
+    let env = env_of(&[("TERM", "tmux-256color"), ("TMUX", "/tmp/t,1,0"), ("TERM_PROGRAM", "tmux")]);
+    for bell in [false, true] {
+        assert_eq!(notify_bytes_in("mare", "done", "auto", bell, &env), b"\x07", "bell={bell}");
+    }
+    let kitty = notify_bytes_in("mare", "done", "auto", false, &env_of(&[("KITTY_WINDOW_ID", "1")]));
+    assert_eq!(kitty, notification_sequence("mare", "done", "osc99").into_bytes());
+}
+
 #[test]
 fn image_sequences_pass_only_when_core_built_them() {
     let kitty = "\x1b_Ga=T,f=100,q=2;AAAA\x1b\\";

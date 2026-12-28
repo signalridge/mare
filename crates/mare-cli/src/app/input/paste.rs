@@ -264,7 +264,7 @@ impl App {
                     if self.modal.is_none() {
                         self.record_editor_activity(app_now());
                     }
-                    self.attach(img);
+                    self.attach(img, None);
                 }
             }
             Ok(Some(ClipboardPaste::Text(text))) => {
@@ -300,9 +300,14 @@ impl App {
         }
     }
 
-    pub(super) fn attach(&mut self, img: mare_binding::image::Encoded) {
+    /// `path` is the dropped file's path (clipboard bitmaps have none): it stays on the block so
+    /// a text-only model is told which file the image is.
+    pub(super) fn attach(&mut self, img: mare_binding::image::Encoded, path: Option<&str>) {
         let token = self.fresh_image_marker("");
-        let block = serde_json::json!({ "type": "image", "data": img.data, "mime": img.mime });
+        let mut block = serde_json::json!({ "type": "image", "data": img.data, "mime": img.mime });
+        if let Some(path) = path {
+            block["path"] = path.into();
+        }
         let id = self.ed().insert_token(&token, &token);
         self.attachments.push((id, token, block));
         self.sync_editor_state();
@@ -487,7 +492,7 @@ impl App {
             let mut loaded = vec![];
             for p in &paths {
                 match mare_binding::image::load_path(std::path::Path::new(p), 2000) {
-                    Ok(img) => loaded.push(img),
+                    Ok(img) => loaded.push((img, p)),
                     Err(e) => {
                         self.push_notice((format!("image: {e}"), "warning".into(), Instant::now()));
                         self.finish_editor_text_paste(clean);
@@ -495,11 +500,11 @@ impl App {
                     }
                 }
             }
-            for (i, img) in loaded.into_iter().enumerate() {
+            for (i, (img, p)) in loaded.into_iter().enumerate() {
                 if i > 0 {
                     self.ed().insert_str(" ");
                 }
-                self.attach(img);
+                self.attach(img, Some(p.as_str()));
             }
             return;
         }

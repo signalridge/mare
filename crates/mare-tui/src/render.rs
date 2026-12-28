@@ -826,11 +826,11 @@ pub fn split_line(line: &Line) -> Vec<Line> {
     if !line.spans.iter().any(|s| s.text.contains('\n')) {
         return vec![line.clone()];
     }
-    let mut out = vec![Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority }];
+    let mut out = vec![Line::blank_like(line)];
     for s in &line.spans {
         for (i, part) in s.text.split('\n').enumerate() {
             if i > 0 {
-                out.push(Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority });
+                out.push(Line::blank_like(line));
             }
             out.last_mut().unwrap().push(Span::styled(part, s.style));
         }
