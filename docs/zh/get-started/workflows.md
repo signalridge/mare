@@ -161,3 +161,5 @@ mare -c --all            # most recent session in any directory
 - 让智能体查看图片文件：“Look at docs/mockup.png and list the UI elements.” 读取工具会把 PNG、JPEG、GIF 和 WebP 文件作为图片返回。
 
 在支持 Kitty、iTerm2 或 sixel 图像协议的终端上，mare 会在对话记录中内嵌绘制图片。其他终端中，对话记录显示 `[image]`。`images` 插件控制绘制哪些图片；见 [UI](../configure/ui.md)。
+
+如果当前模型的 `input` 元数据不包含 `image`，发送带图片附件的消息时 mare 会显示一条警告：该模型只会收到每张图片的文本占位符。消息和图片仍会发送并保存在会话中，切换到支持图片的模型后，该模型就能看到它们。

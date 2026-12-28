@@ -132,10 +132,36 @@ return function(D)
 		return #out > 0 and out or nil
 	end
 
+	-- A model that declares input without "image" gets a text placeholder for each attached
+	-- image (llm/history.lua); say so instead of sending silently. The images still go out and
+	-- stay in the session, so a later switch to a vision model sees them. Unknown input
+	-- (`model_images` nil) never warns.
+	---@param images? table[]
+	local function warn_unseen_images(images)
+		if type(images) ~= "table" or #images == 0 then
+			return
+		end
+		local ok, m = pcall(function()
+			local llm = ctx:get("llm")
+			return llm and llm:current()
+		end)
+		if not ok or type(m) ~= "table" or require("mare_lib").model_images(m) ~= false then
+			return
+		end
+		local name = m.ref or ((m.provider or "?") .. "/" .. (m.model_id or "?"))
+		U.notify(
+			name
+				.. " does not accept images; it gets only a text placeholder (path or reference) for the attached image(s)."
+				.. " Switch to a model that accepts images to let it see them.",
+			"warning"
+		)
+	end
+
 	---@param text string
 	---@param images? table[]
 	---@param image_markers? table[]
 	local function submit_prompt(text, images, image_markers)
+		warn_unseen_images(images)
 		ctx:spawn(function()
 			local ok, res = pcall(function()
 				return ctx:get("agent"):prompt(text, { images = images, image_markers = image_markers })
@@ -182,6 +208,8 @@ return function(D)
 				or (type(res) == "table" and res.message or tostring(res))
 			U.set_editor(text, { prepend = true, images = images, image_markers = editor_markers(image_markers) })
 			U.notify("Input was not queued: " .. tostring(err), "error")
+		else
+			warn_unseen_images(images)
 		end
 		refresh_queue()
 		return accepted
