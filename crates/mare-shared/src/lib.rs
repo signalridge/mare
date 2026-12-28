@@ -7,6 +7,7 @@ pub use artifact::ARTIFACTS;
 pub mod bindings;
 pub mod cancel;
 pub mod carry;
+pub mod clipboard;
 pub mod config_env;
 pub mod config_schema;
 pub mod diagnostics;
