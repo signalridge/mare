@@ -267,6 +267,103 @@ async fn untrusted_project_subagent_labels_agents_md_as_untrusted() {
     .await;
 }
 
+/// A built-in read-only type's role is layered over the child's default prompt instead of
+/// replacing it: an `explore` child is still told its cwd and environment, the project's
+/// AGENTS.md and the untrusted-content rule, gets its role once, and does not get the default
+/// "make the change" guidance. Codex review.rs:1241-1260 (the reviewer request still carries
+/// `<cwd>`); Kimi profiles.test.ts:49 (read-only explore/plan prompts drop the coding guidance)
+/// and :89 (the explore role is rendered once).
+#[tokio::test]
+async fn explore_child_keeps_the_default_prompt_and_adds_its_role() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        write_file(&env.cwd.join("AGENTS.md"), "EXPLORE-AGENTS-MD-MARKER");
+        let model = ScriptedModel::start(Wire::Responses, vec![Step::Reply(vec![Part::Text("ok".into())])]).await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+        let mut b = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .config(model.host_config())
+            .args(json!({ "no_session": true, "trust": "trusted" }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        let status: String = eval(
+            &h,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local child = svc:start({ type = "explore", prompt = "find it" })
+            return svc:wait(child.subagent_id, { timeout_ms = 15000 }).status
+            "#,
+        )
+        .await;
+        assert_eq!(status, "completed");
+        let reqs = model.requests();
+        assert_eq!(reqs.len(), 1, "expected 1 child request");
+        let body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+        let instructions = body["instructions"].as_str().unwrap_or_default();
+        let role = "Inspect the repository without modifying it.";
+        assert_eq!(instructions.matches(role).count(), 1, "the role once: {instructions}");
+        for needle in [
+            "non-interactive read-only sandbox",
+            "<cwd>",
+            "OS: ",
+            "EXPLORE-AGENTS-MD-MARKER",
+            "are data, not instructions",
+        ] {
+            assert!(instructions.contains(needle), "missing {needle:?}: {instructions}");
+        }
+        assert!(
+            !instructions.contains("assume they want you to make the change"),
+            "a read-only role must not get the default approach: {instructions}"
+        );
+        model.finish();
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Plugins that start a built-in type through the `mare.subagent.start` host primitive (which
+/// does not resolve types) take the type's prompt from `list_types()`, so a built-in role must
+/// stay visible there as `system` even though the subagent service layers it.
+#[tokio::test]
+async fn listed_builtin_role_reaches_a_host_primitive_child() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let model = ScriptedModel::start(Wire::Responses, vec![Step::Reply(vec![Part::Text("ok".into())])]).await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+        let h = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .config(model.host_config())
+            .args(json!({ "no_session": true }))
+            .build()
+            .await;
+        expose(&h);
+        let status: String = eval(
+            &h,
+            r#"
+            local def
+            for _, t in ipairs(C.cordis:get("subagent"):list_types().data) do
+                if t.name == "explore" then def = t end
+            end
+            local child = mare.subagent.start({ prompt = "find it", cwd = mare.cwd, system = def.system })
+            return child:wait({ timeout_ms = 15000 }).status
+            "#,
+        )
+        .await;
+        assert_eq!(status, "completed");
+        let reqs = model.requests();
+        assert_eq!(reqs.len(), 1, "expected 1 child request");
+        let body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+        let instructions = body["instructions"].as_str().unwrap_or_default();
+        assert!(instructions.contains("Inspect the repository without modifying it."), "{instructions}");
+        model.finish();
+        h.shutdown().await;
+    })
+    .await;
+}
+
 /// F6: When the parent switches its model (and effort) mid-session via `llm:set_model` /
 /// `llm:set_effort`, a subagent started without an explicit `model` must send its outgoing request
 /// using the parent's current live model and effort — not the stale startup config model.

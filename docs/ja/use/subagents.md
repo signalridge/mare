@@ -29,6 +29,8 @@ mare にはメインの会話から作業を切り離す仕組みが 2 通りあ
 | `explore` | ファイルを変更せずにコードを調査して根拠を報告 | `read`、`ls`、`bash` (読み取り専用サンドボックス) |
 | `plan` | ファイルを変更せずに具体的な実装計画を設計 | `read`、`ls`、`bash` (読み取り専用サンドボックス) |
 
+`explore` または `plan` 型のサブエージェントと `/review` のレビュアーは既定のシステムプロンプト (作業ディレクトリ、環境、AGENTS.md、信頼できない内容のルールを含むルール、スキル、サンドボックス) を保ち、その上に各自の役割を追加します。`SYSTEM.md` による置き換えが有効な場合、これらのサブエージェントは `general` と同じく `SYSTEM.md` を使い、役割の文は追加されません。読み取り専用は権限によって維持されます。`--agent explore` または `--agent plan` で始めたセッションは、`SYSTEM.md` の場合も含め、システムプロンプトに役割を追加します。
+
 ### カスタムエージェント定義
 
 再利用するエージェント種別は、`~/.config/mare/agents/*.md` または信頼済みプロジェクトの `.mare/agents/*.md` に YAML フロントマター付き Markdown として置けます。
@@ -48,7 +50,7 @@ effort: high
 You are a read-only security reviewer. Report concrete findings with file and line numbers.
 ```
 
-フロントマターは `name`、`description` (必須)、`when_to_use`、`tools`、`disallowed_tools`、`model`、`effort` を受け付け、Markdown 本文がシステムプロンプトになります。
+フロントマターは `name`、`description` (必須)、`when_to_use`、`tools`、`disallowed_tools`、`model`、`effort` を受け付け、Markdown 本文がシステムプロンプト全体になります。既定のプロンプトを置き換えるため、本文に書かない限り作業ディレクトリ、環境、AGENTS.md は伝わりません。
 
 > `tools` はツール名の絞り込みのみで、権限上限は親セッションから継承されます。読み取り専用を強制するには `bash` などの変更系ツールを外すか、`mare --permission read-only --agent security-auditor` を指定してください (組み込みの `explore`、`plan`、`/review` は `permission = "read-only"` を設定します)。
 

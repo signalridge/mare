@@ -29,6 +29,8 @@
 | `explore` | 检索代码、追踪行为但不改文件 | `read`、`ls`、`bash`（只读沙箱） |
 | `plan` | 基于源码制定实施方案但不改文件 | `read`、`ls`、`bash`（只读沙箱） |
 
+`explore` 或 `plan` 类型的子代理和 `/review` 的审查者保留默认系统提示词（工作目录、环境、AGENTS.md、规则（含不可信内容规则）、技能和沙箱），并在其上加入各自的角色说明。启用 `SYSTEM.md` 替换时，这些子代理和 `general` 一样使用 `SYSTEM.md`，不再加入角色说明；只读仍由其权限保证。用 `--agent explore` 或 `--agent plan` 启动的会话会把角色说明加到系统提示词中，`SYSTEM.md` 也一样。
+
 ### 自定义子代理类型
 
 在 `~/.config/mare/agents/*.md` 或受信任项目的 `.mare/agents/*.md` 里用带 YAML frontmatter 的 Markdown 文件定义子代理类型：
@@ -48,7 +50,7 @@ effort: high
 你是一名只读安全审阅员。只报告有确切文件和行号依据的问题。
 ```
 
-Frontmatter 支持 `name`、`description`（必填）、`when_to_use`、`tools`、`disallowed_tools`、`model`、`effort`；正文作为该类型的系统提示词。
+Frontmatter 支持 `name`、`description`（必填）、`when_to_use`、`tools`、`disallowed_tools`、`model`、`effort`；正文作为该类型的完整系统提示词：它替换默认提示词，因此除非正文写明，该代理不会得知工作目录、环境或 AGENTS.md。
 
 > `tools` 仅过滤工具名称，自定义子代理继承父会话的权限上限。要强制只读边界，省略 `bash` 等写入工具或使用 `mare --permission read-only --agent security-auditor`（内置 `explore`、`plan` 和 `/review` 均显式设置 `permission = "read-only"`）。
 

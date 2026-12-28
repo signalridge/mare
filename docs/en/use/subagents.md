@@ -29,6 +29,8 @@ A background subagent belongs to the mare process that started it. If that proce
 | `explore` | Inspect code and locate evidence without modifying files | `read`, `ls`, `bash` (read-only sandbox) |
 | `plan` | Design a concrete implementation plan without modifying files | `read`, `ls`, `bash` (read-only sandbox) |
 
+Subagents of type `explore` or `plan` and the `/review` reviewer keep the default system prompt (working directory, environment, AGENTS.md, rules including the untrusted-content rule, skills and the sandbox) and add their role to it. With a `SYSTEM.md` replacement active, these subagents use `SYSTEM.md` like `general` does and their role text is not added; they stay read-only through their permission. A session started with `--agent explore` or `--agent plan` adds the role to its system prompt, `SYSTEM.md` included.
+
 ### Custom subagent types
 
 Define reusable agent types as Markdown files with YAML frontmatter in `~/.config/mare/agents/*.md` or (for trusted projects) `.mare/agents/*.md`:
@@ -48,7 +50,7 @@ effort: high
 You are a read-only security reviewer. Report concrete findings with file and line numbers.
 ```
 
-Frontmatter fields: `name`, `description` (required), `when_to_use`, `tools`, `disallowed_tools`, `model`, and `effort`. The Markdown body becomes the agent's system prompt.
+Frontmatter fields: `name`, `description` (required), `when_to_use`, `tools`, `disallowed_tools`, `model`, and `effort`. The Markdown body becomes the agent's whole system prompt: it replaces the default prompt, so the agent is not told its working directory, environment or AGENTS.md unless the body says so.
 
 > `tools` filters tool names only; custom subagents inherit the parent's permission ceiling. To enforce a read-only boundary, omit mutating tools such as `bash` or launch with `--permission read-only` (for example `mare --permission read-only --agent security-auditor`; built-in `explore`, `plan`, and `/review` set `permission = "read-only"`).
 

@@ -310,6 +310,9 @@ pub(super) async fn resume_prepared(
                 if let Some(system) = opts.get("system").and_then(serde_json::Value::as_str) {
                     obj.insert("system".into(), serde_json::Value::String(system.to_owned()));
                 }
+                if let Some(sections) = opts.get("sections").filter(|v| v.is_array()) {
+                    obj.insert("sections".into(), sections.clone());
+                }
                 if let Some(model_ref) = reopened.last_model.as_deref()
                     && let Ok(Some(resolved)) = resolve_llm_model_ref(lua, model_ref)
                 {
