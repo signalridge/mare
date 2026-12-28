@@ -641,12 +641,7 @@ return function(D)
 			l.model_type = e.type
 		end
 		if l.cost == nil and type(e.cost) == "table" then
-			l.cost = {
-				input = tonumber(e.cost.input),
-				output = tonumber(e.cost.output),
-				cache_read = tonumber(e.cost.cache_read),
-				cache_write = tonumber(e.cost.cache_write),
-			}
+			l.cost = mdev().cost_of(e.cost)
 			mark("cost")
 		end
 	end

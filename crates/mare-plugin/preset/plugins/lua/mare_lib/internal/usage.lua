@@ -71,6 +71,40 @@ return function(M)
 		return host == "openrouter.ai" or host:sub(-14) == ".openrouter.ai"
 	end
 
+	--- The rates for usage `u` under cost `c`: the tier with the largest `size` that the prompt
+	--- (input + cache reads + cache writes) exceeds, field by field over the flat rates, or `c`
+	--- when none applies. A tier that prices input but not a cache field leaves that field to the
+	--- input-based fallback (1.25x / 2x writes, 0.1x reads) instead of the flat cache price.
+	--- Usage summed over several server-side iterations is tiered by its sum, not per iteration.
+	local function tier_rates(c, u)
+		local prompt = (u.input or 0) + (u.cache_read or 0) + (u.cache_write or 0)
+		local best, best_size
+		for _, t in ipairs(type(c.tiers) == "table" and c.tiers or {}) do
+			local size = type(t) == "table" and tonumber(t.size)
+			if size and size > 0 and prompt > size and (best_size == nil or size > best_size) then
+				best, best_size = t, size
+			end
+		end
+		if best == nil then
+			return c
+		end
+		local own_input = tonumber(best.input) ~= nil
+		local function rate(k, derived)
+			local v = tonumber(best[k])
+			if v ~= nil or (derived and own_input) then
+				return v
+			end
+			return c[k]
+		end
+		return {
+			input = rate("input"),
+			output = rate("output"),
+			cache_read = rate("cache_read", true),
+			cache_write = rate("cache_write", true),
+			cache_write_1h = rate("cache_write_1h", true),
+		}
+	end
+
 	--- Compute one request's USD cost and source (`"actual"` | `"estimated"` | `"subscription"` | `"unknown"`).
 	--- Returns `0, "subscription"` for subscription requests, or `nil, "unknown"` when usage is empty,
 	--- inconsistent, or pricing is missing for non-zero tokens.
@@ -92,6 +126,7 @@ return function(M)
 		if type(c) ~= "table" then
 			return nil, "unknown"
 		end
+		c = tier_rates(c, u)
 		local total_cw = u.cache_write or 0
 		local raw_1h = u.cache_write_1h or 0
 		if raw_1h < 0 or raw_1h > total_cw then

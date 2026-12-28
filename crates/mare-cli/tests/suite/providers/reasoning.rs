@@ -1402,3 +1402,75 @@ async fn openai_responses_omits_orphaned_reasoning_items_and_keeps_paired_ones()
     })
     .await
 }
+
+/// Context-tier pricing: models.dev `cost.tiers` (`{ tier = { type = "context", size }, ... }`)
+/// survive enrichment, and a request whose prompt (input + cache reads + cache writes) exceeds a
+/// tier's size is priced at that tier; a prompt exactly at the size stays at the flat rates. A tier
+/// without a cache-write price derives it from the tier's input. Ported from pi
+/// packages/ai/test/models-runtime.test.ts:134-160 ("applies request-wide pricing tiers above the
+/// configured input threshold") and opencode packages/core/test/session-usage.test.ts:32-75.
+#[tokio::test]
+async fn usage_cost_uses_the_context_tier_the_prompt_exceeds() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/openai/models", vec![Resp::status(200, r#"{"object":"list","data":[{"id":"gpt-tiered"}]}"#)]);
+        server.route(
+            "/models.dev.json",
+            vec![Resp::status(
+                200,
+                r#"{"openai":{"models":{"gpt-tiered":{"name":"Tiered","limit":{"context":1000000,"output":64000},
+                    "cost":{"input":2,"output":12,"cache_read":0.2,"cache_write":2.5,
+                    "tiers":[{"input":4,"output":18,"cache_read":0.4,"tier":{"type":"context","size":200000}},
+                             {"input":99,"tier":{"type":"other","size":1}}]}}}}}"#,
+            )],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "llm": { "catalog_refresh_ms": 0, "models_dev_url": format!("{}/models.dev.json", server.base) } } }),
+        )
+        .await;
+        let costs: Value = serde_json::from_str(
+            &eval::<String>(
+                &h,
+                r#"
+LLM:refresh_catalog({ name = "openai", force = true })
+local lib = require("mare_lib")
+local m = assert(LLM:resolve("openai/gpt-tiered"))
+local function cost(model, u) return (lib.usage_cost(model, u, false)) end
+local pi = { cost = { input = 5, output = 30, cache_read = 0.5, cache_write = 6.25,
+  tiers = { { size = 272000, input = 10, output = 45, cache_read = 1, cache_write = 12.5 } } } }
+return mare.json.encode({
+  tiers = m.cost.tiers,
+  base = cost(m, { input = 150000, output = 1000 }),
+  tier = cost(m, { input = 150000, cache_read = 60000, output = 1000 }),
+  at_size = cost(m, { input = 140000, cache_read = 60000, output = 1000 }),
+  tier_write = cost(m, { input = 150000, cache_write = 60000, output = 1000 }),
+  pi_short = cost(pi, { input = 200000, output = 100000, cache_read = 72000, cache_write = 0 }),
+  pi_long = cost(pi, { input = 200000, output = 100000, cache_read = 72000, cache_write = 1 }),
+})
+"#,
+            )
+            .await,
+        )
+        .unwrap();
+        assert_eq!(
+            costs["tiers"],
+            json!([{ "size": 200000, "input": 4, "output": 18, "cache_read": 0.4 }]),
+            "only context tiers are kept: {costs}"
+        );
+        let near = |k: &str, want: f64| {
+            let got = costs[k].as_f64().unwrap_or_else(|| panic!("{k}: {costs}"));
+            assert!((got - want).abs() < 1e-9, "{k}: expected {want}, got {got}");
+        };
+        near("base", 0.312);
+        near("tier", 0.642);
+        near("at_size", 0.304);
+        near("tier_write", 0.918);
+        near("pi_short", 4.036);
+        near("pi_long", 6.5720125);
+        h.shutdown().await;
+    })
+    .await
+}
