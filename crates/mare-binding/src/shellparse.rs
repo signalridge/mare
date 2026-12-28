@@ -1,5 +1,5 @@
 //! Parse a shell command into plain-word segments before matching permission rules.
-//! Generic: it knows nothing about rules — it only says whether a command is
+//! Generic: it knows nothing about rules; it only says whether a command is
 //! *analyzable* (plain words joined by `&&`, `||`, `;`, `|`) and, if so, its segments.
 //!
 //! Bash uses tree-sitter-bash for word-only command sequences (Apache-2.0), with a parse
