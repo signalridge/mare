@@ -1,7 +1,7 @@
 //! Enabled extras: plugins.json plus init.lua's hand declarations, closed over what each needs,
 //! conflicts skipped; recommendations; toggling; the packages they bring along.
 
-use super::catalog::catalog_spec;
+use super::catalog::{catalog_spec, catalog_with_incompatible};
 use super::state::{read_extras_at, write_extras};
 use crate::spec::{declarations, is_disabled, parse_any};
 use crate::*;
@@ -265,13 +265,16 @@ fn change_extras(cfg: &serde_json::Value, changes: &[(&str, bool, Option<&str>)]
     let user_path = extras_path(&serde_json::json!({}));
     let user = if path != user_path { Some(read_extras_at(&user_path)?) } else { None };
     let all = catalog_for(cfg)?;
+    // Enabled extras the catalog has moved past still count as enabled (and needing theirs);
+    // only a newly enabled extra must be compatible.
+    let every = catalog_with_incompatible(cfg)?;
     for &(name, on, source) in changes {
         let mut combined = user.clone().unwrap_or_default();
         for selection in &f.plugins {
             combined.plugins.retain(|entry| entry.name != selection.name);
             combined.plugins.push(selection.clone());
         }
-        let cat = resolved_catalog(cfg, &all, &combined.plugins);
+        let cat = resolved_catalog(cfg, &every, &combined.plugins);
         if hand_enabled(cfg, &cat).contains(name) {
             bail!("{name} is enabled in init.lua (not managed by the panel) — change it there");
         }
@@ -314,14 +317,13 @@ fn change_extras(cfg: &serde_json::Value, changes: &[(&str, bool, Option<&str>)]
 pub fn plugin_source(cfg: &serde_json::Value, name: &str) -> Result<Option<String>> {
     let selections = read_extras(cfg)?.plugins;
     let selected = selections.iter().find(|entry| entry.name == name);
-    let all = catalog_for(cfg)?;
     if let Some(selected) = selected {
-        if all.iter().any(|entry| entry.name == name && entry.repo == selected.source) {
+        if catalog_with_incompatible(cfg)?.iter().any(|entry| entry.name == name && entry.repo == selected.source) {
             return Ok(Some(selected.source.clone()));
         }
         bail!("plugin {name} source {} is unavailable", selected.source);
     }
-    Ok(all.into_iter().find(|entry| entry.name == name).map(|entry| entry.repo))
+    Ok(catalog_for(cfg)?.into_iter().find(|entry| entry.name == name).map(|entry| entry.repo))
 }
 
 /// Enable catalog plugins and install the sources they require.
@@ -355,7 +357,9 @@ pub(crate) fn implicit_extra_specs(cfg: &serde_json::Value) -> (Vec<PackageSpec>
     if f.plugins.is_empty() {
         return (vec![], vec![]);
     }
-    let all = match catalog_for(cfg) {
+    // An enabled extra keeps its package even when the newest catalog needs a newer mare:
+    // installed() judges the locked checkout it actually loads.
+    let all = match catalog_with_incompatible(cfg) {
         Ok(cat) => cat,
         Err(e) => return (vec![], vec![format!("plugin catalog: {e:#}")]),
     };

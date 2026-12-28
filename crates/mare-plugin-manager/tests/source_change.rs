@@ -535,6 +535,60 @@ fn refreshing_catalog_does_not_move_an_installed_pinned_checkout() {
 }
 
 #[test]
+fn enabled_extra_keeps_loading_after_the_catalog_moves_past_this_mare() {
+    if !have_git() {
+        return;
+    }
+    let _g = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _home = fresh_home();
+    let src = tempfile::tempdir().unwrap();
+    repo(src.path(), "a.lua");
+    std::fs::remove_file(src.path().join("plugins/a.lua")).unwrap();
+    let publish = |requires: &str| {
+        catalog_manifest(src.path(), "catalogued", &format!("requires = {requires:?}\nplugins = [\"helper\"]"));
+        catalog_manifest(src.path(), "helper", &format!("requires = {requires:?}"));
+        for name in ["catalogued", "helper"] {
+            std::fs::write(src.path().join("plugins").join(name).join("init.lua"), "return {}\n").unwrap();
+        }
+        git(src.path(), &["add", "."]);
+        git(src.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", requires]);
+    };
+    publish(">=0.0.0");
+    let first = head_of(src.path());
+    let mirror = format!("url.file://{}.insteadOf", src.path().display());
+    unsafe {
+        std::env::set_var("GIT_CONFIG_COUNT", "1");
+        std::env::set_var("GIT_CONFIG_KEY_0", &mirror);
+        std::env::set_var("GIT_CONFIG_VALUE_0", "https://github.com/signalridge/mare-plugins.git");
+    }
+    let cfg = serde_json::json!({});
+    mare_plugin_manager::fetch_catalog_for(&cfg, &mut |_| ()).unwrap();
+    mare_plugin_manager::install_plugins(&cfg, &["catalogued".into(), "helper".into()], &mut |_| ()).unwrap();
+    let only = |installed: &[mare_plugin_manager::InstalledPackage]| {
+        let package = installed.iter().find(|p| p.name == "signalridge/mare-plugins").expect("package installed");
+        let mut only = package.only.clone().unwrap_or_default();
+        only.sort();
+        (head_of(&package.dir), only)
+    };
+    let locked = (first.clone(), vec!["catalogued".to_string(), "helper".to_string()]);
+    assert_eq!(only(&mare_plugin_manager::installed(&cfg)), locked);
+    let lock_before = std::fs::read(mare_shared::paths::lock_file()).unwrap();
+
+    publish(">=99.0.0");
+    mare_plugin_manager::fetch_catalog_for(&cfg, &mut |_| ()).unwrap();
+    assert!(mare_plugin_manager::catalog_for(&cfg).unwrap().is_empty(), "Discover lists only compatible extras");
+    assert_eq!(only(&mare_plugin_manager::installed(&cfg)), locked, "the locked checkout still loads");
+    assert_eq!(std::fs::read(mare_shared::paths::lock_file()).unwrap(), lock_before);
+    let notices = mare_plugin_manager::problems(&cfg).join("\n");
+    assert!(!notices.contains("unavailable"), "{notices}");
+
+    let err = mare_plugin_manager::uninstall_plugins(&cfg, &["helper".into()], &mut |_| ()).unwrap_err();
+    assert!(format!("{err:#}").contains("needed by catalogued"), "{err:#}");
+    mare_plugin_manager::uninstall_plugins(&cfg, &["catalogued".into(), "helper".into()], &mut |_| ()).unwrap();
+    assert!(mare_plugin_manager::read_extras(&cfg).unwrap().plugins.is_empty());
+}
+
+#[test]
 fn legacy_extensions_manifest_is_rejected_with_its_path() {
     let dir = tempfile::tempdir().unwrap();
     let manifest_path = dir.path().join("mare-plugin.toml");
