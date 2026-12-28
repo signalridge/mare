@@ -176,3 +176,4 @@ async fn assert_peer_closed(s: &mut tokio::net::TcpStream) -> Result<(), String>
 mod fetch;
 mod fetch_bounds_and_reload;
 mod search_and_http_text;
+mod tool_batching;
