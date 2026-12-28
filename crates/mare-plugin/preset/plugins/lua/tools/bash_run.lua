@@ -346,8 +346,8 @@ return function(D)
 	end
 
 	---------------------------------------------------------------------------
-	-- the shell's working directory: a `cd` carries over to the next bash call. Updated only when
-	-- a foreground command exits 0; checked before every call and, when the directory is gone,
+	-- the shell's working directory: a `cd` in the persistent shell carries over to the next bash
+	-- call, whatever the command's exit code; checked before every call and, when the directory is gone,
 	-- reset to the session's starting directory with a note to the model; recorded as
 	-- `working-directory/changed` in the session and restored on resume; background jobs keep the
 	-- directory they started in; an explicit `workdir` runs there without changing the

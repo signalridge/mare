@@ -142,7 +142,9 @@ return function(D)
 			return "Read a file. Text comes back as `<line number><TAB><content>` per line; the line number and"
 				.. " tab are not part of the file. Output is truncated to "
 				.. MAX_LINES
-				.. " lines or 50KB; use offset/limit for large files. Read a file before editing it. "
+				.. " lines or 50KB; use offset/limit for large files. "
+				.. (mare.image and "PNG, JPEG, GIF and WebP files come back as an image. " or "")
+				.. "Read a file before editing it. "
 				.. "After a successful edit or write, do not re-read the file solely to confirm the change landed."
 		end,
 		parameters = {
