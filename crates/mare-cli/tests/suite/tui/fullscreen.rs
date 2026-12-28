@@ -559,3 +559,42 @@ async fn fullscreen_wraps_a_code_line_wider_than_the_pane() {
     })
     .await;
 }
+
+/// Screen `(row, col)` of the first occurrence of `needle` (columns in cells; ASCII screens).
+fn find_on_screen(screen: &str, needle: &str) -> (u16, u16) {
+    let (row, line) = screen.lines().enumerate().find(|(_, l)| l.contains(needle)).expect(needle);
+    (row as u16, line[..line.find(needle).unwrap()].chars().count() as u16)
+}
+
+/// A drag across a soft-wrapped paragraph, a hard-broken path and a wrapped code line copies each
+/// as the line it came from, not with a newline at every screen row. Ported from Codex
+/// codex-rs/tui/src/transcript_view/text_tests.rs:18-31 and Kimi
+/// packages/pi-tui/test/tui-dom-selection.test.ts:245.
+#[tokio::test]
+async fn fullscreen_drag_copies_wrapped_rows_without_hard_newlines() {
+    local(async {
+        let sentence = "Startwrap alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima endwrap";
+        let path = "/srv/data/very-long-directory-name/another-long-segment/file-endpath.txt";
+        let code = format!("printf '%s'  {}  endcode", "--opt=val ".repeat(5));
+        let reply = format!("{sentence}\n\n{path}\n\n```sh\n{code}\n```\n");
+        let mut t = Term::fullscreen(json!([{ "text": reply }]), 40, 30).await;
+        t.submit("wrap").await;
+        t.idle().await;
+        t.until("the reply", |s| s.contains("endwrap") && s.contains("endcode")).await;
+        let screen = t.screen();
+        for (first, last, want) in
+            [("Startwrap", "endwrap", sentence), ("/srv", "endpath.txt", path), ("printf", "endcode", code.as_str())]
+        {
+            let (r0, c0) = find_on_screen(&screen, first);
+            let (r1, c1) = find_on_screen(&screen, last);
+            assert!(r1 > r0, "{first} must wrap:\n{screen}");
+            t.vt.mouse(MouseEventKind::Down(MouseButton::Left), c0, r0);
+            t.vt.mouse(MouseEventKind::Drag(MouseButton::Left), c1 + last.len() as u16 - 1, r1);
+            t.step().await;
+            assert_eq!(t.vt.selection_text().as_deref(), Some(want), "screen:\n{screen}");
+            t.vt.mouse(MouseEventKind::Up(MouseButton::Left), c1 + last.len() as u16 - 1, r1);
+            t.step().await;
+        }
+    })
+    .await;
+}

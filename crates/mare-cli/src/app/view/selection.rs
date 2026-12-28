@@ -37,14 +37,37 @@ fn sel_cols(line: &Line, row: usize, start: (usize, usize), end: (usize, usize),
     (c0, c1)
 }
 
-/// The selected text of `live` (rows joined by newlines, trailing blanks trimmed).
+/// The selected text of `live`: rows joined by newlines, trailing blanks trimmed, except that a
+/// soft-wrapped row ([`Line::soft_wrap`]) rejoins the row above it without its indent.
 fn selection_text(live: &[Line], start: (usize, usize), end: (usize, usize), width: usize) -> String {
-    let mut out = vec![];
-    for (row, line) in live.iter().enumerate().take(end.0 + 1).skip(start.0) {
-        let (c0, c1) = sel_cols(line, row, start, end, width);
-        out.push(slice_cells(line, c0, c1).plain().trim_end().to_string());
+    let mut out = String::new();
+    let rows = live.iter().enumerate().take(end.0 + 1).skip(start.0);
+    for (row, line) in rows {
+        let (mut c0, c1) = sel_cols(line, row, start, end, width);
+        let join = line.soft_wrap.filter(|_| row > start.0);
+        if let Some(wrap) = join {
+            c0 = c0.max(usize::from(wrap.indent));
+        }
+        // a row the next selected row continues keeps its text whole up to its own padding
+        let next = live.get(row + 1).and_then(|l| l.soft_wrap).filter(|_| row < end.0);
+        let text = match next {
+            Some(wrap) if wrap.pad > 0 => {
+                slice_cells(line, c0, c1.min(line.width().saturating_sub(usize::from(wrap.pad)))).plain()
+            }
+            _ => slice_cells(line, c0, c1).plain().trim_end().to_string(),
+        };
+        match join {
+            Some(wrap) => {
+                if wrap.space && !out.is_empty() && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }
+            None if row > start.0 => out.push('\n'),
+            None => {}
+        }
+        out.push_str(&text);
     }
-    out.join("\n")
+    out
 }
 
 /// `live` with the selection drawn in reverse video.
@@ -345,6 +368,30 @@ mod tests {
         highlight_selection(&mut live, (0, 0), (0, 6), 20);
         assert_eq!(live[0].plain(), "你好世界", "the highlight keeps the cut glyph instead of blanking it");
         assert!(live[0].spans.iter().all(|sp| sp.style.reverse), "all four glyphs are highlighted");
+    }
+
+    /// Soft-wrapped rows copy as the line they came from: a word wrap rejoins with one space, a
+    /// hard-broken token with none, a hanging indent or gutter is dropped, and a wrapped code row
+    /// keeps its own whitespace (only the card's padding goes). Ported from Codex
+    /// codex-rs/tui/src/transcript_view/text_tests.rs:18-31; dim joins with `\n` (fullscreen.rs:1863).
+    #[test]
+    fn soft_wrapped_rows_copy_as_one_line() {
+        let all = |rows: &[Line]| selection_text(rows, (0, 0), (rows.len() - 1, 40), 40);
+        let prose: Vec<Line> = wrap_line_indent(&Line::raw("alpha beta gamma delta"), 12, &[Span::raw("  ")])
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| l.prefixed(vec![Span::raw(if i == 0 { "● " } else { "  " })]))
+            .collect();
+        assert!(prose.len() > 1);
+        assert_eq!(all(&prose), "● alpha beta gamma delta");
+        let path = wrap_line(&Line::raw("/srv/a-very-long/path/name.txt"), 10);
+        assert_eq!(all(&path), "/srv/a-very-long/path/name.txt");
+        let mut cont = Line::raw("   world  ");
+        cont.soft_wrap = Some(SoftWrap { space: false, indent: 3, pad: 1 });
+        let code = [Line::raw(" 1 hello  "), cont, Line::raw("after")];
+        assert_eq!(all(&code), " 1 hello world\nafter");
+        // without a marker a row is still its own line
+        assert_eq!(all(&[Line::raw("one"), Line::raw("two")]), "one\ntwo");
     }
 
     #[test]

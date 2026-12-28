@@ -113,6 +113,8 @@ fn try_open_fence(tail: &str) -> Option<(char, usize, String, usize)> {
     Some((fc, flen, lang, header_end))
 }
 
+/// A paragraph piece rendered on its own after a cut continues the row above (cuts are at spaces).
+const PARA_CONT: SoftWrap = SoftWrap { space: true, indent: 0, pad: 0 };
 /// Incremental renderer for a growing markdown message. The rendered lines of the stable prefix
 /// (completed blocks) are cached per width; only the tail block is re-rendered on every update.
 struct OpenParagraph {
@@ -384,11 +386,7 @@ fn collect_render_slice(
         RenderSlice::Skip(s) => s,
         RenderSlice::Last(n) => total.saturating_sub(n),
     };
-    let blank_slice = if lead_blank {
-        std::slice::from_ref(const { &Line { spans: Vec::new(), fill_bg: None, raw: None, priority: 0 } })
-    } else {
-        &[]
-    };
+    let blank_slice = if lead_blank { std::slice::from_ref(const { &Line::EMPTY }) } else { &[] };
     cache.iter().chain(blank_slice.iter()).chain(prefix.iter()).chain(tail.iter()).skip(skip).cloned().collect()
 }
 
@@ -1071,7 +1069,11 @@ impl StreamingMarkdown {
                                     if next_strip
                                         || with_next[k].spans.first().is_some_and(|s| !s.text.starts_with(' '))
                                     {
+                                        let at = p.prefix.len();
                                         p.prefix.extend_from_slice(&with_next[..k]);
+                                        if p.committed > p.start {
+                                            p.prefix[at].soft_wrap = Some(PARA_CONT);
+                                        }
                                         p.committed += cut;
                                         p.strip_lead_space = next_strip;
                                         p.next_cut_at = 1024;
@@ -1092,6 +1094,9 @@ impl StreamingMarkdown {
                             if !advanced {
                                 p.next_cut_at = rem.len() + 256;
                             }
+                        }
+                        if let Some(first) = tail_lines.first_mut().filter(|_| p.committed > p.start) {
+                            first.soft_wrap = Some(PARA_CONT);
                         }
                         p.tail = Some(tail_lines);
                     } else {

@@ -65,7 +65,14 @@ pub(super) fn code_card_rows(spans: Vec<Span>, idx: usize, nw: usize, avail: usi
             cw += gw;
         }
     }
-    chunks.into_iter().enumerate().map(|(i, c)| card_row(c, (i == 0).then_some(idx + 1), nw, st)).collect()
+    let indent = u16::try_from(1 + if st.numbers { nw + 1 } else { 0 }).unwrap_or(u16::MAX);
+    let mut rows: Vec<Line> =
+        chunks.into_iter().enumerate().map(|(i, c)| card_row(c, (i == 0).then_some(idx + 1), nw, st)).collect();
+    // a copy rejoins the rows exactly: no separator, the padding and gutter dropped
+    for row in rows.iter_mut().skip(1) {
+        row.soft_wrap = Some(SoftWrap { space: false, indent, pad: 1 });
+    }
+    rows
 }
 
 /// One card row; `number` is `None` on a wrapped line's continuation rows.
