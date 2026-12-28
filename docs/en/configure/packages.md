@@ -127,6 +127,23 @@ mare.setup {
 }
 ```
 
+### Extras catalogs
+
+Discover lists the entries of the official catalog, `signalridge/mare-plugins`, then those of each repository named in `plugins.sources` (a repeated name is ignored). A catalog is a git repository resolved like a package (newest semver tag, else the default branch), but its address, and those of the packages its entries name, always use the default GitHub `url_format`, whatever `plugins.url_format` says.
+
+Each entry is a directory `plugins/<dir>/` holding a `mare-plugin.toml`; enabling the entry loads that directory from the catalog checkout as a plugin. A directory without `mare-plugin.toml` is ignored. An entry whose manifest does not parse, that has no `name` or a `name` with a dot, that repeats a name already used in the same catalog, or that fails its `requires` or `platforms` check is skipped and reported by `mare doctor` and `/plugins`; the other entries still load. An entry reads these fields:
+
+| Field | Effect |
+|---|---|
+| `name` | Short name used by Discover and `mare plugin install`. Required. |
+| `requires`, `platforms` | A mare version range, and a list of `linux`, `macos`, `windows`. An entry that does not match this mare or this OS is skipped. |
+| `description`, `category`, `version`, `provides` | Shown in Discover, which groups entries by `category` (`other` when unset). `provides` lists what the plugin adds (`tools`, `commands`, `hooks`, `skills`, `prompts`, `themes`, `services`, `flags`, `mcp`). |
+| `news` | Update-notes file inside the entry directory (default `NEWS.md`), shown for enabled entries. |
+| `plugins` | Other entries of the catalogs that are enabled together with this one. |
+| `conflicts` | Entries that cannot be enabled at the same time: enabling one that conflicts with an enabled entry is refused. |
+| `[deps]` `required`, `optional` | Packages (`owner/repo`). `required` ones are installed while the entry is enabled; `optional` ones are only listed. |
+| `[recommended]` `root`, `cmd` | The entry is marked recommended when one of its `root` markers exists in the project directory or a parent, or one of its `cmd` programs is on `PATH`, unless it conflicts with an enabled entry. For an enabled entry, `mare doctor` reports a `cmd` that is missing from `PATH`. |
+
 ## Startup and reload
 
 At startup, before plugins load, mare installs declared packages that are missing, at the locked commit, and shows progress in the TUI. Then it runs each package's `init` hook, loads plugins from each installed package in dependency order, and runs each package's `config` hook last.
@@ -146,4 +163,4 @@ Package changes (a sync, an update, an edit to `init.lua`) apply on `/reload`: n
 | `themes/` | Theme files. See [Appearance](ui.md). |
 | `types/` | LuaLS definitions, mirrored for your editor. |
 
-An optional `mare-plugin.toml` at the root can set `requires = ">=0.4"` (a package that needs a newer mare does not load), `dependencies`, `name`, `description`, `version`, and a `[web]` section (`dir`, `prefix`, `index`, `fallback`, `build_manifest`, `[[web.panels]]`) for static assets and declarative panels. Packages declaring `build_manifest` are verified against `web-build.json` (`mare-dist-v1`) and git lock/tag metadata to report `provenance_status` in `webserver.list_assets`. To publish your own package, push a repository with these directories and tag releases with semver tags such as `v1.0.0`. [Writing a plugin](../extend/writing-a-plugin.md) shows the layout.
+An optional `mare-plugin.toml` at the root can set `requires = ">=0.4"` (a package that needs a newer mare does not load), `dependencies`, `name`, `description`, `version`, and a `[web]` section (`dir`, `prefix`, `index`, `fallback`, `build_manifest`, `[[web.panels]]`) for static assets and declarative panels. Packages declaring `build_manifest` are verified against `web-build.json` (`mare-dist-v1`) and git lock/tag metadata to report `provenance_status` in `webserver.list_assets`. Catalog entries read more fields; see [Extras catalogs](#extras-catalogs). To publish your own package, push a repository with these directories and tag releases with semver tags such as `v1.0.0`. [Writing a plugin](../extend/writing-a-plugin.md) shows the layout.

@@ -127,6 +127,23 @@ mare.setup {
 }
 ```
 
+### 拡張カタログ
+
+Discover は、公式カタログ `signalridge/mare-plugins` のエントリーに続いて、`plugins.sources` に挙げた各リポジトリのエントリーを一覧表示します (重複した名前は無視されます)。カタログはパッケージと同じように解決される git リポジトリです (最新の semver タグ、なければ既定のブランチ)。ただし、カタログのアドレスと、そのエントリーが指すパッケージのアドレスは、`plugins.url_format` の設定にかかわらず、常に既定の GitHub の `url_format` で展開されます。
+
+各エントリーは `mare-plugin.toml` を含むディレクトリ `plugins/<dir>/` です。エントリーを有効にすると、カタログのチェックアウトからそのディレクトリがプラグインとして読み込まれます。`mare-plugin.toml` のないディレクトリは無視されます。マニフェストを解析できない、`name` がない、または `name` にドットを含む、同じカタログ内の既存の名前と重複する、あるいは `requires` や `platforms` の条件を満たさないエントリーはスキップされ、`mare doctor` と `/plugins` で報告されます。ほかのエントリーは通常どおり読み込まれます。エントリーは次のフィールドを読みます。
+
+| フィールド | 効果 |
+|---|---|
+| `name` | Discover と `mare plugin install` で使う短い名前。必須です。 |
+| `requires`、`platforms` | mare のバージョン範囲と、`linux`、`macos`、`windows` からなるリスト。この mare やこの OS に合わないエントリーはスキップされます。 |
+| `description`、`category`、`version`、`provides` | Discover に表示されます。Discover はエントリーを `category` ごとにまとめます (未設定なら `other`)。`provides` はプラグインが追加するもの (`tools`、`commands`、`hooks`、`skills`、`prompts`、`themes`、`services`、`flags`、`mcp`) を列挙します。 |
+| `news` | エントリーのディレクトリ内の更新情報ファイル (既定は `NEWS.md`)。有効なエントリーについて表示されます。 |
+| `plugins` | このエントリーと一緒に有効になる、カタログのほかのエントリー。 |
+| `conflicts` | 同時には有効にできないエントリー。有効なエントリーと競合するエントリーを有効にしようとすると拒否されます。 |
+| `[deps]` `required`、`optional` | パッケージ (`owner/repo`)。`required` のものはエントリーが有効な間インストールされ、`optional` のものは一覧に表示されるだけです。 |
+| `[recommended]` `root`、`cmd` | プロジェクトのディレクトリまたはその親に `root` のマーカーのいずれかがある場合、または `cmd` のプログラムのいずれかが `PATH` 上にある場合、エントリーはおすすめとして示されます。ただし、有効なエントリーと競合する場合は除きます。有効なエントリーについては、`PATH` にない `cmd` を `mare doctor` が報告します。 |
+
 ## 起動と再読み込み
 
 起動時、プラグインを読み込む前に、mare は足りない宣言済みのパッケージをロックされたコミットでインストールし、進行状況を TUI に表示します。その後、各パッケージの `init` フックを実行し、インストール済みの各パッケージのプラグインを依存関係の順に読み込み、最後に各パッケージの `config` フックを実行します。
@@ -146,4 +163,4 @@ mare.setup {
 | `themes/` | テーマファイル。[外観](ui.md) を参照。 |
 | `types/` | LuaLS の定義。エディター向けにミラーされます。 |
 
-ルートの任意の `mare-plugin.toml` では、`requires = ">=0.4"` (より新しい mare を必要とするパッケージは読み込まれません)、`dependencies`、`name`、`description`、`version`、および静的 Web アセット・パネルを宣言する `[web]` (`dir`、`prefix`、`index`、`fallback`、`build_manifest`、`[[web.panels]]`) を設定できます。`build_manifest` を指定したパッケージは `web-build.json` (`mare-dist-v1`) と git ロック・タグ情報に基づいて `webserver.list_assets` の `provenance_status` が検証されます。自作のパッケージを公開するには、これらのディレクトリを持つリポジトリをプッシュし、`v1.0.0` のような semver タグでリリースにタグを付けます。レイアウトは [プラグインを書く](../extend/writing-a-plugin.md) に示されています。
+ルートの任意の `mare-plugin.toml` では、`requires = ">=0.4"` (より新しい mare を必要とするパッケージは読み込まれません)、`dependencies`、`name`、`description`、`version`、および静的 Web アセット・パネルを宣言する `[web]` (`dir`、`prefix`、`index`、`fallback`、`build_manifest`、`[[web.panels]]`) を設定できます。`build_manifest` を指定したパッケージは `web-build.json` (`mare-dist-v1`) と git ロック・タグ情報に基づいて `webserver.list_assets` の `provenance_status` が検証されます。カタログのエントリーはさらに多くのフィールドを読みます。[拡張カタログ](#拡張カタログ) を参照してください。自作のパッケージを公開するには、これらのディレクトリを持つリポジトリをプッシュし、`v1.0.0` のような semver タグでリリースにタグを付けます。レイアウトは [プラグインを書く](../extend/writing-a-plugin.md) に示されています。

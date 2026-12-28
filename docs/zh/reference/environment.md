@@ -17,11 +17,13 @@ mare 在所有平台（包括 Windows 和 macOS）上都使用 XDG 风格的位�
 | `XDG_CACHE_HOME` | 缓存目录为 `$XDG_CACHE_HOME/mare`。默认 `~/.cache/mare`。 |
 | `HOME`、`USERPROFILE` | 上述默认值以及路径中 `~` 所依据的主目录。`USERPROFILE` 是 Windows 上的后备。 |
 | `XDG_RUNTIME_DIR` | Unix 运行时目录，用于 askpass 套接字和沙箱网络命名空间路径。 |
-| `TMPDIR` | 纳入沙箱可写/允许路径的临时目录根。 |
+| `TMPDIR` | 纳入可写/允许路径的临时目录根；启用时会在沙箱命令内绑定或创建。 |
 | `MARE_INSTALL_DIR` | 覆盖 `mare update` 与安装渠道检测所使用的安装目录。 |
 | `HOMEBREW_PREFIX`、`SCOOP`、`SCOOP_GLOBAL`、`LOCALAPPDATA` | 检测安装渠道（Homebrew、Scoop）或 Windows Terminal 配置时检查的目录。 |
 
 空值视为未设置。
+
+> **Linux 上 `/tmp` 与 `TMPDIR` 的隔离：** 在 Linux（`bwrap`）的 `workspace-write` 下，沙箱命令内的 `/tmp` 是一个私有的临时 `--tmpfs /tmp`。宿主侧工具（`read`、`write`、`edit`）在 `/tmp` 中创建的文件，沙箱命令在 `/tmp` 下看不到；命令直接写入 `/tmp` 的文件也不会保留在宿主上。当 `TMPDIR` 设为 `/tmp` 以外的绝对路径（且未被 `exclude_tmpdir_env_var` 排除）时，mare 会绑定挂载已存在的目录（无论位于 `/tmp` 之外还是 `/tmp` 之下），或在沙箱的私有 `/tmp` 内创建缺失的 `TMPDIR` 子目录，同时让 `/tmp` 的其余部分保持隔离。
 
 ## 配置
 
@@ -35,6 +37,7 @@ mare 在所有平台（包括 Windows 和 macOS）上都使用 XDG 风格的位�
 | `MARE_WATCHDOG_MS` | 从不 yield 的 Lua 代码的单个回调时间限制，单位为毫秒。默认 10000。看门狗在 `init.lua` 之前启动，所以只能在这里或用 `--set watchdog_ms=...` 设置。 |
 | `MARE_LUA_MEMORY_MB` | Lua 虚拟机的内存上限（单位 MiB）。Lua 虚拟机在 `init.lua` 之前创建，所以只能在这里或用 `--set lua_memory_mb=...` 设置。 |
 | `MARE_APPROVAL_POLICY` | 覆盖 `approvals` 插件的 `policy` 审批策略（`ask`、`never`、`untrusted` 或细粒度 JSON）。 |
+| `MARE_APPROVAL_RECONNECT_GRACE_MS` | 应答连接的传输断开后，待处理的审批或 UI 请求等待 RPC 客户端重新接入的时长（毫秒，见 [RPC](../integrate/rpc.md)）。默认 5000；`0` 关闭等待；不是整数的值按默认值处理。 |
 | `MARE_WEB_SEARCH_PROVIDER`、`MARE_WEB_FETCH_PROVIDER` | 覆盖 `web` 插件的 `search_provider` 与 `fetch_provider` 选项。 |
 | `MARE_MCP_CONFIG` | 额外的 MCP 配置文件的路径。其中的服务器只有在批准后才会启动（`--approve-mcps` 无需询问即可批准它们）。 |
 | `MARE_DEV_PLUGINS` | 内置插件源码的目录，从磁盘加载，而不是使用嵌入二进制文件的副本。用于开发 mare 本身。 |
@@ -113,6 +116,7 @@ mare 还会根据终端设置的变量识别终端，以选择按键、图像和
 | 变量 | 效果 |
 |---|---|
 | `MARE_LOG` | `<state>/log/mare.log` 的日志过滤器。可以是级别（`debug`、`trace`）或按模块的过滤器（`mare_binding=trace`）。默认 `info`。 |
+| `MARE_WIRE_LOG` | 一个目录。可选启用的线路日志，发布版构建中同样有效：每个 `mare.http` 请求（包括 provider 的 HTTP 调用）连同其响应和计时追加到 `<dir>/wire-<pid>.jsonl`；在收到响应头之前中止请求的传输或授权错误也会记录。URL 和请求体中的密钥会被脱敏，只保留少数不含密钥的头，目录以私有权限创建，仍包含检测到的密钥的条目不会写入。提示词、文件内容和模型输出都会被记录，分享前请先检查该文件。OpenAI Responses WebSocket 不会被记录。 |
 | `MARE_NO_HARDENING` | `1` 跳过启动时的加固：不禁止 core dump 和调试器附加，也不从 mare 及其命令中移除 `LD_*` / `DYLD_*` 变量。 |
 | `MARE_FRAME_LOG` | 文件路径。TUI 运行期间，mare 每行写入一次以微秒计的渲染时间。 |
 | `MARE_SANDBOX_BACKEND` | `none` 关闭操作系统沙箱后端；在 Linux 上 `landlock` 强制使用 Landlock 后端。 |

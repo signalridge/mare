@@ -175,7 +175,7 @@
         <!-- 3. ALT Branch A: replay from in-memory event ring -->
         <line class="dd-stroke-link" x1="624" y1="240" x2="120" y2="240" stroke="#4043be" stroke-width="1.1" stroke-dasharray="5,3" marker-end="url(#rpc-session-flow-arrow-open-link)"/>
         <rect class="dd-mask" x="430" y="224" width="136" height="12" rx="2" fill="#f6f7fb"/>
-        <text class="dd-link" x="498" y="233" fill="#4043be" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">mode="resume" · ring</text>
+        <text class="dd-link" x="498" y="233" fill="#4043be" font-size="8.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">mode="replay" · ring</text>
 
         <!-- 4. ALT Branch B1: snapshot notification -->
         <line class="dd-stroke-link" x1="624" y1="296" x2="120" y2="296" stroke="#4043be" stroke-width="1.1" stroke-dasharray="5,3" marker-end="url(#rpc-session-flow-arrow-open-link)"/>
