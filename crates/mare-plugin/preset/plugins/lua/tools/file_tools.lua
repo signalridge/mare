@@ -188,6 +188,24 @@ return function(D)
 			end
 			local ext = string.lower(string.match(path, "%.(%w+)$") or "")
 			if IMAGE_EXT[ext] and mare.image then
+				-- the calling agent's model; refused only when it declares no image input (unknown loads)
+				local model = t and t.model
+				if model == nil then
+					local ok, cur = pcall(function()
+						return D.svc.llm and D.svc.llm:current()
+					end)
+					model = ok and cur or nil
+				end
+				if lib.model_images(model) == false then
+					local ref = model.ref or ((model.provider or "?") .. "/" .. (model.id or "?"))
+					return {
+						content = ("Cannot view %s: the current model (%s) does not accept image input; switch to a model that accepts images to view it"):format(
+							a.path,
+							ref
+						),
+						is_error = true,
+					}
+				end
 				tools.observe(tools, ctx, path)
 				local img, err = mare.image.load(path, { max_dim = IMAGE_MAX_DIM })
 				if not img then

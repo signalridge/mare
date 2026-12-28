@@ -160,4 +160,12 @@ mare -c --all            # most recent session in any directory
 - 在输入框中按 `Ctrl+V` 可以粘贴剪贴板中的图片（Windows 上终端占用了 `Ctrl+V`，改用 `Alt+V`）。
 - 让智能体查看图片文件：“Look at docs/mockup.png and list the UI elements.” 读取工具会把 PNG、JPEG、GIF 和 WebP 文件作为图片返回。
 
+`input` 不含 `image` 的模型收不到图片像素：读取工具会拒绝图片文件，对话中已有的图片会以保留文件路径（粘贴的图片则为 `img:` 引用）的图片省略占位文本送达。如果 mare 对某个模型的 input 判断有误，在 `models` 中设置：
+
+```lua
+mare.setup {
+  models = { ["openrouter/qwen/qwen3-coder"] = { input = { "text", "image" } } },
+}
+```
+
 在支持 Kitty、iTerm2 或 sixel 图像协议的终端上，mare 会在对话记录中内嵌绘制图片。其他终端中，对话记录显示 `[image]`。`images` 插件控制绘制哪些图片；见 [UI](../configure/ui.md)。

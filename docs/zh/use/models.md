@@ -146,7 +146,7 @@ mare.setup {
 }
 ```
 
-常用字段有 `name`、`context_window`、`max_output`、`reasoning`、`efforts`、`input`（列表，例如 `{ "text", "image" }`）和 `cost`（`input`、`output`、`cache_read`、`cache_write`、`cache_write_1h`，每百万 token；另有 `tiers`：由 `{ size = ..., input = ..., ... }` 组成的列表，给出提示词（含缓存 token）超过 `size` 的请求的价格）。其他方面未知的模型，在你设置之前，上下文窗口为 1,000,000 个 token，最大输出为 16,384。上下文窗口很重要：[自动压缩](sessions.md)由它触发。超过上下文窗口一半的 `max_output`，无论是内置的、provider 列表给出的还是随 provider 一起声明的，都会被降到一半，其余留给对话；你在 `models` 中设置的值保持不变。
+常用字段有 `name`、`context_window`、`max_output`、`reasoning`、`efforts`、`input`（列表，例如 `{ "text", "image" }`）和 `cost`（`input`、`output`、`cache_read`、`cache_write`、`cache_write_1h`，每百万 token；另有 `tiers`：由 `{ size = ..., input = ..., ... }` 组成的列表，给出提示词（含缓存 token）超过 `size` 的请求的价格）。`input` 决定是否向模型发送图片；没有 `input` 的模型按接受图片处理。其他方面未知的模型，在你设置之前，上下文窗口为 1,000,000 个 token，最大输出为 16,384。上下文窗口很重要：[自动压缩](sessions.md)由它触发。超过上下文窗口一半的 `max_output`，无论是内置的、provider 列表给出的还是随 provider 一起声明的，都会被降到一半，其余留给对话；你在 `models` 中设置的值保持不变。
 
 如果 provider 的模型列表给出了某个模型的 `max_context_window`（ChatGPT 的列表会给），你设置的超过它的 `context_window` 会被降到它。这适用于所有列出的模型，包括 mare 没有内置条目的模型（例如在你所用的 mare 版本之后发布的模型）：它在 `models` 中的条目只覆盖其中设置的字段，其余字段保留列表中的值。如果这样的模型从列表中消失，或你退出登录，它会回到上文所述未知模型的默认值。
 
