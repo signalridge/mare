@@ -23,7 +23,7 @@
   "crates/mare-cli/src/rpc/forward_ui.rs": 1458,
   "crates/mare-cli/src/rpc/services.rs": 1882,
   "crates/mare-cli/src/web/mod.rs": 1586,
-  "crates/mare-config/preset/config_api.lua": 1491,
+  "crates/mare-config/preset/config_api.lua": 1378,
   "crates/mare-host/src/config/txn.rs": 1609,
   "crates/mare-host/src/startup/lifecycle.rs": 1076,
   "crates/mare-kernel/lua/mare_kernel/boot.lua": 970,
