@@ -35,7 +35,7 @@
   "crates/mare-plugin/preset/plugins/lua/agent/inputs.lua": 843,
   "crates/mare-plugin/preset/plugins/lua/agent/loop_request.lua": 888,
   "crates/mare-plugin/preset/plugins/lua/compact/stages/summarize.lua": 1089,
-  "crates/mare-plugin/preset/plugins/lua/llm/catalog.lua": 1679,
+  "crates/mare-plugin/preset/plugins/lua/llm/catalog.lua": 1603,
   "crates/mare-plugin/preset/plugins/lua/llm/directory.lua": 831,
   "crates/mare-plugin/preset/plugins/lua/llm/errors.lua": 1488,
   "crates/mare-plugin/preset/plugins/lua/llm/models.lua": 1415,
