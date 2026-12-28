@@ -64,7 +64,7 @@ A provider reads its key from, in order: the `api_key` option in `init.lua`, the
 | `ZHIPU_API_KEY` | Zhipu GLM (`zhipu-cn`) |
 | `OPENROUTER_API_KEY` | OpenRouter |
 
-An OpenAI-compatible provider you define can name its own variable with `api_key_env`. An `api_key` option that is the name of an environment variable is read from that variable. MCP server configuration can also pull values from the environment: `${VAR}`, `${env:VAR}` and `${VAR:-default}` in strings, `bearer_token_env_var`, and `env_http_headers`.
+An OpenAI-compatible provider you define can name its own variable with `api_key_env`. An `api_key` option, or a `mare.provider` `headers` or `query_params` value, that is the name of an environment variable is read from that variable. MCP server configuration can also pull values from the environment: `${VAR}`, `${env:VAR}` and `${VAR:-default}` in strings, `bearer_token_env_var`, and `env_http_headers`.
 
 ## Network and certificates
 

@@ -62,7 +62,7 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 | `ZHIPU_API_KEY` | Zhipu GLM (`zhipu-cn`) |
 | `OPENROUTER_API_KEY` | OpenRouter |
 
-自分で定義した OpenAI 互換のプロバイダーは、`api_key_env` で独自の変数を指定できます。環境変数の名前である `api_key` オプションは、その変数から読み取られます。MCP サーバーの設定も、環境から値を取り込めます。文字列内の `${VAR}`、`${env:VAR}`、`${VAR:-default}`、`bearer_token_env_var`、`env_http_headers` です。
+自分で定義した OpenAI 互換のプロバイダーは、`api_key_env` で独自の変数を指定できます。環境変数の名前である `api_key` オプション、および `mare.provider` の `headers` や `query_params` の値は、その変数から読み取られます。MCP サーバーの設定も、環境から値を取り込めます。文字列内の `${VAR}`、`${env:VAR}`、`${VAR:-default}`、`bearer_token_env_var`、`env_http_headers` です。
 
 ## ネットワークと証明書
 
