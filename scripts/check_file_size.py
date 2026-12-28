@@ -8,7 +8,7 @@ must be removed. The baseline itself may not raise or add entries relative to th
 baseline at the merge-base with origin/main, so a branch cannot approve its own debt
 (the same anchoring as dim xtask/check/src/boundaries.rs:287 verify_ratchet_against_base).
 
-  check_file_size.py             check (just lint, accept.sh)
+  check_file_size.py             check (just lint, accept.sh, CI lint jobs)
   check_file_size.py --update    rewrite the baseline to current sizes; only lowers and removes
   check_file_size.py --self-test
 """
@@ -95,6 +95,13 @@ def line_counts(root: Path, limits: dict[str, int]) -> dict[str, int]:
     return counts
 
 
+def in_work_tree(root: Path) -> bool:
+    try:
+        return git(root, "rev-parse", "--is-inside-work-tree").strip() == "true"
+    except (GitError, OSError):
+        return False
+
+
 def base_baseline(root: Path) -> dict[str, int] | None:
     """The baseline at the merge-base with origin/main (or main); None when there is none to compare."""
     try:
@@ -114,6 +121,13 @@ def base_baseline(root: Path) -> dict[str, int] | None:
         )
         base = git(root, "merge-base", "HEAD", ref).strip()
     except (GitError, OSError) as err:
+        # In CI a shallow checkout would silently disable the self-approval check;
+        # a tree without .git (remote acceptance) has no base to compare anywhere.
+        if os.environ.get("GITHUB_ACTIONS") == "true" and in_work_tree(root):
+            raise SystemExit(
+                f"file size: cannot resolve the merge-base with origin/main in CI ({err});"
+                " the checkout needs fetch-depth: 0"
+            )
         print(f"file size: skipping base comparison ({err})", file=sys.stderr)
         return None
     if not git(root, "ls-tree", "--name-only", base, "--", BASELINE).strip():
@@ -215,7 +229,12 @@ class FileSizeRatchetTests(unittest.TestCase):
         self.root = Path(tmp.name)
         (self.root / "gitconfig").write_text("", encoding="utf-8")
         # A hook or `rebase -x` exports GIT_DIR and friends; they must not reach the real repo.
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        # GITHUB_ACTIONS switches the missing-base skip to a failure; each test sets it itself.
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith("GIT_") and k != "GITHUB_ACTIONS"
+        }
         env |= {
             "GIT_CONFIG_GLOBAL": str(self.root / "gitconfig"),
             "GIT_CONFIG_NOSYSTEM": "1",
@@ -346,6 +365,27 @@ class FileSizeRatchetTests(unittest.TestCase):
         self.assert_passes()
         self.write("big.rs", 6)
         self.assert_fails("big.rs: 6 lines > baseline 5")
+
+    def test_missing_base_fails_in_ci_but_skips_locally(self) -> None:
+        self.bootstrap()
+        # a shallow CI checkout of a PR merge ref: neither origin/main nor main exists
+        git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
+        git(self.repo, "branch", "-m", "main", "other")
+        self.write("big.rs", 6)
+        self.save({"big.rs": 6})
+        self.assert_passes()  # locally the self-approval check is skipped
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            with self.assertRaises(SystemExit) as raised:
+                self.run_check()
+        self.assertIn("fetch-depth", str(raised.exception))
+
+    def test_tree_without_git_skips_base_in_ci(self) -> None:
+        self.bootstrap()
+        (self.repo / ".git").rename(self.root / "moved-git")
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            self.assert_passes()
+            self.write("big.rs", 6)
+            self.assert_fails("big.rs: 6 lines > baseline 5")
 
     def test_update_only_lowers_and_removes(self) -> None:
         self.bootstrap()
