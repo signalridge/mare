@@ -251,7 +251,8 @@ return function(D)
 				snippet = "Execute shell commands (rg, fd, builds, tests, git, etc.)",
 				guidelines = function()
 					local g = {
-						"Use bash for searching (rg, fd) and running builds, tests, or git; use read and ls instead"
+						"Use bash for running builds, tests, or git, and for searching files with rg or fd unless a"
+							.. " dedicated file-search tool (such as grep or find) is listed; use read and ls instead"
 							.. " of cat, sed, or raw ls. If you already know a file path, call read directly.",
 					}
 					if jobs_active then
