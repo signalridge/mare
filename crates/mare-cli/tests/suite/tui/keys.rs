@@ -2936,6 +2936,37 @@ async fn double_ctrl_c_with_running_background_job_asks_before_exiting() {
     .await
 }
 
+/// A running top-level task (a background subagent or workflow run, as the tasks service lists
+/// it) arms the same exit confirmation as a background job: Ctrl+D on an idle, empty editor lists
+/// it and "no" stays; once it finished, Ctrl+D quits without asking.
+#[tokio::test]
+async fn ctrl_d_with_a_running_background_task_asks_before_exiting() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        let tasks = t.vt.host.service_table("tasks").unwrap();
+        t.vt.host.lua().globals().set("T", tasks).unwrap();
+        exec(&t.vt.host, r#"T:register({ task_id = "wf-1", kind = "workflow", label = "nightly audit" })"#).await;
+        t.step().await;
+        t.vt.dismiss_notices();
+
+        t.ctrl('d');
+        t.until("task exit confirmation", |s| s.contains("1 background task is still") && s.contains("nightly audit"))
+            .await;
+        assert!(!t.vt.quit_requested());
+        t.key(KeyCode::Char('n'), Modifiers::NONE);
+        t.until("dialog closed", |s| !s.contains("still running")).await;
+        assert!(!t.vt.quit_requested(), "answering no keeps mare open");
+
+        exec(&t.vt.host, r#"T:finish("wf-1", "completed")"#).await;
+        t.step().await;
+        t.ctrl('d');
+        t.until_vt("finished task: quit without asking", |t| t.vt.quit_requested()).await;
+        t.vt.host.shutdown().await;
+    })
+    .await
+}
+
 /// `/quit` and `Ctrl+D` on an idle empty editor both trigger a clean exit.
 #[tokio::test]
 async fn quit_command_and_ctrl_d_both_trigger_clean_exit() {
