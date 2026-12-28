@@ -150,11 +150,29 @@ return function(D)
 			return nil,
 				("%s %s: %s"):format(tool, short_path(path), (string.gsub(tostring(rerr), "^cannot read [^:]*: ", "")))
 		end
+		-- UTF-16 text (by its BOM) reads decoded, but is never rewritten as UTF-8
+		local function utf16_kind()
+			local ok, sn = pcall(mare.fs.sniff, path)
+			return ok and type(sn) == "table" and sn.encoding and sn.kind or nil
+		end
+		if verb == "write" and cur then
+			local kind = utf16_kind()
+			if kind then
+				return nil,
+					("%s %s: the file is %s; writing would convert it to UTF-8 — refused (not_text)"):format(
+						tool,
+						short_path(path),
+						kind
+					)
+			end
+		end
 		if verb == "edit" and data and not mare.text.is_utf8(data) then
+			local kind = utf16_kind()
 			return nil,
-				("%s %s: invalid UTF-8 text — %s only edits UTF-8 text files (not_text)"):format(
+				("%s %s: %s — %s only edits UTF-8 text files (not_text)"):format(
 					tool,
 					short_path(path),
+					kind and ("the file is " .. kind) or "invalid UTF-8 text",
 					tool
 				)
 		end

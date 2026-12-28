@@ -125,3 +125,96 @@ return out
     })
     .await
 }
+
+/// A listed `max_output` above half the context window (an OpenRouter-style `/models` entry,
+/// 131072 / 117964) is the adopted output allowance only up to half the window, so the request's
+/// output cap and the compaction reserve leave the other half for messages (dim
+/// `context/model.rs` output_allowance); a `max_output` the user sets in `models` is kept. Before,
+/// the full listed value was reserved, leaving a 13108-token message budget.
+#[tokio::test]
+async fn listed_max_output_above_half_the_window_is_capped_at_half() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let base = server.base.clone();
+        let listed = |id: &str| json!({ "id": id, "context_length": 131072, "top_provider": { "max_completion_tokens": 117964 } });
+        server.route(
+            "/lst/models",
+            vec![Resp::status(200, json!({ "data": [listed("big-out"), listed("kept")] }).to_string())],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "models": { "lst/kept": { "max_output": 117964 } },
+                "providers": { "lst": { "wire": "openai-chat", "base_url": format!("{base}/lst"), "no_key": true } },
+                "plugins": { "llm": { "catalog_refresh_ms": 0 } }
+            }),
+        )
+        .await;
+        expose(&h);
+        let resolved: Value = serde_json::from_str(
+            &eval::<String>(
+                &h,
+                r#"
+LLM:refresh_catalog({ name = "lst", force = true })
+local metrics = require("compact.measure").create(C, { threshold_ratio = 1, headroom_tokens = 0, model_thresholds = {} }, { svc = {} })
+local out = {}
+for _, id in ipairs({ "big-out", "kept" }) do
+  local m = assert(LLM:resolve("lst/" .. id))
+  out[id] = { max_output = m.max_output, message = assert(metrics.budgets(m)).message }
+end
+return mare.json.encode(out)
+"#,
+            )
+            .await,
+        )
+        .unwrap();
+        assert_eq!(
+            resolved,
+            json!({
+                "big-out": { "max_output": 65536, "message": 65536 },
+                "kept": { "max_output": 117964, "message": 13108 }
+            }),
+            "listed output capped at half the window; the user's max_output kept"
+        );
+
+        // dim crates/dim-agent-capabilities/tests/context_flow/product_summary.rs:1106-1133
+        // boundary rows (window, declared max_output) -> adopted max_output, as seeds a plugin
+        // declares; rows below mare's minimum context window (2048) are left out.
+        let rows: Vec<(i64, i64, i64)> = vec![
+            (131072, 131072, 65536),
+            (131072, 200000, 65536),
+            (32768, 65536, 16384),
+            (4000, 5000, 2000),
+            (8192, 4095, 4095),
+            (8192, 4096, 4096),
+            (8192, 4097, 4096),
+            (200000, 100000, 100000),
+            (400000, 128000, 128000),
+        ];
+        let seeds: Vec<String> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (w, d, _))| format!("{{ model_id = \"r{i}\", context_window = {w}, max_output = {d} }}"))
+            .collect();
+        let adopted: Vec<i64> = eval(
+            &h,
+            &format!(
+                r#"LLM:register_provider({{
+  provider = "allowance", route = "chat", stream = function() error("unused") end,
+  is_configured = function() return true end, models = {{ {} }},
+}})
+local out = {{}}
+for i = 0, {} do out[#out + 1] = assert(LLM:resolve("allowance/r" .. i)).max_output end
+return out"#,
+                seeds.join(", "),
+                rows.len() - 1
+            ),
+        )
+        .await;
+        assert_eq!(adopted, rows.iter().map(|r| r.2).collect::<Vec<_>>(), "rows {rows:?}");
+        h.shutdown().await;
+    })
+    .await
+}

@@ -139,3 +139,42 @@ fn secondary_read_policy_checks_preserve_not_found_vs_denied() {
         super::read::check_read_resolved(&policies, &plain.join("child"), &plain.join("child"), &ws_canon).unwrap_err();
     assert_eq!(err_notdir.kind, super::FsErrorKind::IoFailed, "got {err_notdir:?}");
 }
+
+fn utf16(text: &str, little_endian: bool) -> Vec<u8> {
+    let mut raw = if little_endian { vec![0xff, 0xfe] } else { vec![0xfe, 0xff] };
+    for unit in text.encode_utf16() {
+        raw.extend_from_slice(&if little_endian { unit.to_le_bytes() } else { unit.to_be_bytes() });
+    }
+    raw
+}
+
+/// A UTF-16 file with a BOM reads as its decoded lines, while `size` and `hash` stay those of
+/// the raw bytes (the read-before-edit record compares them with the file on disk).
+#[test]
+fn read_window_decodes_utf16_with_bom_and_hashes_the_raw_bytes() {
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    for little_endian in [true, false] {
+        let f = dir.path().join("u16.txt");
+        let raw = utf16("alpha\r\n中文\nlast", little_endian);
+        std::fs::write(&f, &raw).unwrap();
+        let (lines, total, size, hash) = super::read::read_window(&f, 1, 10, None, "u16.txt").unwrap();
+        assert_eq!(lines, vec!["alpha", "中文", "last"]);
+        assert_eq!(total, 3);
+        assert_eq!(size, raw.len() as u64);
+        assert_eq!(hash, hex::encode(Sha256::digest(&raw)));
+        // `max_bytes` bounds the raw size, not the decoded one (here 3 bytes per CJK char)
+        let cjk = utf16(&"中".repeat(100), little_endian);
+        std::fs::write(&f, &cjk).unwrap();
+        assert!(super::read::read_window(&f, 1, 10, Some(cjk.len() as u64), "u16.txt").is_ok());
+        let err = super::read::read_window(&f, 1, 10, Some(cjk.len() as u64 - 1), "u16.txt").unwrap_err();
+        assert_eq!(err.kind, super::FsErrorKind::TooLarge, "{err}");
+    }
+    // odd trailing byte, unpaired surrogate: not text, no replacement characters
+    let f = dir.path().join("bad.txt");
+    for bad in [vec![0xff, 0xfe, b'a', 0, b'b'], vec![0xff, 0xfe, 0x00, 0xd8, b'a', 0]] {
+        std::fs::write(&f, &bad).unwrap();
+        let err = super::read::read_window(&f, 1, 10, None, "bad.txt").unwrap_err();
+        assert_eq!(err.kind, super::FsErrorKind::NotText, "{err}");
+    }
+}

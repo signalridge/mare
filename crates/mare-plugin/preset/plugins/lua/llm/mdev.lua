@@ -172,6 +172,33 @@ function M.is_hidden_signal(e)
 	return false
 end
 
+local function rates(c)
+	return {
+		input = tonumber(c.input),
+		output = tonumber(c.output),
+		cache_read = tonumber(c.cache_read),
+		cache_write = tonumber(c.cache_write),
+	}
+end
+
+--- A models.dev `cost`: the flat per-million rates plus `tiers`, each `{ size, input?, output?,
+--- cache_read?, cache_write? }` priced for requests whose prompt exceeds `size`. Only models.dev
+--- tiers of `tier = { type = "context", size > 0 }` are kept.
+function M.cost_of(c)
+	local out = rates(c)
+	for _, t in ipairs(type(c.tiers) == "table" and c.tiers or {}) do
+		local tier = type(t) == "table" and type(t.tier) == "table" and t.tier or {}
+		local size = tonumber(tier.size)
+		if tier.type == "context" and size and size > 0 then
+			local r = rates(t)
+			r.size = size
+			out.tiers = out.tiers or {}
+			out.tiers[#out.tiers + 1] = r
+		end
+	end
+	return out
+end
+
 local index_cache = setmetatable({}, { __mode = "k" })
 
 local function build_provider_index(pm)

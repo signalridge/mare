@@ -392,11 +392,12 @@ return function(D)
 
 	local function loaded_sessions_info()
 		local host_loaded = ctx.kernel and ctx.kernel.list_sessions and ctx.kernel:list_sessions() or nil
-		local loaded_map, loaded_epochs, loaded_snapshot = {}, {}, {}
+		local loaded_map, loaded_epochs, loaded_snapshot, loaded_status = {}, {}, {}, {}
 		if type(host_loaded) == "table" then
 			for _, item in ipairs(host_loaded) do
 				if type(item) == "table" and type(item.session_id) == "string" and item.session_id ~= "" then
 					loaded_map[item.session_id] = true
+					loaded_status[item.session_id] = item.busy ~= nil and (item.busy and "busy" or "idle") or nil
 					if type(item.session_epoch) == "string" and item.session_epoch ~= "" then
 						loaded_epochs[item.session_id] = item.session_epoch
 					end
@@ -411,11 +412,10 @@ return function(D)
 			end)
 		elseif type(S.id) == "string" and S.id ~= "" then
 			local epoch = (ctx.kernel and ctx.kernel.session_epoch and ctx.kernel:session_epoch()) or nil
-			loaded_map[S.id] = true
-			loaded_epochs[S.id] = epoch
+			loaded_map[S.id], loaded_epochs[S.id] = true, epoch
 			loaded_snapshot[1] = { session_id = S.id, session_epoch = epoch or false }
 		end
-		return loaded_map, loaded_epochs, loaded_snapshot
+		return loaded_map, loaded_epochs, loaded_snapshot, loaded_status
 	end
 
 	function session.get(_, caller, session_id)
@@ -674,7 +674,7 @@ return function(D)
 			end
 		end
 
-		local loaded_map, loaded_epochs = loaded_sessions_info()
+		local loaded_map, loaded_epochs, _, loaded_status = loaded_sessions_info()
 		local busy_now = (ctx.agent and ctx.agent:activity().busy) == true
 		local default_row_cwd = unrestricted and (cwd_filter or mare.cwd) or ""
 		local query_scope = {
@@ -790,7 +790,7 @@ return function(D)
 					parent_session_id = parent_id,
 					leaf_entry_id = is_local and S.leaf or nil,
 					loaded = is_loaded,
-					status = is_local and (busy_now and "busy" or "idle") or nil,
+					status = is_local and (busy_now and "busy" or "idle") or loaded_status[sid],
 					ephemeral = is_local and (disabled == true) or nil,
 					archived = is_arch,
 					created_at_ms = created,

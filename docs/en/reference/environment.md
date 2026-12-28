@@ -37,10 +37,11 @@ Config layers apply in this order, later ones winning: option defaults, `state.j
 | `MARE_WATCHDOG_MS` | Per-callback limit in milliseconds for Lua code that never yields. Default 10000. The watchdog starts before `init.lua`, so it can only be set here or with `--set watchdog_ms=...`. |
 | `MARE_LUA_MEMORY_MB` | Memory limit in MiB for the Lua VM. The VM is created before `init.lua`, so it only takes effect here or with `--set lua_memory_mb=...`. |
 | `MARE_APPROVAL_POLICY` | Overrides the `approvals` plugin's `policy` option (`ask`, `never`, `untrusted`, or JSON for granular policies). |
+| `MARE_APPROVAL_RECONNECT_GRACE_MS` | How long, in milliseconds, a pending approval or UI request waits for an RPC client to reattach after the answering connection's transport drops (see [RPC](../integrate/rpc.md)). Default 5000; `0` turns the wait off; a value that is not a whole number uses the default. |
 | `MARE_WEB_SEARCH_PROVIDER`, `MARE_WEB_FETCH_PROVIDER` | Override the `web` plugin's `search_provider` and `fetch_provider` options. |
 | `MARE_MCP_CONFIG` | Path of an extra MCP configuration file. Its servers start only after approval (`--approve-mcps` approves them without asking). |
 | `MARE_DEV_PLUGINS` | A directory of built-in plugin sources to load from disk instead of the copies embedded in the binary. For working on mare itself. |
-| `MARE_OFFLINE` | Truthy (`1`, `true`, `yes`, `on`) runs in offline mode and disables background and CLI update checks. |
+| `MARE_OFFLINE` | Truthy (`1`, `true`, `yes`, `on`) runs in offline mode: disables background and CLI update checks and skips remote package and plugins-catalog clones (an already downloaded catalog stays listed). |
 | `MARE_NO_UPDATE_CHECK` | Truthy disables background and CLI update checks without forcing offline mode. |
 | `MARE_UPDATE_URL`, `MARE_UPDATE_DOWNLOAD_URL` | Override the release lookup API URL and archive/checksum download base URL used by `mare update` and update checks. |
 
@@ -64,7 +65,7 @@ A provider reads its key from, in order: the `api_key` option in `init.lua`, the
 | `ZHIPU_API_KEY` | Zhipu GLM (`zhipu-cn`) |
 | `OPENROUTER_API_KEY` | OpenRouter |
 
-An OpenAI-compatible provider you define can name its own variable with `api_key_env`. An `api_key` option that is the name of an environment variable is read from that variable. MCP server configuration can also pull values from the environment: `${VAR}`, `${env:VAR}` and `${VAR:-default}` in strings, `bearer_token_env_var`, and `env_http_headers`.
+An OpenAI-compatible provider you define can name its own variable with `api_key_env`. An `api_key` option, or a `mare.provider` `headers` or `query_params` value, that is the name of an environment variable is read from that variable. MCP server configuration can also pull values from the environment: `${VAR}`, `${env:VAR}` and `${VAR:-default}` in strings, `bearer_token_env_var`, and `env_http_headers`.
 
 ## Network and certificates
 
@@ -115,6 +116,7 @@ mare also recognizes a terminal from variables it sets, to pick key, image and c
 | Variable | Effect |
 |---|---|
 | `MARE_LOG` | Log filter for `<state>/log/mare.log`. A level (`debug`, `trace`) or per-module filters (`mare_binding=trace`). Default `info`. |
+| `MARE_WIRE_LOG` | A directory. Opt-in wire log that also works in release builds: every `mare.http` request, including provider HTTP calls, is appended with its response and timing to `<dir>/wire-<pid>.jsonl`, and so is a transport or authorization error that stops a request before the response headers. Secrets in URLs and bodies are redacted, only a few non-secret headers are kept, the directory is created private, and an entry that would still contain a detected secret is not written. Prompts, file contents and model output are recorded, so review the file before sharing it. The OpenAI Responses WebSocket is not recorded. |
 | `MARE_NO_HARDENING` | `1` skips the startup hardening: no core dumps, no debugger attach, and `LD_*` / `DYLD_*` variables removed from mare and its commands. |
 | `MARE_FRAME_LOG` | A file path. mare writes one render time in microseconds per line while the TUI runs. |
 | `MARE_SANDBOX_BACKEND` | `none` turns off the OS sandbox backend; `landlock` forces the Landlock backend on Linux. |

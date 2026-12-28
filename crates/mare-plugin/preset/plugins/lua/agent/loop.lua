@@ -18,7 +18,7 @@ return function(D)
 			return nil
 		end
 		S.turns = S.turns + 1
-		if S.turns > cfg.max_turns then
+		if cfg.max_turns ~= nil and S.turns > cfg.max_turns then
 			S.run_error = "max turns exceeded"
 			S.termination_reason = "turn_limit"
 			S.error_kind = "max_turns"

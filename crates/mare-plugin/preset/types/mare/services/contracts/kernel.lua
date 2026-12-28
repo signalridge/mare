@@ -158,6 +158,7 @@ return {
 				result = array(object({
 					session_id = string,
 					session_epoch = string,
+					busy = boolean,
 				}, { "session_id" })),
 			},
 			session_capacity = {

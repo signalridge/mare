@@ -52,14 +52,15 @@ ACP クライアントはエージェントをサブプロセスとして起動�
 
 | メッセージ | 種類 | 動作 |
 |---|---|---|
-| `initialize` | リクエスト | クライアントの要求バージョンとサーバーの `ProtocolVersion::LATEST` のうち低い方を返し、HTTP MCP、画像と埋め込みコンテキストのプロンプト、`loadSession`、セッションの一覧・再開・終了・フォークを宣言します。 |
+| `initialize` | リクエスト | クライアントの要求バージョンとサーバーの `ProtocolVersion::LATEST` のうち低い方を返し、HTTP MCP、画像と埋め込みコンテキストのプロンプト、`loadSession`、セッションの一覧・再開・終了・削除・フォークを宣言します。 |
 | `authenticate` | リクエスト | サーバーは認証を要求せず、空の成功応答を返します。 |
 | `session/new` | リクエスト | クライアントが送った `cwd` で新しい mare セッションを開始し、その ID を返します。 |
-| `session/load` | リクエスト | 保存済みの非アクティブなセッションを元の `cwd` で再開し、応答前に `session/update` で履歴を再生します（コンパクション済みのセッションでは圧縮後のコンテキストのみを再生します）。 |
+| `session/load` | リクエスト | 保存済みの非アクティブなセッションを元の `cwd` で再開し、応答前に `session/update` で履歴を再生します（現在のブランチを、コンパクションより前の会話も含めて再生します）。 |
 | `session/resume` | リクエスト | 保存済みの非アクティブなセッションを元の `cwd` で再開します。 |
 | `session/fork` | リクエスト | このサーバーでアクティブなセッション、または保存済みの非アクティブなセッションの履歴から、元のセッションの `cwd` で新しいセッションを開始し、その ID を返します。元のセッションは変わりません。履歴は再生されません。履歴を見るには、フォークを終了してから `session/load` を呼び出します。このメソッドは ACP ではまだ不安定 (unstable) とされています。 |
 | `session/list` | リクエスト | 保存済みの非アクティブなセッションを一覧表示します。`cwd` で絞り込むこともできます。 |
 | `session/close` | リクエスト | アクティブなセッションを終了します。 |
+| `session/delete` | リクエスト | `session/list` に出る保存済みの非アクティブなセッションを、その子エージェントセッションとともに完全に削除します。このサーバーでアクティブなセッションはビジーとして拒否されます。先に終了してください。 |
 | `session/set_config_option` | リクエスト | セッションのモデルまたは推論の強度を変更します。 |
 | `session/prompt` | リクエスト | 1 ターンを実行し、終了時に停止理由を返します。 |
 | `session/cancel` | 通知 | そのセッションで実行中のターンを中止します。 |
@@ -85,7 +86,7 @@ ACP クライアントはエージェントをサブプロセスとして起動�
 | `max_turn_requests` | `agent.max_turns` に達した。 |
 | `refusal` | プロバイダーが応答を拒否またはフィルターした。 |
 
-プロバイダーのエラーと永続化の失敗は、成功した `end_turn` ではなく、JSON-RPC の内部エラーとして返されます。未知のセッション ID は JSON-RPC エラー `-32002`（Resource not found）になります。すでにこのサーバーでアクティブなセッション、または別の mare プロセスにロックされているセッションに対して `session/load` または `session/resume` を呼び出すと、JSON-RPC エラー `-32602`（`Invalid params`）とともに構造化された `error.data`（`{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`）が返されます。
+プロバイダーのエラーと永続化の失敗は、成功した `end_turn` ではなく、JSON-RPC の内部エラーとして返されます。未知のセッション ID は JSON-RPC エラー `-32002`（Resource not found）になります。すでにこのサーバーでアクティブなセッション、または別の mare プロセスにロックされているセッションに対して `session/load`、`session/resume`、または `session/delete` を呼び出すと、JSON-RPC エラー `-32602`（`Invalid params`）とともに構造化された `error.data`（`{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`）が返されます。
 
 ### ストリーミング更新
 
@@ -99,6 +100,7 @@ ACP クライアントはエージェントをサブプロセスとして起動�
 | `tool_call_update` | ツール呼び出しの完了。`status` は `completed` または `failed` で、内容はツールのテキストおよび画像出力です。 |
 | `usage_update` | `last_context` と正の `context_window` を含む `usage/changed` を受けたときに、`used` と `size` を付けて送信します。 |
 | `config_option_update` | セッション中にモデルまたは推論強度が変更されたときに、更新後の `configOptions` を付けて送信します。 |
+| `session_info_update` | セッションの名前が変わったとき（`/name` やタイトルプラグインなど）に、新しい `title` を付けて送信します。空の名前では `title: null` を送ります。 |
 
 ツール呼び出しの `kind` はカーネルのツールメタデータから導出されます（`command_tool` が真なら `execute`、`side_effect` に応じて `read` / `edit`、それ以外や履歴再生でメタデータがない場合は `other`）。
 

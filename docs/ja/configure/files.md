@@ -135,7 +135,7 @@ mare -p --strict-config "summarize README.md"
 
 ## 機密値
 
-API キーを `init.lua` に書かないでください。`mare login` は認証情報を `~/.config/mare/auth.json` に保存します。プロバイダーの `api_key` には、環境変数の名前、またはキーを出力するコマンドを指定できます。
+API キーを `init.lua` に書かないでください。`mare login` は認証情報を `~/.config/mare/auth.json` に保存します。プロバイダーの `api_key`、および `headers` と `query_params` の各値には、環境変数の名前、またはその値を出力するコマンドを指定できます ([モデル](../use/models.md) を参照)。
 
 ```lua
 mare.provider("openai", {

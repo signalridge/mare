@@ -31,7 +31,7 @@ const BUILTIN_APPLY_REQUIRE_CAPS: &[(&str, u32)] = &[
     ("file-ref", 0),
     ("fs", 0),
     ("images", 0),
-    ("jobs", 5),
+    ("jobs", 6),
     ("keymap-default", 0),
     ("llm", 8),
     ("lua-console", 0),

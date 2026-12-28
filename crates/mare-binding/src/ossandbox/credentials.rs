@@ -23,13 +23,43 @@ const HOME_STORES: &[&str] = &[
     ".git-credentials",
     ".config/gcloud",
     ".config/gh",
+    // registry upload tokens; `.npmrc` / `.terraformrc` also carry tool configuration, so a
+    // mask would change `npm install` / terraform inside the sandbox: left to the user
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".pypirc",
 ];
 
-/// The default credential stores: those under `home` and mare's own credential files wherever
-/// `MARE_HOME` / XDG put them: `auth.json`, its `auth.json.bak` recovery copy and the MCP OAuth
-/// tokens in `<state>/mcp-oauth` (the same set the in-process sensitive-path reminder covers).
+/// Keyrings and browser profiles (cookies, saved logins) relative to the home directory, per OS
+/// (dim `crates/dim-agent-capabilities/src/host_platform/sandbox_policy.rs:31-41,312-328`).
+/// Windows' own profile directories live under `%LOCALAPPDATA%` / `%APPDATA%`: see
+/// `winsandbox::enhanced::default_deny_read`.
+#[cfg(target_os = "linux")]
+const OS_HOME_STORES: &[&str] = &[
+    ".local/share/keyrings",
+    ".mozilla/firefox",
+    ".config/google-chrome",
+    ".config/chromium",
+    ".config/BraveSoftware",
+];
+#[cfg(target_os = "macos")]
+const OS_HOME_STORES: &[&str] = &[
+    // not `Library/Keychains`: Keychain-backed credential helpers (git, gh) may open it in-process
+    "Library/Safari",
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Chromium",
+    "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Arc",
+    "Library/Application Support/Firefox",
+];
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+const OS_HOME_STORES: &[&str] = &[];
+
+/// The sandbox's default credential masks: the stores under `home` and mare's own credential
+/// files wherever `MARE_HOME` / XDG put them: `auth.json`, its `auth.json.bak` recovery copy and
+/// the MCP OAuth tokens in `<state>/mcp-oauth`.
 pub fn stores(home: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = HOME_STORES.iter().map(|p| home.join(p)).collect();
+    let mut v: Vec<PathBuf> = HOME_STORES.iter().chain(OS_HOME_STORES).map(|p| home.join(p)).collect();
     let auth = mare_shared::paths::auth_file();
     let mut bak = auth.clone().into_os_string();
     bak.push(".bak");

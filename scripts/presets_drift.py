@@ -174,14 +174,35 @@ def tracked_models_dev_ids(presets: dict[str, dict[str, Any]], extra: tuple[str,
     return sorted(ids)
 
 
-def _trim_cost(raw: Any) -> dict[str, float] | None:
-    if not isinstance(raw, dict):
-        return None
-    out: dict[str, float] = {}
+def _trim_rates(raw: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
     for k in ("input", "output", "cache_read", "cache_write"):
         v = raw.get(k)
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             out[k] = v
+    return out
+
+
+def _trim_cost(raw: Any) -> dict[str, Any] | None:
+    """Flat rates plus the context-size `tiers` (`{tier: {type: "context", size}, ...rates}`)."""
+    if not isinstance(raw, dict):
+        return None
+    out = _trim_rates(raw)
+    tiers = []
+    for t in raw.get("tiers") or []:
+        tier = t.get("tier") if isinstance(t, dict) else None
+        if not isinstance(tier, dict):
+            continue
+        size = tier.get("size")
+        if (
+            tier.get("type") == "context"
+            and isinstance(size, (int, float))
+            and not isinstance(size, bool)
+            and size > 0
+        ):
+            tiers.append({"tier": {"type": "context", "size": size}, **_trim_rates(t)})
+    if tiers:
+        out["tiers"] = tiers
     return out or None
 
 

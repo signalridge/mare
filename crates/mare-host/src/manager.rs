@@ -257,8 +257,8 @@ impl crate::RuntimeSet for HostManager {
         self.orchestrator.release(host, session_id)
     }
 
-    fn list(&self) -> Vec<crate::LoadedSessionEntry> {
-        self.orchestrator.list()
+    fn list(&self, local_session_id: Option<&str>) -> Vec<crate::LoadedSessionEntry> {
+        self.orchestrator.list(local_session_id)
     }
 }
 

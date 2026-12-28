@@ -373,6 +373,8 @@ impl App {
             return t.clone();
         }
         let mut t = self.ui.theme.read().unwrap().clone();
+        // fullscreen owns every row, so no terminal soft-wrap shows a cut code line's tail
+        t.md.wrap_code = self.fullscreen.is_some();
         if self.renderer.color == ColorMode::NoColor {
             // NO_COLOR: a selected row is reverse video, not a background
             let sel = t.style("MareSelection");

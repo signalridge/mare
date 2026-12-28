@@ -182,7 +182,7 @@ return function(D)
 							is_error = true,
 						}
 					end
-					local sok, path = pcall(mare.mcp.spill, bytes, "bin")
+					local sok, path = D.results.save_spill(bytes, "bin")
 					if not sok or type(path) ~= "string" or path == "" then
 						return {
 							content = ("MCP %s: failed to save binary resource %s: %s"):format(

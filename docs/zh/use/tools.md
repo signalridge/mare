@@ -14,7 +14,7 @@ mare 的全部内置工具都由 Lua 插件（`tools`、`tools-apply-patch`、`j
 | `bash` | `tools` | 在 OS 沙箱内的持久 shell 或任务跟踪进程中执行命令。 |
 | `powershell` | `tools` | Windows 下执行 PowerShell 命令（`powershell = "auto"` 默认开启，设 `"replace"` 可替代 `bash`）。 |
 | `job_output`、`job_list`、`job_write`、`job_kill` | `jobs` | 读取、列出、向标准输入写入（或发 EOF），以及停止后台任务。 |
-| `web_search`、`web_fetch` | `web` | 网页搜索或抓取 HTTP(S) 页面（内置 `web-fetch-http` 的 `http-text` 抓取后端，搜索可接 provider 原生或插件后端）。 |
+| `web_search`、`web_fetch` | `web` | 网页搜索或抓取 HTTP(S) 页面（`web_fetch` 使用内置 `web-fetch-http` 的 `http-text` 后端；只有插件注册了搜索后端时才提供 `web_search`）。 |
 | `tool_search` | `tools` | 按关键词或 `select:<name>` 检索延迟工具（如延迟暴露的 MCP 工具）并获取其输入 schema。 |
 | `call_tool` | `tools` | 在不支持原生会话中追加工具（`tool_update = "addition_only"`）的模型上按名称与参数代理调用延迟工具，保持 `tools[]` 不变以保全提示词缓存。 |
 | `subagent`、`subagent_*` | `subagent` | 创建与控制子代理（见[子代理与临时旁路对话](subagents.md)）。 |
@@ -65,6 +65,8 @@ mare.tool.command {
 ## 联网搜索与抓取
 
 `web` 与 `web-fetch-http` 插件提供 `web_search` 和 `web_fetch`。`web-fetch-http` 会拦截包含内嵌凭据的 URL 以及私有、回环、链路本地和云元数据 IP 地址（即便在 `auto` 预设下也是如此），外部网页返回的内容在送给模型前也会自动包裹一层“不可信数据”提示。
+
+`web_fetch` 开箱即用，走内置的 `http-text` 后端。mare 不自带 `web_search` 后端：只有插件通过 [`ctx.web:register_search`](../extend/lua-api.md) 注册了后端，或 RPC 客户端调用了 [`web.register_search`](../reference/rpc.md)，才会提供这个工具。在 OpenAI 模型上，`provider-openai` 的 [`web_search`](../configure/options.md) 选项会改用 OpenAI 托管搜索，它与 `web` 插件的选项相互独立。
 
 在会话内用 `/web` 查看或切换后端：
 

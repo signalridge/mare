@@ -315,7 +315,10 @@ pub(crate) fn probe_unix() -> Backend {
     {
         let mut args: Vec<&str> = bwrap_base_args().to_vec();
         args.extend(["--", "true"]);
-        if ok(bwrap_exec(), &args) {
+        let outcome = super::bwrap_probe::run(bwrap_exec(), &args);
+        let usable = outcome == super::bwrap_probe::BwrapProbe::Ok;
+        super::bwrap_probe::record(outcome);
+        if usable {
             return Backend::Bwrap;
         }
         if let Some(abi) = landlock_abi() {

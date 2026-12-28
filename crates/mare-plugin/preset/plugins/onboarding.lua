@@ -75,7 +75,15 @@ return {
 			end
 			local ok, err = pcall(ctx.llm.login, ctx.llm, p.name)
 			if not ok then
-				mare.ui.notify("Login failed: " .. tostring(err) .. " — try /login later", "error")
+				-- Esc at the key prompt is a skip, not a failure: /login does it later
+				local cancelled = type(err) == "table"
+					and (err.code == "cancelled" or (type(err.data) == "table" and err.data.cancelled == true))
+				if not cancelled then
+					mare.ui.notify(
+						"Login failed: " .. require("mare_lib").error_message(err) .. " — try /login later",
+						"error"
+					)
+				end
 				return nil
 			end
 			-- Fetch live GET /models before opening the default-model picker so providers that

@@ -52,7 +52,11 @@ return {
 			unknown_effort = { doc = "the effort is not a level or option of the current model" },
 			unknown_provider = { doc = "no provider with that name, or it has no login" },
 			needs_ui = { doc = "an interactive login needs a connected UI or an explicit key" },
-			login_failed = { doc = "the login did not complete; the message says why" },
+			login_failed = {
+				doc = "the login did not complete; the message says why. `data.cancelled` is true when the user "
+					.. "dismissed a login prompt",
+				data = object({ cancelled = boolean }),
+			},
 			no_model = { doc = "no model configured or selected" },
 			auth = { doc = "provider rejected credentials or authentication is required" },
 			quota = { doc = "provider account or billing quota exhausted" },

@@ -18,13 +18,36 @@ return function(D)
 		return not (ok and type(model) == "table" and lib.model_images(model) == false)
 	end
 
+	--- `data` in the session's spill store (released with the session and swept by age, like
+	--- bash spills); `<state>/mcp-output` only when there is no spill service or it fails
+	local function save_spill(data, kind)
+		local spill = D.svc.spill
+		if spill then
+			local session = D.svc.session
+			local info = session and session:info()
+			local owner = (type(info) == "table" and type(info.session_id) == "string" and info.session_id ~= "")
+					and info.session_id
+				or "host"
+			local ok, saved
+			if kind == "bin" then
+				ok, saved = pcall(spill.save_bytes, spill, owner, data, { suggested_name = "mcp.bin" })
+			else
+				ok, saved = pcall(spill.save_owned, spill, owner, data, { suggested_name = "mcp.txt" })
+			end
+			if ok and type(saved) == "table" and type(saved.path) == "string" and saved.path ~= "" then
+				return true, saved.path
+			end
+		end
+		return pcall(mare.mcp.spill, data, kind)
+	end
+
 	--- long text: middle cut, full text in a private file named in the result
 	local function limit_text(text)
 		local limit = cfg.text_limit or 20480
 		if #text <= limit then
 			return text
 		end
-		local ok, path = pcall(mare.mcp.spill, text, "txt")
+		local ok, path = save_spill(text, "txt")
 		if not ok or type(path) ~= "string" or path == "" then
 			error("MCP result could not be saved; refusing to return a truncated result: " .. tostring(path))
 		end
@@ -124,6 +147,7 @@ return function(D)
 	return {
 		images_supported = images_supported,
 		limit_text = limit_text,
+		save_spill = save_spill,
 		content_of = content_of,
 		validate_image = validate_image,
 	}

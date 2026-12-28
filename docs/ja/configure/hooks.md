@@ -127,7 +127,7 @@ mare.plugin("notify", {
 
 ### `tmux` 内での通知設定
 
-`TMUX` が設定されている場合、mare は OSC 通知シーケンス (`OSC 9`、`OSC 777`、Kitty `OSC 99`) を tmux の DCS パススルー (`\x1bPtmux;...\x1b\\`) で包んで出力します。tmux は既定でパススルーを無効にしており、`notify` も既定で `bell = false` のため、初期状態の tmux 環境ではデスクトップ通知もベルも届きません。次のいずれかを設定してください。
+`TMUX` が設定されている場合、mare は OSC 通知シーケンス (`OSC 9`、`OSC 777`、Kitty `OSC 99`) を tmux の DCS パススルー (`\x1bPtmux;...\x1b\\`) で包んで出力します。tmux は既定でパススルーを無効にしているため、初期状態の tmux 環境ではデスクトップ通知は表示されません。mare が外側のターミナルを判別できないときは代わりにベルを鳴らし、判別できたとき (たとえば `LC_TERMINAL=iTerm2` や `KITTY_WINDOW_ID` を引き継いでいる場合) は tmux に破棄される OSC パススルーだけを送ります。通知を受け取るには、次のいずれかを設定してください。
 
 - **tmux で DCS パススルーを有効にする** (`~/.tmux.conf` に追記し、`tmux source-file ~/.tmux.conf` で再読み込み):
 
@@ -135,7 +135,7 @@ mare.plugin("notify", {
   set -g allow-passthrough on
   ```
 
-  非表示またはバックグラウンドのペイン・ウィンドウからの通知も外側のターミナルへ届けたい場合は、`allow-passthrough all` を指定してください。
+  非表示またはバックグラウンドのペイン・ウィンドウからの通知も外側のターミナルへ届けたい場合は、`allow-passthrough all` を指定してください。mare が外側のターミナルを判別できずベルだけを鳴らす場合は、`protocol = "osc9"` (または `"osc777"` / `"osc99"`) を設定するとその OSC 通知を送ります。
 - **端末ベルを使う**: `mare.plugin("notify", { ... })` で `bell = true` (OSC シーケンスの後に `BEL` も送出) または `protocol = "bel"` (OSC パススルーを使わず `BEL` のみ送出) を設定します。
 - **外部コマンドを使う**: 下の `notify.cmd` を設定し、端末のパススルーに依存せず直接通知コマンドを起動します。
 

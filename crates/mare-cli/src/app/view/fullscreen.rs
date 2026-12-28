@@ -1,7 +1,7 @@
 //! Fullscreen alternate-screen viewport with a pinned bottom composer/dock.
 
 use super::overlay::{NoticeTarget, OverlayBounds, overlay_popup};
-use super::selection::highlight_selection;
+use super::selection::{TranscriptRows, highlight_selection};
 use crate::app::*;
 use mare_shared::layout::{RegionLines, StackRegion, clip_regions};
 
@@ -49,6 +49,8 @@ pub(in crate::app) struct FullscreenState {
     pub(in crate::app) last_total_rows: usize,
     pub(in crate::app) last_width: usize,
     last_ranges: Vec<(usize, usize, usize)>,
+    /// the transcript rows of the last frame (cached prefix, live suffix) a drag selects over
+    pub(in crate::app) last_rows: Option<TranscriptRows>,
     cache: Option<FullscreenBlockCache>,
     pub(in crate::app) external_lines: Vec<(usize, Line)>,
     /// Previously emitted ANSI rows for per-row diffing.
@@ -70,6 +72,7 @@ impl FullscreenState {
             last_total_rows: 0,
             last_width: 0,
             last_ranges: Vec::new(),
+            last_rows: None,
             cache: None,
             external_lines: Vec::new(),
             frame: Vec::new(),
@@ -101,6 +104,7 @@ impl FullscreenState {
         self.last_top = 0;
         self.last_total_rows = 0;
         self.last_ranges.clear();
+        self.last_rows = None;
         self.cache = None;
         self.external_lines.clear();
         self.invalidate_frame();
@@ -402,6 +406,9 @@ impl App {
         let (prefix, suffix, total, top, unseen, scrolled_up) = {
             let _vp = mare_tui::image::viewport_rows(viewport_h.max(1));
             let fs = self.fullscreen.as_mut().expect("fullscreen active");
+            // Drop last frame's share of the cached prefix so the `make_mut` calls below append in
+            // place instead of deep-copying the whole transcript.
+            fs.last_rows = None;
             let stale = fs.cache.as_ref().is_none_or(|c| {
                 c.width != w
                     || c.theme_gen != theme_gen
@@ -494,6 +501,9 @@ impl App {
         mare_tui::image::strip_clipped_raw_images(&mut screen);
         while screen.len() < viewport_h {
             screen.push(Line::empty());
+        }
+        if let Some(fs) = self.fullscreen.as_mut() {
+            fs.last_rows = Some((prefix, Arc::new(suffix)));
         }
 
         let emit_reflow = self.fullscreen.as_mut().is_some_and(|fs| std::mem::take(&mut fs.pending_reflow_emit));
@@ -612,6 +622,9 @@ impl App {
 
         // 7. Record the pre-overlay screen for drag-selection copying. While dragging, render from
         //    the frozen pre-overlay snapshot so the highlighted text matches what will be copied.
+        if self.select.transcript_width().is_some_and(|sel_w| sel_w != w) {
+            self.leave_select_mode();
+        }
         if let Some(sel) = self.select.sel {
             if let Some((snap, _, _)) = self
                 .select
@@ -621,7 +634,9 @@ impl App {
             {
                 screen = snap.clone();
             }
-            if let Some((a, b)) = sel.range() {
+            if let Some((a, b)) = sel.range()
+                && !self.select.draw_transcript_selection(&mut screen, (a, b), w)
+            {
                 highlight_selection(&mut screen, a, b, w);
             }
         }

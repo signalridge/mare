@@ -134,6 +134,8 @@ fn rpc_login_cancelled_in_the_ui_leaves_no_credential() {
 
     let error = client.call_err("llm.login", json!({ "provider": "openai", "method": "api_key" }));
     assert_eq!(error["data"]["code"], "llm.login_failed", "{error}");
+    assert_eq!(error["message"], "login cancelled", "{error}");
+    assert_eq!(error["data"]["data"], json!({ "cancelled": true }), "{error}");
     assert_eq!(prompts.lock().unwrap().len(), 1, "login must reach the UI prompt");
     assert_eq!(rpc_openai_provider(&mut client)["logged_in"], false);
     assert!(!root.path().join("home/config/auth.json").exists(), "cancelled login wrote auth.json");

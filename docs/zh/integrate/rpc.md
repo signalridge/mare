@@ -211,7 +211,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 
 `session_allowed` 为 `false` 时（参数受保护，或权限请求的范围是本轮），mare 会把 `allow_session` 和 `allow_amend` 按 `allow` 执行：只运行一次；对 `request_permissions` 调用则只授予本轮。这时客户端应只提供 `allow`、`deny` 和 `abort`。没有这个字段时（较旧的 mare），按 `true` 处理。
 
-没有回答、回答无效、超时或断开都计为 `deny`。mare 不认识的决定值会被拒绝，并按 `deny` 处理。网络访问需要明确的肯定回答；弃权的监听器不会授予它。
+没有回答、回答无效、超时或断开都计为 `deny`。断开有一个延后处理的例外：如果应答审批的连接在请求待处理时传输断开（例如 `mare web` 页面重新加载），mare 会在重连宽限期内保留该请求（默认 5 秒，用 `MARE_APPROVAL_RECONNECT_GRACE_MS` 设置；`0` 关闭），并把 `approval.request` 重新发给下一个在 `initialize` 或 `connection.set_capabilities` 中声明 `capabilities.approvals` 的连接。待处理的 UI 请求也会这样保留。如果期限内没有这样的连接，或者这一轮先被取消、会话先发生切换，该请求计为 `deny`。关闭拥有 mare 进程的主 stdio 连接不会被保留。mare 不认识的决定值会被拒绝，并按 `deny` 处理。网络访问需要明确的肯定回答；弃权的监听器不会授予它。
 
 ### 钩子的回答
 
@@ -227,6 +227,8 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 | 策略钩子和 `approval.request` | `deny`。 |
 | `serial` 和 `waterfall` 钩子 | 错误会传给分发方。 |
 | UI 调用 | 已取消。 |
+
+传输断开时，`approval.request` 和 UI 调用要等过“审批”一节所述的重连宽限期后才得到上述结果。
 
 ## 通知
 

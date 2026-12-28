@@ -76,7 +76,7 @@ MCP 插件选项有 `tier`（默认 `deferred`）、`startup_timeout_ms`、`call
 
 ## 批准项目服务器
 
-来自 `$MARE_MCP_CONFIG`、`.mcp.json` 或 `.mare/mcp.json` 的服务器在你批准之前不会启动，因为打开一个仓库不应该运行其中的命令。批准结果按服务器名称加一个哈希记录在 `~/.local/state/mare/mcp-approvals.json` 中。该哈希覆盖执行、鉴权、传输与暴露配置：`command`、`args`、`env`、`env_file`、`env_include`、`env_exclude`、`cwd`、`url`、`headers`、`env_http_headers`、`bearer_token`、`bearer_token_env_var`、`oauth`、`tls`、`type`、`tier`、`tools`、`enabled_tools`、`disabled_tools`、`enabled`、`required`、`description` 以及任何项目覆盖层。修改其中任意字段都会改变哈希并触发重新审批。来自项目的 stdio 服务器还要求该项目已被[信任](permissions.md)。
+来自 `$MARE_MCP_CONFIG`、`.mcp.json` 或 `.mare/mcp.json` 的服务器在你批准之前不会启动，因为打开一个仓库不应该运行其中的命令。批准结果按服务器名称加一个哈希记录在 `~/.local/state/mare/mcp-approvals.json` 中。该哈希覆盖执行、鉴权、传输与暴露配置：`command`、`args`、`env`、`env_file`、`env_include`、`env_exclude`、`cwd`、`url`、`headers`、`env_http_headers`、`bearer_token`、`bearer_token_env_var`、`oauth`、`tls`、`type`、`tier`、`tools`、`enabled_tools`、`disabled_tools`、`enabled`、`required`、`description` 以及任何项目覆盖层。修改其中任意字段都会改变哈希并触发重新审批。来自项目的 stdio 服务器还要求该项目已被[信任](permissions.md)。在报告 `fs_protect` 的后端上，沙箱中的命令无法修改已存在的项目 `.mcp.json`，但可以创建缺失的 `.mcp.json`；其中的服务器仍要等待这项批准（见[权限](permissions.md)）。
 
 - 交互式：`/mcp enable <server>`，或在 `/mcp` 中选择该服务器并选择 Enable。
 - 无界面：传入 `--approve-mcps` 可批准全部。这会把同样的批准结果写入 `mcp-approvals.json`，所以之后的运行（无界面或交互式）会直接启动这些服务器而不再询问，直到哈希改变：

@@ -158,7 +158,13 @@ return function(D)
 		local p = providers[name]
 		local prefixes = p and type(p.key_prefixes) == "table" and #p.key_prefixes > 0 and p.key_prefixes or nil
 		local placeholder = prefixes and (table.concat(prefixes, ", ") .. "...") or nil
-		local key = lio.key or lio.ask(title or (name .. " API key"), { secret = true, placeholder = placeholder })
+		local key, why = lio.key, nil
+		if key == nil then
+			key, why = lio.ask(title or (name .. " API key"), { secret = true, placeholder = placeholder })
+		end
+		if key == nil and (why == "cancelled" or why == "interrupted") then
+			lib.fail("llm.login_failed", "login cancelled", { cancelled = true })
+		end
 		key = key and key:match("^%s*(.-)%s*$")
 		if not key or key == "" then
 			lib.fail("llm.login_failed", "no API key given")
@@ -251,7 +257,7 @@ return function(D)
 			lib.fail("cancelled", "login cancelled")
 		end
 		if res == false then
-			lib.fail("llm.login_failed", "login cancelled")
+			lib.fail("llm.login_failed", "login cancelled", { cancelled = true })
 		end
 		key_cache[name] = nil
 		ctx.bus:emit("llm/providers-changed")

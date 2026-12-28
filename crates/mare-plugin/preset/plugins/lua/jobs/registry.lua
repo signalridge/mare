@@ -1,8 +1,8 @@
--- jobs.registry: the job table, the `jobs` service, exit guard, disposal and resume;
+-- jobs.registry: the job table, the `jobs` service, disposal and resume;
 -- part of the `jobs` plugin (plugins/jobs.lua), loaded at the start of its apply.
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
-	local now, owner_of, status_text, elapsed = D.format.now, D.format.owner_of, D.format.status_text, D.format.elapsed
+	local now, owner_of, status_text = D.format.now, D.format.owner_of, D.format.status_text
 	local notify = D.notify.notify
 	local lib = require("mare_lib")
 	local session_identity = lib.session_identity
@@ -44,22 +44,17 @@ return function(D)
 	end
 	D.belongs_to_current = belongs_to_current
 
-	-- exiting with jobs running asks first: the frontend sends a
-	-- user's exit through `app/exit-requested` while the guard is on
-	local guarded = false
-	local function sync_exit_guard()
-		local any = false
-		for _, j in pairs(jobs) do
-			if j.status == "running" and belongs_to_current(j) then
-				any = true
-				break
+	local function running_jobs()
+		local running = {}
+		for _, id in ipairs(order) do
+			local j = jobs[id]
+			if j and j.status == "running" then
+				running[#running + 1] = j
 			end
 		end
-		if any ~= guarded and ui.exit_guard then
-			guarded = any
-			pcall(ui.exit_guard, any)
-		end
+		return running
 	end
+	local sync_exit_guard = require("jobs.exit_guard")(D, running_jobs).sync
 
 	local function public_job(job)
 		return {
@@ -556,9 +551,6 @@ return function(D)
 	}
 	ctx:effect(function()
 		return function()
-			if guarded then
-				pcall(ui.exit_guard, false)
-			end
 			if unload_cancel then
 				unload_cancel:cancel()
 			end
@@ -634,53 +626,6 @@ return function(D)
 			sync_exit_guard()
 		end
 	end
-
-	-- a user's exit while jobs run: list them, leave only once confirmed. The jobs end with the
-	-- process group at exit and stay open in the session, so a resume reports them (below).
-	local asking = false
-	ctx:on("app/exit-requested", function()
-		if asking then
-			return
-		end
-		local running = {}
-		for _, id in ipairs(order) do
-			local j = jobs[id]
-			if j and j.status == "running" then
-				running[#running + 1] = j
-			end
-		end
-		if #running == 0 then
-			ui.exit({ force = true })
-			return
-		end
-		asking = true
-		local _asking_guard <close> = require("mare_lib").guard(function()
-			asking = false
-		end)
-		local lines = {}
-		for i, j in ipairs(running) do
-			if i > 8 then
-				lines[#lines + 1] = ("  … and %d more"):format(#running - 8)
-				break
-			end
-			lines[#lines + 1] = ("  %s  %s (%s)"):format(j.job_id, j.description or j.kind, elapsed(j))
-		end
-		local ok, yes = pcall(
-			ui.confirm,
-			("%d background job%s still running — exit and stop %s?\n%s"):format(
-				#running,
-				#running == 1 and " is" or "s are",
-				#running == 1 and "it" or "them",
-				table.concat(lines, "\n")
-			),
-			false
-		)
-		_asking_guard:release()
-		-- a confirmation that can't be shown must never trap the user
-		if yes or not ok then
-			ui.exit({ force = true })
-		end
-	end)
 
 	local function drain_jobs(drop_all)
 		local kept = {}

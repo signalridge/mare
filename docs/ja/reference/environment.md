@@ -17,11 +17,13 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 | `XDG_CACHE_HOME` | キャッシュディレクトリは `$XDG_CACHE_HOME/mare` になります。既定は `~/.cache/mare`。 |
 | `HOME`、`USERPROFILE` | 上記の既定値の元になるホームディレクトリで、パス中の `~` の元でもあります。`USERPROFILE` は Windows でのフォールバックです。 |
 | `XDG_RUNTIME_DIR` | Unix のランタイムディレクトリ。askpass ソケットやサンドボックスのネットワーク名前空間パスに使われます。 |
-| `TMPDIR` | サンドボックスの書き込み可能 / 許可パスに含まれる一時ディレクトリのルート。 |
+| `TMPDIR` | 書き込み可能 / 許可パスに含まれる一時ディレクトリのルート。有効な場合はサンドボックス化されたコマンド内にバインドまたは作成されます。 |
 | `MARE_INSTALL_DIR` | `mare update` やインストールチャネル検出が参照するインストールディレクトリを上書きします。 |
 | `HOMEBREW_PREFIX`、`SCOOP`、`SCOOP_GLOBAL`、`LOCALAPPDATA` | インストールチャネル (Homebrew、Scoop) や Windows Terminal 設定の検出時に参照されるディレクトリ。 |
 
 空の値は、未設定として扱われます。
+
+> **Linux での `/tmp` と `TMPDIR` の分離:** Linux (`bwrap`) の `workspace-write` では、サンドボックス化されたコマンド内の `/tmp` はプライベートな一時的 `--tmpfs /tmp` です。ホスト側のツール (`read`、`write`、`edit`) が `/tmp` に作成したファイルはサンドボックス化されたコマンドの `/tmp` からは見えず、コマンドが `/tmp` に直接書き込んだファイルはホストに残りません。`TMPDIR` が `/tmp` 以外の絶対パスに設定されている場合 (かつ `exclude_tmpdir_env_var` で除外されていない場合)、mare は既存のディレクトリを (`/tmp` の外でも `/tmp` の下でも) バインドマウントするか、存在しない `TMPDIR` サブディレクトリをサンドボックスのプライベートな `/tmp` 内に作成し、`/tmp` の残りは分離したままにします。
 
 ## 設定
 
@@ -35,10 +37,11 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 | `MARE_WATCHDOG_MS` | yield しない Lua コードに対する、コールバックごとのミリ秒単位の上限。既定は 10000。ウォッチドッグは `init.lua` の前に起動するため、ここか `--set watchdog_ms=...` でしか設定できません。 |
 | `MARE_LUA_MEMORY_MB` | Lua VM のメモリ上限 (MiB)。Lua VM は `init.lua` の前に作成されるため、ここか `--set lua_memory_mb=...` でのみ有効になります。 |
 | `MARE_APPROVAL_POLICY` | `approvals` プラグインの `policy` 承認ポリシー (`ask`、`never`、`untrusted`、または細粒度 JSON) を上書きします。 |
+| `MARE_APPROVAL_RECONNECT_GRACE_MS` | 応答中の接続のトランスポートが切れたあと、保留中の承認や UI リクエストが RPC クライアントの再接続を待つ時間 (ミリ秒、[RPC](../integrate/rpc.md) を参照)。既定は 5000 です。`0` で待機を無効にし、整数でない値は既定値として扱われます。 |
 | `MARE_WEB_SEARCH_PROVIDER`、`MARE_WEB_FETCH_PROVIDER` | `web` プラグインの `search_provider` と `fetch_provider` オプションを上書きします。 |
 | `MARE_MCP_CONFIG` | 追加の MCP 設定ファイルのパス。そのサーバーは承認後にのみ起動します (`--approve-mcps` を指定すると、確認なしで承認されます)。 |
 | `MARE_DEV_PLUGINS` | バイナリに埋め込まれたコピーの代わりに、ディスクから読み込む組み込みプラグインのソースのディレクトリ。mare 自体の開発用です。 |
-| `MARE_OFFLINE` | 真値 (`1`、`true`、`yes`、`on`) でオフラインモードとなり、バックグラウンドと CLI の更新確認を無効にします。 |
+| `MARE_OFFLINE` | 真値 (`1`、`true`、`yes`、`on`) でオフラインモードとなり、バックグラウンドと CLI の更新確認を無効にし、リモートのパッケージとプラグインカタログのクローンを行いません (ダウンロード済みのカタログは引き続き一覧に表示されます)。 |
 | `MARE_NO_UPDATE_CHECK` | 真値でオフラインモードを強制せずにバックグラウンドと CLI の更新確認を無効にします。 |
 | `MARE_UPDATE_URL`、`MARE_UPDATE_DOWNLOAD_URL` | `mare update` や更新確認が使うリリース参照 API URL とアーカイブ / チェックサムのダウンロードベース URL を上書きします。 |
 
@@ -62,7 +65,7 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 | `ZHIPU_API_KEY` | Zhipu GLM (`zhipu-cn`) |
 | `OPENROUTER_API_KEY` | OpenRouter |
 
-自分で定義した OpenAI 互換のプロバイダーは、`api_key_env` で独自の変数を指定できます。環境変数の名前である `api_key` オプションは、その変数から読み取られます。MCP サーバーの設定も、環境から値を取り込めます。文字列内の `${VAR}`、`${env:VAR}`、`${VAR:-default}`、`bearer_token_env_var`、`env_http_headers` です。
+自分で定義した OpenAI 互換のプロバイダーは、`api_key_env` で独自の変数を指定できます。環境変数の名前である `api_key` オプション、および `mare.provider` の `headers` や `query_params` の値は、その変数から読み取られます。MCP サーバーの設定も、環境から値を取り込めます。文字列内の `${VAR}`、`${env:VAR}`、`${VAR:-default}`、`bearer_token_env_var`、`env_http_headers` です。
 
 ## ネットワークと証明書
 
@@ -113,6 +116,7 @@ mare は、キー、画像、クリップボードの動作を選ぶために、
 | 変数 | 効果 |
 |---|---|
 | `MARE_LOG` | `<state>/log/mare.log` のログフィルター。レベル (`debug`、`trace`) またはモジュールごとのフィルター (`mare_binding=trace`)。既定は `info`。 |
+| `MARE_WIRE_LOG` | ディレクトリ。オプトインのワイヤーログで、リリースビルドでも動作します。すべての `mare.http` リクエスト (プロバイダーの HTTP 呼び出しを含む) が、レスポンスとタイミングとともに `<dir>/wire-<pid>.jsonl` に追記されます。レスポンスヘッダーより前にリクエストを止めたトランスポートエラーや認可エラーも記録されます。URL とボディ内のシークレットは伏せられ、シークレットを含まない少数のヘッダーだけが残り、ディレクトリはプライベートな権限で作成され、検出されたシークレットがまだ含まれるエントリは書き込まれません。プロンプト、ファイルの内容、モデルの出力は記録されるので、共有する前にファイルを確認してください。OpenAI Responses WebSocket は記録されません。 |
 | `MARE_NO_HARDENING` | `1` で起動時のハードニングをスキップします。コアダンプの禁止、デバッガーのアタッチの禁止、mare とそのコマンドからの `LD_*` / `DYLD_*` 変数の削除が行われなくなります。 |
 | `MARE_FRAME_LOG` | ファイルパス。TUI の実行中、mare は 1 行につき 1 回分の描画時間 (マイクロ秒) を書き込みます。 |
 | `MARE_SANDBOX_BACKEND` | `none` で OS サンドボックスのバックエンドを無効にし、Linux で `landlock` を指定すると Landlock バックエンドを強制します。 |

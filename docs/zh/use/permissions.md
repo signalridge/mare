@@ -46,7 +46,7 @@ mare.plugin("permissions", {
 
 相对路径的额外可写目录会按工作目录解析。不存在或不是目录的会被跳过并给出提示，`mare doctor` 会标出。已存在但本身是符号链接、或位于符号链接之后的目录，会被沙箱策略拒绝而不是跳过；请使用它的物理路径。配置 `deny_read` 时需要同时设置 `accept_partial = { "fs_deny_read" }`，因为各后端尚未验证路径变更、别名或特殊挂载（在 Windows 上还需运行 `mare sandbox setup` 以通过增强层级 ACL 强制生效）。`network` 可以是 `true`（开放）、`false`（阻止），或包含 `allow`、`deny`、`default` 和 `allow_local` 的表。表会通过本地过滤代理强制执行；见下文的网络策略。
 
-在 Linux（bubblewrap）和 macOS（Seatbelt）上，受限命令无法读取标准凭据存储：`~/.ssh`、`~/.aws`、`~/.azure`、`~/.gnupg`、`~/.kube`、`~/.docker`、`~/.netrc`、`~/.git-credentials`、`~/.config/gcloud`、`~/.config/gh`，以及 mare 自己的凭据文件（`auth.json`、它的恢复副本 `auth.json.bak`，以及状态目录下 `mcp-oauth` 中的 MCP OAuth 令牌）。Windows 增强层级会隐藏同样的路径（可用 `mare sandbox setup --no-default-deny-read` 关闭）。Linux 和 macOS 上没有整体关闭的开关，只能逐个重新开放存储。若要让命令使用某个存储，例如通过 SSH 执行 `git push` 需要的 `~/.ssh`，把该路径加入 `readable`。在 `readable` 中写入存储内的任意路径（例如 `~/.ssh/known_hosts`）会重新开放整个存储，包括私钥。可写目录位于某个凭据存储内部时，该存储也保持可读。会话中批准的读取不会重新开放存储，只有 `readable` 可以。仅有 Landlock 时以及 Windows 默认层级无法隐藏这些路径。
+在 Linux（bubblewrap）和 macOS（Seatbelt）上，受限命令无法读取标准凭据存储：`~/.ssh`、`~/.aws`、`~/.azure`、`~/.gnupg`、`~/.kube`、`~/.docker`、`~/.netrc`、`~/.git-credentials`、`~/.config/gcloud`、`~/.config/gh`、`~/.cargo/credentials`、`~/.cargo/credentials.toml`、`~/.pypirc`；Linux 上还有密钥环和浏览器配置目录 `~/.local/share/keyrings`、`~/.mozilla/firefox`、`~/.config/google-chrome`、`~/.config/chromium`、`~/.config/BraveSoftware`；macOS 上还有浏览器配置目录 `~/Library/Safari`，以及 `~/Library/Application Support` 下的 `Google/Chrome`、`Chromium`、`BraveSoftware`、`Arc`、`Firefox`；以及 mare 自己的凭据文件（`auth.json`、它的恢复副本 `auth.json.bak`，以及状态目录下 `mcp-oauth` 中的 MCP OAuth 令牌）。Windows 增强层级会隐藏除 Linux 和 macOS 配置目录以外的同样路径，外加 Windows 自己的浏览器配置目录（Chrome、Edge、Brave、Firefox）和 Windows 凭据（可用 `mare sandbox setup --no-default-deny-read` 关闭）。Linux 和 macOS 上没有整体关闭的开关，只能逐个重新开放存储。若要让命令使用某个存储，例如通过 SSH 执行 `git push` 需要的 `~/.ssh`，把该路径加入 `readable`。在 `readable` 中写入存储内的任意路径（例如 `~/.ssh/known_hosts`）会重新开放整个存储，包括私钥。可写目录位于某个凭据存储内部时，该存储也保持可读。会话中批准的读取不会重新开放存储，只有 `readable` 可以。仅有 Landlock 时以及 Windows 默认层级无法隐藏这些路径。
 
 ## 审批
 
@@ -146,7 +146,7 @@ mare --no-trust       # distrust it for this run, whatever was saved
 
 ## 操作系统沙箱
 
-沙箱使用会话当前的预设，限制 mare 为工具启动的进程（`bash` 工具、其他命令工具），以及 mare 自身文件原语发起的文件访问。有三个级别：`read-only`、`workspace-write` 和 `danger-full-access`。在 `workspace-write` 中，可写根目录是工作目录、通过 `--add-dir` 或 `/add-dir` 追加的工作区目录（须为已存在、无符号链接且不与宿主或项目受保护路径重叠的绝对物理目录）、平台的临时区域以及 `writable`。在工作区内，当后端报告 `fs_protect` 时，`.git`、`.mare` 和 `.agents` 对受限制的进程保持只读，不存在的 `.mare` 或 `.agents` 也无法被创建；Landlock 和 Windows 层级没有这项能力。
+沙箱使用会话当前的预设，限制 mare 为工具启动的进程（`bash` 工具、其他命令工具），以及 mare 自身文件原语发起的文件访问。有三个级别：`read-only`、`workspace-write` 和 `danger-full-access`。在 `workspace-write` 中，可写根目录是工作目录、通过 `--add-dir` 或 `/add-dir` 追加的工作区目录（须为已存在、无符号链接且不与宿主或项目受保护路径重叠的绝对物理目录）、平台的临时区域以及 `writable`。在工作区内，当后端报告 `fs_protect` 时，`.git`、`.mare` 和 `.agents` 对受限制的进程保持只读，不存在的 `.mare` 或 `.agents` 也无法被创建；Landlock 和 Windows 层级没有这项能力。当项目资源根目录（向上直到 git 根目录、最近的 `.mare/` 或 `.mcp.json` 所在目录，见 [MCP](mcp.md)）位于可写根目录内时，它的 `.mare` 和已存在的 `.mcp.json` 同样保持只读，后端限制相同。不存在的 `.mcp.json` 可以被创建，但其中的服务器在你批准之前仍不会启动。
 
 ![三平台操作系统沙箱后端与探测能力对照](../../assets/diagrams/sandbox-backends.svg)
 
@@ -154,7 +154,7 @@ mare --no-trust       # distrust it for this run, whatever was saved
 
 | 平台 | 后端 | 说明 |
 | --- | --- | --- |
-| Linux | bubblewrap（`bwrap`），然后是 Landlock | 必须安装 `bwrap` 并且它能够创建命名空间。它以只读方式挂载主机根目录，带有私有的 `/proc`、`/dev` 和 PID 命名空间，并绑定可写根目录。网络通过网络命名空间阻止；过滤式联网使用仅含回环的命名空间，桥接到代理。如果 `bwrap` 不可用，则使用 Landlock：限制文件的写入和读取，并用 seccomp 阻止套接字，但它无法保护 `.git` 和 `.mare`，也无法提供域名过滤。 |
+| Linux | bubblewrap（`bwrap`），然后是 Landlock | 必须安装 `bwrap` 并且它能够创建命名空间。它以只读方式挂载主机根目录，带有私有的 `/proc`、`/dev` 和 PID 命名空间，并绑定可写根目录。网络通过网络命名空间阻止；过滤式联网使用仅含回环的命名空间，桥接到代理。如果 `bwrap` 不可用，则使用 Landlock：限制文件的写入和读取，并用 seccomp 阻止套接字，但它无法保护 `.git` 和 `.mare`，也无法提供域名过滤。如果已安装 `bwrap` 但其探测失败，`mare doctor` 和 `/permission caps` 会说明原因（例如用户命名空间受限）。 |
 | macOS | Seatbelt（`/usr/bin/sandbox-exec`） | 一份配置文件，拒绝除可写根目录外的文件写入，并可限制读取、出站网络和 Unix 套接字。 |
 | Windows，默认层级 | 受限令牌、低完整性级别、ACL 授权 | 写入受限。读取和网络不受控制，mare 会将其报告为部分生效。mare 默认接受缺少的网络控制（见上文关于审批的段落）。 |
 | Windows，增强层级 | 专用沙箱账户、安装时拒绝读取 ACL、防火墙过滤器 | 用 `mare sandbox setup` 安装一次（会请求提权）。安装程序会给沙箱账户在凭据和浏览器路径上配置拒绝读取 ACL，但 `windows-user` 后端不声明每次调用的 `fs_deny_read`（也不声明白名单 `fs_read`），因此带显式 `deny_read` 的严格调用在未接受部分保护时会被拒绝。网络经过过滤，但过滤器的代理端口由沙箱账户在所有被沙箱化的调用之间共享，因此不强制每次调用的网络隔离，沙箱也不会报告 `net_block` 或 `net_proxy`。`mare sandbox status` 运行自检；`--require-full` 在并非全部强制执行时以非零状态退出；由于每次调用的网络隔离并未强制执行，它目前即使自检通过也会以非零状态退出。`mare sandbox setup --remove` 撤销设置。如果自检失败，mare 会回退到默认层级并报告原因。 |

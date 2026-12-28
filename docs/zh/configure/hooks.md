@@ -127,7 +127,7 @@ mare.plugin("notify", {
 
 ### 在 `tmux` 中使用通知
 
-检测到 `TMUX` 环境变量时，mare 会把 OSC 通知序列（`OSC 9`、`OSC 777`、Kitty `OSC 99`）封装为 tmux DCS 透传（`\x1bPtmux;...\x1b\\`）。由于 tmux 默认关闭透传且 `notify` 默认 `bell = false`，未额外配置的 tmux 会话既不会弹出桌面通知也不会响铃。可以按下面任一方式启用：
+检测到 `TMUX` 环境变量时，mare 会把 OSC 通知序列（`OSC 9`、`OSC 777`、Kitty `OSC 99`）封装为 tmux DCS 透传（`\x1bPtmux;...\x1b\\`）。由于 tmux 默认关闭透传，未额外配置的 tmux 会话不会弹出桌面通知。mare 识别不出外层终端时改为响铃；识别出时（例如继承了 `LC_TERMINAL=iTerm2` 或 `KITTY_WINDOW_ID`）只发送会被 tmux 丢弃的 OSC 透传。要收到通知，可以按下面任一方式配置：
 
 - **在 tmux 中开启 DCS 透传**（写入 `~/.tmux.conf` 并执行 `tmux source-file ~/.tmux.conf` 重载）：
 
@@ -135,7 +135,7 @@ mare.plugin("notify", {
   set -g allow-passthrough on
   ```
 
-  如果还希望非当前可见或后台窗格/窗口的通知也透传到外层终端，请设为 `allow-passthrough all`。
+  如果还希望非当前可见或后台窗格/窗口的通知也透传到外层终端，请设为 `allow-passthrough all`。如果 mare 识别不出外层终端而只响铃，可设置 `protocol = "osc9"`（或 `"osc777"` / `"osc99"`）强制发送该 OSC 通知。
 - **改用终端响铃**：在 `mare.plugin("notify", { ... })` 中设置 `bell = true`（在 OSC 序列后追加 `BEL`）或 `protocol = "bel"`（仅发送 `BEL`，不依赖 OSC 透传）。
 - **改用外部通知命令**：配置下方的 `notify.cmd`，直接调用系统通知程序而不经过终端转义透传。
 

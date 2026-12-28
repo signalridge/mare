@@ -914,3 +914,48 @@ fn streaming_markdown_holds_incomplete_table_and_inline_code_fragments() {
     let final_fin: String = fin.render(60, &theme).iter().map(Line::plain).collect::<Vec<_>>().join("\n");
     assert!(final_fin.contains("`backtick"), "finished block must release unmatched backtick: {final_fin:?}");
 }
+
+/// The code text of card rows: the one-cell padding each side and the number gutter dropped.
+fn code_row_text(row: &Line, gutter: usize) -> String {
+    let plain: Vec<char> = row.plain().chars().collect();
+    plain[1 + gutter..plain.len() - 1].iter().collect()
+}
+
+/// `md.wrap_code` (fullscreen, where nothing soft-wraps a cut row) hard-wraps a code line wider
+/// than the card into rows that fit: nothing is cut with `…`, whitespace and wide glyphs are
+/// kept whole, and a wrapped line keeps its number only on its first row. Without it the row
+/// stays whole for the terminal to wrap (inline scrollback). The same holds while the fence
+/// streams. Ported from dim crates/dim-cli/src/ui/render/markdown.rs:896-901
+/// (`code_rows_wrap_hard_under_their_indent`).
+#[test]
+fn wrap_code_hard_wraps_wide_code_rows_to_the_width() {
+    let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let line = format!("printf '%s'  {}  界界界 END_MARK_77", "--flag=value ".repeat(8));
+    let closed = format!("```sh\n{line}\n```\n");
+    let mut theme = Theme::default();
+    let whole = render_markdown(&closed, 40, &theme);
+    assert!(whole.iter().any(|l| l.plain().contains(&line) && l.width() > 40), "{:?}", plain(&whole));
+    theme.md.wrap_code = true;
+    for numbers in [false, true] {
+        theme.md.code_line_numbers = numbers;
+        let mut streaming = StreamingMarkdown::new();
+        streaming.push(&format!("```sh\n{line}\n"));
+        for rows in [render_markdown(&closed, 40, &theme), streaming.render(40, &theme)] {
+            for row in &rows {
+                assert!(row.width() <= 40, "{:?} ({})", row.plain(), row.width());
+                let ansi = mare_shared::style::line_to_ansi(row, 40, mare_shared::style::ColorMode::TrueColor);
+                assert!(!ansi.contains('…'), "{ansi:?}");
+            }
+            // top edge, language row, code rows, bottom edge
+            let code = &rows[2..rows.len() - 1];
+            assert!(code.len() > 1, "{:?}", plain(&rows));
+            let gutter = if numbers { 2 } else { 0 };
+            let text: String = code.iter().map(|r| code_row_text(r, gutter)).collect();
+            assert_eq!(text, line, "{:?}", plain(&rows));
+            if numbers {
+                assert!(code[0].plain().starts_with(" 1 "), "{:?}", code[0].plain());
+                assert!(code[1..].iter().all(|r| r.plain().starts_with("   ")), "{:?}", plain(code));
+            }
+        }
+    }
+}

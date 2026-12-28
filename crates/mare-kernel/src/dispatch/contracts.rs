@@ -177,7 +177,7 @@ pub struct CallbackSpec {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ErrorSpec {
     pub doc: String,
-    /// JSON Schema of the error's `data`; without one the error carries no data.
+    /// JSON Schema of the error's `data` (absent data is checked as `{}`); without one, no data.
     pub data: Option<Json>,
 }
 

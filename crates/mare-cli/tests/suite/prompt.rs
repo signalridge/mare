@@ -16,6 +16,9 @@ fn write(path: &std::path::Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+/// The start of the sandbox section's note that bwrap gives each shell its own /tmp.
+const PRIVATE_TMP: &str = "- In sandboxed commands /tmp is a private mount for each shell";
+
 /// Machine-specific parts replaced by placeholders: the workspace, MARE_HOME, this crate's
 /// directory, the OS and shell lines, and the sandbox's writable roots (temp dirs differ).
 fn normalize(env: &TestEnv, text: &str) -> String {
@@ -28,6 +31,8 @@ fn normalize(env: &TestEnv, text: &str) -> String {
         .replace(env!("CARGO_MANIFEST_DIR"), "<CRATE>");
     out = out
         .split('\n')
+        // the Linux (bwrap) private-/tmp note: covered by `bwrap_private_tmp_is_announced`
+        .filter(|l| !l.starts_with(PRIVATE_TMP))
         .map(|l| {
             if l.starts_with("OS: ") {
                 "OS: <OS>".to_string()
@@ -141,6 +146,12 @@ impl Drop for HomeGuard {
 /// The workspace is a project root of its own (`.git`), so no instruction file above the temp
 /// dir is picked up.
 async fn assembled(env: &TestEnv, trust: &str, cfg: Value, model_lua: &str) -> String {
+    let (_, text) = assembled_after(env, trust, cfg, "", model_lua).await;
+    normalize(env, &text)
+}
+
+/// As `assembled`, after running `prelude` (Lua), unnormalized, with the sandbox mechanism.
+async fn assembled_after(env: &TestEnv, trust: &str, cfg: Value, prelude: &str, model_lua: &str) -> (String, String) {
     let _home = HomeGuard::new(env);
     std::fs::create_dir_all(env.cwd.join(".git/objects")).unwrap();
     std::fs::create_dir_all(env.cwd.join(".git/refs")).unwrap();
@@ -150,9 +161,10 @@ async fn assembled(env: &TestEnv, trust: &str, cfg: Value, model_lua: &str) -> S
     b.opts.project_trusted = trust == "trusted";
     let h = b.build().await;
     global(&h, "X", h.service_table("context").unwrap());
-    let text: String = eval(&h, &format!("return (X:system_prompt({model_lua}))")).await;
+    let mechanism: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
+    let text: String = eval(&h, &format!("{prelude}\nreturn (X:system_prompt({model_lua}))")).await;
     h.shutdown().await;
-    normalize(env, &text)
+    (mechanism, text)
 }
 
 /// User and project prompt files, AGENTS.md (user and project) and a project skill.
@@ -299,6 +311,35 @@ async fn sandbox_section_per_preset() {
             } else {
                 golden_diff(&format!("sandbox_{preset}"), &text);
             }
+        }
+    })
+    .await
+}
+
+/// bwrap mounts a private /tmp in each confined shell while the file tools write the host one, so
+/// a workspace-write sandbox section says so (`/tmp` is among the writable roots). Not under
+/// read-only, nor when the policy leaves /tmp out; other backends share the host /tmp.
+#[tokio::test]
+async fn bwrap_private_tmp_is_announced() {
+    local(async {
+        let cases = [
+            ("auto", "", true),
+            ("read-only", "", false),
+            (
+                "auto",
+                r#"mare.proc.sandbox.set_current({ level = "workspace-write", exclude_slash_tmp = true })"#,
+                false,
+            ),
+        ];
+        for (preset, prelude, want) in cases {
+            let env = TestEnv::new().await;
+            let cfg = json!({ "plugins": { "permissions": { "enabled": true, "preset": preset } } });
+            let (mechanism, text) = assembled_after(&env, "trusted", cfg, prelude, "nil").await;
+            if mechanism != "bwrap" {
+                return;
+            }
+            let has = text.lines().any(|l| l.starts_with(PRIVATE_TMP));
+            assert_eq!(has, want, "{preset} {prelude}: private /tmp note\n{text}");
         }
     })
     .await

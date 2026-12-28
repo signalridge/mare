@@ -379,6 +379,17 @@ pub(super) fn parse_request_id(obj: &serde_json::Map<String, J>) -> Result<Optio
     }
 }
 
+/// The agent service's `get().busy` (no message snapshot, unlike `activity()`); `None` when the
+/// service is missing or the call fails or yields.
+pub(super) fn agent_busy(host: &Host) -> Option<bool> {
+    let agent = host.service_table(crate::frontend::AGENT_SERVICE)?;
+    let get = agent.get::<mlua::Function>("get").ok()?;
+    match get.call::<Value>(agent).ok()? {
+        Value::Table(info) => info.get::<Option<bool>>("busy").ok().flatten(),
+        _ => None,
+    }
+}
+
 pub(super) fn is_lua_session_busy(host: &Host) -> bool {
     if let Some(status_tbl) = host.service_table("status")
         && let Ok(get_fn) = status_tbl.get::<mlua::Function>("get")

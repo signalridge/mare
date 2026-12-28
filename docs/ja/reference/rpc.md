@@ -79,6 +79,7 @@
 | `session_id` | `string` |  |  |
 | `turn_cancelled` | `boolean` |  |  |
 | `turn_id` | `string` |  |  |
+| `wake_pending` | `boolean` |  | A notification is waiting to wake the idle agent into a new turn. |
 
 #### `agent.list_messages`
 

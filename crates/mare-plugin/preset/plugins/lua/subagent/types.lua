@@ -197,6 +197,7 @@ return function(ctx, lib)
 			scope = owner_scope or current,
 			builtin = owner_scope == base and not notify,
 			read_only = meta and meta.read_only == true or false,
+			layered = meta and meta.layered == true or false,
 		}
 		stack[#stack + 1] = item
 		if notify then
@@ -222,9 +223,13 @@ return function(ctx, lib)
 	local empty = function()
 		return mare.json.array()
 	end
+	-- A layered built-in's `system` is its role: start.lua adds it as a prompt section over the
+	-- child's default prompt instead of replacing it, so the child keeps cwd, environment,
+	-- AGENTS.md, rules and skills. list()/get() still report it as `system`.
 	for _, spec in ipairs({
 		{
 			read_only = true,
+			layered = true,
 			def = {
 				name = "explore",
 				description = "Inspect code and report findings.",
@@ -244,6 +249,7 @@ return function(ctx, lib)
 		},
 		{
 			read_only = true,
+			layered = true,
 			def = {
 				name = "plan",
 				description = "Design an implementation without changing files.",
@@ -254,7 +260,7 @@ return function(ctx, lib)
 			},
 		},
 	}) do
-		push(spec.def, false, false, base, { read_only = spec.read_only })
+		push(spec.def, false, false, base, { read_only = spec.read_only, layered = spec.layered })
 	end
 
 	return {
@@ -262,6 +268,13 @@ return function(ctx, lib)
 			local stack = stacks[name]
 			local entry = stack and visible(stack, scope())
 			return entry and lib.copy_deep(entry.definition) or nil
+		end,
+		-- a layered built-in's role text, only while that built-in definition is the visible one
+		-- (an override of the same name keeps its whole-prompt `system` semantics)
+		role = function(name)
+			local stack = stacks[name]
+			local entry = stack and visible(stack, scope())
+			return entry and entry.builtin and entry.layered and entry.definition.system or nil
 		end,
 		is_read_only = function(name)
 			local stack = stacks[name]

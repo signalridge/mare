@@ -455,11 +455,34 @@ pub struct Line {
     pub raw: Option<std::sync::Arc<str>>,
     /// Protected-row priority in stacked widget slots (0 = normal, > 0 = retained first under clipping).
     pub priority: u8,
+    /// Set on a row that continues the row above it (a soft wrap): copying joins the two instead
+    /// of breaking the line. Not drawn; a row rebuilt from cells loses it and copies as a new line.
+    pub soft_wrap: Option<SoftWrap>,
+}
+
+/// How a soft-wrapped row joins the row above it when copied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SoftWrap {
+    /// the wrap consumed whitespace: the rows join with one space (else with nothing)
+    pub space: bool,
+    /// leading cells of this row that are not text (hanging indent, gutter, padding)
+    pub indent: u16,
+    /// trailing cells of the row above that are not text (a code card's padding). With 0 the row
+    /// above is trimmed of trailing blanks; otherwise exactly these cells go and its own trailing
+    /// whitespace (code) is kept
+    pub pad: u16,
 }
 
 impl Line {
+    /// An empty row, usable in `const` contexts.
+    pub const EMPTY: Self = Self { spans: Vec::new(), fill_bg: None, raw: None, priority: 0, soft_wrap: None };
+
     pub fn new(spans: Vec<Span>) -> Self {
-        Self { spans, fill_bg: None, raw: None, priority: 0 }
+        Self { spans, fill_bg: None, raw: None, priority: 0, soft_wrap: None }
+    }
+    /// An empty row with `line`'s fill and priority (for rebuilding a row cell by cell).
+    pub fn blank_like(line: &Self) -> Self {
+        Self { fill_bg: line.fill_bg, priority: line.priority, ..Self::EMPTY }
     }
     #[cfg(test)]
     pub fn with_priority(mut self, priority: u8) -> Self {
@@ -511,6 +534,9 @@ impl Line {
             // accumulated gutter/list/quote indentation without changing the image payload.
             self.raw = Some(format!("\r\x1b[{width}C{rest}").into());
         }
+        if let Some(wrap) = &mut self.soft_wrap {
+            wrap.indent = wrap.indent.saturating_add(u16::try_from(width).unwrap_or(u16::MAX));
+        }
         let mut spans = prefix;
         spans.append(&mut self.spans);
         self.spans = spans;
@@ -530,6 +556,7 @@ impl Line {
             fill_bg: self.fill_bg.map(|c| c.resolve(theme)),
             raw: self.raw.clone(),
             priority: self.priority,
+            soft_wrap: self.soft_wrap,
         }
     }
 }

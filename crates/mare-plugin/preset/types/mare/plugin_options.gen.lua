@@ -8,7 +8,7 @@
 ---@field max_image_wire_bytes? integer Maximum estimated inline image bytes before offloading older images; 0 turns off this size check.
 ---@field max_overflow_compactions? integer Consecutive context overflow, compact, retry rounds.
 ---@field max_parallel? integer Concurrency-safe tool calls of one turn run in parallel, at most this many at once.
----@field max_turns? integer Most model turns in one run.
+---@field max_turns? integer Most model turns in one run; unset means no limit.
 
 --- Options for built-in plugin `agents` (`mare.plugin("agents", { ... })`).
 ---@class (exact) mare.PluginOpts.Agents
@@ -393,23 +393,23 @@
 --- Options for built-in plugin `web` (`mare.plugin("web", { ... })`).
 ---@class (exact) mare.PluginOpts.Web
 ---@field enabled? boolean Enable or disable this plugin.
----@field allowed_domains? string[] Native search: only these domains (exclusive with blocked_domains).
----@field blocked_domains? string[] Native search: never these domains (exclusive with allowed_domains).
----@field context_size? "low"|"medium"|"high" Native search context size.
+---@field allowed_domains? string[] Search backend: only these domains (exclusive with blocked_domains; no built-in backend reads it).
+---@field blocked_domains? string[] Search backend: never these domains (exclusive with allowed_domains; no built-in backend reads it).
+---@field context_size? "low"|"medium"|"high" Search context size passed to the search backend (no built-in backend reads it).
 ---@field fetch? boolean Offer the web fetch tool.
 ---@field fetch_max_output_chars? integer Most characters a fetch returns.
 ---@field fetch_provider? string Fetch provider name (overridden by MARE_WEB_FETCH_PROVIDER).
 ---@field fetch_timeout_ms? integer Fetch timeout.
----@field location? table<string, any> Approximate user location passed to native search.
----@field native_max_uses? integer Most uses of a provider's native search per request.
----@field native_version? string Version of the provider-native search tool.
----@field search? boolean Offer the web search tool.
+---@field location? table<string, any> Approximate user location passed to the search backend (no built-in backend reads it).
+---@field native_max_uses? integer Most native-search uses per request, passed to the search backend (no built-in backend reads it).
+---@field native_version? string Native search tool version passed to the search backend (no built-in backend reads it).
+---@field search? boolean Offer the web search tool; it appears only when a search backend is registered.
 ---@field search_max_queries? integer Most queries in one search call.
 ---@field search_max_results? integer Most results per query.
 ---@field search_provider? string Search provider name (overridden by MARE_WEB_SEARCH_PROVIDER).
 ---@field search_summary_max_chars? integer Characters kept of a result summary.
 ---@field search_timeout_ms? integer Search timeout.
----@field web_search? "disabled"|"cached"|"indexed"|"live" Web search mode.
+---@field web_search? "disabled"|"cached"|"indexed"|"live" Search mode passed to the search backend (OpenAI hosted search is provider-openai web_search / web_search_config).
 
 --- Options for built-in plugin `web-fetch-http` (`mare.plugin("web-fetch-http", { ... })`).
 ---@class (exact) mare.PluginOpts.WebFetchHttp

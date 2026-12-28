@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 
 use mare_host::Host;
 
+mod background;
+
 /// Runtime-owned records are serialized/flushed on the dedicated bounded writer.
 async fn write_out(output: &crate::headless_output::Output, line: crate::headless_output::Line) {
     if output.has_error() {
@@ -550,8 +552,7 @@ fn setup_tap(
 
 async fn run_turn_loop(
     host: &Arc<Host>,
-    prompt: String,
-    output_schema: Option<serde_json::Value>,
+    prompt: background::Prompt,
     rx: &mut mare_kernel::HeadlessCursor,
     tap_failure: &mut tokio::sync::watch::Receiver<Option<String>>,
     state: &mut HeadlessRunState,
@@ -562,20 +563,8 @@ async fn run_turn_loop(
     let mut abort = None;
     // listening before the turn starts, for the whole loop (see `Interrupts`)
     let mut sigint = crate::signals::Interrupts::new();
-    // empty prompt + -c: continue the interrupted turn instead of starting a new one
-    let mut opts = serde_json::Map::new();
-    if let Some(schema) = output_schema {
-        opts.insert("output_schema".into(), schema);
-    }
-    let opts = serde_json::Value::Object(opts);
-    let producer_host = host.clone();
-    let mut fut = tokio::task::spawn_local(async move {
-        if prompt.trim().is_empty() {
-            producer_host.continue_turn_with(opts).await
-        } else {
-            producer_host.prompt(&prompt, opts).await
-        }
-    });
+    let stop_following = tokio_util::sync::CancellationToken::new();
+    let mut fut = background::spawn_run(host.clone(), prompt, stop_following.clone());
     // The producer keeps polling while the output consumer awaits an I/O acknowledgement.
     // Cancellation of the enclosing run must not leave that producer running detached.
     struct StopProducer(tokio::task::AbortHandle);
@@ -625,6 +614,7 @@ async fn run_turn_loop(
                 interrupts += 1;
                 forced = Some(Outcome::Interrupted);
                 if interrupts == 1 {
+                    stop_following.cancel();
                     crate::signals::begin_forceable_shutdown(130);
                     output.stderr("mare: interrupted — cancelling the turn (interrupt again to exit)");
                     if abort.is_none() {
@@ -1106,8 +1096,11 @@ async fn run_inner(
     let mut tap_failure = tap.failure.clone();
     let mut state = HeadlessRunState::new(json);
     let child_req_release = install_headless_child_approval_listener(&host, state.child_requests.clone());
+    let turn_log = background::TurnLog::default();
+    let turn_log_release = turn_log.install(&host);
+    let prompt = background::Prompt { text: prompt, output_schema, log: turn_log };
     let TurnLoopResult { mut res, forced, mut event_failed, mut abort } =
-        run_turn_loop(&host, prompt, output_schema, &mut rx, &mut tap_failure, &mut state, output).await;
+        run_turn_loop(&host, prompt, &mut rx, &mut tap_failure, &mut state, output).await;
 
     if let Some(abort_done) = abort.take() {
         drain_abort(abort_done, &mut rx, &mut tap_failure, &mut state, output, &mut event_failed, &mut res).await;
@@ -1144,7 +1137,7 @@ async fn run_inner(
     if let Some(release) = kernel_err_release {
         let _ = release.call::<()>(());
     }
-    if let Some(release) = child_req_release {
+    for release in [child_req_release, turn_log_release].into_iter().flatten() {
         let _ = release.call::<()>(());
     }
     while let Ok(line) = kernel_err_rx.try_recv() {

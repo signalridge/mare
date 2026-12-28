@@ -664,10 +664,8 @@ fn tool_call_update_end(
 
 /// Events translated into ACP `SessionUpdate` notifications by [`to_update_with`].
 pub(super) fn handles_event(name: &str) -> bool {
-    matches!(
-        name,
-        "item/delta" | "item/started" | "item/completed" | "usage/changed" | "compact/started" | "compact/completed"
-    )
+    matches!(name, "item/delta" | "item/started" | "item/completed" | "usage/changed")
+        || matches!(name, "compact/started" | "compact/completed" | super::session_info::NAMED_EVENT)
 }
 
 pub(super) fn has_truncated_image(content: &J) -> bool {
@@ -852,6 +850,7 @@ pub(super) fn to_update_with(name: &str, p: &J, opts: TranslateOpts<'_>) -> Opti
             let update = UsageUpdate::new(used, size).cost(known_usage_cost(p));
             serde_json::to_value(SessionUpdate::UsageUpdate(update)).ok()
         }
+        super::session_info::NAMED_EVENT => super::session_info::title_update(p),
         _ => None,
     }
 }
@@ -879,32 +878,6 @@ pub(super) async fn tool_metadata_map(host: &Host) -> HashMap<String, J> {
         }
     }
     map
-}
-
-/// Read restored `agent.messages` paired with each message's persisted `session.entry_id`,
-/// querying `session.entry_id` before converting Lua tables to JSON so table identity matches.
-pub(super) async fn collect_replay_messages(host: &Host) -> anyhow::Result<Vec<ReplayMessage>> {
-    let lua = host.lua();
-    let res = host.call_service("agent", "messages", mlua::MultiValue::new()).await?;
-    let Some(mlua::Value::Table(tbl)) = res.into_iter().next() else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::new();
-    for item in tbl.sequence_values::<mlua::Value>() {
-        let val = item?;
-        let entry_id = host
-            .call_service("session", "entry_id", mlua::MultiValue::from_vec(vec![val.clone()]))
-            .await
-            .ok()
-            .and_then(|mv| mv.into_iter().next())
-            .and_then(|v| match v {
-                mlua::Value::String(s) => s.to_str().ok().map(|s| s.to_string()).filter(|s| !s.is_empty()),
-                _ => None,
-            });
-        let message = mare_shared::lua::lua_to_json(lua, val)?;
-        out.push(ReplayMessage { message, entry_id });
-    }
-    Ok(out)
 }
 
 /// Project restored `agent:messages` entries into ordered ACP `SessionUpdate` replay items for `session/load`.
