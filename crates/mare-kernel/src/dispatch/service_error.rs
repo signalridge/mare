@@ -199,7 +199,10 @@ fn check(
         (None, None) => {}
         (None, Some(_)) => return Err(format!("`{}` declares no data but carries some", value.code)),
         (Some(schema), data) => {
-            let mut data = data.unwrap_or(Json::Null);
+            // absent data is checked as an empty object (a schema without required fields makes
+            // it optional) and stays absent
+            let absent = data.is_none();
+            let mut data = data.unwrap_or_else(|| Json::Object(Default::default()));
             // a Lua table's empty tables take the shape the data schema declares; JSON from
             // outside the process is checked as it is
             if from_lua {
@@ -208,7 +211,7 @@ fn check(
             mare_shared::schema::Schema::compile_contract(schema.clone())
                 .and_then(|schema| schema.validate(&data))
                 .map_err(|why| format!("`{}` data does not match its schema: {why}", value.code))?;
-            value.data = Some(data);
+            value.data = (!absent).then_some(data);
         }
     }
     Ok(ServiceCallError::Coded(value))
@@ -387,5 +390,36 @@ mod tests {
         assert!(settled.message().contains(secret_path));
         assert_eq!(settled.public_message(), "session.search_items failed (details are in the log)");
         assert!(!settled.public_message().contains(secret_path));
+    }
+
+    #[test]
+    fn declared_error_data_is_optional_only_without_required_fields() {
+        let declared =
+            |data: Json| BTreeMap::from([("failed".to_string(), ErrorSpec { doc: "x".into(), data: Some(data) })]);
+        let value = |data: Option<Json>| ErrorValue { code: "svc.failed".into(), message: "m".into(), data };
+        let optional = serde_json::json!({
+            "type": "object",
+            "properties": { "cancelled": { "type": "boolean" } },
+            "additionalProperties": false,
+        });
+        let required = serde_json::json!({
+            "type": "object",
+            "properties": { "turn_id": { "type": "string" } },
+            "required": ["turn_id"],
+            "additionalProperties": false,
+        });
+
+        let Ok(ServiceCallError::Coded(absent)) = check("svc", &declared(optional.clone()), value(None), true) else {
+            panic!("absent data must pass a schema without required fields");
+        };
+        assert_eq!(absent.data, None, "absent data stays absent");
+        let given = serde_json::json!({ "cancelled": true });
+        let Ok(ServiceCallError::Coded(present)) = check("svc", &declared(optional), value(Some(given.clone())), true)
+        else {
+            panic!("matching data must pass");
+        };
+        assert_eq!(present.data, Some(given));
+        let err = check("svc", &declared(required), value(None), true).unwrap_err();
+        assert!(err.contains("does not match its schema"), "{err}");
     }
 }
