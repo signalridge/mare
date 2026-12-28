@@ -146,7 +146,7 @@ return {
 		local D = { ctx = ctx, cfg = cfg, context = context }
 		-- the optional services, read on each call: D.svc.<name> is the
 		-- service while it is up, nil otherwise
-		D.svc = require("mare_lib").followers(ctx, { "tools", "agent", "compact", "llm" })
+		D.svc = require("mare_lib").followers(ctx, { "tools", "agent", "compact", "llm", "permissions" })
 		D.tools = function()
 			return D.svc.tools
 		end
@@ -311,6 +311,14 @@ return {
 			end,
 		})
 		require("context.runtime")(D)
+		-- `$name` in a user message attaches that skill; the module loads on the first message
+		local mentions = cold(function()
+			return require("context.skill_mentions")(D)
+		end)
+		-- input/transform is a bus waterfall (`function(msg, ev)` with `ev.next(msg)`)
+		ctx:on("input/transform", function(msg, ev)
+			return ev.next(mentions.transform(msg))
+		end)
 		require("context.agent_layer")(D)
 		local function read_context_files()
 			return D.instructions.read_context_files()

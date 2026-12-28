@@ -3,6 +3,8 @@
 //! parser, AGENTS.md budget / BOM / blank / duplicate / read-error handling,
 //! and `@file` references (file-ref).
 
+mod skill_mentions;
+
 use crate::common::*;
 use serde_json::{Value, json};
 
