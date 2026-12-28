@@ -267,6 +267,9 @@ return {
 			enabled_skills = function()
 				return scan.enabled_skills()
 			end,
+			budget_note = function()
+				return scan.budget_note()
+			end,
 			freshness_stamp = function(...)
 				return scan.freshness_stamp(...)
 			end,

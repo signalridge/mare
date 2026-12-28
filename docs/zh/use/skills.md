@@ -22,7 +22,7 @@ argument-hint: "[tag]"
 3. 把草稿写入 `RELEASE_NOTES.md`。
 ```
 
-进入系统提示词的只有每个技能的 `name`、`description` 和文件路径。任务命中某个技能的描述时，模型再调用 `read` 工具读取 `SKILL.md` 正文。装几十个技能也不会拖大每轮请求的上下文。
+进入系统提示词的只有每个技能的 `name`、`description` 和文件路径。任务命中某个技能的描述时，模型再调用 `read` 工具读取 `SKILL.md` 正文。每条描述进入提示词时最多保留 1024 个字符，整个列表只占模型上下文窗口的一小部分（窗口未知时约 8000 个字符）。列表超出这个预算时，最长的描述先被省略；每个技能的名称和位置始终保留，`/skills` 和 `mare doctor` 会说明省略了多少条描述。
 
 ### 发现顺序与项目信任
 
@@ -58,7 +58,7 @@ mare.plugin("context", { disabled_skills = { "plugin-authoring" } })
 | 字段 | 必填 | 作用 |
 |---|---|---|
 | `name` | 否 | 默认取目录名。仅限小写 `a-z`、`0-9` 和连字符 `-`，最长 64 个字符。 |
-| `description` | 是 | 展示给模型和 `/skills`。缺少 `description` 的技能会被跳过。最长 1024 个字符。 |
+| `description` | 是 | 展示给模型和 `/skills`。缺少 `description` 的技能会被跳过。最长 1024 个字符；超长时给出警告，并在提示词中截短。 |
 | `argument-hint` | 否 | 在 `/` 补全菜单里跟在 `/skill:<name>` 后面提示参数。 |
 | `disable-model-invocation` | 否 | 设为 `true` 时不放进系统提示词，只能手动输入 `/skill:<name>` 调用。 |
 | `compatibility` | 否 | 长度上限 500 个字符，超出时给出诊断警告。 |

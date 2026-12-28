@@ -575,10 +575,14 @@ return function(D)
 				run = function()
 					sync()
 					local probs = context.skill_problems(context, ctx)
-					if #probs > 0 then
-						local lines = { ("Skill warnings (%d):"):format(#probs) }
+					local note = D.skills.budget_note()
+					if #probs > 0 or note then
+						local lines = { ("Skill warnings (%d):"):format(#probs + (note and 1 or 0)) }
 						for _, pr in ipairs(probs) do
 							lines[#lines + 1] = ("%s %s: %s"):format(pr.skipped and "✗" or "!", pr.path, pr.message)
+						end
+						if note then
+							lines[#lines + 1] = "! " .. note
 						end
 						ui.notify(table.concat(lines, "\n"), "warning")
 					end

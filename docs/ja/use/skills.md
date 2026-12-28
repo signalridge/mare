@@ -22,7 +22,7 @@ argument-hint: "[tag]"
 3. Write the draft in `RELEASE_NOTES.md`.
 ```
 
-システムプロンプトに入るのは、各スキルの `name`、`description`、ファイルパスだけです。タスクが `description` に一致すると、モデルは `read` ツールで `SKILL.md` 本文を読み込みます。そのため、多数のスキルを入れても毎ターンのプロンプトが肥大化しません。
+システムプロンプトに入るのは、各スキルの `name`、`description`、ファイルパスだけです。タスクが `description` に一致すると、モデルは `read` ツールで `SKILL.md` 本文を読み込みます。各 `description` はプロンプトに入るときに 1024 文字までに切り詰められ、一覧全体はモデルのコンテキストウィンドウのごく一部（ウィンドウが不明なときは約 8000 文字）に収められます。一覧がこの予算を超えると、長い `description` から順に省かれます。各スキルの名前と場所は常に残り、省いた数は `/skills` と `mare doctor` に表示されます。
 
 ### 探索順とプロジェクトの信頼
 
@@ -58,7 +58,7 @@ mare.plugin("context", { disabled_skills = { "plugin-authoring" } })
 | フィールド | 必須 | 動作 |
 |---|---|---|
 | `name` | 任意 | 省略時はディレクトリ名になります。小文字 `a-z`、`0-9`、ハイフン (`-`) で 64 文字までです。 |
-| `description` | 必須 | モデルと `/skills` に表示されます。`description` がないスキルは読み込まれません。最大 1024 文字です。 |
+| `description` | 必須 | モデルと `/skills` に表示されます。`description` がないスキルは読み込まれません。最大 1024 文字です。超えると警告が出て、プロンプトでは切り詰められます。 |
 | `argument-hint` | 任意 | `/` 補完メニューで `/skill:<name>` の横に表示されます。 |
 | `disable-model-invocation` | 任意 | `true` にするとシステムプロンプトから除外され、ユーザーが `/skill:<name>` を実行したときだけ動きます。 |
 | `compatibility` | 任意 | 500 文字まで検証され、超過すると警告が出ます。 |
