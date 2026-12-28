@@ -1,0 +1,10 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/signalridge/mare/security/advisories/new
+    about: Report suspected vulnerabilities privately as a security advisory, not as a public issue (see SECURITY.md).
+  - name: Troubleshooting guide
+    url: https://signalridge.github.io/mare/en/get-started/troubleshooting/
+    about: >
+      Fixes for common problems with start-up, models, terminals and sessions,
+      and where logs and crash reports are.
