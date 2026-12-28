@@ -417,52 +417,149 @@ return function(D)
 		end
 	end
 
-	-- /skill:name [args] — force-load a skill: its instructions go in as a user message
-	local function register_commands(commands)
+	-- /<template> and /skill:name [args] (a skill's instructions go in as a user message), kept in
+	-- step with the template and skill directories: `owned` maps each command name this plugin
+	-- registered to { dispose, path, description, args }. A run reads the file as it is then.
+	local function template_info(tp)
+		local text = mare.fs.read(tp.path)
+		if not text then
+			return nil
+		end
+		local fm, body, warn = frontmatter(text)
+		if warn then
+			mare.log("warn", ("prompt template %s: %s"):format(tp.path, warn))
+		end
+		local desc = type(fm.description) == "string" and fm.description ~= "" and fm.description
+			or (body:match("^%s*([^\n]+)") or tp.name)
+		return {
+			path = tp.path,
+			description = mare.text.trunc_width(one_line(desc), 60),
+			-- `argument-hint`: shown dim after the name in the `/` menu
+			args = type(fm["argument-hint"]) == "string" and fm["argument-hint"] or nil,
+		}
+	end
+	local function template_run(owned, name)
+		return function(args, input)
+			local path = owned[name] and owned[name].path
+			local text = path and mare.fs.read(path)
+			if not text then
+				ui.notify(("prompt template /%s no longer exists"):format(name), "warning")
+				return
+			end
+			local _, body = frontmatter(text)
+			return run_prompt(expand_template(body, args), input)
+		end
+	end
+	local function skill_run(owned, name, skill)
+		return function(args, input)
+			local path = owned[name] and owned[name].path
+			local text = path and mare.fs.read(path)
+			if not text then
+				ui.notify(("skill %s was removed"):format(skill), "warning")
+				return
+			end
+			local _, body = frontmatter(text)
+			local dir = string.match(path, "^(.*)/[^/]+$")
+			local prompt = require("mare_lib").data_block(
+				"skill",
+				{ name = skill, location = path },
+				("References are relative to %s.\n\n%s"):format(dir, body)
+			)
+			if args and args ~= "" then
+				prompt = prompt .. "\n\n" .. args
+			end
+			return run_prompt(prompt, input)
+		end
+	end
+	local function sync_commands(commands, owned)
+		local wanted = {}
 		for _, tp in ipairs(load_templates()) do
 			-- never shadow an existing command (built-in or another plugin's)
-			if commands:get(tp.name) then
+			if not owned[tp.name] and commands:get(tp.name) then
 				mare.log("warn", ("prompt template /%s skipped: a command with that name exists"):format(tp.name))
-				goto continue
+			else
+				local info = template_info(tp)
+				if info then
+					info.run = template_run(owned, tp.name)
+					wanted[tp.name] = info
+				end
 			end
-			local text = mare.fs.read(tp.path) or ""
-			local fm, body, warn = frontmatter(text)
-			if warn then
-				mare.log("warn", ("prompt template %s: %s"):format(tp.path, warn))
-			end
-			local desc = type(fm.description) == "string" and fm.description ~= "" and fm.description
-				or (body:match("^%s*([^\n]+)") or tp.name)
-			commands:register(tp.name, {
-				submits_prompt = true,
-				description = mare.text.trunc_width(one_line(desc), 60),
-				-- `argument-hint`: shown dim after the name in the `/` menu
-				args = type(fm["argument-hint"]) == "string" and fm["argument-hint"] or nil,
-				run = function(args, input)
-					return run_prompt(expand_template(body, args), input)
-				end,
-			})
-			::continue::
 		end
 		for _, sk in ipairs(load_skills()) do
-			commands:register("skill:" .. sk.name, {
-				submits_prompt = true,
+			local name = "skill:" .. sk.name
+			wanted[name] = {
+				path = sk.path,
 				description = mare.text.trunc_width(one_line(sk.description), 60),
 				args = sk.argument_hint,
-				run = function(args, input)
-					local _, body = frontmatter(mare.fs.read(sk.path) or "")
-					local dir = string.match(sk.path, "^(.*)/[^/]+$")
-					local text = require("mare_lib").data_block(
-						"skill",
-						{ name = sk.name, location = sk.path },
-						("References are relative to %s.\n\n%s"):format(dir, body)
-					)
-					if args and args ~= "" then
-						text = text .. "\n\n" .. args
-					end
-					return run_prompt(text, input)
-				end,
-			})
+				run = skill_run(owned, name, sk.name),
+			}
 		end
+		for name, cur in pairs(owned) do
+			if not wanted[name] then
+				owned[name] = nil
+				cur.dispose()
+			end
+		end
+		for name, want in pairs(wanted) do
+			local cur = owned[name]
+			if not cur then
+				local dispose = commands:register(name, {
+					submits_prompt = true,
+					description = want.description,
+					args = want.args,
+					run = want.run,
+				})
+				owned[name] = { dispose = dispose, path = want.path, description = want.description, args = want.args }
+			else
+				cur.path = want.path
+				-- a changed menu entry is registered again, unless another plugin's definition is
+				-- stacked over ours (ours then stays underneath, its path updated)
+				local info = commands:get(name)
+				local ours_on_top = info and info.description == cur.description and info.args == cur.args
+				if ours_on_top and (want.description ~= cur.description or want.args ~= cur.args) then
+					local dispose = commands:register(name, {
+						submits_prompt = true,
+						description = want.description,
+						args = want.args,
+						run = want.run,
+					})
+					cur.dispose()
+					cur.dispose, cur.description, cur.args = dispose, want.description, want.args
+				end
+			end
+		end
+	end
+	local function register_commands(commands, sub)
+		local owned, syncing, again = {}, false, false
+		-- one sync at a time (the scans yield); a request while one runs repeats it once
+		local function sync()
+			if syncing then
+				again = true
+				return
+			end
+			syncing = true
+			repeat
+				again = false
+				local ok, err = pcall(sync_commands, commands, owned)
+				if not ok then
+					mare.log("warn", "context: syncing template and skill commands failed: " .. tostring(err))
+				end
+			until not again
+			syncing = false
+		end
+		sync()
+		-- a skill the agent wrote, a git pull, a new workspace; the readiness check before a
+		-- prompt calls D.sync_commands when an instruction file or skill changed
+		sub:on("turn/completed", sync)
+		sub:on("workspace/changed", sync)
+		D.sync_commands = sync
+		sub:effect(function()
+			return function()
+				if D.sync_commands == sync then
+					D.sync_commands = nil
+				end
+			end
+		end, "context template and skill commands")
 		-- /skills also lists what the scan warned about or skipped (warnings are
 		-- shown there and in doctor, never as a startup interruption)
 		local base = commands:get("skills")
@@ -472,6 +569,7 @@ return function(D)
 				availability = base.availability,
 				acp_args = false,
 				run = function()
+					sync()
 					local probs = context.skill_problems(context, ctx)
 					if #probs > 0 then
 						local lines = { ("Skill warnings (%d):"):format(#probs) }
@@ -511,6 +609,6 @@ return function(D)
 	-- registered while the optional commands service is up, from a follower fiber (it may start
 	-- after this plugin; reading the template files may yield there) — withdrawn with it
 	ctx:inject({ "commands" }, function(sub)
-		register_commands(sub.commands)
+		register_commands(sub.commands, sub)
 	end)
 end

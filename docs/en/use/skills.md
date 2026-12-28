@@ -68,7 +68,7 @@ Invoke any loaded skill as a slash command, with optional arguments appended aft
 /skill:release-notes v0.2.0
 ```
 
-Running `/skills` with no arguments opens a searchable picker of loaded skills and prints any scan warnings. Before each prompt, mare checks modification times and sizes on `SKILL.md` files and rebuilds the cached system prompt if anything changed.
+Running `/skills` with no arguments opens a searchable picker of loaded skills and prints any scan warnings. Before each prompt, mare checks modification times and sizes on `SKILL.md` files and rebuilds the cached system prompt if anything changed. The `/skill:` and prompt-template commands follow the same changes: a skill or template added or removed on disk shows up or goes after the current turn (or when `/skills` opens), and a command reads its file each time it runs.
 
 ## Prompt templates
 
