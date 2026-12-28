@@ -664,10 +664,8 @@ fn tool_call_update_end(
 
 /// Events translated into ACP `SessionUpdate` notifications by [`to_update_with`].
 pub(super) fn handles_event(name: &str) -> bool {
-    matches!(
-        name,
-        "item/delta" | "item/started" | "item/completed" | "usage/changed" | "compact/started" | "compact/completed"
-    )
+    matches!(name, "item/delta" | "item/started" | "item/completed" | "usage/changed")
+        || matches!(name, "compact/started" | "compact/completed" | super::session_info::NAMED_EVENT)
 }
 
 pub(super) fn has_truncated_image(content: &J) -> bool {
@@ -852,6 +850,7 @@ pub(super) fn to_update_with(name: &str, p: &J, opts: TranslateOpts<'_>) -> Opti
             let update = UsageUpdate::new(used, size).cost(known_usage_cost(p));
             serde_json::to_value(SessionUpdate::UsageUpdate(update)).ok()
         }
+        super::session_info::NAMED_EVENT => super::session_info::title_update(p),
         _ => None,
     }
 }

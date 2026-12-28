@@ -52,7 +52,7 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 
 | 消息 | 类型 | 行为 |
 |---|---|---|
-| `initialize` | 请求 | 返回客户端请求版本与服务端 `ProtocolVersion::LATEST` 中的较低值；声明 HTTP MCP、图片和嵌入上下文提示词、`loadSession`，以及会话列表、恢复、关闭和分叉能力。 |
+| `initialize` | 请求 | 返回客户端请求版本与服务端 `ProtocolVersion::LATEST` 中的较低值；声明 HTTP MCP、图片和嵌入上下文提示词、`loadSession`，以及会话列表、恢复、关闭、删除和分叉能力。 |
 | `authenticate` | 请求 | 服务端不要求认证，收到 `authenticate` 时返回空成功响应。 |
 | `session/new` | 请求 | 在客户端发送的 `cwd` 中启动一个新的 mare 会话并返回其 id。 |
 | `session/load` | 请求 | 在原来的 `cwd` 中重新打开已保存且未活动的会话，并在返回前通过 `session/update` 回放历史；对于已压缩的会话，仅回放压缩后的上下文。 |
@@ -60,6 +60,7 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 | `session/fork` | 请求 | 以源会话的历史在其 `cwd` 中启动一个新会话并返回新 id；源会话可以是当前服务端中的活动会话，也可以是已保存且未活动的会话。源会话保持不变。不会回放历史；要查看历史，先关闭分叉再调用 `session/load`。该方法在 ACP 中仍标记为不稳定。 |
 | `session/list` | 请求 | 列出已保存且未活动的会话，可按 `cwd` 筛选。 |
 | `session/close` | 请求 | 关闭活动会话。 |
+| `session/delete` | 请求 | 永久删除 `session/list` 中列出的已保存且未活动的会话，连同其子代理会话。当前服务端中的活动会话会被当作忙碌而拒绝，需先关闭。 |
 | `session/set_config_option` | 请求 | 更改会话的模型或推理强度。 |
 | `session/prompt` | 请求 | 运行一轮，结束时返回停止原因。 |
 | `session/cancel` | 通知 | 中止该会话正在运行的一轮。 |
@@ -85,7 +86,7 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 | `max_turn_requests` | 达到 `agent.max_turns` 上限。 |
 | `refusal` | provider 拒绝或过滤了回复。 |
 
-provider 错误和持久化失败会作为 JSON-RPC 内部错误返回，绝不会作为成功的 `end_turn`。未知的会话 id 会返回 JSON-RPC 错误 `-32002`（Resource not found）。对当前服务端已激活或被其他 mare 进程锁定的会话调用 `session/load` 或 `session/resume` 时，会返回 JSON-RPC 错误 `-32602`（`Invalid params`），并在 `error.data` 中附带结构化字段：`{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`。
+provider 错误和持久化失败会作为 JSON-RPC 内部错误返回，绝不会作为成功的 `end_turn`。未知的会话 id 会返回 JSON-RPC 错误 `-32002`（Resource not found）。对当前服务端已激活或被其他 mare 进程锁定的会话调用 `session/load`、`session/resume` 或 `session/delete` 时，会返回 JSON-RPC 错误 `-32602`（`Invalid params`），并在 `error.data` 中附带结构化字段：`{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`。
 
 ### 流式更新
 
@@ -99,6 +100,7 @@ provider 错误和持久化失败会作为 JSON-RPC 内部错误返回，绝不�
 | `tool_call_update` | 工具调用结束。`status` 为 `completed` 或 `failed`，内容包含工具的文本和图片输出。 |
 | `usage_update` | 收到含 `last_context` 和正 `context_window` 的 `usage/changed` 时发送，包含 `used` 和 `size`。 |
 | `config_option_update` | 会话内模型或推理强度发生变化时发送，携带最新的 `configOptions`。 |
+| `session_info_update` | 会话被重命名时发送（例如 `/name` 或标题插件），携带新的 `title`；名称为空时发送 `title: null`。 |
 
 工具调用的 `kind` 由内核工具元数据推导（声明 `command_tool` 时为 `execute`，按 `side_effect` 映射为 `read` / `edit`，其余情况及历史回放缺少元数据时为 `other`）。
 
