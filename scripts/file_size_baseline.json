@@ -5,7 +5,7 @@
   "crates/mare-binding/src/fs/lua_api.rs": 1069,
   "crates/mare-binding/src/fs/write_anchored.rs": 1250,
   "crates/mare-binding/src/image.rs": 2381,
-  "crates/mare-binding/src/job.rs": 1914,
+  "crates/mare-binding/src/job.rs": 1905,
   "crates/mare-binding/src/mcp/conn_transport.rs": 1208,
   "crates/mare-binding/src/mcp/oauth.rs": 1913,
   "crates/mare-binding/src/session_query/search.rs": 1048,

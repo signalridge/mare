@@ -3,10 +3,9 @@
 //! [`crate::ossandbox`].
 
 mod build;
+mod core;
 mod manager;
 mod run;
-
-use std::time::Duration;
 
 #[cfg(any(windows, test))]
 use std::{
@@ -23,87 +22,14 @@ use super::ossandbox::Prepared;
 use super::platform::{self, ProcessBackend, Signal};
 use mare_shared::lua::{reg, rt_err};
 
-pub use build::{LingeringProcess, RawProcess, spawn_confined};
-pub(crate) use build::{SpawnOpts, build, parse_opts, run_sandboxed_output_sync};
+pub(crate) use self::core::{
+    INTERRUPT_WAIT, REAP_TIMEOUT, STOP_GRACE, attach_monitor, run_sandboxed_output_sync, spawn_monitored, stop_tree,
+};
+pub use self::core::{LingeringProcess, RawProcess, spawn_confined};
+pub(crate) use build::{SpawnOpts, build, parse_opts};
 pub use manager::MAX_PROCS_PER_OWNER;
 #[cfg(any(test, feature = "test-support"))]
 pub use manager::{active_lingering_tree_count, active_proc_count, last_spawned_pid};
-
-/// Grace between the polite stop and SIGKILL / ending the job.
-pub(crate) const STOP_GRACE: Duration = Duration::from_secs(3);
-/// After an interrupt's SIGINT, how long the group gets to stop before SIGTERM.
-pub(crate) const INTERRUPT_WAIT: Duration = Duration::from_secs(1);
-/// How long to wait for the reap and for leftovers of the group after SIGKILL.
-pub(crate) const REAP_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Hard stop of a child process tree: SIGTERM the group, wait `grace` for the exit, SIGKILL the
-/// group, then wait (bounded) for the reap and for the rest of the group to disappear. Returns the
-/// exit status when it was reaped, and whether the stop is confirmed — `false` means
-/// `stop_unconfirmed` (not reaped, or group members left): callers report it and never reuse the
-/// resource.
-pub(crate) async fn stop_tree(
-    child: &mut Child,
-    tree_id: Option<&super::trees::TreeIdentity>,
-    grace: Duration,
-) -> (Option<std::process::ExitStatus>, bool) {
-    super::trees::signal_tree_identity(tree_id, Signal::Term);
-    let mut status = tokio::time::timeout(grace, child.wait()).await.ok().and_then(Result::ok);
-    // the leader may exit on SIGTERM while others in its group ignore it
-    if status.is_none() || super::trees::tree_alive_identity(tree_id) {
-        super::trees::signal_tree_identity(tree_id, Signal::Kill);
-    }
-    if status.is_none() {
-        status = tokio::time::timeout(REAP_TIMEOUT, child.wait()).await.ok().and_then(Result::ok);
-    }
-    let deadline = tokio::time::Instant::now() + REAP_TIMEOUT;
-    while super::trees::tree_alive_identity(tree_id) && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let confirmed = status.is_some() && !super::trees::tree_alive_identity(tree_id);
-    (status, confirmed)
-}
-
-/// A child whose protection monitor could not attach must not outlive an error return.
-pub(crate) fn attach_monitor_with(
-    monitor: Option<super::ossandbox::ProtectionMonitor>,
-    pid: Option<u32>,
-    tree_id: Option<&super::trees::TreeIdentity>,
-    kill_and_reap: impl FnOnce(),
-) -> mlua::Result<Option<super::ossandbox::ProtectionMonitor>> {
-    let Some(monitor) = monitor else { return Ok(None) };
-    if let Err(e) = monitor.attach(pid) {
-        super::trees::signal_tree_identity(tree_id, Signal::Kill);
-        kill_and_reap();
-        let deadline = std::time::Instant::now() + REAP_TIMEOUT;
-        while super::ossandbox::failed_spawn_tree_alive_identity(tree_id) && std::time::Instant::now() < deadline {
-            super::trees::signal_tree_identity(tree_id, Signal::Kill);
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        monitor.after_kill();
-        super::trees::unregister_if_unowned(tree_id);
-        return Err(rt_err(e));
-    }
-    Ok(Some(monitor))
-}
-
-/// A child whose protection monitor could not attach must not outlive an error return.
-pub(crate) fn attach_monitor(
-    monitor: Option<super::ossandbox::ProtectionMonitor>,
-    child: &mut Child,
-    tree_id: Option<&super::trees::TreeIdentity>,
-) -> mlua::Result<Option<super::ossandbox::ProtectionMonitor>> {
-    let pid = child.id();
-    attach_monitor_with(monitor, pid, tree_id, || {
-        let _ = child.start_kill();
-        let deadline = std::time::Instant::now() + REAP_TIMEOUT;
-        while std::time::Instant::now() < deadline {
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                _ => std::thread::sleep(Duration::from_millis(10)),
-            }
-        }
-    })
-}
 
 pub struct Process {
     pid: Option<u32>,
@@ -325,9 +251,12 @@ fn register_spawn(lua: &Lua, t: &Table, cwd: String) -> mlua::Result<()> {
         let o = parse_opts(&opts)?;
         let mut cmd = build(lua, &o, &cwd)?;
         let sandbox = o.prepared.take();
-        let (mut child, monitor) = build::spawn_monitored(&mut cmd, sandbox.as_ref(), &format!("spawn {}", o.cmd))?;
-        let tree = super::trees::Tree::new(child.id(), Some(super::trees::Owner::of(lua)));
-        let _ = attach_monitor(monitor, &mut child, tree.identity())?;
+        let (mut child, tree, _) = self::core::spawn_tree(
+            &mut cmd,
+            sandbox.as_ref(),
+            &format!("spawn {}", o.cmd),
+            Some(super::trees::Owner::of(lua)),
+        )?;
         Ok(Process {
             sandbox,
             pid: child.id(),
