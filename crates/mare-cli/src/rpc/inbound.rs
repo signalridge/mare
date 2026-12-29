@@ -213,7 +213,7 @@ fn escape_peer_data(text: &str) -> String {
 }
 
 /// Hand an accepted inbound message to the agent: a new turn when idle (unless `queue_only`),
-/// queued while busy or queue-only, or rejected if admission fails (e.g. during compaction).
+/// queued while busy, compacting or queue-only, or rejected if admission fails.
 async fn deliver_inbound(
     host: &Arc<Host>,
     text: &str,
