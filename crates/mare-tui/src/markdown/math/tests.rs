@@ -105,6 +105,7 @@ fn one_row_keeps_the_grouping() {
         (r"\frac{n(n-1)}{2}", "n(n−1)/2"),
         (r"\frac{-b \pm \sqrt{b^2-4ac}}{2a}", "(−b ± √(b²−4ac))/(2a)"),
         (r"2\frac{1}{2}", "2(1/2)"),
+        (r"a\div \frac{b}{c}", "a÷(b/c)"),
         (r"\frac{1}{2}x + \frac{a}{b}", "(1/2)x + a/b"),
         (r"\frac{\sin x}{x}", "(sin x)/x"),
         (r"\left(\frac{a}{b}\right)^2", "(a/b)²"),

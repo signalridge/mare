@@ -12,6 +12,7 @@ pub(super) fn symbol(name: &str) -> Option<(&'static str, Kind)> {
         .map(found(Operand))
         .or_else(|| operator(name).map(found(Operator)))
         .or_else(|| times(name).map(found(Times)))
+        .or_else(|| (name == "div").then_some(("÷", Slash)))
         .or_else(|| big(name).map(found(Big)))
         .or_else(|| function(name).map(found(Name)))
         .or_else(|| delimiter(name))
@@ -149,7 +150,6 @@ fn times(name: &str) -> Option<&'static str> {
     Some(match name {
         "times" => "×",
         "cdot" => "·",
-        "div" => "÷",
         "ast" => "∗",
         "star" => "⋆",
         "circ" => "∘",

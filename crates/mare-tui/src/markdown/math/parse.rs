@@ -21,6 +21,7 @@ pub(super) enum Kind {
     /// a relation, `+`, `−`, arrow or punctuation: separates what is around it
     Operator,
     Times,
+    /// `/` or `÷`: divides by the one value after it
     Slash,
     Open,
     Close,
@@ -109,7 +110,7 @@ impl Parser<'_> {
                         scripts.clear();
                         // the space that only ends a command (`a\leq b`) is not drawn on one side
                         if c == '\\'
-                            && matches!(element[..], [Atom { kind: Operator | Times, .. }])
+                            && matches!(element[..], [Atom { kind: Operator | Times | Slash, .. }])
                             && atoms.last().is_none_or(|a| a.kind != Space)
                         {
                             self.rest = self.rest.trim_start();
