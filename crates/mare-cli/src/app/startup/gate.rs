@@ -32,7 +32,7 @@ pub(in crate::app) async fn complete_startup(
         let _ = tx.send(AppMsg::StartupFailed(format!("{error:#}"), StartupFailure::Trust));
         return;
     }
-    host.emit_json("app/ready", serde_json::json!({})).await;
+    host.emit_app_ready().await;
     if strict_config && let Some(message) = crate::strict_startup_error(&host).await {
         let _ = tx.send(AppMsg::StartupStrictError(message));
         return;

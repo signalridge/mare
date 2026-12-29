@@ -692,3 +692,38 @@ async fn unsupported_effort_clamp_warns_only_once_across_startup_and_first_turn(
     })
     .await
 }
+
+/// `mare.app.ready()` turns true with the TUI's own `app/ready`, and stays true across `/reload`,
+/// so a plugin applied by the reload sees a ready app and its `ctx:on_ready` runs at once.
+#[tokio::test]
+async fn app_ready_is_true_after_tui_startup_and_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("ready-probe.lua"),
+            r#"return { name = "ready-probe", apply = function(ctx)
+  local st = mare.shared("ready_probe")
+  st.at_apply = (st.at_apply or "") .. tostring(mare.app.ready()) .. ","
+  ctx:on_ready(function() st.ran = (st.ran or 0) + 1 end)
+end }"#,
+        )
+        .unwrap();
+        let mut opts = env.host().user_plugins().no_session().faux(json!([])).opts;
+        opts.mode = Mode::Tui;
+        let mut vt = OwnedVt::new(env, opts, 80, 24).await;
+        assert!(!eval::<bool>(&vt.host, "return mare.app.ready()").await, "not ready before the first frame");
+        let mut parser = vt100::Parser::new(nz(24), nz(80), 2000);
+        pump_until(&mut vt, &mut parser, "startup did not finish", |vt, _| !vt.starting()).await;
+        let mut t = Term::from_vt(vt, parser);
+        let state = "local s = mare.shared('ready_probe'); return mare.app.ready(), s.at_apply, s.ran or 0";
+        let before = eval::<(bool, String, i64)>(&t.vt.host, state).await;
+        t.submit("/reload").await;
+        t.until("the reload", |s| s.contains("Reloaded")).await;
+        let after = eval::<(bool, String, i64)>(&t.vt.host, state).await;
+        assert_eq!(before, (true, "false,".into(), 1), "after startup");
+        assert_eq!(after, (true, "false,true,".into(), 2), "after /reload");
+    })
+    .await
+}

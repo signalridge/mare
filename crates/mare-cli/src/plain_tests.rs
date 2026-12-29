@@ -680,6 +680,8 @@ async fn plain_initial_prompt_waits_for_app_ready_resume_picker_and_skips_on_res
                 "initial prompt must NOT race ahead of app/ready resume picker"
             );
             assert_eq!(req_count, 1, "initial prompt must run once after resume picker completes");
+            let ready: bool = host.lua().load("return mare.app.ready()").eval().unwrap();
+            assert!(ready, "mare.app.ready() must be true once startup has completed");
             assert_eq!(
                 final_id.as_deref(),
                 Some(saved_id.as_str()),

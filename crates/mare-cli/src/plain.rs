@@ -573,7 +573,7 @@ async fn drive_with_options<R: AsyncBufRead + Unpin, W: Write>(
                 let _ = startup_tx.send(Ok(()));
                 return;
             }
-            h.emit_json("app/ready", serde_json::json!({})).await;
+            h.emit_app_ready().await;
             if strict_config && let Some(msg) = crate::strict_startup_error(&h).await {
                 let _ = startup_tx.send(Err(msg));
                 return;
