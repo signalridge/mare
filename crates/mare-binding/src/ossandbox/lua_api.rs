@@ -167,7 +167,9 @@ where
 }
 
 fn register_info_fns(lua: &Lua, t: &Table) -> mlua::Result<()> {
-    reg::set_sync_fn(lua, t, "mare.proc.sandbox", "marker", |_, level: String| Ok(Level::parse(&level)?.marker()))?;
+    reg::set_sync_fn(lua, t, "mare.proc.sandbox", "marker", |_, level: String| {
+        Ok(Level::parse(&level).map_err(rt_err)?.marker())
+    })?;
     // msys_failure{mechanism, code, program?, output?} -> "SANDBOX_MSYS_UNSUPPORTED: …" | nil
     reg::set_sync_fn(lua, t, "mare.proc.sandbox", "msys_failure", |_, o: Table| handle_msys_failure(&o))?;
     t.set("levels", vec!["read-only", "workspace-write", "danger-full-access"])?;

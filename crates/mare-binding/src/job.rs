@@ -714,16 +714,7 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
     let mut cmd = build(lua, &o, cwd)?;
     let sandbox = o.prepared.take();
     let spill = open_spill(lua, spill.as_deref(), spill_prefix.as_deref(), sandbox.as_ref())?;
-    let monitor = sandbox.as_ref().map(|sb| sb.start_monitor()).transpose()?.flatten();
-    let mut child = match super::platform::spawn(&mut cmd) {
-        Ok(child) => child,
-        Err(e) => {
-            if let Some(monitor) = &monitor {
-                monitor.after_kill();
-            }
-            return Err(rt_err(format!("spawn: {e}")));
-        }
-    };
+    let (mut child, monitor) = super::proc::spawn_monitored(&mut cmd, sandbox.as_ref(), "spawn")?;
     let pid = child.id();
     // registered from the start: ends with the host, the runtime (this task) or mare
     let tree = super::trees::Tree::new(pid, Some(super::trees::Owner::of(lua)));

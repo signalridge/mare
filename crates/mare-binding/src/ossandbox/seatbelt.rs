@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn seatbelt_readonly_also_blocks_fcntl_and_tiocsti() {
         let dir = tempfile::tempdir().unwrap();
-        let p = Policy::build(Level::ReadOnly, dir.path(), None, &Value::Boolean(true)).unwrap();
+        let p = Policy::build(Level::ReadOnly, dir.path(), &crate::ossandbox::SandboxSpec::network_only(true)).unwrap();
         let profile = p.seatbelt(None);
         assert!(profile.contains("(deny system-fcntl (fcntl-command 80 110))"));
         assert!(profile.contains(&format!("(deny file-ioctl (ioctl-command {MACOS_TIOCSTI}))")));

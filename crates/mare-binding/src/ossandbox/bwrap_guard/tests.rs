@@ -1,10 +1,9 @@
 use super::*;
 use crate::ossandbox::{Backend, Policy, Prepared, level::Level};
-use mlua::Value;
 use std::time::{Duration, Instant};
 
 fn policy(root: &Path) -> Policy {
-    Policy::build(Level::WorkspaceWrite, root, None, &Value::Boolean(true)).unwrap()
+    Policy::build(Level::WorkspaceWrite, root, &crate::ossandbox::SandboxSpec::network_only(true)).unwrap()
 }
 
 fn wait_until(mut condition: impl FnMut() -> bool) {

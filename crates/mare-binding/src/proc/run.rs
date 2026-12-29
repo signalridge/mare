@@ -12,10 +12,10 @@ use tokio_util::sync::CancellationToken;
 use super::super::headtail::HeadTail;
 use super::super::ossandbox::Prepared;
 use super::super::outdecode::StreamDecoder;
-use super::super::platform::Signal;
 use super::super::task::opt_token;
-use super::build::{PROTECTION_CLEANUP_GRACE, SpawnOpts, build, parse_opts, spawn_monitored};
-use super::{INTERRUPT_WAIT, STOP_GRACE, attach_monitor, open_spill, status_table};
+use super::build::{SpawnOpts, build, parse_opts};
+use super::core::{PROTECTION_CLEANUP_GRACE, STOP_GRACE, interrupt_or_stop_tree, spawn_tree};
+use super::{open_spill, status_table};
 use mare_shared::lua::{reg, rt_err};
 
 struct RunOpts {
@@ -202,24 +202,11 @@ async fn stop_or_wait_child(
     outcome: &RunOutcome,
 ) -> mlua::Result<(Option<ExitStatus>, bool)> {
     let mut stop_unconfirmed = false;
-    // registered while it lasts: a second Ctrl+C SIGKILLs the tree at once
-    let _stopping =
-        (outcome.timed_out || outcome.cancelled).then(|| super::super::stopping::Guard::new(tree_id.cloned()));
     let st = if outcome.timed_out || outcome.cancelled {
-        // an interrupt is an interrupt first (deliver SIGINT before the hard stop):
-        // send SIGINT to the group and wait a moment for it to exit
-        let mut early = None;
-        if outcome.cancelled {
-            super::super::trees::signal_tree_identity(tree_id, Signal::Int);
-            early = tokio::time::timeout(INTERRUPT_WAIT, child.wait()).await.ok().and_then(|r| r.ok());
-        }
-        if early.is_some() && !super::super::trees::tree_alive_identity(tree_id) {
-            early
-        } else {
-            let (st, confirmed) = super::stop_tree(child, tree_id, grace).await;
-            stop_unconfirmed = !confirmed;
-            st
-        }
+        // a cancellation is a user's interrupt: SIGINT first, then the hard stop
+        let (st, confirmed) = interrupt_or_stop_tree(child, tree_id, grace, outcome.cancelled).await;
+        stop_unconfirmed = !confirmed;
+        st
     } else if let Some(s) = outcome.exited {
         Some(s)
     } else {
@@ -348,12 +335,11 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
     let sandbox = ro.spawn.prepared.take();
     let spill = open_spill(&lua, ro.spill.as_deref(), ro.spill_prefix.as_deref(), sandbox.as_ref())?
         .map(|f| crate::projection::SpillWriter::new(&lua, f));
-    let (mut child, monitor) = spawn_monitored(&mut cmd, sandbox.as_ref(), "spawn")?;
-    let pid = child.id();
     // registered until the tree is gone: a run abandoned midway (its task aborted,
     // the runtime shutting down) ends the whole tree, not only the root
-    let tree = super::super::trees::Tree::new(pid, Some(super::super::trees::Owner::of(&lua)));
-    let monitor = attach_monitor(monitor, &mut child, tree.identity())?;
+    let (mut child, tree, monitor) =
+        spawn_tree(&mut cmd, sandbox.as_ref(), "spawn", Some(super::super::trees::Owner::of(&lua)))?;
+    let pid = child.id();
     if let (Some(inp), Some(mut w)) = (ro.input, child.stdin.take()) {
         let data = inp.as_bytes().to_vec();
         tokio::spawn(async move {

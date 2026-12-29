@@ -4,7 +4,7 @@
 Sources of truth:
   docs/<lang>/reference/cli.md             `mare --help` and every subcommand's `--help`
   docs/<lang>/reference/slash-commands.md  command registrations in the built-in plugins
-  docs/<lang>/configure/options.md         the option registry (mare-config/preset/config_api.lua)
+  docs/<lang>/configure/options.md         the option registry (mare-config/preset/config_api{,_appearance}.lua)
   docs/<lang>/extend/lua-api.md            the LuaLS definitions (mare-plugin/preset/types)
   docs/<lang>/reference/rpc.md             `mare rpc schema` (mare-protocol)
   docs/<lang>/reference/events.md          protocol event registry (`protocol_events!` + `mare rpc schema`)
@@ -41,6 +41,7 @@ from docs_keymaps import (
 ROOT = Path(__file__).resolve().parent.parent
 PRESET = ROOT / "crates/mare-plugin/preset"
 OPTIONS_LUA = ROOT / "crates/mare-config/preset/config_api.lua"
+APPEARANCE_LUA = ROOT / "crates/mare-config/preset/config_api_appearance.lua"
 EVENT_REGISTRY = ROOT / "crates/mare-protocol/src/event_registry.rs"
 LANGS = ("en", "zh", "ja")
 
@@ -473,7 +474,8 @@ def gen_slash(data: dict, lang: str) -> str:
 LUA_DUMP = r"""
 local mare = {}
 local chunk = assert(loadfile(arg[1]))
-pcall(chunk, mare, {})
+local appearance = assert(loadfile(arg[2]))()
+pcall(chunk, mare, {}, nil, nil, nil, appearance)
 local function show(v)
   if type(v) == "table" then
     local keys = {}
@@ -503,7 +505,7 @@ end
 
 def gen_options(lua: str, lang: str) -> str:
     dump = subprocess.run(
-        [lua, "-e", LUA_DUMP.replace("arg[1]", repr(str(OPTIONS_LUA)))],
+        [lua, "-e", LUA_DUMP.replace("arg[1]", repr(str(OPTIONS_LUA))).replace("arg[2]", repr(str(APPEARANCE_LUA)))],
         capture_output=True,
         text=True,
         check=True,

@@ -61,6 +61,10 @@ pub const CONFIG_API: &str = include_str!("../preset/config_api.lua");
 /// UI config validation submodule (`ui.layout`, `ui.working`) invoked directly by [`CONFIG_API`].
 pub const CONFIG_API_UI_LAYOUT: &str = include_str!("../preset/config_api_ui_layout.lua");
 
+/// Appearance option entries (`border`, `icons`, `spinner`, `markdown`, `flavor*`) merged into the
+/// option registry by [`CONFIG_API`].
+pub const CONFIG_API_APPEARANCE: &str = include_str!("../preset/config_api_appearance.lua");
+
 /// Option and plugin validation submodule invoked directly by [`CONFIG_API`].
 pub const CONFIG_API_VALIDATE: &str = include_str!("../preset/config_api_validate.lua");
 
@@ -347,6 +351,7 @@ mod tests {
         let mut registered: Vec<&str> = body
             .lines()
             .skip(1)
+            .chain(CONFIG_API_APPEARANCE.lines())
             .filter_map(|l| l.strip_prefix("\t\t")?.split_once(" = {").map(|(k, _)| k))
             .filter(|k| !k.is_empty() && k.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
             .collect();

@@ -63,7 +63,7 @@ const BUILTIN_APPLY_REQUIRE_CAPS: &[(&str, u32)] = &[
     ("theme-default", 4),
     ("tools", 7),
     ("tools-apply-patch", 0),
-    ("ui", 2),
+    ("ui", 4),
     ("update-check", 0),
     ("usage", 0),
     ("user-config", 0),

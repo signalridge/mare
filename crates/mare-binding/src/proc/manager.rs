@@ -21,9 +21,9 @@ use tokio::sync::{Mutex as AsyncMutex, oneshot};
 
 use super::super::fs::resolve_path;
 use super::super::{exec_ctx, netauth, ossandbox, platform, proc, pty, trees};
+use super::core::{IO_DRAIN_TIMEOUT, drain_pipe_tasks};
 
 pub const MAX_PROCS_PER_OWNER: usize = 32;
-const IO_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 
 #[cfg(any(test, feature = "test-support"))]
 static ACTIVE_PROCS: AtomicUsize = AtomicUsize::new(0);
@@ -213,27 +213,6 @@ fn emit_exit(lua: &Lua, cb: Option<&Function>, id: &str, exit_code: Option<i32>,
         let _ = ev.set("output_drain_timed_out", true);
     }
     let _ = cb.call::<()>(ev);
-}
-
-async fn drain_pipe_tasks(
-    out_task: Option<tokio::task::JoinHandle<()>>,
-    err_task: Option<tokio::task::JoinHandle<()>>,
-    timeout: Duration,
-) -> bool {
-    let deadline = tokio::time::Instant::now() + timeout;
-    async fn drain_one(task: Option<tokio::task::JoinHandle<()>>, deadline: tokio::time::Instant) -> bool {
-        let Some(mut task) = task else {
-            return false;
-        };
-        if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
-            task.abort();
-            let _ = task.await;
-            return true;
-        }
-        false
-    }
-    let (out_timed_out, err_timed_out) = tokio::join!(drain_one(out_task, deadline), drain_one(err_task, deadline));
-    out_timed_out || err_timed_out
 }
 
 fn reap_lingering_trees(inner: &RefCell<ManagerInner>) {
@@ -637,45 +616,6 @@ mod tests {
     use mlua::ObjectLike as _;
 
     use super::*;
-
-    #[tokio::test]
-    async fn drain_pipe_tasks_shares_single_deadline_when_one_pipe_closes_early() {
-        let (mut r1, w1) = tokio::io::duplex(64);
-        let (mut r2, w2) = tokio::io::duplex(64);
-        tokio::spawn(async move {
-            // sleep-ok: hold pipe 1 open past half of 250ms drain deadline
-            tokio::time::sleep(Duration::from_millis(160)).await;
-            drop(w1);
-        });
-
-        let t1 = tokio::spawn(async move {
-            let mut buf = [0u8; 16];
-            while let Ok(n) = r1.read(&mut buf).await {
-                if n == 0 {
-                    break;
-                }
-            }
-        });
-        let t2 = tokio::spawn(async move {
-            let mut buf = [0u8; 16];
-            while let Ok(n) = r2.read(&mut buf).await {
-                if n == 0 {
-                    break;
-                }
-            }
-        });
-
-        let started = tokio::time::Instant::now();
-        let timed_out = drain_pipe_tasks(Some(t1), Some(t2), IO_DRAIN_TIMEOUT).await;
-        let elapsed = started.elapsed();
-        drop(w2);
-
-        assert!(timed_out, "open second pipe must trigger timeout");
-        assert!(
-            elapsed < Duration::from_millis(330),
-            "drain_pipe_tasks must share a single 250ms deadline across stdout and stderr, took {elapsed:?}"
-        );
-    }
 
     #[tokio::test]
     async fn dropping_proc_manager_without_close_all_kills_running_children() {

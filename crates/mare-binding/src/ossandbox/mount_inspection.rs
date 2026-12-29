@@ -429,8 +429,7 @@ mod tests {
             let registry_alias_policy = super::super::Policy::build(
                 super::super::Level::WorkspaceWrite,
                 &root_alias,
-                None,
-                &mlua::Value::Boolean(true),
+                &crate::ossandbox::SandboxSpec::network_only(true),
             )
             .unwrap();
             assert!(!super::super::bwrap_guard::registry_safe(&registry_alias_policy));
@@ -455,8 +454,7 @@ mod tests {
             let policy = super::super::Policy::build(
                 super::super::Level::WorkspaceWrite,
                 &self_alias,
-                None,
-                &mlua::Value::Boolean(true),
+                &crate::ossandbox::SandboxSpec::network_only(true),
             )
             .unwrap();
             assert!(!policy.bwrap_metadata_gap(), "a workspace alias must not itself create a gap");

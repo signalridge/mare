@@ -256,6 +256,35 @@ pub fn is_local_proxy_host(host: &str) -> bool {
     })
 }
 
+/// Network host rules as data, the `{ allow, deny, default, allow_local, allow_private_hosts }`
+/// table of a sandbox spec, before validation ([`NetPolicy::from_rules`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NetRules {
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+    /// `"allow"` or `"deny"` (absent = deny)
+    pub default: Option<String>,
+    pub allow_local: bool,
+    pub allow_private_hosts: Vec<String>,
+}
+
+impl NetRules {
+    /// Read the rules table; only Lua type errors surface here.
+    pub fn from_lua(t: &Table) -> Result<Self, String> {
+        let list = |k: &str| -> Result<Vec<String>, String> {
+            Ok(t.get::<Option<Vec<String>>>(k).map_err(|e| e.to_string())?.unwrap_or_default())
+        };
+        Ok(Self {
+            default: t.get::<Option<String>>("default").map_err(|e| e.to_string())?,
+            allow: list("allow")?,
+            deny: list("deny")?,
+            allow_local: t.get::<Option<bool>>("allow_local").map_err(|e| e.to_string())?.unwrap_or(false),
+            allow_private_hosts: list("allow_private_hosts")?,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct NetPolicy {
     allow: Vec<String>,
@@ -506,26 +535,23 @@ impl NetPolicy {
     }
 
     pub fn from_lua(t: &Table) -> Result<Self, String> {
-        let list = |k: &str| -> Result<Vec<String>, String> {
-            t.get::<Option<Vec<String>>>(k)
-                .map_err(|e| e.to_string())?
-                .unwrap_or_default()
-                .iter()
-                .map(|p| validate(p))
-                .collect()
-        };
-        let default = t.get::<Option<String>>("default").map_err(|e| e.to_string())?;
-        let default_allow = match default.as_deref() {
+        Self::from_rules(&NetRules::from_lua(t)?)
+    }
+
+    /// Validate host rules given as data (the `network` table of a sandbox spec).
+    pub fn from_rules(r: &NetRules) -> Result<Self, String> {
+        let list = |v: &[String]| -> Result<Vec<String>, String> { v.iter().map(|p| validate(p)).collect() };
+        let default_allow = match r.default.as_deref() {
             None | Some("deny") => false,
             Some("allow") => true,
             Some(o) => return Err(format!("default must be \"allow\" or \"deny\", got `{o}`")),
         };
         Ok(Self {
-            allow: list("allow")?,
-            deny: list("deny")?,
+            allow: list(&r.allow)?,
+            deny: list(&r.deny)?,
             default_allow,
-            allow_local: t.get::<Option<bool>>("allow_local").map_err(|e| e.to_string())?.unwrap_or(false),
-            allow_private_hosts: list("allow_private_hosts")?,
+            allow_local: r.allow_local,
+            allow_private_hosts: list(&r.allow_private_hosts)?,
             fake_ip: FakeIpMode::default(),
         })
     }

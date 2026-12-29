@@ -71,6 +71,7 @@ pub use roots::validate_read_grant;
 mod seatbelt;
 mod session;
 mod spec;
+mod spec_core;
 
 pub use backend::{Sandbox, SandboxBackend, backend, probe_caps, warm};
 #[cfg(target_os = "linux")]
@@ -126,7 +127,8 @@ pub use session::{
     lift_permission_ceiling, lifted, policy_handle, revoke_permission_lifts, set_current, set_inherited_ceiling,
     set_permission_reads, set_policy_change_hook, stage_permission_reads, take_permission_reads,
 };
-pub use spec::PolicyUd;
+pub use spec::{PolicyUd, spec_from_table};
+pub use spec_core::{NetworkSpec, SandboxSpec};
 
 pub use crate::realpath::{canonical_path_key, expand, gitdir_from_file, path_within, resolve};
 

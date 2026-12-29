@@ -1,8 +1,6 @@
 use super::*;
 use std::path::Path;
 
-use mlua::Value;
-
 use super::access::host_of;
 use super::caps::narrow;
 
@@ -64,7 +62,7 @@ fn independent_lua_vms_keep_their_own_policies_when_threads_interleave() {
 
 fn ws(cwd: &Path, extra: &[&Path]) -> Policy {
     // network open: these tests are about file roots (a missing network would be blocked)
-    let mut p = Policy::build(Level::WorkspaceWrite, cwd, None, &Value::Boolean(true)).unwrap();
+    let mut p = Policy::build(Level::WorkspaceWrite, cwd, &crate::ossandbox::SandboxSpec::network_only(true)).unwrap();
     p.extra = extra.iter().map(|e| validate_root(e).unwrap()).collect();
     p.writable = p.compute_writable();
     p
