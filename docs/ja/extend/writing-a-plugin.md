@@ -323,3 +323,27 @@ mare.plugins.add {
 ```
 
 1 つのリポジトリに複数のプラグインを含めることができ、ユーザーは `only = { "tally" }` でその一部だけを読み込めます。パッケージは `skills/`、`prompts/`、`themes/`、`types/` (Lua の型定義) を同梱することもできます。[パッケージ](../configure/packages.md) を参照してください。
+
+### MCP サーバーを同梱する
+
+パッケージは、ルートの `mcp.json` で MCP サーバーを提供できます。プラグインの有無は問いません。
+
+```
+mare-issues/
+  mcp.json
+  server/main.py
+```
+
+```json
+{
+  "mcpServers": {
+    "issues": {
+      "command": "python3",
+      "args": ["${MARE_PACKAGE_ROOT}/server/main.py"],
+      "env": { "ISSUES_TOKEN": "${ISSUES_TOKEN}" }
+    }
+  }
+}
+```
+
+サーバーはパッケージのルートで起動し、`${MARE_PACKAGE_ROOT}` はそのディレクトリの絶対パスです。ユーザーは自分の `mcp.json` で、名前を指定して `tier` を変えたり無効にしたりできます。このファイルは `only` で選んだプラグインではなくパッケージ全体に適用されるため、目的が 1 つのパッケージにだけ置き、カタログのリポジトリには決して置かないでください。[MCP サーバー](../use/mcp.md#パッケージのサーバー) を参照してください。

@@ -3318,6 +3318,9 @@
         "name": {
           "type": "string"
         },
+        "package": {
+          "type": "string"
+        },
         "source": {
           "type": "string"
         },
@@ -3486,6 +3489,9 @@
               "name": {
                 "type": "string"
               },
+              "package": {
+                "type": "string"
+              },
               "source": {
                 "type": "string"
               },
@@ -3646,6 +3652,9 @@
           "type": "array"
         },
         "name": {
+          "type": "string"
+        },
+        "package": {
           "type": "string"
         },
         "source": {

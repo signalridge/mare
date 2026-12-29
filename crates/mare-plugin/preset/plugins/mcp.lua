@@ -12,9 +12,9 @@
 --                tools = { delete_issue = "hidden" } }, -- per-tool tier
 --   } })
 --
--- Configuration sources, later ones override earlier ones: `servers`
--- above, `~/.config/mare/mcp.json`, the file named by `$MARE_MCP_CONFIG`, then the project's
--- `.mcp.json` and `.mare/mcp.json` (`{"mcpServers": {...}}`). A project entry without
+-- Configuration sources, later ones override earlier ones: `mcp.json` in installed packages,
+-- `servers` above, `~/.config/mare/mcp.json`, the file named by `$MARE_MCP_CONFIG`, then the
+-- project's `.mcp.json` and `.mare/mcp.json` (`{"mcpServers": {...}}`). A later entry without
 -- `command`/`url`/`type` only overrides enabled / tier / tools / enabled_tools / disabled_tools /
 -- description of the server with the same name. Project and `$MARE_MCP_CONFIG` servers start only
 -- once approved (keyed by name + a hash of their configuration, `<state>/mcp-approvals.json`;
@@ -50,11 +50,11 @@
 -- code} (`mare mcp …`), doctor.
 --
 -- Service `mcp`: list_servers() -> { data = { { name, state, source, tier, transport, target,
--- tools, error?, missing? }, … }, errors = { config error, … } }, sorted like `/mcp`. A read-only
+-- tools, error?, missing?, package? }, … }, errors = { config error, … } }, sorted like `/mcp`. A read-only
 -- snapshot: it never connects a server (state is what `/mcp` and `mare doctor` show).
 
 local TIERS = { direct = true, deferred = true, codemode = true, hidden = true }
-local SOURCE_RANK = { project = 1, user = 2, env = 3, config = 4 }
+local SOURCE_RANK = { project = 1, user = 2, env = 3, config = 4, package = 5 }
 local MAX_NAME = 64
 
 local function glob_match(pat, s)

@@ -892,6 +892,7 @@ Result: `mare.McpServerStatus`
 | `error` | `string` |  |  |
 | `missing` | `string[]` |  |  |
 | `name` | `string` | yes |  |
+| `package` | `string` |  |  |
 | `source` | `string` |  |  |
 | `state` | `string` | yes |  |
 | `target` | `string` |  |  |
@@ -991,6 +992,7 @@ Result: `mare.McpServerStatus`
 | `error` | `string` |  |  |
 | `missing` | `string[]` |  |  |
 | `name` | `string` | yes |  |
+| `package` | `string` |  |  |
 | `source` | `string` |  |  |
 | `state` | `string` | yes |  |
 | `target` | `string` |  |  |
