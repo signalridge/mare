@@ -141,9 +141,15 @@ async fn stream_output_loop(
                 cancelled = true;
                 break;
             }
-            _ = sleep_until(deadline) => {
-                timed_out = true;
-                break;
+            _ = sleep_until(deadline), if exited.is_none() => {
+                // After a stalled event loop the deadline can be seen before an exit that has already
+                // happened: that command finished, so keep its status and drain its output.
+                exited = child.try_wait().ok().flatten();
+                if exited.is_none() {
+                    timed_out = true;
+                    break;
+                }
+                drain_until = Some(tokio::time::Instant::now() + Duration::from_millis(250));
             }
             s = child.wait(), if exited.is_none() => {
                 exited = s.ok();
@@ -574,6 +580,42 @@ mod tests {
         );
         assert!(!st2.ob.finish().is_empty(), "stdout should have been read");
         assert!(!st2.eb.finish().is_empty(), "stderr was starved by sustained stdout");
+    }
+
+    /// A stalled event loop sees the exit and the elapsed deadline together: the command finished.
+    #[tokio::test]
+    async fn stream_output_loop_keeps_an_exit_when_deadline_is_already_elapsed() {
+        let lua = Lua::new();
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.args(["-c", "printf finished"]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        let mut st = StreamState {
+            out: child.stdout.take().unwrap(),
+            err: child.stderr.take().unwrap(),
+            ob: HeadTail::new(4096),
+            eb: HeadTail::new(4096),
+            obuf: vec![0u8; 256],
+            ebuf: vec![0u8; 256],
+            o_done: false,
+            e_done: false,
+            od: StreamDecoder::new(),
+            ed: StreamDecoder::new(),
+            spill: None,
+            merge: false,
+        };
+        // Block this thread until the child has exited, and leave it unreaped (`WNOWAIT`).
+        let pid = child.id().unwrap();
+        // SAFETY: `info` is a valid, writable `siginfo_t`; `pid` is this process's unreaped child.
+        let rc = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT)
+        };
+        assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+        let past = Some(tokio::time::Instant::now() - Duration::from_secs(1));
+        let outcome = stream_output_loop(&lua, &None, &mut child, &mut st, None, past, None).await.unwrap();
+        assert!(!outcome.timed_out && !outcome.background_left);
+        assert!(outcome.exited.is_some_and(|status| status.success()));
+        assert_eq!(st.ob.finish(), b"finished");
     }
 
     #[tokio::test]

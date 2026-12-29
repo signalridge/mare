@@ -178,3 +178,37 @@ fn read_window_decodes_utf16_with_bom_and_hashes_the_raw_bytes() {
         assert_eq!(err.kind, super::FsErrorKind::NotText, "{err}");
     }
 }
+
+/// A write or remove whose coroutine was cancelled still belongs to the host: closing the blocking
+/// scope waits for it, so nothing reaches the disk after shutdown has returned.
+#[test]
+fn closing_the_host_scope_drains_cancelled_fs_mutations() {
+    let runtime = tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).enable_all().build().unwrap();
+    for (call, changed) in [("mare.fs.write('new', 'x')", "new"), ("mare.fs.remove('old')", "old")] {
+        runtime.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("old"), "x").unwrap();
+            let changed = dir.path().join(changed);
+            let existed = changed.exists();
+            let lua = mlua::Lua::new();
+            let mare = lua.create_table().unwrap();
+            crate::exec_ctx::install(&lua, &mare).unwrap();
+            super::install(&lua, &mare, dir.path().to_path_buf()).unwrap();
+            lua.globals().set("mare", mare).unwrap();
+
+            // Occupy the only blocking worker: the operation is still queued when its caller goes away.
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let worker = tokio::task::spawn_blocking(move || released.recv().unwrap());
+            let mut op = Box::pin(lua.load(call).exec_async());
+            assert!(futures_util::poll!(op.as_mut()).is_pending(), "{call}: expected to be queued");
+            drop(op);
+
+            let mut drain = Box::pin(crate::blocking::close_and_wait(&lua));
+            assert!(futures_util::poll!(drain.as_mut()).is_pending(), "{call}: close must wait for the operation");
+            release.send(()).unwrap();
+            worker.await.unwrap();
+            drain.await;
+            assert_ne!(changed.exists(), existed, "{call}: finished before close returned");
+        });
+    }
+}
