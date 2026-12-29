@@ -35,6 +35,7 @@ mare.setup {
 | `MareUserMessage`、`MareUserPrompt`、`MareReasoning` | あなたのメッセージとモデルの思考。 |
 | `MareToolName`、`MareToolArgs`、`MareToolOk`、`MareToolError`、`MareToolPending`、`MareToolResult` | ツール呼び出しの行。 |
 | `MareDiffAdd`、`MareDiffDelete`、`MareDiffAddWord`、`MareDiffDeleteWord` | 差分。 |
+| `md.math` | Unicode で表示した TeX の数式。既定では周囲の文字と同じスタイル。 |
 | `MareBorder`、`MareBorderActive`、`MareSelection` | パネルと選択中の行。 |
 | `MareModeReadOnly`、`MareModeAuto`、`MareModeFull`、`MareModeCustom` | ステータスラインの権限カプセル。 |
 
@@ -176,7 +177,7 @@ mare.plugin("statusline", { command = "~/bin/statusline.sh", command_timeout_ms 
 | `spinner` | グリフのリスト、または `{ frames = {...}, still = "•" }` | スピナーのグリフ。 |
 | `ui.working` | `{ glyph, label, elapsed, tokens, interrupt_hint, sep, tools, interval_ms, text_throttle_ms, frames, glyphs, verbs }` | 作業中の行のきめ細かな見た目設定 (既定 `{ glyph = "ember", label = "glint", elapsed = "auto", tokens = true, interrupt_hint = true, sep = "dot", tools = "still", text_throttle_ms = 250 }`)。 |
 | `ui.tool_call`、`ui.stopping` | `{ spinner = "braille" }` / `{ spinner = true }` | ツール実行中・停止処理中のスピナー (`false` で静止ドット)。 |
-| `markdown` | `{ glyphs = {...}, code_line_numbers = false }` | Markdown の描画 (`icons = "nerd"` のときフェンスコードブロック見出しに言語アイコンが付く)。 |
+| `markdown` | `{ glyphs = {...}, code_line_numbers = false, math = true }` | Markdown の描画 (`icons = "nerd"` のときフェンスコードブロック見出しに言語アイコンが付く)。`math` は [`$…$` と `$$…$$`](../use/tui.md#数式) を Unicode で表示します。`false` ではソースをコードのスタイルで表示します。 |
 | `logo` | `true`、`false`、`"compact"` | 起動時のロゴ。 |
 | `reduce_motion` | 真偽値 | アニメーションの代わりに静的なテキストにします。 |
 | `images_protocol` | `kitty`、`iterm2`、`sixel`、`none` | ターミナルの画像プロトコル。未設定の場合は検出されます。 |

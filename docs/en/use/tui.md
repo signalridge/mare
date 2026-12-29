@@ -180,6 +180,12 @@ Finished output goes to the terminal's scrollback, so you scroll, search and cop
 
 `Ctrl+O` toggles compact and expanded tool output and thinking in place across both committed scrollback and live blocks. In fullscreen it also drops the choices you made for single blocks by clicking them.
 
+## Math
+
+`$…$` and `$$…$$` in an answer are drawn as Unicode: `$\alpha^2 + \frac{a}{b}$` shows as α² + a/b, and `$$…$$` gets an indented row of its own. Greek letters, operators, arrows, superscripts and subscripts, `\frac`, `\sqrt`, `\mathbb`, `\mathcal`, `\mathbf`, `\text` and `\left`/`\right` are supported. An expression with anything else, or longer than 4096 bytes, shows its source as code. Dollar signs that are not math, such as `$5$`, `$PATH$` or `$x$y`, stay as written.
+
+`/copy` and `y` in the transcript view copy the TeX source; a mouse selection copies what is on screen. Turn this off with `markdown = { math = false }` in [`mare.setup`](../configure/ui.md#other-appearance-options).
+
 ## Images
 
 `Ctrl+V` (`Alt+V` on Windows) attaches an image from the clipboard to the next message. On terminals with an image protocol (Kitty, iTerm2, sixel) pasted images and images returned by tools are drawn inline; elsewhere the transcript shows `[image]`. Disable inline drawing or change the size with the `images` plugin options `user`, `read`, `tools`, `max_rows` and `max_cols`.
