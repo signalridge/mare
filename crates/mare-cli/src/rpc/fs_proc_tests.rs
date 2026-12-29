@@ -113,6 +113,15 @@ fn pid_terminated(pid: u32) -> bool {
     {
         return true;
     }
+    // macOS too: `kill -0` succeeds on a killed child until launchd reaps it.
+    #[cfg(target_os = "macos")]
+    if std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim_start().starts_with('Z'))
+    {
+        return true;
+    }
     false
 }
 

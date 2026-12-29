@@ -487,9 +487,16 @@ mod tests {
                         flag.store(true, std::sync::atomic::Ordering::SeqCst);
                     },
                 ));
-                tokio::select! {
-                    _ = &mut close_fut => panic!("slow stderr drain should keep close_with_stop_flag pending"),
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(150)) => {}
+                // wait for the callback, well inside the 10 s stderr drain: stopping the tree can take
+                // a while on a loaded machine
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !stopped_before_drain.load(std::sync::atomic::Ordering::SeqCst)
+                    && tokio::time::Instant::now() < deadline
+                {
+                    tokio::select! {
+                        _ = &mut close_fut => panic!("slow stderr drain should keep close_with_stop_flag pending"),
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+                    }
                 }
                 assert!(
                     stopped_before_drain.load(std::sync::atomic::Ordering::SeqCst),
