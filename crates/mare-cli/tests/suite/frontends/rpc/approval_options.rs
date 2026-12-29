@@ -313,7 +313,7 @@ fn a_dotted_map_key_keeps_its_sensitive_field_redacted_over_rpc() {
     rpc.call_raw("events.subscribe", json!({ "scope": "all", "include": ["*"] }), |_| json!(null));
     let id = rpc.request(
         "options.set",
-        json!({ "session_id": sid, "values": { "plugins.vault.srv": { "api.example.com": { "pin": "5678" } } } }),
+        json!({ "session_id": sid, "values": { "plugins.vault.srv": { "api.example.com": { "pin": "s3cret-pin" } } } }),
     );
     let mut frames: Vec<Value> = vec![];
     loop {
@@ -329,7 +329,8 @@ fn a_dotted_map_key_keeps_its_sensitive_field_redacted_over_rpc() {
     }
     let got = rpc.call_raw("options.get", json!({ "session_id": sid, "keys": ["plugins.vault.srv"] }), |_| json!(null));
     let out = serde_json::to_string(&frames).unwrap() + &got.to_string();
-    assert!(!out.contains("5678"), "{out}");
+    // not hex-only: `out` also carries random hex session ids, which can contain a short digit run
+    assert!(!out.contains("s3cret-pin"), "{out}");
     assert!(got.to_string().contains("[REDACTED]"), "{got}");
     finish(rpc);
 }
