@@ -1242,6 +1242,9 @@ async fn shell_mode_spill_ownership_survives_reload_and_session_change() {
         assert!(after_reload.contains("owner-a-120"), "reload must not invalidate the block's spill reference");
 
         t.submit("/new").await;
+        // The new session id is visible before the switch ends; a command typed in between belongs to
+        // the old session, and the switch cancels it.
+        t.until("the switch to the new session", |screen| screen.contains("New session")).await;
         let owner_b: String = eval(&t.vt.host, "return SHELL_353_SESSION:info().session_id").await;
         assert_ne!(owner_a, owner_b, "/new must switch to a new spill owner");
         let (old_output, owner_b_can_read_a): (String, bool) = eval(

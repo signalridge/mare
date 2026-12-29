@@ -598,9 +598,9 @@ return {{
 
     // Wait for the spawned Lua task to finish writing its results. The background task runs three
     // sequential full-host ACP session operations (`create`, `fork`, `load`), each booting a fresh
-    // Lua VM and all built-in plugins; scale the base 10s budget on Windows or under coverage
-    // instrumentation / oversubscribed parallel gate runs via `scaled_test_timeout`.
-    let wait_budget = mare_cli::testkit::scaled_test_timeout(std::time::Duration::from_secs(10));
+    // Lua VM and all built-in plugins. That takes 6 to 10s on a busy machine and is not what this
+    // test measures, so the limit only catches a hang.
+    let wait_budget = std::time::Duration::from_secs(WAIT_SECS);
     let deadline = std::time::Instant::now() + wait_budget;
     while !out_file.exists() && std::time::Instant::now() < deadline {
         // sleep-ok: polls cross-process output file written by background Lua task in child ACP process until deadline
