@@ -134,7 +134,7 @@ Minor versions add optional fields, methods and events. Removing or renaming som
 
 ### Prompting
 
-`agent.prompt` takes `{session_id, input, when_busy?, request_id?, output_schema?}` and returns `{status, turn_id?, input_id?, duplicate?}`. `input` is text or an array of content parts. When busy, the default is to queue; set `when_busy: "reject"` to reject instead. Call `agent.wait` with `{session_id, turn_id}` for the turn snapshot, or follow `event` notifications. Use `agent.steer` to supply input to a running turn and `agent.cancel` to cancel it. A `request_id` allows idempotent retries within a session.
+`agent.prompt` takes `{session_id, input, when_busy?, request_id?, output_schema?}` and returns `{status, turn_id?, input_id?, duplicate?}`. `input` is text or an array of content parts. When busy, the default is to queue; set `when_busy: "reject"` to reject instead. The same applies while a compaction runs between turns: the prompt returns `queued` and runs when the compaction ends or is cancelled, `when_busy: "reject"` returns `busy`, and `output_schema` is refused as for any queued prompt. `agent.continue` still returns `busy`. Call `agent.wait` with `{session_id, turn_id}` for the turn snapshot, or follow `event` notifications. Use `agent.steer` to supply input to a running turn and `agent.cancel` to cancel it. A `request_id` allows idempotent retries within a session.
 
 #### Safe retries (`agent.prompt` and `agent.steer`)
 

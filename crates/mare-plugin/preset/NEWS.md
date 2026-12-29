@@ -3,6 +3,10 @@
 Shown once after an update (`mare.o.news = false` turns it off). Newest first; one section per
 version, `## <version>`.
 
+## 1.4.0
+
+- Messages sent while `/compact` or another compaction between turns is running are queued and run when it ends, instead of being refused. For RPC, ACP and peer clients `agent.prompt` now returns `queued` there; `when_busy = "reject"` still returns `busy`.
+
 ## 1.3.0
 
 - ChatGPT/OpenAI Responses WebSocket: a request that only appends to the previous one sends `previous_response_id` and just the new input, as Codex does (`mare.plugin("provider-openai", { incremental = false })` turns it off; other hosts opt in with `providers.openai.incremental = true`), and with a proxy set the WebSocket now tunnels through it instead of bypassing it or always switching to HTTP (`#1187`, `#1195`).

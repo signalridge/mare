@@ -241,10 +241,27 @@ return function(D)
 				)
 				return false
 			end
-			local cancelled, done, summary_entry = false, false, nil
+			local cancelled, claimed, without_summary, moved = false, false, false, nil
 			local off = ctx:on("key/interrupt", function()
 				cancelled = true
 			end)
+			-- Runs in whichever fiber ends the summary, with no yield in between: the compaction's
+			-- release wakes queued input, which must find the switch already begun.
+			local function move(summary_entry)
+				if claimed then
+					return
+				end
+				claimed = true
+				without_summary = cancelled
+				if S.id ~= owner then
+					moved = table.pack(true)
+					return
+				end
+				moved = table.pack(pcall(move_leaf, ctx, target, {
+					summary_entry = not cancelled and summary_entry or nil,
+					before_checked = true,
+				}))
+			end
 			ctx:spawn(function()
 				local ok_s, res = pcall(build_branch_summary, abandoned, from_leaf, target, {
 					instructions = instructions,
@@ -252,26 +269,31 @@ return function(D)
 						return cancelled
 					end,
 				})
-				if ok_s and type(res) == "table" then
-					summary_entry = res
-				end
-				done = true
+				move(ok_s and type(res) == "table" and res or nil)
 			end)
-			while not done and not cancelled do
+			while not moved and not cancelled do
+				mare.task.sleep(30)
+			end
+			-- Esc: do not wait for a summary request that may not stop
+			if cancelled then
+				move(nil)
+			end
+			while not moved do
 				mare.task.sleep(30)
 			end
 			off()
+			if not moved[1] then
+				error(moved[2], 0)
+			end
 			if S.id ~= owner then
 				return false
 			end
-			if cancelled and not done then
+			if without_summary then
 				mare.ui.working(nil)
 				ui.notify("Branch summary cancelled (Esc) — moved without one", "info")
-				summary_entry = nil
 			end
-			local ok, err = move_leaf(ctx, target, { summary_entry = summary_entry, before_checked = true })
-			if not ok then
-				ui.notify("Not moved: " .. tostring(err), "warning")
+			if not moved[2] then
+				ui.notify("Not moved: " .. tostring(moved[3]), "warning")
 				return false
 			end
 		else
