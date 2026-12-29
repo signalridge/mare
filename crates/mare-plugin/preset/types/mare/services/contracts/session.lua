@@ -541,7 +541,7 @@ return {
 				errors = { "unknown_item", "file_conflict" },
 			},
 			list_items = {
-				doc = "List semantic items of the open session, optionally filtered by branch, item type, or order. Compaction items are included unless `types` excludes them. Custom records appear as `record` items only for the kinds in `record_kinds`, placed after the entry they were written at.",
+				doc = "List semantic items of the open session, optionally filtered by branch, item type, or order. Compaction items are included unless `types` excludes them. Custom records appear as `record` items only for the kinds in `record_kinds`, placed after the entry they were written at. A `desc` cursor on the current branch stays valid while new entries are appended.",
 				expose = "both",
 				access = "peer",
 				scope = "session",

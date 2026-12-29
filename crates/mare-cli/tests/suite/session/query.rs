@@ -226,9 +226,12 @@ fn paginated_list_items_and_records_use_stateless_keyset_cursors() {
                   for _, e in ipairs(state.list) do out[#out + 1] = e end
                   return out
                 end,
-                path_to = function()
+                path_to = function(leaf)
                   local out = {}
-                  for _, e in ipairs(state.list) do out[#out + 1] = e end
+                  for _, e in ipairs(state.list) do
+                    out[#out + 1] = e
+                    if e.entry_id == leaf then break end
+                  end
                   return out
                 end,
               }
@@ -273,6 +276,21 @@ fn paginated_list_items_and_records_use_stateless_keyset_cursors() {
               state.leaf = "m199"
               local ok_leaf, err_leaf = pcall(D.session.list_items, nil, nil, { branch = "current", limit = 20, cursor = first_items.next_cursor })
               assert(not ok_leaf and tostring(err_leaf):find("stale_session", 1, true), "leaf change must invalidate current-branch cursor")
+              state.leaf = "m200"
+
+              local newest = D.session.list_items(nil, nil, { branch = "current", direction = "desc", limit = 20 })
+              state.list[#state.list + 1] = {
+                type = "message",
+                entry_id = "m201",
+                message = { role = "assistant", content = { { type = "text", text = "entry 201" } } },
+              }
+              state.leaf = "m201"
+              local older = D.session.list_items(nil, nil, { branch = "current", direction = "desc", limit = 20, cursor = newest.next_cursor })
+              assert(#older.data == 20 and older.data[1].item_id == "m180" and older.data[20].item_id == "m161", "append must keep a desc cursor valid")
+              state.leaf = "m100"
+              local ok_nav, err_nav = pcall(D.session.list_items, nil, nil, { branch = "current", direction = "desc", limit = 20, cursor = newest.next_cursor })
+              assert(not ok_nav and tostring(err_nav):find("stale_session", 1, true), "desc anchor off the current path must fail stale_session")
+              state.list[#state.list] = nil
               state.leaf = "m200"
 
               local first_recs = D.session.list_records(nil, nil, "test/rec", { branch = "all", limit = 20 })
