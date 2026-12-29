@@ -50,7 +50,25 @@ effort: high
 你是一名只读安全审阅员。只报告有确切文件和行号依据的问题。
 ```
 
-Frontmatter 支持 `name`、`description`（必填）、`when_to_use`、`tools`、`disallowed_tools`、`model`、`effort`；正文作为该类型的完整系统提示词：它替换默认提示词，因此除非正文写明，该代理不会得知工作目录、环境或 AGENTS.md。
+Frontmatter 支持 `name`、`description`（必填）、`when_to_use`、`tools`、`disallowed_tools`、`skills`、`model`、`effort`；正文作为该类型的完整系统提示词：它替换默认提示词，因此除非正文写明，该代理不会得知工作目录、环境或 AGENTS.md。
+
+`skills` 指定向该代理提供哪些[技能](skills.md)：
+
+```markdown
+---
+name: docs-writer
+description: 按本项目的文风撰写用户文档。
+skills: [docs-style]
+---
+
+你负责撰写用户文档。遵循 docs-style 技能。
+```
+
+- 省略 `skills` 时不提供任何技能：正文就是完整的提示词。只有注册时没有 `system` 的类型（如 `general`）会看到全部技能。
+- 给出列表时，其中的技能列在正文之后。不允许模型自行加载的技能仍然隐藏，未安装的名称会记入日志并跳过。
+- `skills: []` 表示不提供任何技能。
+
+调用 `ctx.subagent:start` 时可以传入 `skills`，为单个子代理替换类型中的列表。之后恢复的子代理保留启动时的列表。该字段只对子代理生效，不影响用 `--agent` 启动的会话。它只过滤列表，不是访问边界：能读取文件的代理仍可打开任何技能的文件。
 
 > `tools` 仅过滤工具名称，自定义子代理继承父会话的权限上限。要强制只读边界，省略 `bash` 等写入工具或使用 `mare --permission read-only --agent security-auditor`（内置 `explore`、`plan` 和 `/review` 均显式设置 `permission = "read-only"`）。
 
