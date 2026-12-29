@@ -294,6 +294,69 @@ async fn waiting_child_approvals_are_announced_while_one_dialog_is_open() {
     .await
 }
 
+/// A background child's request belongs to the child: the parent turn it was asked in may end
+/// while the person decides, and their "allow" still runs the call. A policy change while it
+/// waits still denies it.
+#[tokio::test]
+async fn a_child_approval_outlives_the_parent_turn_but_not_a_policy_change() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "start_child", "arguments": {} }] },
+            { "text": "parent turn ended" }
+        ]);
+        let h = parent(&env, "auto", script).await;
+        let (after_turn, after_policy): (String, String) = eval(
+            &h,
+            r#"local asked_tx, asked_rx = mare.task.channel()
+               local answer_tx, answer_rx = mare.task.channel()
+               C.cordis:get("policy"):voter("tool/approval-host", function()
+                   asked_tx:send(true)
+                   answer_rx:recv()
+                   return { decision = "allow" }
+               end)
+               -- a child whose write is waiting for its answer
+               local function asking_child(file)
+                   local script = {
+                       { tool_calls = { { name = "write", arguments = { path = file, content = "hi" } } } },
+                       { text = "done" },
+                   }
+                   local child = mare.subagent.start({ prompt = file, cwd = CWD, no_session = true,
+                       permission = "read-only", config = { plugins = {
+                           ["provider-faux"] = { script_json = mare.json.encode(script) },
+                       } } })
+                   asked_rx:recv()
+                   return child
+               end
+               local function allow(child)
+                   answer_tx:send(true)
+                   return mare.json.encode(child:wait().messages)
+               end
+               local child
+               T:register("start_child", {
+                   description = "start a background child",
+                   side_effect = "read",
+                   parameters = { type = "object", properties = {} },
+                   execute = function()
+                       child = asking_child("after-turn.txt")
+                       return { content = "started" }
+                   end,
+               })
+               assert(A:wait(A:prompt("start a child").turn_id).text == "parent turn ended")
+               local after_turn = allow(child)
+               child = asking_child("after-policy.txt")
+               C.cordis:get("approvals"):set("untrusted")
+               return after_turn, allow(child)"#,
+        )
+        .await;
+        assert!(env.cwd.join("after-turn.txt").exists(), "the allowed write must run: {after_turn}");
+        assert!(!env.cwd.join("after-policy.txt").exists(), "a stale approval must not run: {after_policy}");
+        assert!(after_policy.contains("changed while waiting"), "{after_policy}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Headless (no UI, no approval listener): a child's approval is denied without any dialog, the
 /// child's tool result says nobody could answer, and the parent reports `unavailable` (what
 /// headless exit code 3 counts).

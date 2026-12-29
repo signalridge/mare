@@ -4,7 +4,7 @@
 ---@alias mare.ApprovalPolicy "ask"|"never"|"untrusted"|{mode: "granular",categories: table<string,boolean>}
 ---@class (exact) mare.ApprovalBinding
 ---@field owner string service incarnation
----@field turn string current agent turn or manual invocation
+---@field turn string current agent turn, manual invocation or the sub-agent request it belongs to
 ---@field request string unique approval request nonce
 ---@field snapshot string exact proposed action
 ---@class (exact) mare.HumanApprovalReceipt
