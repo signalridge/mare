@@ -488,10 +488,16 @@ return {
 				snapshot = { host = action.host, port = action.port }
 			end
 			local child_approval_id = opts_tbl and opts_tbl.child_approval_id or nil
+			-- A sub-agent's request belongs to that child, not to a turn of this agent: turns may start
+			-- and end here while it waits (another child's result wakes this agent). The host denies
+			-- it when the child stops.
+			local function owner_turn()
+				return child_approval_id and ("child:" .. child_approval_id) or current_turn()
+			end
 			---@type mare.ApprovalBinding
 			local binding = {
 				owner = incarnation,
-				turn = current_turn(),
+				turn = owner_turn(),
 				request = id,
 				snapshot = action.call and action.call.snapshot or mare.crypto.sha256(mare.json.encode(action)),
 			}
@@ -596,7 +602,7 @@ return {
 					end
 				end
 			end
-			if captured ~= revision or binding.turn ~= current_turn() then
+			if captured ~= revision or binding.turn ~= owner_turn() then
 				result = {
 					decision = "deny",
 					reason = "approval policy or request owner changed while waiting",

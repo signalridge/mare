@@ -390,6 +390,11 @@ async fn subagent_view_multi_child_approval_scoping_and_reject_reason() {
                 s.contains("beta-after-deny") && s.contains("Read-only — subagent completed")
             })
             .await;
+            assert!(
+                t.screen().contains("denied by the user: unsafe path"),
+                "ap-b must be told the user's reason:\n{}",
+                t.screen()
+            );
         } else {
             t.key(KeyCode::Char('n'), Modifiers::NONE);
             t.until("reason input modal overlays ap-b", |s| s.contains("Tell the sub-agent why")).await;
@@ -399,6 +404,11 @@ async fn subagent_view_multi_child_approval_scoping_and_reject_reason() {
                 s.contains("beta-after-deny") && s.contains("Read-only — subagent completed")
             })
             .await;
+            assert!(
+                t.screen().contains("denied by the user: unsafe path"),
+                "ap-b must be told the user's reason:\n{}",
+                t.screen()
+            );
             exec(&t.vt.host, r#"assert(C.cordis:get("tasks"):open_subagent(AP_IDS["ap-a"]))"#).await;
             t.until("ap-a approval overlays ap-a", |s| s.contains("approved-a.txt") && s.contains("Allow once")).await;
             t.key(KeyCode::Char('y'), Modifiers::NONE);
