@@ -22,6 +22,7 @@ mare.subagent = {}
 ---@field sections? table[]
 ---@field cwd? string
 ---@field tools? string[]
+---@field skills? string[]
 ---@field messages? table[]
 ---@field fork? mare.SubagentFork
 ---@field config? table
@@ -54,6 +55,7 @@ mare.subagent = {}
 ---@field tool_ceiling_denied? string[]
 ---@field system? string Disk resume only: the whole prompt; an in-memory resume keeps its original spec.
 ---@field sections? table[] Disk resume only: prompt sections, as for `mare.subagent.start`; an in-memory resume keeps its original spec.
+---@field skills? string[] Disk resume only: the skills selection when the transcript saved none; an in-memory resume keeps its original spec.
 
 ---@class (exact) mare.SubagentWaitOpts
 ---@field timeout_ms? integer
@@ -71,7 +73,10 @@ mare.subagent = {}
 --- The sub-agent's prompt (its VM's agent layer): `persona` replaces the identity
 --- (interpolated), `sections` adds or shadows sections ({name, order, text, tag?, raw?,
 --- interpolate?, complete?}, text a string) for this sub-agent only, `system` is the whole prompt
---- (verbatim). `params` are the sub-agent's model-parameter selections (its agent layer, above
+--- (verbatim, followed by the listing of `skills` when given). `skills` names the skills the
+--- sub-agent is offered, out of those its model may load: `{}` offers none, and an unknown name
+--- is logged and skipped. Without it the default prompt lists every skill and a `system` prompt
+--- lists none. It filters the listing; it is not an access boundary. `params` are the sub-agent's model-parameter selections (its agent layer, above
 --- its config and below its own session): on the parent's current model it starts with the
 --- parent session's values, `effort` = `params.effort`, `params` wins. The parent's parameter
 --- rules (`mare.params{}`, `mare.model{ params = }`) reach it with their Lua functions.

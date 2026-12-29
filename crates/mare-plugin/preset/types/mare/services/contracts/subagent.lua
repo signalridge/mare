@@ -11,6 +11,7 @@ local type_definition = object({
 	system = string,
 	tools = string_list,
 	disallowed_tools = string_list,
+	skills = string_list,
 	model = nonempty,
 	effort = nonempty,
 }, { "name", "description" })
@@ -107,6 +108,7 @@ return {
 						sections = { type = "array", items = { type = "object" } },
 						cwd = nonempty,
 						tools = string_list,
+						skills = string_list,
 						messages = { type = "array", items = { type = "object" } },
 						fork = {
 							oneOf = { { type = "string", enum = { "none", "all" } }, { type = "integer", minimum = 1 } },
@@ -123,7 +125,7 @@ return {
 				errors = { "duplicate_name", "limit_reached", "tree_closed", "unknown_type" },
 			},
 			register_type = {
-				doc = "Register a session-owned subagent type. Names use ASCII letters, digits, underscore, hyphen or dot; tool lists are dense, nonempty-string arrays without duplicates.",
+				doc = "Register a session-owned subagent type. Names use ASCII letters, digits, underscore, hyphen or dot; tool and skill lists are dense, nonempty-string arrays without duplicates.",
 				expose = "both",
 				access = "primary",
 				scope = "session",

@@ -1,15 +1,22 @@
 //! The per-start narrowing a child keeps across resumes. An in-memory resume reuses the start
 //! spec; a resume from the transcript on disk rebuilds the spec, so the narrowing the caller
 //! applied at start (read-only permission and preset, approval policy and ceilings, tool
-//! allowlist and ceiling) is saved in the child header and put back from there.
+//! allowlist and ceiling, skills selection) is saved in the child header and put back from there.
 //! `narrow_resume_spec_from_opts` then narrows the resumed spec further by the caller's resume
 //! opts (tool allowlist intersection, denied-tool union, read-only permission and ceiling,
 //! approval policy and ceilings, read-only permissions config).
 
 use serde_json::{Map, Value};
 
-const KEYS: [&str; 6] =
-    ["tools", "tool_ceiling_denied", "permission", "permission_ceiling", "approval_policy", "approval_policy_ceilings"];
+const KEYS: [&str; 7] = [
+    "tools",
+    "tool_ceiling_denied",
+    "permission",
+    "permission_ceiling",
+    "approval_policy",
+    "approval_policy_ceilings",
+    "skills",
+];
 
 /// The narrowing fields of a start spec (before inheritance), or `None` when it has none.
 pub(crate) fn capture(raw_spec: &Value) -> Option<Value> {

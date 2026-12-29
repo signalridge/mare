@@ -52,7 +52,25 @@ effort: high
 You are a read-only security reviewer. Report concrete findings with file and line numbers.
 ```
 
-フロントマターは `name`、`description` (必須)、`when_to_use`、`tools`、`disallowed_tools`、`model`、`effort` を受け付け、Markdown 本文がシステムプロンプト全体になります。既定のプロンプトを置き換えるため、本文に書かない限り作業ディレクトリ、環境、AGENTS.md は伝わりません。
+フロントマターは `name`、`description` (必須)、`when_to_use`、`tools`、`disallowed_tools`、`skills`、`model`、`effort` を受け付け、Markdown 本文がシステムプロンプト全体になります。既定のプロンプトを置き換えるため、本文に書かない限り作業ディレクトリ、環境、AGENTS.md は伝わりません。
+
+`skills` には、そのエージェントに提示する[スキル](skills.md)の名前を指定します。
+
+```markdown
+---
+name: docs-writer
+description: Writes user docs in the house style.
+skills: [docs-style]
+---
+
+You write user documentation. Follow the docs-style skill.
+```
+
+- `skills` を省略すると、何も提示されません。本文がプロンプト全体になるためです。`general`、`explore`、`plan` のように既定のプロンプトを保つ種別には、すべてのスキルが提示されます。
+- リストを指定すると、そのスキルの一覧が本文の後に続きます。モデルが自分で読み込めないスキルは表示されないままで、インストールされていない名前はログに記録して無視します。
+- `skills: []` は何も提示しません。
+
+`ctx.subagent:start` の呼び出し側は `skills` を渡して、その子に限り種別のリストを置き換えられます。後で再開した子は、開始時のリストを保ちます。このフィールドはサブエージェントにのみ適用され、`--agent` で始めたセッションには適用されません。一覧を絞り込むだけで、アクセス境界ではありません。ファイルを読めるエージェントは、どのスキルのファイルも開けます。
 
 > `tools` はツール名の絞り込みのみで、権限上限は親セッションから継承されます。読み取り専用を強制するには `bash` などの変更系ツールを外すか、`mare --permission read-only --agent security-auditor` を指定してください (組み込みの `explore`、`plan`、`/review` は `permission = "read-only"` を設定します)。
 

@@ -530,11 +530,38 @@ return function(D)
 		error("skills changed while they were being read; retry the request", 0)
 	end
 
-	--- the loaded skills without the `disabled_skills` names, for the prompt and the /skill:
-	--- commands. Filtered after the scan (where the first of two same-named skills wins), so
-	--- disabling a name hides that skill and never brings back a shadowed one.
-	local function enabled_skills()
-		local skills = load_skills()
+	--- `skills` (the whole catalog) narrowed to a sub-agent's selection (D.selected_skills). A name
+	--- the catalog lacks offers nothing; it is logged once.
+	local unknown_logged = false
+	local function offered(skills)
+		if not D.selected_skills then
+			return skills
+		end
+		local wanted, out = {}, {}
+		for _, name in ipairs(D.selected_skills) do
+			wanted[name] = true
+		end
+		for _, sk in ipairs(skills) do
+			if wanted[sk.name] then
+				wanted[sk.name] = nil
+				out[#out + 1] = sk
+			end
+		end
+		if not unknown_logged then
+			unknown_logged = true
+			for _, name in ipairs(D.selected_skills) do
+				if wanted[name] then
+					mare.log("warn", ('subagent skills: "%s" is not installed'):format(name))
+				end
+			end
+		end
+		return out
+	end
+
+	--- `skills` without the `disabled_skills` names, for the prompt and the /skill: commands.
+	--- Filtered after the scan (where the first of two same-named skills wins), so disabling a
+	--- name hides that skill and never brings back a shadowed one.
+	local function without_disabled(skills)
 		local off = {}
 		for _, name in ipairs(cfg.disabled_skills or {}) do
 			off[name] = true
@@ -549,6 +576,10 @@ return function(D)
 			end
 		end
 		return out
+	end
+
+	local function enabled_skills()
+		return without_disabled((load_skills()))
 	end
 
 	--- what the last skill scan warned about or skipped, for /skills and `mare doctor`
@@ -679,7 +710,7 @@ return function(D)
 	end
 	local function visible_skills()
 		local visible = {}
-		for _, sk in ipairs(enabled_skills()) do
+		for _, sk in ipairs(without_disabled(offered((load_skills())))) do
 			if sk.model_invocation then
 				visible[#visible + 1] = sk
 			end
@@ -734,6 +765,7 @@ return function(D)
 		freshness_stamp = freshness_stamp,
 		load_skills = load_skills,
 		enabled_skills = enabled_skills,
+		offered = offered,
 		deactivate = deactivate,
 		skill_problems = skill_problems,
 		budget_note = budget_note,

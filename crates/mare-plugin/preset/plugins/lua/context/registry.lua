@@ -6,7 +6,8 @@
 -- Layers, farthest first: global (plugins), user (`mare.prompt.section`, scope = "user") and
 -- agent (scope = "agent", or `agent = "<name>"` for one named agent). A name registered twice in
 -- one layer is an error; a nearer layer's section shadows a farther one of the same name.
--- `complete`: that section is the whole prompt; two active complete sections fail the assembly.
+-- `complete`: that section is the whole prompt (only D.after_complete, a sub-agent's selected
+-- skills, follows it); two active complete sections fail the assembly.
 -- `interpolate` (default true): `{{var}}` in the text is replaced strictly — an unknown variable,
 -- a malformed `{{…}}` or a variable without a value fails the assembly; a `{{` with no `}}` is
 -- plain text, and substituted values are not scanned again. File and third-party text (SYSTEM.md,
@@ -337,7 +338,9 @@ return function(D)
 			end
 		end
 		if whole then
-			result.text, result.complete = whole.text, whole
+			local after = D.after_complete(model)
+			local gap = whole.text:sub(-1) == "\n" and "\n" or "\n\n"
+			result.text, result.complete = after and (whole.text .. gap .. after) or whole.text, whole
 			return result
 		end
 		local chosen = {}
@@ -363,7 +366,7 @@ return function(D)
 	end
 
 	--- assemble(model, agent) -> text, complete?: the sections in (order, tag) order, separated by
-	--- blank lines (or the active complete section's text); raises when a section can't be built
+	--- blank lines (or the active complete section's text and what follows it); raises when a section can't be built
 	function R.assemble(model, agent)
 		local res = assemble_internal(model, agent)
 		return res.text, res.complete
@@ -402,7 +405,7 @@ return function(D)
 				elseif res.complete then
 					if entry == res.complete.entry then
 						status, active = "active", true
-						preserved = final_text == res.complete.text
+						preserved = final_text == res.text
 					else
 						status = "preempted_by_complete"
 					end
@@ -465,7 +468,7 @@ return function(D)
 		})
 		local final_text = transform and transform(res.text) or res.text
 		if res.complete then
-			final_text = res.complete.text
+			final_text = res.text
 		end
 		return {
 			text = final_text,

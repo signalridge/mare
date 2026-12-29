@@ -52,7 +52,25 @@ effort: high
 You are a read-only security reviewer. Report concrete findings with file and line numbers.
 ```
 
-Frontmatter fields: `name`, `description` (required), `when_to_use`, `tools`, `disallowed_tools`, `model`, and `effort`. The Markdown body becomes the agent's whole system prompt: it replaces the default prompt, so the agent is not told its working directory, environment or AGENTS.md unless the body says so.
+Frontmatter fields: `name`, `description` (required), `when_to_use`, `tools`, `disallowed_tools`, `skills`, `model`, and `effort`. The Markdown body becomes the agent's whole system prompt: it replaces the default prompt, so the agent is not told its working directory, environment or AGENTS.md unless the body says so.
+
+`skills` names the [skills](skills.md) the agent is offered:
+
+```markdown
+---
+name: docs-writer
+description: Writes user docs in the house style.
+skills: [docs-style]
+---
+
+You write user documentation. Follow the docs-style skill.
+```
+
+- Without `skills`, the agent is offered none: its body is the whole prompt. Types that keep the default prompt, like `general`, `explore` and `plan`, are offered every skill.
+- With a list, those skills are listed after the body. Skills the model may not load by itself stay hidden, and a name that is not installed is logged and skipped.
+- `skills: []` offers none.
+
+A caller of `ctx.subagent:start` can pass `skills` to replace the type's list for one child. A child resumed later keeps the list it was started with. The field applies to subagents, not to a session started with `--agent`. It only filters the listing and is not an access boundary: an agent that can read files can still open any skill's file.
 
 > `tools` filters tool names only; custom subagents inherit the parent's permission ceiling. To enforce a read-only boundary, omit mutating tools such as `bash` or launch with `--permission read-only` (for example `mare --permission read-only --agent security-auditor`; built-in `explore`, `plan`, and `/review` set `permission = "read-only"`).
 

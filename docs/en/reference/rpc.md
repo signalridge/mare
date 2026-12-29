@@ -2060,6 +2060,7 @@ Result:
 | `run_id` | `string` |  |  |
 | `sections` | `object[]` |  |  |
 | `seq` | `integer` |  |  |
+| `skills` | `string[]` |  |  |
 | `system` | `string` |  |  |
 | `task` | `string` |  |  |
 | `tools` | `string[]` |  |  |
