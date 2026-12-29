@@ -212,6 +212,44 @@ async fn non_append_changes_send_full_input() {
     .await
 }
 
+/// `/fast` between two requests changes a non-input field: the next frame carries the tier and the
+/// full input, and the one after it continues again at that tier (Codex 2628, above).
+#[tokio::test]
+async fn a_speed_change_sends_the_tier_with_the_full_input() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let (port, seen) = ws_script(vec![reply("a1"), reply("b1"), reply("c1")]).await;
+        let tiers = json!([{ "id": "priority", "name": "Fast" }]);
+        let h = ws_host_with(&mut env, port, |c| {
+            c["models"] = json!({ "openai/gpt-6.1-terra": { "service_tiers": tiers } });
+        })
+        .await;
+        expose(&h);
+        exec(&h, CALL).await;
+        exec(
+            &h,
+            r#"
+            local m = { U("one") }
+            CALL("openai/gpt-6.1-terra", m)
+            C.cordis:get("commands"):run("/fast on")
+            m[#m + 1] = U("two")
+            CALL("openai/gpt-6.1-terra", m)
+            m[#m + 1] = U("three")
+            CALL("openai/gpt-6.1-terra", m)
+            "#,
+        )
+        .await;
+        let f = frames(&seen);
+        let sent: Vec<(&Value, &Value)> =
+            f.iter().map(|(_, v)| (&v["service_tier"], &v["previous_response_id"])).collect();
+        let (none, fast) = (&Value::Null, &json!("priority"));
+        assert_eq!(sent, [(none, none), (fast, none), (fast, &json!("resp_2"))], "{f:#?}");
+        assert_eq!(f[1].1["input"].as_array().unwrap().len(), 3, "the full input: {f:#?}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// A response that ends `response.incomplete` on the kept connection arms nothing, and the
 /// request it ended consumed the earlier one: the next request goes out in full rather than
 /// continuing either response.

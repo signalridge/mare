@@ -1429,7 +1429,7 @@ function M.new_parser(sink, on_error, opts)
 			end
 			P.completed = true
 			if type(r.usage) == "table" and next(r.usage) ~= nil then
-				P.usage = M.usage(r.usage)
+				P.usage = M.usage(r.usage, r.service_tier, opts.chatgpt_tier)
 			end
 			if t == "response.incomplete" or (t == "response.done" and status == "incomplete") then
 				-- max_output_tokens → a normal "length" stop (the agent fails the truncated tool

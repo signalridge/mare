@@ -12,7 +12,7 @@ return function(D)
 	local login, revoke = D.login.spec, D.login.revoke
 
 	-- the Responses route's parameter mappings: the effort level as `reasoning.effort`, off as
-	-- "none"; verbosity as `text.verbosity`, for models whose metadata has one
+	-- "none"; verbosity as `text.verbosity`; the speed's tier id as `service_tier`, standard as none
 	llm:define_params({
 		route = "responses",
 		define = {
@@ -21,6 +21,10 @@ return function(D)
 				wire = { responses = { ["reasoning.effort"] = "$value" } },
 			},
 			verbosity = { wire = { responses = { ["text.verbosity"] = "$value" } } },
+			speed = {
+				options = { { value = "standard", wire = { responses = { service_tier = false } } } },
+				wire = { responses = { service_tier = "$value" } },
+			},
 		},
 	})
 	-- `verbosity = "…"` in this plugin's config overrides every model's default (user layer)
@@ -698,20 +702,15 @@ return function(D)
 				and type(req.native["openai-responses"]) == "table"
 				and req.native["openai-responses"]
 			or nil
-		if req_native then
-			if type(req_native.service_tier) == "string" and req_native.service_tier ~= "" then
-				body.service_tier = req_native.service_tier
+		if req_native and type(req_native.include) == "table" then
+			local seen = {}
+			for _, inc in ipairs(body.include) do
+				seen[inc] = true
 			end
-			if type(req_native.include) == "table" then
-				local seen = {}
-				for _, inc in ipairs(body.include) do
+			for _, inc in ipairs(req_native.include) do
+				if type(inc) == "string" and inc ~= "" and not seen[inc] then
 					seen[inc] = true
-				end
-				for _, inc in ipairs(req_native.include) do
-					if type(inc) == "string" and inc ~= "" and not seen[inc] then
-						seen[inc] = true
-						body.include[#body.include + 1] = inc
-					end
+					body.include[#body.include + 1] = inc
 				end
 			end
 		end
@@ -822,6 +821,7 @@ return function(D)
 			return { source = "stream", payload = raw }
 		end, {
 			on_metadata = capture_for_req,
+			chatgpt_tier = st.codex and context.request and context.request.body.service_tier or nil,
 			markup_healing = st.markup_healing,
 		})
 		return {
@@ -946,6 +946,8 @@ return function(D)
 		model_fields = {
 			reasoning_summary = "boolean",
 			verbosity = "string",
+			service_tiers = "table",
+			default_service_tier = "string",
 			needs_reasoning_placeholder = "boolean",
 			supports_long_cache_retention = "boolean",
 			supports_explicit_prompt_cache_mode = "boolean",

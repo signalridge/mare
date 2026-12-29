@@ -6,7 +6,8 @@
 --
 -- A rule: { provider =, route =, family =, match = "<provider/id glob>", when = fn(model),
 --   define = { <param> = { name, type = "enum"|"bool", tooltip, default, cycleable, statusline,
---     visible, on_unsupported, options = { "v" | { value, name, cost, tooltip, wire } },
+--     visible, on_unsupported, fallback = "<value>" (what a clamp lands on; default the nearest
+--     option), options = { "v" | { value, name, cost, tooltip, wire } },
 --     only = { values } (this model's options, in order), aliases = { from = to },
 --     wire = { <route> = { ["a.b"] = v | "$value" | false (remove) | { at_least = n } | { value = v }
 --       } | fn(req, ctx) } } },
@@ -22,7 +23,8 @@ return function(D)
 	end
 	local TYPES = { enum = true, bool = true }
 	local POLICIES = { clamp = true, error = true, as_is = true }
-	local SCALARS = { "name", "tooltip", "cycleable", "statusline", "visible", "on_unsupported", "affects_cache" }
+	local SCALARS =
+		{ "name", "tooltip", "cycleable", "statusline", "visible", "on_unsupported", "fallback", "affects_cache" }
 
 	local P = { LAYERS = LAYERS }
 	local plugin_rules = {} -- provider-layer rules registered by plugins (define_params)
@@ -545,7 +547,8 @@ return function(D)
 		return r[v]
 	end
 
-	--- nearest offered option (effort ties round up, other enum ties down; non-off effort requests never clamp to off/none);
+	--- the definition's `fallback`, else the nearest offered option (effort ties round up, other
+	--- enum ties down; non-off effort requests never clamp to off/none);
 	--- an explicit alias (a model's effort_map) wins first, then an exact offered option.
 	--- For effort parameters, vendor words (`light`, `extra_high`, `none`) map to canonical ranks.
 	--- An option no layer defines ranks as the middle (`medium` / 4) so clamping always lands on an
@@ -560,6 +563,9 @@ return function(D)
 		end
 		if offers(d, want) then
 			return want
+		end
+		if d.fallback ~= nil then
+			return d.fallback
 		end
 		local mid = d.rank.medium or 4
 		local w = option_rank(d, want) or mid

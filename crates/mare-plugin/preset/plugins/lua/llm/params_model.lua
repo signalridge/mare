@@ -2,7 +2,36 @@
 -- model's own metadata defines, as rules; part of the `llm` plugin (plugins/llm.lua).
 -- `E` is the engine's side: { normalize, unknown_route(rule) -> problem | nil, problems }.
 return function(E)
-	-- what the catalogue says (reasoning, efforts, effort_map, verbosity), then
+	-- `speed` for a model that lists service tiers: the provider's tier ids, and "standard" for no
+	-- tier. The catalogue's default tier applies until the user chooses; a tier the model doesn't
+	-- list falls back to standard, never to another tier that may cost more.
+	local function speed(model)
+		local options, default = { { value = "standard", name = "Standard" } }, "standard"
+		for _, tier in ipairs(type(model.service_tiers) == "table" and model.service_tiers or {}) do
+			if type(tier) == "table" and type(tier.id) == "string" then
+				options[#options + 1] = { value = tier.id, name = tier.name, tooltip = tier.description }
+				if tier.id == model.default_service_tier then
+					default = tier.id
+				end
+			end
+		end
+		if #options == 1 then
+			return nil
+		end
+		return {
+			name = "Speed",
+			type = "enum",
+			tooltip = "How fast the provider processes requests (faster can cost more)",
+			default = default,
+			statusline = true,
+			cycleable = false,
+			on_unsupported = "clamp",
+			fallback = "standard",
+			options = options,
+		}
+	end
+
+	-- what the catalogue says (reasoning, efforts, effort_map, verbosity, service tiers), then
 	-- `mare.model{ params = }` (definitions, or plain values = that model's defaults)
 	return function(model)
 		local derived =
@@ -34,6 +63,7 @@ return function(E)
 				options = { { value = "low" }, { value = "medium" }, { value = "high" } },
 			}
 		end
+		derived.define.speed = speed(model)
 		local out = { derived }
 		if type(model.params) == "table" then
 			local define = {}
