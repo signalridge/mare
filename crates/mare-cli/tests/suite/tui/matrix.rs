@@ -34,21 +34,16 @@ impl SessionState {
 
 const SESSION_RESET_COMMANDS: &[&str] = &["/new"];
 const SIDE_COMMANDS: &[&str] = &["/side", "/btw"];
-const SESSION_CORE_COMMANDS: &[&str] = &[
+// Every cell starts a fresh host, so each list gets its own test per state: all 18 commands in one
+// test run into the per-test time limit on Windows runners.
+const SESSION_HISTORY_COMMANDS: &[&str] =
+    &["/compact", "/rewind", "/diff", "/undo", "/retry", "/tree", "/fork", "/clone", "/continue"];
+const SESSION_MANAGE_COMMANDS: &[&str] = &[
     "/resume",
     "/model",
-    "/compact",
-    "/rewind",
-    "/diff",
-    "/undo",
-    "/retry",
-    "/tree",
-    "/fork",
-    "/clone",
     "/name matrix-run",
     "/label matrix-tag",
     "/delete",
-    "/continue",
     "/session",
     "/init",
     "/export",
@@ -571,7 +566,8 @@ async fn matrix_covers_every_builtin_slash_command() {
         let expected: BTreeSet<&str> = SESSION_RESET_COMMANDS
             .iter()
             .chain(SIDE_COMMANDS.iter())
-            .chain(SESSION_CORE_COMMANDS.iter())
+            .chain(SESSION_HISTORY_COMMANDS.iter())
+            .chain(SESSION_MANAGE_COMMANDS.iter())
             .chain(INFO_AND_PICKER_COMMANDS.iter())
             .chain([AGENTS_COMMAND, ARCHIVE_COMMAND, EXIT_COMMAND].iter())
             .map(|cmd| cmd.trim_start_matches('/').split_whitespace().next().unwrap())
@@ -1015,8 +1011,8 @@ async fn matrix_subagent_spawn_across_states() {
     .await
 }
 
-async fn run_session_core_commands_for_state(state: SessionState) {
-    for cmd in SESSION_CORE_COMMANDS {
+async fn run_session_commands_for_state(cmds: &[&str], state: SessionState) {
+    for cmd in cmds {
         let extra =
             if *cmd == "/init" || *cmd == "/retry" { vec![json!({ "text": "followup reply" })] } else { vec![] };
         let mut t = setup_state(state, &extra, json!({})).await;
@@ -1030,28 +1026,53 @@ async fn run_session_core_commands_for_state(state: SessionState) {
 }
 
 #[tokio::test]
-async fn matrix_session_commands_empty() {
-    local(run_session_core_commands_for_state(SessionState::Empty)).await;
+async fn matrix_session_history_commands_empty() {
+    local(run_session_commands_for_state(SESSION_HISTORY_COMMANDS, SessionState::Empty)).await;
 }
 
 #[tokio::test]
-async fn matrix_session_commands_after_turn() {
-    local(run_session_core_commands_for_state(SessionState::AfterTurn)).await;
+async fn matrix_session_manage_commands_empty() {
+    local(run_session_commands_for_state(SESSION_MANAGE_COMMANDS, SessionState::Empty)).await;
 }
 
 #[tokio::test]
-async fn matrix_session_commands_mid_stream() {
-    local(run_session_core_commands_for_state(SessionState::MidStream)).await;
+async fn matrix_session_history_commands_after_turn() {
+    local(run_session_commands_for_state(SESSION_HISTORY_COMMANDS, SessionState::AfterTurn)).await;
 }
 
 #[tokio::test]
-async fn matrix_session_commands_after_compaction() {
-    local(run_session_core_commands_for_state(SessionState::AfterCompaction)).await;
+async fn matrix_session_manage_commands_after_turn() {
+    local(run_session_commands_for_state(SESSION_MANAGE_COMMANDS, SessionState::AfterTurn)).await;
 }
 
 #[tokio::test]
-async fn matrix_session_commands_after_resume() {
-    local(run_session_core_commands_for_state(SessionState::AfterResume)).await;
+async fn matrix_session_history_commands_mid_stream() {
+    local(run_session_commands_for_state(SESSION_HISTORY_COMMANDS, SessionState::MidStream)).await;
+}
+
+#[tokio::test]
+async fn matrix_session_manage_commands_mid_stream() {
+    local(run_session_commands_for_state(SESSION_MANAGE_COMMANDS, SessionState::MidStream)).await;
+}
+
+#[tokio::test]
+async fn matrix_session_history_commands_after_compaction() {
+    local(run_session_commands_for_state(SESSION_HISTORY_COMMANDS, SessionState::AfterCompaction)).await;
+}
+
+#[tokio::test]
+async fn matrix_session_manage_commands_after_compaction() {
+    local(run_session_commands_for_state(SESSION_MANAGE_COMMANDS, SessionState::AfterCompaction)).await;
+}
+
+#[tokio::test]
+async fn matrix_session_history_commands_after_resume() {
+    local(run_session_commands_for_state(SESSION_HISTORY_COMMANDS, SessionState::AfterResume)).await;
+}
+
+#[tokio::test]
+async fn matrix_session_manage_commands_after_resume() {
+    local(run_session_commands_for_state(SESSION_MANAGE_COMMANDS, SessionState::AfterResume)).await;
 }
 
 #[tokio::test]
