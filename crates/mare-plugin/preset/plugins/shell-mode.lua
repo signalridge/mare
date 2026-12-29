@@ -93,9 +93,27 @@ return {
 				return false
 			end
 			local tok = mare.task.token()
-			local start_sid, start_epoch = session_identity(svc.session)
-			running[tok] = true
+			local start_sid, start_epoch
+			local function begin()
+				start_sid, start_epoch = session_identity(svc.session)
+				running[tok] = true
+			end
+			-- Typed while the session switches: it belongs to the session being switched to, and the
+			-- switch cancels what is already running. A failed session never ends its switch.
+			local function switching()
+				return svc.session and svc.session:switching() and mare.task.session_error() == nil
+			end
+			local held = switching()
+			if not held then
+				begin()
+			end
 			ctx:spawn(function()
+				if held then
+					while switching() do
+						mare.task.sleep(10)
+					end
+					begin()
+				end
 				local run, show = require("shell-mode.execute")(ctx, cfg, running, function()
 					last_end = mare.task.clock()
 				end, retained)
