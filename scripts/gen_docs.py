@@ -4,7 +4,7 @@
 Sources of truth:
   docs/<lang>/reference/cli.md             `mare --help` and every subcommand's `--help`
   docs/<lang>/reference/slash-commands.md  command registrations in the built-in plugins
-  docs/<lang>/configure/options.md         the option registry (mare-config/preset/config_api*.lua)
+  docs/<lang>/configure/options.md         the option registry (mare-config/preset/config_api{,_appearance}.lua)
   docs/<lang>/extend/lua-api.md            the LuaLS definitions (mare-plugin/preset/types)
   docs/<lang>/reference/rpc.md             `mare rpc schema` (mare-protocol)
   docs/<lang>/reference/events.md          protocol event registry (`protocol_events!` + `mare rpc schema`)
