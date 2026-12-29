@@ -110,6 +110,7 @@ end
 
 -- A single runner is shared by the panel and onboarding, including cancellation.
 function M.runner(ctx)
+	---@type mare.Token?
 	local running
 	local function cancel()
 		if running then
@@ -121,11 +122,13 @@ function M.runner(ctx)
 	ctx:inject({ "ui" }, function(sub)
 		sub.ui:handler("interrupt", "plugins", { order = 10 }, cancel)
 	end)
-	local function call(label, fn)
+	---@param cancel_with? mare.Token
+	local function call(label, fn, cancel_with)
 		if running then
 			return { ok = false, log = {}, error = "Another plugin operation is already running" }
 		end
-		local token = mare.task.token()
+		-- the caller's token stops the operation too; an interrupt here stops only the operation
+		local token = cancel_with and cancel_with:child() or mare.task.token()
 		running = token
 		local _guard <close> = setmetatable({}, {
 			__close = function()
@@ -147,7 +150,8 @@ function M.runner(ctx)
 		end
 		return r
 	end
-	return function(action, name, quiet)
+	---@param cancel_with? mare.Token cancelling it stops the operation
+	return function(action, name, quiet, cancel_with)
 		if action == "fetch_catalog" then
 			return call(name or "Fetching the plugins catalog", mare.plugins.fetch_catalog)
 		end
@@ -165,7 +169,7 @@ function M.runner(ctx)
 				cancel = running,
 				on_line = opts and opts.on_line,
 			})
-		end)
+		end, cancel_with)
 		ctx.bus:emit("plugins/completed", { action = action, name = name, status = r.ok and "completed" or "failed" })
 		if not quiet then
 			M.show_log(("plugins %s — %s"):format(what, r.ok and "done" or "failed"), r)

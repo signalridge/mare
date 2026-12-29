@@ -4,6 +4,8 @@
 --                   Ctrl-C cancels an active operation. Plugins declared in init.lua are shown
 --                   but remain managed there.
 --   /news the NEWS.md sections of the running mare and the enabled plugins again
+-- The `plugins` tool (not in subagents) lets the agent list the catalog and, once the user says
+-- yes, enable an entry; a full reload after the turn loads it and a notice tells the model.
 -- Package changes (sync, update, a plugin turned on or off, init.lua edited) apply on /reload:
 -- new packages are installed and loaded, removed ones unloaded, packages' config() runs again.
 -- Update news (LazyVim `news`): after mare or an enabled plugin changes version, its NEWS.md
@@ -26,7 +28,7 @@ return {
 		watch_ms = { type = "integer", default = 2000, desc = "Poll interval of the package watcher." },
 	},
 	apply = function(ctx, cfg)
-		local run_fn, panel_fn, choose_fn, news_mod
+		local run_fn, panel_fn, choose_fn, news_mod, tool_fn, pending_mod
 		local function get_run()
 			if not run_fn then
 				run_fn = require("plugins.extras_list").runner(ctx)
@@ -50,6 +52,18 @@ return {
 				news_mod = require("plugins.news")
 			end
 			return news_mod
+		end
+		local function get_pending()
+			if not pending_mod then
+				pending_mod = require("plugins.pending_reload").create(ctx)
+			end
+			return pending_mod
+		end
+		local function get_tool()
+			if not tool_fn then
+				tool_fn = require("plugins.agent_tool").create(ctx, get_run(), get_pending().queue)
+			end
+			return tool_fn
 		end
 
 		local function pkg_action(action, name, opts)
@@ -149,6 +163,64 @@ return {
 				end,
 			})
 		end)
+
+		if mare.mode ~= "child" then
+			ctx:inject({ "tools" }, function(ctx)
+				ctx.tools:register("plugins", {
+					snippet = "List or enable optional mare plugins (the user confirms)",
+					description = "List or enable mare's optional plugins from the plugin catalog. Use `list` when "
+						.. "the user asks whether mare can do something it cannot do with the current tools, or says "
+						.. "a capability is missing. If one listed plugin clearly provides it, answer first, then call "
+						.. "`enable` once with a one-line `reason`; the user decides. Do not use it for tasks the "
+						.. "current tools can do, for loosely related plugins, or in parallel with other tools.",
+					parameters = {
+						type = "object",
+						properties = {
+							action = { type = "string", enum = { "list", "enable" } },
+							name = { type = "string", description = "enable: the plugin's name, as listed" },
+							source = {
+								type = "string",
+								description = "enable: its catalog, when several have the name",
+							},
+							reason = { type = "string", description = "enable: one line shown to the user" },
+							query = { type = "string", description = "list: only plugins containing this text" },
+						},
+						required = { "action" },
+					},
+					param_order = { "action", "name", "source", "reason", "query" },
+					-- every change waits for the user's answer in the tool's own dialog
+					side_effect = "read",
+					concurrency_safe = function(args)
+						return args.action == "list"
+					end,
+					-- `enable` waits for a person, then for a sync with its own bound (`plugins.timeout`)
+					timeout_ms = false,
+					summary = function(args)
+						local subject = args.name or args.query
+						return ("Plugins(%s%s)"):format(args.action or "?", subject and " " .. subject or "")
+					end,
+					execute = function(args, tctx)
+						return get_tool()(args, tctx)
+					end,
+				})
+			end)
+		end
+
+		-- a plugin the tool enabled waits here for the end of the turn; the table outlives reloads
+		local waiting = mare.shared("plugins.pending_reload")
+		ctx:on("agent/settled", function(ev)
+			if waiting.entry and not ev.busy then
+				ctx:spawn(get_pending().attempt)
+			end
+		end)
+		ctx:on("reload/completed", function()
+			if waiting.entry then
+				get_pending().finish()
+			end
+		end)
+		if waiting.entry then
+			get_pending().resume()
+		end
 
 		ctx:on("app/ready", function()
 			if mare.mode ~= "tui" or mare.o.news == false then
