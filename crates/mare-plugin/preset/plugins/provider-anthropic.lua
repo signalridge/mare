@@ -263,7 +263,7 @@ return {
 				)
 			end
 
-			return {
+			return auth.provider({
 				route = "anthropic",
 				wire = "anthropic-messages",
 				endpoint = custom_endpoint,
@@ -274,8 +274,6 @@ return {
 					return wire_stream(custom_endpoint, req, sink)
 				end,
 				no_key = entry.no_key or nil,
-				login = auth.login,
-				login_label = auth.login_label,
 				default_context = 1000000,
 				default_max_output = cfg.default_max_output,
 				default_reasoning = entry.reasoning ~= false,
@@ -309,7 +307,7 @@ return {
 						decode = decode_anthropic_models(label),
 					}
 				end or nil,
-			}
+			})
 		end
 
 		-- Register generic Anthropic route parameter rules before `register_wire`, because

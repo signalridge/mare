@@ -55,6 +55,7 @@ function M.valid_window(n) end
 ---@return number|nil
 function M.window_of_limit(limit) end
 
+--- Auth for a data-tier provider. The result's `.provider(p)` fills provider table `p` with the auth-owned fields it leaves unset, and returns `p`.
 ---@param llm any
 ---@param name string
 ---@param entry table

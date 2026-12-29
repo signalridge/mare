@@ -265,7 +265,7 @@ return function(D)
 			err_map = "zai_error_map"
 		end
 
-		return {
+		return auth.provider({
 			route = "chat",
 			wire = "openai-chat",
 			endpoint = endpoint,
@@ -275,8 +275,6 @@ return function(D)
 			model_defaults = require("mare_lib").APPLY_PATCH_MODEL_DEFAULTS,
 			-- a keyless endpoint (ollama, lmstudio) is no reason to skip the first-run guide
 			no_key = entry.no_key or nil,
-			login = auth.login,
-			login_label = auth.login_label,
 			-- Chat Completions ids: [A-Za-z0-9_-], at most 40 characters
 			tool_id_policy = { max = 40 },
 			is_configured = auth.is_configured,
@@ -339,6 +337,6 @@ return function(D)
 					end,
 				}
 			end or nil,
-		}
+		})
 	end
 end
