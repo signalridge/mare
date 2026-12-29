@@ -490,6 +490,7 @@ async fn run_child_host(
         "persona",
         "sections",
         "system",
+        "skills",
         "params",
         "permission_ceiling",
         "approval_policy_ceilings",
@@ -639,7 +640,13 @@ async fn run_child_host(
         }
     });
     let mut opts = serde_json::Map::new();
+    // A skills selection is listed after `system`: the child's `context` plugin then builds the
+    // whole prompt from its args instead of the request taking `system` as it is.
+    let context_prompt = args.spec.get("skills").is_some_and(serde_json::Value::is_array);
     for key in ["messages", "system", mare_shared::TOOLS_KEY, "output_schema", "source"] {
+        if key == "system" && context_prompt {
+            continue;
+        }
         if let Some(v) = args.spec.get(key).filter(|v| !v.is_null()) {
             opts.insert(key.to_string(), v.clone());
         }

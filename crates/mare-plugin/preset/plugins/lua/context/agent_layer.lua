@@ -6,6 +6,7 @@
 --   persona = "..." the identity (raw, like the built-in one)
 --   sections = { {name, order, text,...}, … } any section; text is a string here
 --   system = "..." the whole prompt, verbatim (a complete section)
+-- `skills` is no section: it filters the skills listing (D.selected_skills, plugins/context.lua).
 return function(D)
 	local ctx, context = D.ctx, D.context
 	local args = mare.mode == "child" and mare.args or nil

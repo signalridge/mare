@@ -7717,6 +7717,13 @@
                 "minLength": 1,
                 "type": "string"
               },
+              "skills": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "system": {
                 "type": "string"
               },
@@ -7748,7 +7755,7 @@
     }
   },
   "subagent.register_type": {
-    "description": "Register a session-owned subagent type. Names use ASCII letters, digits, underscore, hyphen or dot; tool lists are dense, nonempty-string arrays without duplicates.",
+    "description": "Register a session-owned subagent type. Names use ASCII letters, digits, underscore, hyphen or dot; tool and skill lists are dense, nonempty-string arrays without duplicates.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -7777,6 +7784,13 @@
             "name": {
               "minLength": 1,
               "type": "string"
+            },
+            "skills": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
             },
             "system": {
               "type": "string"
@@ -8012,6 +8026,13 @@
         },
         "seq": {
           "type": "integer"
+        },
+        "skills": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
         },
         "system": {
           "type": "string"

@@ -66,7 +66,7 @@ return function(ctx, lib, svc, state, types, discovery, cli_type, READ_ONLY_SAND
 		error(msg ~= "" and msg or err, 0)
 	end
 
-	---@param opts { prompt: string, type?: string, fork?: mare.SubagentFork, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, description?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table, permission?: string, permission_ceiling?: string, approval_policy?: string, approval_policy_ceilings?: string[], approval_review_required?: boolean, required_services?: string[], no_session?: boolean, agent_label?: string, tool_discovery_sources?: string[], tool_discovery_names?: string[], tool_ceiling_denied?: string[] }
+	---@param opts { prompt: string, type?: string, fork?: mare.SubagentFork, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, description?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], skills?: string[], messages?: table[], config?: table, output_schema?: table, permission?: string, permission_ceiling?: string, approval_policy?: string, approval_policy_ceilings?: string[], approval_review_required?: boolean, required_services?: string[], no_session?: boolean, agent_label?: string, tool_discovery_sources?: string[], tool_discovery_names?: string[], tool_ceiling_denied?: string[] }
 	---@param tool_context? mare.ToolContext
 	local function start_impl(opts, tool_context)
 		if opts.prompt:match("^%s*$") then
@@ -130,6 +130,8 @@ return function(ctx, lib, svc, state, types, discovery, cli_type, READ_ONLY_SAND
 			sections = opts.sections ~= nil and lib.copy_deep(opts.sections) or nil,
 			cwd = resolved_cwd,
 			tools = opts.tools ~= nil and lib.copy_deep(opts.tools) or nil,
+			-- the caller's selection replaces the type's
+			skills = opts.skills ~= nil and types.skill_names("subagent skills", opts.skills) or def.skills,
 			messages = opts.messages ~= nil and lib.copy_deep(opts.messages) or nil,
 			fork = fork,
 			config = opts.config ~= nil and lib.copy_deep(opts.config) or nil,

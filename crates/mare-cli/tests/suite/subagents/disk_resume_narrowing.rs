@@ -3,12 +3,13 @@
 //! reviewer) must stay read-only when it is resumed, whether the resume finds it in memory or
 //! reopens its transcript from disk on a fresh host.
 
+use super::skills_selection::{install_skills, listed};
 use super::*;
 
 /// Provider `ronarrow/m`: a user prompt `WRITE:<path>` makes the model call `write` on `<path>`;
 /// after a tool result it finishes with a JSON array of `{ is_error, text }` for every tool result;
 /// a user prompt `SYSTEM?` makes it answer with the system prompt it was sent.
-fn install_write_provider(env: &TestEnv) {
+pub(super) fn install_write_provider(env: &TestEnv) {
     let plugins_dir = env.config_dir().join("plugins");
     std::fs::create_dir_all(&plugins_dir).unwrap();
     std::fs::write(
@@ -258,6 +259,76 @@ async fn disk_resume_of_explore_keeps_its_role_over_the_default_prompt() {
         .await;
         for needle in ["Inspect the repository without modifying it.", "<cwd>", "RESUMED-EXPLORE-AGENTS-MARKER"] {
             assert!(text.contains(needle), "disk-resumed explore child lost {needle:?}: {text:?}");
+        }
+        h2.shutdown().await;
+    })
+    .await
+}
+
+/// A disk resume (fresh host) offers the child the skills it was started with: the type's
+/// selection, a start option that offers none on a type without a selection (which must not widen
+/// to the whole catalog, the class of issues #1111 and #1162), and a start option over the type's.
+/// The last child was started before its type had a selection: it takes the type's current one.
+/// Ports the restart part of dim crates/dim-app-server/tests/transport_flow/host_config/skills.rs:563
+/// (a_selection_holds_every_surface_after_refresh_branches_forks_and_restart).
+#[tokio::test]
+async fn disk_resume_keeps_the_skills_selection() {
+    local(async {
+        let env = TestEnv::new().await;
+        install_write_provider(&env);
+        install_skills(&env);
+
+        let h1 = full_access_host(&env).build().await;
+        expose(&h1);
+        let parent_path: String = eval(
+            &h1,
+            r#"
+            S:create()
+            local svc = C.cordis:get("subagent")
+            svc:register_type({ name = "narrow", description = "d", skills = { "alpha" } })
+            svc:register_type({ name = "later", description = "d" })
+            local function start(name, opts)
+                opts.name, opts.prompt, opts.model = name, "turn 1 inspect", "ronarrow/m"
+                assert(svc:wait(svc:start(opts).subagent_id, { timeout_ms = 10000 }).status == "completed")
+            end
+            start("by-type", { type = "narrow" })
+            start("offered-none", { type = "general", skills = {} })
+            start("by-start", { type = "narrow", skills = { "beta" } })
+            start("before-selection", { type = "later" })
+            return S:info().path
+            "#,
+        )
+        .await;
+        h1.shutdown().await;
+        drop(h1);
+
+        let h2 = full_access_host(&env).build().await;
+        expose(&h2);
+        global(&h2, "SAVED_PARENT", parent_path);
+        exec(
+            &h2,
+            r#"
+            S:load({ path = SAVED_PARENT })
+            local svc = C.cordis:get("subagent")
+            svc:register_type({ name = "narrow", description = "d", skills = { "alpha" } })
+            svc:register_type({ name = "later", description = "d", skills = { "beta" } })
+            function RESUMED(name)
+                assert(mare.subagent.get(name) == nil)
+                local res = svc:wait(svc:resume(name, "SYSTEM?").subagent_id, { timeout_ms = 15000 })
+                assert(res.status == "completed", tostring(res.status))
+                return res.text
+            end"#,
+        )
+        .await;
+        for (name, want) in [
+            ("by-type", vec!["alpha"]),
+            ("offered-none", vec![]),
+            ("by-start", vec!["beta"]),
+            ("before-selection", vec!["beta"]),
+        ] {
+            let system: String = eval(&h2, &format!("return RESUMED({name:?})")).await;
+            assert!(system.contains("<cwd>"), "{name}: {system}");
+            assert_eq!(listed(&system), want, "{name}: {system}");
         }
         h2.shutdown().await;
     })

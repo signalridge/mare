@@ -2030,6 +2030,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `run_id` | `string` |  |  |
 | `sections` | `object[]` |  |  |
 | `seq` | `integer` |  |  |
+| `skills` | `string[]` |  |  |
 | `system` | `string` |  |  |
 | `task` | `string` |  |  |
 | `tools` | `string[]` |  |  |

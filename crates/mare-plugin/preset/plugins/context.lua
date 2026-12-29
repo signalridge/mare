@@ -270,6 +270,9 @@ return {
 			enabled_skills = function()
 				return scan.enabled_skills()
 			end,
+			offered = function(skills)
+				return scan.offered(skills)
+			end,
 			budget_note = function()
 				return scan.budget_note()
 			end,
@@ -310,6 +313,16 @@ return {
 				return scan.section_text(model, active_request_tools)
 			end,
 		})
+		-- a sub-agent's skills selection: nil = none given (the default prompt lists the whole
+		-- catalog, a complete prompt nothing), {} = offer none
+		local own_skills = mare.mode == "child" and mare.args and mare.args.skills or nil
+		D.selected_skills = type(own_skills) == "table" and own_skills or nil
+		--- what follows a complete prompt: the listing of the selected skills, else nil
+		function D.after_complete(model)
+			if D.selected_skills and #D.selected_skills > 0 then
+				return scan.section_text(model, active_request_tools)
+			end
+		end
 		require("context.runtime")(D)
 		-- `$name` in a user message attaches that skill; the module loads on the first message
 		local mentions = cold(function()
@@ -329,8 +342,7 @@ return {
 			return read_context_files()
 		end
 		function context.skills(_, _)
-			local skills = load_skills()
-			return skills
+			return D.skills.offered((load_skills()))
 		end
 		function context.invalidate(_, _)
 			cache = nil

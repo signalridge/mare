@@ -183,6 +183,8 @@ return function(lib, svc, state, types, discovery, recorder, start, cli_type, RE
 				end
 				resume_opts.system = system
 				resume_opts.sections = layered
+				-- only for a transcript that saved no selection of its own
+				resume_opts.skills = def.skills
 			end
 			if types.is_read_only(target_type) then
 				resume_opts.permission = "read-only"

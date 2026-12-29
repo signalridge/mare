@@ -30,11 +30,11 @@ function M:get_transcript(subagent_id) end
 function M:list(opts) end
 
 --- List current subagent type definitions in bytewise name order.
----@return {data: {description: string, disallowed_tools?: string[], effort?: string, model?: string, name: string, system?: string, tools?: string[], when_to_use?: string}[]}
+---@return {data: {description: string, disallowed_tools?: string[], effort?: string, model?: string, name: string, skills?: string[], system?: string, tools?: string[], when_to_use?: string}[]}
 function M:list_types() end
 
---- Register a session-owned subagent type. Names use ASCII letters, digits, underscore, hyphen or dot; tool lists are dense, nonempty-string arrays without duplicates.
----@param definition {description: string, disallowed_tools?: string[], effort?: string, model?: string, name: string, system?: string, tools?: string[], when_to_use?: string}
+--- Register a session-owned subagent type. Names use ASCII letters, digits, underscore, hyphen or dot; tool and skill lists are dense, nonempty-string arrays without duplicates.
+---@param definition {description: string, disallowed_tools?: string[], effort?: string, model?: string, name: string, skills?: string[], system?: string, tools?: string[], when_to_use?: string}
 ---@param opts? {replace?: boolean}
 ---@return fun() dispose releases this registration
 function M:register_type(definition, opts) end

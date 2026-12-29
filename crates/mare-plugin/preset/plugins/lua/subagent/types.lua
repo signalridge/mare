@@ -12,6 +12,7 @@ return function(ctx, lib)
 		system = true,
 		tools = true,
 		disallowed_tools = true,
+		skills = true,
 		model = true,
 		effort = true,
 	}
@@ -31,6 +32,34 @@ return function(ctx, lib)
 		end
 	end
 
+	-- `list` must be a dense array of distinct nonempty strings; `label` names it in the error
+	local function check_names(label, list)
+		if type(list) ~= "table" then
+			invalid(label .. " must be an array")
+		end
+		local seen, count = {}, 0
+		for i, value in pairs(list) do
+			if math.type(i) ~= "integer" or i < 1 or type(value) ~= "string" or value == "" or seen[value] then
+				invalid(label .. " must be a dense array of distinct nonempty strings")
+			end
+			seen[value], count = true, count + 1
+		end
+		if count ~= #list then
+			invalid(label .. " must be a dense array")
+		end
+	end
+
+	--- a checked copy of a skills selection. It is always a JSON array: an empty selection (offer
+	--- none) must stay `[]`, apart from an absent one (offer the default), on its way to the child.
+	local function skill_names(label, list)
+		check_names(label, list)
+		local out = mare.json.array()
+		for i, name in ipairs(list) do
+			out[i] = name
+		end
+		return out
+	end
+
 	local function validate(def)
 		validate_fields(def, false)
 		if type(def.name) ~= "string" or not def.name:match("^[A-Za-z0-9_.%-]+$") then
@@ -46,24 +75,15 @@ return function(ctx, lib)
 			invalid("subagent type system must be a string")
 		end
 		for _, key in ipairs({ "tools", "disallowed_tools" }) do
-			local list = def[key]
-			if list ~= nil then
-				if type(list) ~= "table" then
-					invalid("subagent type " .. key .. " must be an array")
-				end
-				local seen, count = {}, 0
-				for i, value in pairs(list) do
-					if math.type(i) ~= "integer" or i < 1 or type(value) ~= "string" or value == "" or seen[value] then
-						invalid("subagent type " .. key .. " must be a dense array of distinct nonempty strings")
-					end
-					seen[value], count = true, count + 1
-				end
-				if count ~= #list then
-					invalid("subagent type " .. key .. " must be a dense array")
-				end
+			if def[key] ~= nil then
+				check_names("subagent type " .. key, def[key])
 			end
 		end
-		return lib.copy_deep(def)
+		local copy = lib.copy_deep(def)
+		if def.skills ~= nil then
+			copy.skills = skill_names("subagent type skills", def.skills)
+		end
+		return copy
 	end
 
 	local function changed()
@@ -319,6 +339,7 @@ return function(ctx, lib)
 			return lib.owned(caller, remove, "subagent type " .. def.name)
 		end,
 		validate = validate,
+		skill_names = skill_names,
 		validate_frontmatter = function(def)
 			return validate_fields(def, true)
 		end,
