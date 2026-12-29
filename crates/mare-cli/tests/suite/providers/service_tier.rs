@@ -192,3 +192,43 @@ async fn the_choice_and_the_served_tier_survive_a_restart() {
     })
     .await
 }
+
+/// A sub-agent on another model runs at its parent's speed when that model lists the tier, and at
+/// the standard speed otherwise, whatever the model's own default. Port of Codex
+/// `core/src/tools/handlers/multi_agents_tests.rs:597`
+/// `spawn_agent_service_tier_inheritance_uses_root_preference_and_child_model`.
+#[tokio::test]
+async fn a_sub_agent_follows_its_parents_speed() {
+    local(async {
+        let env = TestEnv::new().await;
+        let models = vec![
+            listed("gpt-6.1-terra", FAST, None),
+            listed("gpt-child-fast", FAST, Some("priority")),
+            listed("gpt-child-turbo", &[("turbo", "Turbo")], Some("turbo")),
+            listed("gpt-child-plain", &[], None),
+        ];
+        let server = chatgpt(models, &[None]).await;
+        let h = chatgpt_host(env.host().no_session(), &server).await;
+        exec(
+            &h,
+            r#"
+            local function child(model, params)
+              local a = mare.subagent.start({ prompt = "hi", model = model, params = params, no_session = true })
+              local r = a:wait()
+              assert(r.text == "ok", mare.json.encode(r))
+            end
+            RUN("/fast on")
+            child("openai/gpt-child-fast")
+            child("openai/gpt-child-turbo")
+            child("openai/gpt-child-plain")
+            RUN("/fast off")
+            child("openai/gpt-child-fast")
+            child("openai/gpt-child-fast", { speed = "priority" })"#,
+        )
+        .await;
+        let (none, fast) = (Value::Null, json!("priority"));
+        assert_eq!(sent(&server), [fast.clone(), none.clone(), none.clone(), none, fast]);
+        h.shutdown().await;
+    })
+    .await
+}
