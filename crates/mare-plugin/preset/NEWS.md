@@ -11,6 +11,11 @@ version, `## <version>`.
 - ACP: editors can switch the permission preset from their mode picker during a session. In an untrusted folder only presets up to `untrusted_preset` are offered.
 - The session cost now includes what subagents, `/review` and other child runs spent: in `/usage`, `/status`, the status line, ACP and `mare -p`. `/usage` and `/status` show that part in a `subagents` row, and resuming or forking a session keeps it.
 - Subagent types (`agents/*.md`) take a `skills` list: the agent is offered only those skills, also when its body replaces the system prompt; `skills: []` offers none.
+- `/permission rules` lists the permission rules you saved and what you allowed for this session or turn, and revokes them one at a time.
+- Math in answers (`$…$` and `$$…$$`) is drawn as Unicode, for example α² + a/b; unsupported TeX still shows its source. `markdown = { math = false }` turns it off.
+- The agent can suggest an optional plugin when you ask for something mare has no tool for. It is installed only after you choose Enable, and mare reloads when the turn ends.
+- `/tui fullscreen` and `/tui inline` switch the screen mode of the running TUI for this session; `/tui` alone goes to the other mode.
+- The trust prompt, approval prompts and desktop notifications are available in Simplified Chinese and Japanese. mare follows the system language; `locale` (for example `"en"` or `"ja"`) sets it. Plugins can translate their own text with `mare.i18n`.
 
 ## 1.3.0
 
