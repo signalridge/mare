@@ -3793,6 +3793,18 @@ async fn rpc_send_editor_follow_up_queues_via_prompt_and_busy_settle_cleans_pend
             lua.globals().set("TEST_AGENT", rt.host.service_table("agent").unwrap()).unwrap();
             lua.globals().set("TEST_UI", rt.host.service_table("ui").unwrap()).unwrap();
             lua.globals().set("TEST_CMDS", rt.host.service_table("commands").unwrap()).unwrap();
+            // Opened once `ui.set_external_editor` has replied: the settlement below runs under the lock.
+            let locked = std::sync::Arc::new(tokio::sync::Notify::new());
+            let locked_lua = locked.clone();
+            let wait_locked = mare_shared::lua::reg::test_async_fn(lua, move |_, ()| {
+                let locked = locked_lua.clone();
+                async move {
+                    locked.notified().await;
+                    Ok(())
+                }
+            })
+            .unwrap();
+            lua.globals().set("WAIT_EDITOR_LOCKED", wait_locked).unwrap();
             lua.load(
                 r#"
                 _G.PROMPT_CALLS = {}
@@ -3813,7 +3825,7 @@ async fn rpc_send_editor_follow_up_queues_via_prompt_and_busy_settle_cleans_pend
                         assert(draft_id and ui_svc:claim_draft(draft_id).claimed, "must claim plain draft")
                         -- Simulate failure while external editor lock is active (`busy` on restore).
                         mare.task.spawn(function()
-                            mare.task.sleep(20)
+                            WAIT_EDITOR_LOCKED()
                             local ok, err = pcall(ui_svc.settle_draft, ui_svc, draft_id, "restore")
                             _G.BUSY_RESTORE_OK = ok
                             _G.BUSY_RESTORE_CODE = type(err) == "table" and err.code or nil
@@ -3910,10 +3922,11 @@ async fn rpc_send_editor_follow_up_queues_via_prompt_and_busy_settle_cleans_pend
             .await;
             let lock = read_reply_before(&mut cr, 213, deadline).await;
             assert!(lock.get("error").is_none(), "{lock}");
+            locked.notify_one();
 
             let settled = tokio::time::timeout(Duration::from_secs(8), async {
                 loop {
-                    if lua.load("return _G.DISCARD_OK == true").eval::<bool>().unwrap_or(false) {
+                    if lua.load("return _G.DISCARD_OK ~= nil").eval::<bool>().unwrap() {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(15)).await;
@@ -3923,6 +3936,7 @@ async fn rpc_send_editor_follow_up_queues_via_prompt_and_busy_settle_cleans_pend
             assert!(settled.is_ok(), "timed out waiting for async busy-restore + discard settlement");
             assert!(!lua.load("return _G.BUSY_RESTORE_OK").eval::<bool>().unwrap());
             assert_eq!(lua.load("return _G.BUSY_RESTORE_CODE").eval::<String>().unwrap(), "busy");
+            assert!(lua.load("return _G.DISCARD_OK").eval::<bool>().unwrap(), "discard must settle the claimed draft");
 
             drop((cw, cr));
             tokio::time::timeout(remaining_budget(deadline, "server shutdown"), task).await.unwrap().unwrap();

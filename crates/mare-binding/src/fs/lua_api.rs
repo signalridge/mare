@@ -799,7 +799,7 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                         (None, Some(root)) => (None, Some(root)),
                         (None, None) => (None, None),
                     };
-                    let r = tokio::task::spawn_blocking(move || {
+                    let r = crate::blocking::spawn(&lua, move || {
                         extra_check?;
                         if let Some(s) = &snap {
                             s.capture(&path);
@@ -825,7 +825,7 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                             s.after(&path);
                         }
                         r
-                    })
+                    })?
                     .await
                     .map_err(rt_err)?;
                     match r {
@@ -859,7 +859,7 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             async move {
                 checked?;
                 let policy = policy?;
-                tokio::task::spawn_blocking(move || {
+                crate::blocking::spawn(&lua, move || {
                     let mut captured = false;
                     if let Some(s) = &snap
                         && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
@@ -876,7 +876,7 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                         s.after(&path);
                     }
                     r
-                })
+                })?
                 .await
                 .map_err(rt_err)?
                 .map_err(|e| rt_err(FsFailure::from(e).with_context("remove", &p)))
@@ -917,7 +917,7 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                         Ok(())
                     };
                     if yieldable {
-                        tokio::task::spawn_blocking(do_rename)
+                        crate::blocking::spawn(&lua, do_rename)?
                             .await
                             .map_err(rt_err)?
                             .map_err(|e| rt_err(FsFailure::from(e).with_context("rename", &a_raw)))
