@@ -1701,11 +1701,16 @@ async fn mcp_detail_dialog_shows_key_fields_first_and_scroll_hint_on_short_scree
         let initial = t.screen();
         assert!(initial.contains("more (Ctrl+"), "expected scroll hint with key on 40x10 mcp detail:\n{initial}");
 
-        for _ in 0..5 {
+        // The state text above is longer while the approval is still being recorded, so scroll line by line.
+        let key_fields = |s: &str| s.contains("transport:") || s.contains("source:");
+        for _ in 0..40 {
+            if key_fields(&t.screen()) {
+                break;
+            }
             t.key(KeyCode::Down, Modifiers::CONTROL);
+            t.step().await;
         }
-        t.until("mcp detail scrolled to transport and source", |s| s.contains("transport:") || s.contains("source:"))
-            .await;
+        t.until("mcp detail scrolled to transport and source", key_fields).await;
     })
     .await
 }
