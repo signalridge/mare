@@ -571,7 +571,7 @@ async fn default_prompt_and_tool_descriptions_enforce_core_guidance() {
             );
         }
         let bash_desc = tool("bash")["description"].as_str().unwrap();
-        assert!(bash_desc.contains("carry over working-directory changes"), "{bash_desc}");
+        assert!(bash_desc.contains("carry over to later calls"), "{bash_desc}");
         assert!(bash_desc.contains("${VAR:?}"), "{bash_desc}");
         let rp_props = &tool("request_permissions")["parameters"]["properties"];
         for field in ["additional_permissions", "justification", "scope"] {

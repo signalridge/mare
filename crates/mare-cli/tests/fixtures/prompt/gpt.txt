@@ -20,7 +20,8 @@
 +
 +Each hunk starts with `@@` (optionally followed by a class/function header to locate the change),
 +then lines prefixed with ` ` (context), `-` (removed) or `+` (added). Show ~3 lines of context
-+around each change; do not use line numbers. Paths are relative to the working directory.
++around each change; do not use line numbers, and copy file lines without read's line-number prefix
++and tab. Paths are relative to the working directory.
 +
 +Example:
 +*** Begin Patch

@@ -160,4 +160,12 @@ Press Enter on an empty input while messages are queued to get a menu with three
 - Press `Ctrl+V` in the input to paste an image from the clipboard (`Alt+V` on Windows, where the terminal owns `Ctrl+V`).
 - Ask the agent to look at an image file: "Look at docs/mockup.png and list the UI elements." The read tool returns PNG, JPEG, GIF and WebP files as images.
 
+A model whose `input` does not include `image` never receives the pixels: the read tool refuses image files, and images already in the conversation reach it as an omitted-image placeholder that keeps the file path (or an `img:` reference for a pasted image). If mare has a model's input wrong, set it in `models`:
+
+```lua
+mare.setup {
+  models = { ["my-gateway/qwen2.5-vl-72b-instruct"] = { input = { "text", "image" } } },
+}
+```
+
 On a terminal that supports the Kitty, iTerm2 or sixel image protocols, mare draws images inline in the transcript. Elsewhere the transcript shows `[image]`. The `images` plugin controls which images are drawn; see [UI](../configure/ui.md).

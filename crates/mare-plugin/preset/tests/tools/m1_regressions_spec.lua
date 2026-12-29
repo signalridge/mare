@@ -49,7 +49,7 @@ describe("tools and jobs M1 regressions", function()
 			ok_exec
 		)
 		expect.falsy(maxint_read.is_error)
-		expect.eq(maxint_read.content, "beta")
+		expect.eq(maxint_read.content, "2\tbeta")
 		expect.eq(maxint_read.details and maxint_read.details.lines, 1)
 		expect.falsy(tostring(maxint_read.content):find("lines 2%-", 1, false), tostring(maxint_read.content))
 

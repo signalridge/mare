@@ -226,7 +226,10 @@ async fn google_non_vision_model_downgrades_tool_result_images_to_text() {
         let body = server.requests().pop().unwrap().json();
         let contents = body["contents"].as_array().unwrap();
         assert_eq!(contents.len(), 3, "no-image model must not emit trailing image turn: {contents:?}");
-        assert_eq!(contents[2]["parts"][0]["functionResponse"]["response"]["output"], "Attachment: /tmp/shot.png");
+        assert_eq!(
+            contents[2]["parts"][0]["functionResponse"]["response"]["output"],
+            "[image /tmp/shot.png (image/png) omitted: model does not support images]"
+        );
         assert!(!body.to_string().contains("inlineData"), "no-image model must not emit inlineData: {body}");
         h.shutdown().await;
     })
@@ -309,7 +312,7 @@ async fn openai_compat_non_vision_model_downgrades_tool_result_images_to_text() 
         assert_eq!(msgs.len(), 4, "no-image model must not emit trailing user image message: {msgs:?}");
         assert_eq!(
             msgs[3],
-            json!({ "role": "tool", "tool_call_id": "call_1", "content": "Attachment: /tmp/shot.png" })
+            json!({ "role": "tool", "tool_call_id": "call_1", "content": "[image /tmp/shot.png (image/png) omitted: model does not support images]" })
         );
         assert!(!body.to_string().contains("image_url"), "no-image model must not emit image_url: {body}");
         h.shutdown().await;
@@ -516,11 +519,11 @@ async fn agent_turn_read_image_respects_non_vision_model() {
         let body = reqs[1].json();
         let tr = &body["messages"][2]["content"][0];
         assert_eq!(tr["type"], "tool_result");
+        // read refuses the image on a model that declares no image input, like Codex view_image
+        // (core/tests/suite/view_image.rs:1395) and Kimi Read (read.test.ts:850)
+        assert_eq!(tr["is_error"], true, "{tr}");
         let content_str = tr["content"].as_str().expect("text-only tool_result content must be string");
-        assert!(
-            content_str.contains("Attachment: ") || content_str.contains("image omitted"),
-            "non-vision model must downgrade image to text: {content_str:?}"
-        );
+        assert!(content_str.contains("does not accept image input"), "{content_str:?}");
         assert!(!body.to_string().contains(r#""type":"image""#), "non-vision model must not emit image block: {body}");
         h.shutdown().await;
     })

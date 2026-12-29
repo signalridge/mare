@@ -5,7 +5,7 @@ use crate::common::*;
 use serde_json::json;
 
 #[tokio::test]
-async fn read_returns_plain_lines_with_offset_and_limit() {
+async fn read_returns_numbered_lines_with_offset_and_limit() {
     local(async {
         let env = TestEnv::new().await;
         let body: String = (1..=50).map(|i| format!("line {i}\n")).collect();
@@ -13,7 +13,7 @@ async fn read_returns_plain_lines_with_offset_and_limit() {
         let h = host(&env).await;
         let r = call(&h, "read", json!({ "path": "f.txt", "offset": 10, "limit": 3 })).await;
         let t = text(&r);
-        assert!(t.starts_with("line 10\nline 11\nline 12\n"), "{t}");
+        assert!(t.starts_with("10\tline 10\n11\tline 11\n12\tline 12\n"), "{t}");
         assert!(t.contains("continue with offset=13"), "{t}");
         h.shutdown().await;
     })
@@ -41,10 +41,10 @@ async fn read_truncates_single_lines_over_2000_bytes_on_utf8_boundaries() {
         let t = text(&r);
         let lines: Vec<&str> = t.lines().collect();
         assert_eq!(lines.len(), 4, "{t}");
-        assert_eq!(lines[0], exact_2000, "2000-byte line must not be truncated");
-        assert_eq!(lines[1], format!("{} ... [line truncated at 2000 bytes]", "b".repeat(2000)));
-        assert_eq!(lines[2], format!("{} ... [line truncated at 2000 bytes]", "c".repeat(1998)));
-        assert_eq!(lines[3], format!("{} ... [line truncated at 2000 bytes]", "d".repeat(1999)));
+        assert_eq!(lines[0], format!("1\t{exact_2000}"), "2000-byte line must not be truncated");
+        assert_eq!(lines[1], format!("2\t{} ... [line truncated at 2000 bytes]", "b".repeat(2000)));
+        assert_eq!(lines[2], format!("3\t{} ... [line truncated at 2000 bytes]", "c".repeat(1998)));
+        assert_eq!(lines[3], format!("4\t{} ... [line truncated at 2000 bytes]", "d".repeat(1999)));
         h.shutdown().await;
     })
     .await
@@ -594,10 +594,10 @@ async fn read_decodes_text_with_a_utf16_bom() {
         let h = host(&env).await;
         for path in ["le.txt", "be.txt"] {
             let r = call(&h, "read", json!({ "path": path })).await;
-            assert!(r["is_error"] != true && text(&r) == "hello\nworld", "{path}: {r}");
+            assert!(r["is_error"] != true && text(&r) == "1\thello\n2\tworld", "{path}: {r}");
         }
         let r = call(&h, "read", json!({ "path": "cjk.txt" })).await;
-        assert!(r["is_error"] != true && text(&r) == "你好世界", "{r}");
+        assert!(r["is_error"] != true && text(&r) == "1\t你好世界", "{r}");
         h.shutdown().await;
     })
     .await

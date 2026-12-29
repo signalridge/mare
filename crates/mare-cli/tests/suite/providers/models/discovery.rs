@@ -35,7 +35,7 @@ return mare.json.encode(history) == before, #history
         let text = body.to_string();
         assert!(!text.contains("Earlier reasoning."), "other model's reasoning is dropped: {text}");
         assert!(!text.contains("enc-openai"), "never another provider's signature");
-        assert!(text.contains("Attachment: /tmp/shot.png"), "images → paths when unsupported");
+        assert!(text.contains("[image /tmp/shot.png (image/png) omitted: model does not support images]"), "images → labelled paths when unsupported");
         assert!(text.contains("called tool apply_patch"), "a tool no longer offered becomes text");
         let ids: Vec<String> = body["messages"]
             .as_array()
