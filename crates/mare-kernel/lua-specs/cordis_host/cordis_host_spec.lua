@@ -136,9 +136,9 @@ describe("cordis host on mare.task", function()
 				token:cancel()
 			end)
 		end))
-		local t0 = host.now()
 		local f = root:parallel("cordis_host/probe")
-		expect.eq(host.now() - t0 < 5, true) -- returned before any listener finished
+		-- returned with both listeners started and neither finished
+		expect.eq(table.concat(order, " | "), "first waits | second opens")
 		f:await()
 		expect.eq(table.concat(order, " | "), "first waits | second opens | first done")
 		cordis.await(fiber:dispose())
