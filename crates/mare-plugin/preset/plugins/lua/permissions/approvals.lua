@@ -280,10 +280,18 @@ return function(D)
 				or not D.escalation.inc_remainder(v.request, approved_permissions)
 			)
 		then
-			P.session_cache[v.key] = true
-			if v.original_key then
-				P.session_cache[v.original_key] = true
-			end
+			-- every reader only asks whether the key is there; the value is what
+			-- `/permission rules` shows, built here because a `permission/verdict` ask has a
+			-- key but no other metadata
+			local args = v.call.arguments
+			P.session_cache[v.key] = {
+				tool = call.name,
+				text = D.rules.command_text(v.call, v.info) or mare.json.encode(args),
+				cwd = v.call.cwd or mare.cwd,
+				scope = args and args.sandbox_permissions,
+				-- the same test as the grant store below
+				granted = v.request ~= nil and not v.request.all,
+			}
 		end
 		-- approved escalation scopes, per kind: the approval is
 		-- intersected with the request first; "allow" alone covers this call only

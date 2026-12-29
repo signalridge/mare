@@ -24,7 +24,7 @@ mare --yolo                          # same as --permission full-access
 mare.plugin("permissions", { preset = "auto" })
 ```
 
-Inside a session, `/permission` opens a picker, `/permission read-only` (or `auto`, `full-access`) switches directly, and `Shift+Tab` cycles through `read-only` → `auto` → `full-access` → `read-only`. `/yolo` switches to `full-access`; mare asks you to confirm. `/permission log` shows what was decided and why, `/permission caps` shows what the sandbox backend on this machine can enforce, and `/permission rules` [lists and revokes remembered rules](#reviewing-and-revoking). The session records its preset, so resuming restores it.
+Inside a session, `/permission` opens a picker, `/permission read-only` (or `auto`, `full-access`) switches directly, and `Shift+Tab` cycles through `read-only` → `auto` → `full-access` → `read-only`. `/yolo` switches to `full-access`; mare asks you to confirm. `/permission log` shows what was decided and why, `/permission caps` shows what the sandbox backend on this machine can enforce, and `/permission rules` [lists and revokes remembered rules and session grants](#reviewing-and-revoking). The session records its preset, so resuming restores it.
 
 In an untrusted project (see below), an explicit CLI flag preset (`--permission` or `--yolo`) still wins first; otherwise mare starts in `untrusted_preset`, whose default is `read-only`, instead of the configured `preset` (including values set via `--set plugins.permissions.preset=...`), and downgrades to that ceiling if project trust is revoked. Pressing `Shift+Tab` in an untrusted directory still steps down directly to `read-only` (for example from `full-access`), and when the next preset in the cycle is `auto` or `full-access`, it opens the same picker as `/permission` with the current preset selected instead of raising permissions on a single keypress. Pressing `Esc` leaves the current preset unchanged, choosing `auto` applies to the session, choosing `full-access` still asks for confirmation, and switching presets never changes project trust. Editors connected over [ACP](../integrate/acp.md#permission-modes) switch presets with their mode picker; in an untrusted project they are offered only presets up to `untrusted_preset`.
 
@@ -66,9 +66,11 @@ If the call comes from a sub-agent, the dialog names it. Sub-agents inherit the 
 
 ### Reviewing and revoking
 
-`/permission rules` lists the permission rules that outlive a session: the ones you saved with "Allow and remember", the ones set in your configuration, and the ones added by plugins (with the plugin's name). `Ctrl+G` in the `/permission` picker opens the same list.
+`/permission rules` lists the permission rules you saved with "Allow and remember", what you approved for this session or turn, the rules set in your configuration, and the ones added by plugins (with the plugin's name). `Ctrl+G` in the `/permission` picker opens the same list.
 
-Press `Enter` or `Ctrl+D` on a remembered rule to revoke it; mare asks you to confirm. Every mare session stops using the rule at its next tool call, without a restart. "Allow for this session" approvals are separate: they are not listed here and stay in effect. If the rules file cannot be read, the list says why, and mare leaves the file as it is.
+Press `Enter` or `Ctrl+D` on a remembered rule or a session entry to revoke it; mare asks you to confirm. Every mare session stops using a remembered rule at its next tool call, without a restart. If the rules file cannot be read, the list says why, and mare leaves the file as it is.
+
+"This session" lists the tool rules and the exact calls you allowed for the session; "Granted access" lists each read path, write path and network host you granted for the session or turn. When approving a call for a narrower sandbox scope, such as `network` or `write:<path>`, adds a grant, the call appears only as that grant; if the access was already allowed, the call is listed under "This session". These entries belong to the session that lists them; a sub-agent's own are not shown. Revoking one changes later calls only: a command that is already running keeps the access it started with. Revoking a remembered rule does not end any session's own "Allow for this session" approval of the same command; revoke that in its session.
 
 Configured and plugin rules are read-only here: edit your configuration, or disable the plugin. Without an interactive UI the command prints the list as text. The list is never sent to the model.
 

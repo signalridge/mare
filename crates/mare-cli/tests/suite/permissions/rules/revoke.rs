@@ -269,3 +269,247 @@ async fn without_a_responder_the_rules_are_printed() {
     })
     .await
 }
+
+/// a `rules_host` where writes and network access ask
+async fn read_only_host(env: &TestEnv) -> std::sync::Arc<mare_host::Host> {
+    let h = host(
+        env,
+        true,
+        json!({ "preset": "read-only", "accept_partial": ["fs_protect"] }),
+        json!({ "no_session": true }),
+    )
+    .await;
+    exec(&h, VOTE).await;
+    exec(&h, RULES).await;
+    exec(&h, ANSWER).await;
+    h
+}
+
+/// Answers a vote as the user would: "allow for this session", or "allow and remember".
+const ANSWER: &str = r#"
+    function ANSWER(call, decision, info)
+        local v = VOTE(call, info)
+        assert(v.decision == "ask", "expected a question: " .. v.decision)
+        C.cordis:get("bus"):emit("pipeline/approval-decided", { call = call, decision = decision, amendment = v.amendment })
+    end
+"#;
+
+/// An "allow for this session" approval of a command and a session-only tool rule can each be
+/// revoked: the call asks again, and what was not revoked keeps allowing.
+#[tokio::test]
+async fn revoking_a_session_approval_asks_again() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = read_only_host(&env).await;
+        exec(
+            &h,
+            r#"
+            WRITES = { side_effect = "write" }
+            function SAVE(path) return { id = "s" .. math.random(1e9), name = "save", arguments = { path = path } } end
+            function DECIDE()
+                return table.concat({
+                    VOTE(BASH("git push origin x", "all", "x")).decision,
+                    VOTE(BASH("make lint", "all", "x")).decision,
+                    VOTE(SAVE("a.txt"), WRITES).decision,
+                    VOTE(SAVE("b.txt"), WRITES).decision,
+                }, " ")
+            end
+            ANSWER(BASH("git push origin x", "all", "x"), "allow_session")
+            ANSWER(BASH("make lint", "all", "x"), "allow_session")
+            ANSWER(SAVE("a.txt"), "allow_amend", WRITES)"#,
+        )
+        .await;
+        assert_eq!(eval::<String>(&h, "return DECIDE()").await, "allow allow allow allow");
+
+        exec(&h, r#"RULES("git push", true)"#).await;
+        assert_eq!(eval::<String>(&h, "return DECIDE()").await, "ask allow allow allow");
+        // the tool rule covered every call; the one answered keeps its own approval
+        exec(&h, r#"RULES("allow tool `save`", true)"#).await;
+        assert_eq!(eval::<String>(&h, "return DECIDE()").await, "ask allow allow ask");
+        exec(&h, r#"RULES("`save` ", true)"#).await;
+        assert_eq!(eval::<String>(&h, "return DECIDE()").await, "ask allow ask ask");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Revoking one granted write directory keeps the other, and the model is told so at its next
+/// step. Ports dim crates/dim-app-server/tests/transport_flow/session_grants.rs:5
+/// (a_session_grant_admits_the_next_write_until_it_is_removed).
+#[tokio::test]
+async fn revoking_a_grant_takes_back_only_that_right() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dirs = ["grant-a", "grant-b"].map(|name| {
+            let dir = env.cwd.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            dunce::canonicalize(dir).unwrap().to_string_lossy().into_owned()
+        });
+        let h = read_only_host(&env).await;
+        global(&h, "A", dirs[0].as_str());
+        global(&h, "B", dirs[1].as_str());
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(
+            &h,
+            r#"
+            STEPS, LAST = 0, nil
+            C.cordis:get("policy"):voter("tool/approval", function() return { decision = "allow", scope = "session" } end)
+            L:register_provider({
+                provider = "cap",
+                is_configured = function() return true end,
+                models = { { model_id = "m", context_window = 100000, max_output = 1024 } },
+                stream = function(req)
+                    STEPS, LAST = STEPS + 1, mare.json.encode(req.messages)
+                    if STEPS == 1 then
+                        return { role = "assistant", stop_reason = "tool_use", content = { {
+                            type = "tool_call", id = "grant", name = "request_permissions",
+                            arguments = { additional_permissions = { write = { A, B } },
+                                justification = "write both", scope = "session" },
+                        } } }
+                    end
+                    return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } }
+                end,
+            })
+            L:set_model("cap/m", { save = false })"#,
+        )
+        .await;
+        // the latest announcement of the grants in what the model was sent
+        const ANNOUNCED: &str = r#"
+            local at, from = nil, 1
+            while true do
+                local i = LAST:find("Active transient permission grants", from, true)
+                if not i then break end
+                at, from = i, i + 1
+            end
+            return at and LAST:sub(at, LAST:find("</system-reminder>", at, true)) or """#;
+        h.prompt("grant", json!({})).await.unwrap();
+        let before: String = eval(&h, ANNOUNCED).await;
+        assert!(before.contains("grant-a") && before.contains("grant-b"), "{before}");
+
+        let left: Vec<String> = eval(&h, r#"RULES("grant-a", true) return P:grants().write"#).await;
+        assert_eq!(left, [dirs[1].clone()]);
+        h.prompt("again", json!({})).await.unwrap();
+        let after: String = eval(&h, ANNOUNCED).await;
+        assert!(!after.contains("grant-a") && after.contains("grant-b"), "{after}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// An escalation allowed for the session is one grant; revoking it makes the identical call ask
+/// again, whatever the approval cache still holds for it.
+#[tokio::test]
+async fn revoking_an_escalation_grant_asks_the_same_call_again() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = read_only_host(&env).await;
+        let (allowed, listed, revoked): (String, Vec<String>, String) = eval(
+            &h,
+            r#"
+            local function FETCH() return BASH("curl https://example.com", "network", "fetch") end
+            ANSWER(FETCH(), "allow_session")
+            local allowed = VOTE(FETCH()).decision
+            local listed = RULES("network", true)
+            return allowed, listed, VOTE(FETCH()).decision"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!((allowed.as_str(), revoked.as_str()), ("allow", "ask"));
+        assert!(!listed.iter().any(|label| label.contains("curl")), "no row that revokes nothing: {listed:?}");
+    })
+    .await
+}
+
+/// Revoking the last granted host leaves no network grant behind: an empty one would still be
+/// announced to the model and narrow later sandboxes.
+#[tokio::test]
+async fn revoking_the_last_host_leaves_no_network_grant() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = read_only_host(&env).await;
+        let (gone, writes): (bool, usize) = eval(
+            &h,
+            r#"
+            ANSWER(BASH("curl https://example.com", "network:example.com", "fetch"), "allow_session")
+            ANSWER(BASH("touch a", "write:.", "write"), "allow_session")
+            RULES("network example.com", true)
+            local g = P:grants()
+            return g.network == nil, #g.write"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert!(gone);
+        assert_eq!(writes, 1, "the other grant is kept");
+    })
+    .await
+}
+
+/// An approval for a scope that was already allowed adds no grant, so its own row is the only way
+/// to revoke it: it still gets past a rule that asks.
+#[tokio::test]
+async fn revoking_an_approval_that_added_no_grant_asks_again() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(
+            &env,
+            true,
+            json!({ "preset": "auto", "accept_partial": ["fs_protect"],
+                    "rules": [{ "argv": ["git", "push"], "decision": "prompt" }] }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        exec(&h, VOTE).await;
+        exec(&h, RULES).await;
+        exec(&h, ANSWER).await;
+        let (allowed, revoked): (String, String) = eval(
+            &h,
+            r#"
+            local function CALL() return BASH("git push origin x", "workspace-write", "push") end
+            ANSWER(CALL(), "allow_session")
+            local allowed = VOTE(CALL()).decision
+            RULES("git push origin x", true)
+            return allowed, VOTE(CALL()).decision"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!((allowed.as_str(), revoked.as_str()), ("allow", "ask"));
+    })
+    .await
+}
+
+/// The approval that came with a revoked grant must not come back to life, past a rule that asks,
+/// when a later grant covers the same access.
+#[tokio::test]
+async fn a_revoked_grant_stays_revoked_when_a_wider_one_follows() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(
+            &env,
+            true,
+            json!({ "preset": "read-only", "accept_partial": ["fs_protect"],
+                    "rules": [{ "argv": ["git", "push"], "decision": "prompt" }] }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        exec(&h, VOTE).await;
+        exec(&h, RULES).await;
+        exec(&h, ANSWER).await;
+        let (allowed, revoked, wider): (String, String, String) = eval(
+            &h,
+            r#"
+            local function PUSH() return BASH("git push origin x", "network:example.com", "push") end
+            ANSWER(PUSH(), "allow_session")
+            local allowed = VOTE(PUSH()).decision
+            RULES("network example.com", true)
+            local revoked = VOTE(PUSH()).decision
+            ANSWER(BASH("curl https://example.org", "network", "fetch"), "allow_session")
+            return allowed, revoked, VOTE(PUSH()).decision"#,
+        )
+        .await;
+        // without network control read-only asks before every shell command, approved or not
+        let approved = if net_controlled(&h).await { "allow" } else { "ask" };
+        h.shutdown().await;
+        assert_eq!((allowed.as_str(), revoked.as_str(), wider.as_str()), (approved, "ask", "ask"));
+    })
+    .await
+}

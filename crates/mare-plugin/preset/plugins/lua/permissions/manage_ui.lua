@@ -5,15 +5,17 @@ return function(D)
 	local lib = D.lib
 	local M = {}
 
-	local TITLE = "Permission rules"
+	local TITLE = "Permission rules and grants"
 	-- the row, not the preview, says where a read-only rule comes from: give the list the room
 	---@type { ratio: number, min: integer }
 	local SPLIT = { ratio = 0.6, min = 60 }
 	-- display order; a group without entries is left out
 	local GROUPS = {
-		{ title = "Remembered (every session)", source = "file" },
-		{ title = "Configured", source = "config" },
-		{ title = "Added by plugins", source = "plugin" },
+		{ title = "Remembered (every session)", sources = { file = true } },
+		{ title = "This session", sources = { session_rule = true, session_call = true } },
+		{ title = "Granted access", sources = { grant_session = true, grant_turn = true } },
+		{ title = "Configured", sources = { config = true } },
+		{ title = "Added by plugins", sources = { plugin = true } },
 	}
 	-- what revoking a rule that is not an `allow` takes away
 	local LOOSENS = {
@@ -27,13 +29,13 @@ return function(D)
 		local out = {}
 		for _, group in ipairs(GROUPS) do
 			local at = #out + 1
-			if group.source == "file" and err then
+			if group.sources.file and err then
 				-- two rows: the reason starts with the path and would push the advice off the row
 				out[#out + 1] = { header = "The rules file was not read; fix or remove it:" }
 				out[#out + 1] = { header = lib.sanitize_label(err) }
 			end
 			for _, entry in ipairs(entries) do
-				if entry.source == group.source then
+				if group.sources[entry.source] then
 					out[#out + 1] = { entry = entry }
 				end
 			end
@@ -42,7 +44,7 @@ return function(D)
 			end
 		end
 		if #out == 0 then
-			out[1] = { note = "No permission rules" }
+			out[1] = { note = "No remembered rules or session grants" }
 		end
 		return out
 	end
@@ -69,10 +71,16 @@ return function(D)
 	---@param entry permissions.Entry
 	local function revoke(entry)
 		local decision = type(entry.ref) == "table" and entry.ref.decision or nil
-		local question = ("Revoke %s? Every mare session stops using it at its next tool call.%s"):format(
-			entry.label,
-			LOOSENS[decision] or ""
-		)
+		local question
+		if entry.source == "file" then
+			question = ("Revoke %s? Every mare session stops using it at its next tool call.%s"):format(
+				entry.label,
+				LOOSENS[decision] or ""
+			)
+		else
+			local span = entry.source == "grant_turn" and "turn" or "session"
+			question = ("Revoke %s for the rest of this %s?"):format(entry.label, span)
+		end
 		if not mare.ui.confirm(question, false) then
 			return
 		end
@@ -80,7 +88,8 @@ return function(D)
 		if ok then
 			mare.ui.notify("Revoked: " .. entry.label, "success")
 		elseif err == "gone" then
-			mare.ui.notify("Already removed; nothing changed.", "warning")
+			local what = entry.source == "file" and "removed" or "ended"
+			mare.ui.notify(("Already %s; nothing changed."):format(what), "warning")
 		else
 			mare.ui.notify("permissions.json could not be changed: " .. lib.sanitize_label(err), "error")
 		end
@@ -96,11 +105,15 @@ return function(D)
 			local list = rows()
 			---@type mare.SelectItem[]
 			local items = {}
-			local remembered = 0
+			local remembered, temporary = 0, 0
 			for i, row in ipairs(list) do
 				local entry = row.entry
 				if entry then
-					remembered = remembered + (entry.source == "file" and 1 or 0)
+					if entry.source == "file" then
+						remembered = remembered + 1
+					elseif entry.removable then
+						temporary = temporary + 1
+					end
 					items[i] = {
 						label = entry.label,
 						detail = entry.lifetime,
@@ -112,9 +125,16 @@ return function(D)
 						{ label = row.header or row.note, header = row.header ~= nil, disabled = row.note ~= nil }
 				end
 			end
+			local counts = {}
+			if remembered > 0 then
+				counts[#counts + 1] = ("%d remembered"):format(remembered)
+			end
+			if temporary > 0 then
+				counts[#counts + 1] = ("%d this session"):format(temporary)
+			end
 			local i, why, _, typed = mare.ui.select({
 				title = TITLE,
-				title_right = remembered > 0 and ("%d remembered"):format(remembered) or nil,
+				title_right = #counts > 0 and table.concat(counts, " · ") or nil,
 				items = items,
 				split = SPLIT,
 				filter = filter,

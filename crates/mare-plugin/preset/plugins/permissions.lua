@@ -230,7 +230,7 @@ return {
 			applying = false, -- our own sandbox change in progress (not a custom change)
 			sandbox_ready = false, -- request gate opens only after host policy matches the preset
 			sandbox_error = nil,
-			session_cache = {}, -- key -> true (allow_session)
+			session_cache = {}, -- key -> what was approved (allow_session)
 			-- approved escalation increments by kind; the turn store resets at
 			-- agent/end
 			approved = { session = {}, turn = {} },

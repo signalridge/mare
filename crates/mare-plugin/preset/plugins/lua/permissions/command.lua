@@ -39,7 +39,7 @@ return function(D)
 			title = title,
 			items = items,
 			selected = sel,
-			keys = { { key = "ctrl+g", label = "rules", allow_empty = true } },
+			keys = { { key = "ctrl+g", label = "rules and grants", allow_empty = true } },
 		})
 		if key == "ctrl+g" then
 			return D.manage_ui.open()
@@ -221,8 +221,8 @@ return function(D)
 			elseif r.kind == "permission/revoke" then
 				lines[#lines + 1] = ui.Line({
 					ui.Span("revoke  "):hl("MareDim"),
-					ui.Span(D.manage.rule_label(d.rule)),
-					ui.Span("  (" .. D.manage.rule_lifetime(d.rule) .. ")"):hl("MareMuted"),
+					ui.Span(lib.sanitize_label(d.label)),
+					ui.Span("  (" .. lib.sanitize_label(d.lifetime) .. ")"):hl("MareMuted"),
 				})
 			else
 				local dec = lib.sanitize_label(d.decision)

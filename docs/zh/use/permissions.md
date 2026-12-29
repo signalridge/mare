@@ -24,7 +24,7 @@ mare --yolo                          # same as --permission full-access
 mare.plugin("permissions", { preset = "auto" })
 ```
 
-在会话内，`/permission` 打开选择器，`/permission read-only`（或 `auto`、`full-access`）直接切换，`Shift+Tab` 按 `read-only` → `auto` → `full-access` → `read-only` 顺序循环。`/yolo` 切换到 `full-access`；mare 会请你确认。`/permission log` 显示做出了什么决定及原因，`/permission caps` 显示本机沙箱后端能强制执行什么，`/permission rules` [列出并撤销已记住的规则](#查看与撤销)。会话会记录它的预设，所以恢复会话时会还原。
+在会话内，`/permission` 打开选择器，`/permission read-only`（或 `auto`、`full-access`）直接切换，`Shift+Tab` 按 `read-only` → `auto` → `full-access` → `read-only` 顺序循环。`/yolo` 切换到 `full-access`；mare 会请你确认。`/permission log` 显示做出了什么决定及原因，`/permission caps` 显示本机沙箱后端能强制执行什么，`/permission rules` [列出并撤销已记住的规则和本会话授权](#查看与撤销)。会话会记录它的预设，所以恢复会话时会还原。
 
 在不受信任的项目中（见下文），显式传入的命令行标志预设（`--permission` 或 `--yolo`）仍优先；未通过这两个标志指定时，mare 会使用可配置的 `untrusted_preset`（默认为 `read-only`），而不使用常规 `preset`（包括 `--set plugins.permissions.preset=...`），撤销项目信任后也会按该上限降级。在未受信任目录中，按 `Shift+Tab` 仍可直接降级到 `read-only`（例如从 `full-access` 切回 `read-only`）；若下一档为 `auto` 或 `full-access`，则会打开与 `/permission` 相同的选择器并默认选中当前档，而不会单次按键直接提权。按 `Esc` 保持当前预设不变，显式选择 `auto` 立即生效，选择 `full-access` 仍需确认；切换预设不会改变目录的信任状态。通过 [ACP](../integrate/acp.md#权限模式) 连接的编辑器用自己的模式选择器切换预设；在不受信任的项目中，只会提供不超过 `untrusted_preset` 的预设。
 
@@ -66,9 +66,11 @@ mare.plugin("permissions", {
 
 ### 查看与撤销
 
-`/permission rules` 列出不随会话结束而失效的权限规则：用“Allow and remember”保存的规则、配置中设置的规则，以及插件添加的规则（附插件名）。在 `/permission` 选择器中按 `Ctrl+G` 会打开同一个列表。
+`/permission rules` 列出用“Allow and remember”保存的权限规则、你为本会话或本轮批准的内容、配置中设置的规则，以及插件添加的规则（附插件名）。在 `/permission` 选择器中按 `Ctrl+G` 会打开同一个列表。
 
-在已记住的规则上按 `Enter` 或 `Ctrl+D` 即可撤销它；mare 会请你确认。所有 mare 会话从下一次工具调用起就不再使用该规则，无需重启。“Allow for this session”的批准另行记录：不在此列出，并且仍然有效。如果规则文件无法读取，列表会说明原因，mare 不会改动该文件。
+在已记住的规则或会话内条目上按 `Enter` 或 `Ctrl+D` 即可撤销它；mare 会请你确认。所有 mare 会话从下一次工具调用起就不再使用被撤销的已记住规则，无需重启。如果规则文件无法读取，列表会说明原因，mare 不会改动该文件。
+
+“This session”列出你为本会话放行的工具规则和具体调用；“Granted access”列出你为本会话或本轮授予的每个读取路径、写入路径和网络主机。以较窄沙箱范围（如 `network` 或 `write:<path>`）批准调用时，如果新增了授权，该调用只显示为对应的授权；如果该访问原本就已允许，则调用列在“This session”下。这些条目属于列出它们的会话；子代理自己的条目不显示。撤销只影响之后的调用：正在运行的命令保留启动时的权限。撤销已记住的规则不会结束任何会话自己对同一命令的“Allow for this session”批准；请在该会话中撤销。
 
 配置和插件的规则在这里是只读的：请修改配置，或禁用该插件。没有交互界面时，该命令以文本形式输出列表。这个列表不会发送给模型。
 
