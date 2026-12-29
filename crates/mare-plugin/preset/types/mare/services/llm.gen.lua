@@ -344,9 +344,10 @@ function M:raw_effort() end
 ---@return fun() dispose releases this registration
 function M:readiness(name, def) end
 
---- Synchronously check readiness of `model` (default current); returns `ready, reason?` without sending requests or refreshing auth.
+--- Synchronously check readiness of `model` (default current); returns `ready, reason?, kind?` without sending requests or refreshing auth (`kind` classifies a refusal, `"auth"` when logging in would fix it).
 ---@param model? mare.Model
 ---@return boolean
+---@return string?
 ---@return string?
 function M:ready(model) end
 

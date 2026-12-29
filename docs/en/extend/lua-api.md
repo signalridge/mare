@@ -326,7 +326,7 @@ Defined in `types/mare/services/llm.gen.lua`.
 | `ctx.llm:providers()` | Return data descriptors for every registered provider (excluding functions). |
 | `ctx.llm:raw_effort()` | Return the raw unclamped effort setting, or nil. |
 | `ctx.llm:readiness(name, def)` | Register a request-readiness step (`prepare` / `ready`) ordered by `def.order`; returns a dispose function. |
-| `ctx.llm:ready(model)` | Synchronously check readiness of `model` (default current); returns `ready, reason?` without sending requests or refreshing auth. |
+| `ctx.llm:ready(model)` | Synchronously check readiness of `model` (default current); returns `ready, reason?, kind?` without sending requests or refreshing auth (`kind` classifies a refusal, `"auth"` when logging in would fix it). |
 | `ctx.llm:recent()` | Return recently chosen model refs, most recent first. |
 | `ctx.llm:refresh_catalog(opts)` | Refresh provider model lists merged with `models.dev` metadata. |
 | `ctx.llm:refresh_credential(provider, key, refresh_fn, opts)` | Refresh a stored credential under the auth lock with single-flight coordination per key. |

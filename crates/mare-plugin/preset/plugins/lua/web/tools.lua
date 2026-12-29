@@ -7,6 +7,12 @@ return function(ctx, cfg, web, has_selected)
 	local CACHE_MAX_BYTES = 50 * 1024 * 1024
 	local CACHE_MAX_ENTRIES = 64
 	local CACHE_TTL_MS = 15 * 60 * 1000
+	-- one web_fetch slice when the model names no max_chars; longer pages continue by start_char
+	local default_slice_chars = math.min(20000, cfg.fetch_max_output_chars)
+	local max_chars_desc = ("Optional maximum number of characters to return for this slice (default %d, at most %d)."):format(
+		default_slice_chars,
+		cfg.fetch_max_output_chars
+	)
 	local page_cache = { entries = {}, order = {}, bytes = 0 }
 
 	local function clear_page_cache()
@@ -194,7 +200,7 @@ return function(ctx, cfg, web, has_selected)
 					},
 					max_chars = {
 						type = "integer",
-						description = "Optional maximum number of characters to return for this slice.",
+						description = max_chars_desc,
 					},
 				},
 			},
@@ -254,8 +260,7 @@ return function(ctx, cfg, web, has_selected)
 					if kind == "fetch" then
 						check(type(value.content) == "string", "WEB_INVALID_RESULT: content must be string")
 						local start_char = args.start_char or 0
-						local max_chars =
-							math.min(args.max_chars or cfg.fetch_max_output_chars, cfg.fetch_max_output_chars)
+						local max_chars = math.min(args.max_chars or default_slice_chars, cfg.fetch_max_output_chars)
 						local slice, s_idx, e_idx, total_chars, has_more =
 							slice_chars(value.content, start_char, max_chars)
 						local upstream_truncated = value.truncated == true

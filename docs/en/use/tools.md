@@ -6,7 +6,7 @@ Every built-in tool in mare is registered by Lua plugins (`tools`, `tools-apply-
 
 | Tool | Plugin | Purpose |
 |---|---|---|
-| `read` | `tools` | Read UTF-8 text files (with `offset`/`limit`), directory listings, or images (`png`, `jpg`, `jpeg`, `gif`, `webp`). |
+| `read` | `tools` | Read UTF-8 text files (with `offset`/`limit`), directory listings, or images (`png`, `jpg`, `jpeg`, `gif`, `webp`). Text comes back as `<line number>\t<content>` per line; the number and tab are not part of the file. |
 | `write` | `tools` | Create or overwrite files, capturing a snapshot before overwrite. Writes atomically for ordinary files, and in place (`atomic = false`) when the file has multiple hard links so the other links stay linked. |
 | `edit` | `tools` | Exact string replacement (`old_string`, `new_string`, `replace_all`). Active when `edit_mode = "replace"`, or under `"auto"` when neither the model's `edit_tool` nor the provider default selects `apply_patch`. |
 | `apply_patch` | `tools-apply-patch` | Multi-file patch format (`*** Begin Patch` / `*** End Patch`). Active when `edit_mode = "apply_patch"`, or under `"auto"` when selected by the model's `edit_tool` or provider default (built-in matching covers GPT and Codex). Explicit `edit_mode` always wins. |
@@ -79,7 +79,7 @@ Configure limits in `init.lua`:
 mare.plugin("web", {
   web_search = "cached",
   search_timeout_ms = 30000,
-  fetch_max_output_chars = 200000,
+  fetch_max_output_chars = 50000,
 })
 ```
 

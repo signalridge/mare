@@ -54,8 +54,8 @@ end
 ---     extension blocks (`<wire>.<name>`) to plain `text` when `b.text` is non-empty else drop
 ---   - tool call ids normalized for the target provider (calls and results together)
 ---   - calls to tools that are no longer offered → "called X(args)" text, and their results → text
----   - images → "Attachment: <path>" text when the model takes no images, or an `img:<sha256
----     prefix>` reference when the image has no path
+---   - images, when the model takes none → an "[image <path> (<mime>) omitted: ...]" text, or
+---     with an `img:<sha256 prefix>` reference in place of the path when the image has none
 local function strip_native(b)
 	if type(b) ~= "table" or b.native == nil then
 		return b
@@ -95,18 +95,13 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 		return ok and type(bytes) == "string" and ("img:" .. mare.crypto.sha256(bytes):sub(1, 16)) or nil
 	end
 	local function image_text(b)
-		local text
-		if b.path then
-			text = "Attachment: " .. b.path
-		else
-			local ref = image_ref(b)
-			text = ref
-					and ("[image %s%s omitted: model does not support images]"):format(
-						ref,
-						b.mime and (" (" .. b.mime .. ")") or ""
-					)
-				or "(image omitted: model does not support images)"
-		end
+		local ref = b.path or image_ref(b)
+		local text = ref
+				and ("[image %s%s omitted: model does not support images]"):format(
+					ref,
+					b.mime and (" (" .. b.mime .. ")") or ""
+				)
+			or "(image omitted: model does not support images)"
 		return { type = "text", text = text }
 	end
 	local out = {}

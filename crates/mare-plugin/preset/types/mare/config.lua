@@ -35,6 +35,7 @@
 ---@field plugins? table packages: { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), sources = { "owner/repo", … } (more extras catalogs) }
 ---@field policy_timeout_ms? integer default timeout for policy/rewrite listeners without explicit timeout_ms (ms)
 ---@field prompt? string input prompt symbol
+---@field prompt_history? "save"|"memory" prompt history for Up / Ctrl+R: "save" (also written to history.jsonl) | "memory" (this run only, nothing written); --no-session runs never write it
 ---@field providers? table<string, mare.ProviderOpts> providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, max_request_body_bytes, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields
 ---@field reduce_motion? boolean no spinner animation or other motion: static status text instead
 ---@field shutdown_grace_ms? integer grace period (ms) for cooperative tasks during host shutdown before process-tree termination

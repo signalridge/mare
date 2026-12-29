@@ -180,11 +180,23 @@ return function(D)
 				end,
 				description = function()
 					local ps = ps_program() or ps_cfg
-					local base = "Execute a PowerShell command in the working directory (" .. ps.path .. "). "
+					local base = "Execute a PowerShell command ("
+						.. ps.path
+						.. "). Each call runs in a new PowerShell"
+						.. " process starting in the current working directory; Set-Location does not carry over."
+						.. " Returns stdout and stderr, truncated to "
+						.. MAX_LINES
+						.. " lines or 50KB (head and tail kept). Optional timeout_ms (default "
+						.. cfg.bash_timeout_ms
+						.. ", max "
+						.. cfg.bash_max_timeout_ms
+						.. "); "
 					if jobs_active then
-						return base .. "Same output limits, timeout_ms and run_in_background behaviour as bash."
+						return base
+							.. "a command still running then keeps running as a background job. "
+							.. "run_in_background = true returns a job id at once (read output with job_output, write input with job_write)."
 					end
-					return base .. "Same output limits and timeout_ms behaviour as bash."
+					return base .. "a command still running then is terminated."
 				end,
 				parameters = shell_parameters(
 					"What the command does, 5-10 words, verb first",
@@ -239,7 +251,8 @@ return function(D)
 				snippet = "Execute shell commands (rg, fd, builds, tests, git, etc.)",
 				guidelines = function()
 					local g = {
-						"Use bash for searching (rg, fd) and running builds, tests, or git; use read and ls instead"
+						"Use bash for running builds, tests, or git, and for searching files with rg or fd unless a"
+							.. " dedicated file-search tool (such as grep or find) is listed; use read and ls instead"
 							.. " of cat, sed, or raw ls. If you already know a file path, call read directly.",
 					}
 					if jobs_active then
@@ -250,9 +263,18 @@ return function(D)
 					return g
 				end,
 				description = function()
-					local head = "Execute a bash command in the working directory. Foreground commands carry over"
-						.. " working-directory changes (cd) on exit 0; environment variables reset per call and"
-						.. " workdir leaves the carried-over directory unchanged. Before destructive commands (rm, mv,"
+					local state = "Each call starts a new shell in the session's starting directory; cd and"
+						.. " variables do not carry over — use workdir."
+					if cfg.shell_session == "persistent" then
+						state = "Commands run in one persistent shell: the working directory (cd), exported"
+							.. " variables, functions and shell options carry over to later calls until the shell is"
+							.. " reset (the result says when). Calls with "
+							.. (jobs_active and "workdir, run_in_background, tty or stdin" or "workdir")
+							.. ", or with escalated sandbox permissions, run in a temporary shell and change nothing."
+					end
+					local head = "Execute a bash command. "
+						.. state
+						.. " Before destructive commands (rm, mv,"
 						.. " overwrite), verify the concrete target path and guard variables (e.g. ${VAR:?})."
 						.. " Returns stdout and stderr, truncated to "
 						.. MAX_LINES

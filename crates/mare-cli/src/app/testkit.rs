@@ -42,10 +42,12 @@ impl Vt {
         *ui.tx.write().unwrap() = Some(tx);
         ui.width.store(w, std::sync::atomic::Ordering::Relaxed);
         ui.height.store(h, std::sync::atomic::Ordering::Relaxed);
+        let no_session = opts.args.get("no_session").and_then(|v| v.as_bool()) == Some(true);
         let host = Host::with_ui(opts, ui.clone()).await?;
         let taps = host.kernel.open_cursor(Arc::new(|_| Some(true)));
         let (app_tx, app_rx) = mpsc::unbounded_channel();
         let mut app = Box::new(App::new(host.clone(), ui.clone(), app_tx, w, h));
+        app.no_session = no_session;
         if app.is_fullscreen() {
             mare_tui::modes::set_alt_screen(true);
             mare_tui::modes::set_mouse(true);

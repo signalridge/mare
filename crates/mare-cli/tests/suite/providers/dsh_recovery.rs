@@ -763,7 +763,7 @@ async fn unsupported_image_recovery_keeps_generic_400_visible_and_recovers_summa
         assert_eq!(res2["text"], "recovered via text ref", "{res2}");
         let reqs2 = server2.requests();
         assert_eq!(reqs2.len(), 2, "expected 1 retry after replacing inline image with text reference");
-        assert!(reqs2[1].body.contains("Attachment: /tmp/shot.png"), "{}", reqs2[1].body);
+        assert!(reqs2[1].body.contains("[image /tmp/shot.png (image/png) omitted: model does not support images]"), "{}", reqs2[1].body);
         assert!(!reqs2[1].body.contains("image_url"), "{}", reqs2[1].body);
 
         // 3. Summary request hitting explicit unsupported-image rejection strips images and succeeds.

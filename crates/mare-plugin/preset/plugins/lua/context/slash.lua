@@ -453,18 +453,11 @@ return function(D)
 	local function skill_run(owned, name, skill)
 		return function(args, input)
 			local path = owned[name] and owned[name].path
-			local text = path and mare.fs.read(path)
-			if not text then
+			local prompt = require("context.skill_block").read(skill, path)
+			if not prompt then
 				ui.notify(("skill %s was removed"):format(skill), "warning")
 				return
 			end
-			local _, body = frontmatter(text)
-			local dir = string.match(path, "^(.*)/[^/]+$")
-			local prompt = require("mare_lib").data_block(
-				"skill",
-				{ name = skill, location = path },
-				("References are relative to %s.\n\n%s"):format(dir, body)
-			)
 			if args and args ~= "" then
 				prompt = prompt .. "\n\n" .. args
 			end

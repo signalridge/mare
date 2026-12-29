@@ -1387,3 +1387,78 @@ async fn tall_inline_image_clamps_to_viewport_height_preserving_editor_and_statu
     })
     .await
 }
+
+/// A model whose declared input lacks images gets only a text placeholder for an attached image,
+/// so submitting one warns; the prompt and its image still go out and stay in the session. A
+/// model with unknown input (no `input` declared) gets no notice. (Codex
+/// tui/src/chatwidget/tests/composer_submission.rs:1988 and Kimi
+/// test/tui/sending-input.test.ts:81,304 assert the same notice; mare does not block the send.)
+#[tokio::test]
+async fn an_image_for_a_text_only_model_warns_and_is_still_sent() {
+    local(async {
+        let mut t = Term::with(
+            json!([{ "text": "seen" }, { "text": "seen again" }]),
+            json!({ "models": { "faux/echo2": { "input": ["text"] } } }),
+            90,
+            30,
+        )
+        .await;
+        let cwd = t._env.cwd.clone();
+        std::fs::write(cwd.join("shot.png"), TINY_PNG).unwrap();
+        t.until_vt("startup to finish", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
+        exec(
+            &t.vt.host,
+            r#"SENT = {}; C.cordis:on("request/build", function(req, next)
+                local text = ""
+                for _, m in ipairs(req.messages) do
+                    for _, b in ipairs(m.role == "user" and type(m.content) == "table" and m.content or {}) do
+                        if b.type == "text" then text = text .. b.text end
+                    end
+                end
+                SENT[#SENT + 1] = text
+                return next()
+            end)"#,
+        )
+        .await;
+        let warnings = r#"local n = 0
+            for _, item in ipairs(mare.ui.notification_history()) do
+                if item.level == "warning" and tostring(item.text):find("does not accept images", 1, true) then
+                    n = n + 1
+                end
+            end
+            return n"#;
+        let shot = cwd.join("shot.png").display().to_string();
+        for (model, prompt, expected) in [("faux/echo", "first look", 0), ("faux/echo2", "second look", 1)] {
+            exec(&t.vt.host, &format!(r#"C.cordis:get("llm"):set_model("{model}")"#)).await;
+            t.vt.paste(&shot);
+            t.until_vt("image attached", |t| t.vt.editor_text().contains("[Image #")).await;
+            tokio::time::sleep(Duration::from_millis(200)).await; // past the stray-Enter paste guard
+            t.vt.type_str(&format!(" {prompt}"));
+            t.ended = t.vt.turns_ended();
+            t.key(KeyCode::Enter, Modifiers::NONE);
+            t.idle().await;
+            let n: i64 = eval(&t.vt.host, warnings).await;
+            assert_eq!(n, expected, "image-input warnings after submitting to {model}; history:\n{}", t.history());
+            let sent: String = eval(&t.vt.host, "return SENT[#SENT] or ''").await;
+            assert!(sent.contains(prompt), "the prompt for {model} must still be sent: {sent:?}");
+        }
+        let warning: String = eval(
+            &t.vt.host,
+            r#"for _, item in ipairs(mare.ui.notification_history()) do
+                if tostring(item.text):find("does not accept images", 1, true) then return item.text end
+            end
+            return """#,
+        )
+        .await;
+        assert!(warning.starts_with("faux/echo2 "), "the warning names the model: {warning:?}");
+        let stored: i64 = eval(
+            &t.vt.host,
+            "local n = 0; for _, m in ipairs(AG:list_messages().data) do for _, b in ipairs(type(m.content) == 'table' and m.content or {}) do if b.type == 'image' then n = n + 1 end end end; return n",
+        )
+        .await;
+        assert_eq!(stored, 2, "both images stay in the session for a later vision model");
+    })
+    .await
+}

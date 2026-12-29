@@ -25,8 +25,8 @@ local function message(err)
 	return type(err) == "table" and tostring(err.message or err.kind) or tostring(err)
 end
 
---- run(p, m, cancel, how_to_login) -> reason | nil: nil lets the prompt go on, a reason
---- refuses it.
+--- run(p, m, cancel, how_to_login) -> reason, kind | nil: nil lets the prompt go on, a reason
+--- refuses it; `kind` is "auth" when logging in again would fix it.
 ---@param cancel? mare.Token
 function M.run(p, m, cancel, how_to_login)
 	local started = mare.task.clock()
@@ -40,7 +40,7 @@ function M.run(p, m, cancel, how_to_login)
 			local msg = message(err)
 			-- a failure the user must log in again for says how
 			if type(err) == "table" and err.kind == "auth" then
-				msg = msg .. " — " .. how_to_login(m.provider)
+				return msg .. " — " .. how_to_login(m.provider), "auth"
 			end
 			return msg
 		end

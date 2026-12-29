@@ -61,6 +61,10 @@ Keep pull requests focused and squash-merge through `main` with a Conventional C
 
 A fix for a user-reported bug includes a daily scenario in `crates/mare-cli/tests/suite/daily_scenarios/post_release_bugs.rs` that replays the steps from the issue and fails without the fix. Say so in the pull request when a bug fix is not user-reported or a daily scenario does not apply.
 
+## Bug reports
+
+Bug reports use the issue form (`.github/ISSUE_TEMPLATE/bug-report.yml`); when an issue lacks its version, platform, model or `mare doctor --json` details, ask the reporter for them.
+
 ## Release automation
 
 Release Please owns `CHANGELOG.md`, `.release-please-manifest.json`, workspace versions in `Cargo.toml` / `Cargo.lock`, the release pull request, and `v*` tags. Do not hand-edit release versions or create release tags as part of an ordinary contribution.

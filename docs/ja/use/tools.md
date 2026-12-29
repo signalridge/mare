@@ -6,7 +6,7 @@ mare の組み込みツールはすべて Lua プラグイン (`tools`、`tools-
 
 | ツール | プラグイン | 用途 |
 |---|---|---|
-| `read` | `tools` | UTF-8 テキスト (`offset`/`limit` 指定可)、ディレクトリ一覧、画像 (`png`、`jpg`、`jpeg`、`gif`、`webp`) を読み取ります。 |
+| `read` | `tools` | UTF-8 テキスト (`offset`/`limit` 指定可)、ディレクトリ一覧、画像 (`png`、`jpg`、`jpeg`、`gif`、`webp`) を読み取ります。テキストは 1 行ごとに `<行番号>\t<内容>` の形で返り、行番号とタブはファイルの内容ではありません。 |
 | `write` | `tools` | 上書き前にスナップショットを取り、ファイルを作成・上書きします。通常ファイルはアトミックに書き込み、ハードリンクが複数あるファイルはリンク関係を維持するためその場で上書き (`atomic = false`) します。 |
 | `edit` | `tools` | 完全一致の文字列置換 (`old_string`、`new_string`、`replace_all`)。`edit_mode = "replace"` のとき、または `"auto"` でモデルの `edit_tool` やプロバイダー既定値が `apply_patch` を選ばない場合のフォールバックとして有効になります。 |
 | `apply_patch` | `tools-apply-patch` | 複数ファイル対応のパッチ形式 (`*** Begin Patch` / `*** End Patch`)。明示的な `edit_mode` が優先されます。`"auto"` ではモデルの `edit_tool` またはプロバイダー既定値を使い (組み込み判定は GPT と Codex を対象)、未指定時は `replace` にフォールバックします。 |
@@ -80,7 +80,7 @@ mare.tool.command {
 mare.plugin("web", {
   web_search = "cached",
   search_timeout_ms = 30000,
-  fetch_max_output_chars = 200000,
+  fetch_max_output_chars = 50000,
 })
 ```
 

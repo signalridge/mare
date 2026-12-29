@@ -36,6 +36,7 @@
 | `plugins` | table | `{ allow_insecure = false, concurrency = 8, sources = {  }, timeout = 120, url_format = "https://github.com/%s.git" }` | packages: { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), sources = { "owner/repo", … } (more extras catalogs) } |
 | `policy_timeout_ms` | integer | `30000` | default timeout for policy/rewrite listeners without explicit timeout_ms (ms) |
 | `prompt` | string | `"❯"` | input prompt symbol |
+| `prompt_history` | enum | `"save"` | prompt history for Up / Ctrl+R: "save" (also written to history.jsonl) \| "memory" (this run only, nothing written); --no-session runs never write it |
 | `providers` | table |  | providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, max_request_body_bytes, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields |
 | `reduce_motion` | boolean | `false` | no spinner animation or other motion: static status text instead |
 | `shutdown_grace_ms` | integer | `4000` | grace period (ms) for cooperative tasks during host shutdown before process-tree termination |
@@ -500,7 +501,7 @@
 | `blocked_domains` | list |  | Search backend: never these domains (exclusive with allowed_domains; no built-in backend reads it). |
 | `context_size` | low\|medium\|high |  | Search context size passed to the search backend (no built-in backend reads it). |
 | `fetch` | boolean | `true` | Offer the web fetch tool. |
-| `fetch_max_output_chars` | integer | `200000` | Most characters a fetch returns. |
+| `fetch_max_output_chars` | integer | `50000` | Most characters one web_fetch call returns. |
 | `fetch_provider` | string |  | Fetch provider name (overridden by MARE_WEB_FETCH_PROVIDER). |
 | `fetch_timeout_ms` | integer | `30000` | Fetch timeout. |
 | `location` | map |  | Approximate user location passed to the search backend (no built-in backend reads it). |
@@ -519,7 +520,7 @@
 | オプション | 型 | 既定値 | 説明 |
 |---|---|---|---|
 | `allow_private_hosts` | list | `{}` | User-scoped list of private or local host patterns web_fetch may reach. |
-| `max_output_bytes` | integer | `100000` | Maximum extracted text/markdown output size in bytes. |
+| `max_output_bytes` | integer | `1000000` | Maximum extracted text/markdown size in bytes kept for a fetched page (web_fetch returns it in slices). |
 | `max_redirects` | integer | `5` | Maximum number of HTTP redirects to follow. |
 | `max_response_bytes` | integer | `5000000` | Maximum raw HTTP response body size in bytes. |
 | `redirect` | string | `"same-origin"` | Redirect policy: same-origin, follow, or manual. |

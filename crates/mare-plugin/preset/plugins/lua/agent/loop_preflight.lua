@@ -96,6 +96,8 @@ return function(D)
 			elseif not readiness or readiness.decision ~= "allow" then
 				S.run_error = (readiness and readiness.reason) or "request readiness was not approved"
 				S.termination_reason = "error"
+				-- a voter's `kind` classifies the refusal, as for agent/step-ready (e.g. "auth")
+				S.error_kind = readiness and readiness.kind or S.error_kind
 			end
 		end
 	end

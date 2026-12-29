@@ -141,7 +141,7 @@ return d_text.images, d_vision.images, d_unknown.images, r_unknown.images == nil
             "text-only model must not receive image_url: {text_str}"
         );
         assert!(
-            text_str.contains("Attachment: /tmp/shot.png") && text_str.contains("Attachment: /tmp/tool.png"),
+            text_str.contains("[image /tmp/shot.png (image/png) omitted: model does not support images]") && text_str.contains("[image /tmp/tool.png (image/png) omitted: model does not support images]"),
             "text-only model must receive downgraded attachment text: {text_str}"
         );
 
@@ -211,7 +211,7 @@ for _, m in ipairs(converted) do
   for _, b in ipairs(m.content or {}) do
     if b.type == "image" then
       has_image = true
-    elseif b.type == "text" and b.text == "Attachment: /tmp/shot.png" then
+    elseif b.type == "text" and b.text == "[image /tmp/shot.png (image/png) omitted: model does not support images]" then
       has_attachment = true
     end
   end

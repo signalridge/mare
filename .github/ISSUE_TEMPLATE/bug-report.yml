@@ -1,0 +1,91 @@
+name: Bug report
+description: Something in mare fails, crashes or behaves differently than documented.
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search [existing issues](https://github.com/signalridge/mare/issues?q=is%3Aissue) first.
+        If one matches, add your details there.
+
+        Check that you run the [latest release](https://github.com/signalridge/mare/releases/latest):
+        the bug may already be fixed. The
+        [troubleshooting guide](https://signalridge.github.io/mare/en/get-started/troubleshooting/)
+        covers common problems.
+
+        Suspected security vulnerabilities do not belong here: report them privately as described in
+        [SECURITY.md](https://github.com/signalridge/mare/blob/main/SECURITY.md).
+  - type: textarea
+    id: version
+    attributes:
+      label: mare version
+      description: Output of `mare --version`.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install channel
+      description: How you installed mare.
+      options:
+        - standalone (install script or release archive)
+        - brew
+        - scoop
+        - aur
+        - nix
+        - other (deb/rpm, container, source build, ...)
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: |
+        macOS and Linux: output of `uname -mprs`.
+        Windows: output of `"$([Environment]::OSVersion.VersionString) $env:PROCESSOR_ARCHITECTURE"` in PowerShell.
+    validations:
+      required: true
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal
+      description: >
+        Terminal emulator and version, and any multiplexer (tmux, zellij, screen),
+        for example WezTerm 20240203 in tmux 3.5.
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: >
+        Provider and model as `provider/model` (for example `openai/gpt-6-luna`),
+        and the effort if you set one.
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened?
+      description: Include the full error text. Paste text rather than screenshots where you can.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: >
+        The shortest command, prompt or config that shows the problem.
+        For a problem you saw only once, say when it happened and how often.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: mare doctor --json
+      description: >
+        Run `mare doctor --json` and paste the output.
+        Read it before posting: it can contain paths and names from your machine.
+      render: json

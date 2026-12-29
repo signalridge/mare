@@ -35,9 +35,7 @@ fn apply_host_config(app: &mut App, config: &serde_json::Value) {
         mare_shared::style::set_width_overrides(ranges);
     }
     mare_tui::keyconflict::append_config_entries(&mut app.conflict_table, config);
-    if let Some(b) = config.get("paste_burst").and_then(|v| v.as_bool()) {
-        app.burst_enabled = b;
-    }
+    app.burst_enabled = config.get("paste_burst").and_then(|v| v.as_bool()).unwrap_or(app.burst_enabled);
 }
 
 fn init_app(
@@ -995,6 +993,7 @@ pub async fn run(
     tokio::pin!(terminate);
     let mut interrupts = crate::signals::Interrupts::new();
 
+    let no_session = opts.args.get("no_session").and_then(|v| v.as_bool()) == Some(true);
     let (host, boot_input) = {
         let boot_interrupt = interrupts.recv();
         tokio::pin!(boot_interrupt);
@@ -1020,6 +1019,7 @@ pub async fn run(
     let (app_tx, mut app_rx) = mpsc::unbounded_channel();
     let had_boot_frame = boot_input.is_some();
     let mut app = init_app(&host, &ui, app_tx, boot_input, &term, initial_prompt);
+    app.no_session = no_session;
     let guard = term.guard;
 
     // UI output queued while plugins loaded (welcome line, widgets, status) belongs in the very

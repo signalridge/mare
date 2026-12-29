@@ -32,6 +32,7 @@ pub const CORE_OPTIONS: &[&str] = &[
     "plugins",
     "policy_timeout_ms",
     "prompt",
+    "prompt_history",
     "providers",
     "reduce_motion",
     "shutdown_grace_ms",

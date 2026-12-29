@@ -60,7 +60,7 @@ mare.plugin("context", { disabled_skills = { "plugin-authoring" } })
 | `name` | No | Defaults to the directory name. Lowercase `a-z`, `0-9`, and hyphens (`-`), up to 64 characters. |
 | `description` | Yes | Shown to the model and `/skills`. Skills without a `description` are skipped. Maximum 1024 characters; a longer one gets a warning and is shortened in the prompt. |
 | `argument-hint` | No | Shown after `/skill:<name>` in the `/` menu. |
-| `disable-model-invocation` | No | When `true`, omits the skill from the system prompt so it runs only when you invoke `/skill:<name>`. |
+| `disable-model-invocation` | No | When `true`, omits the skill from the system prompt so it runs only when you invoke `/skill:<name>` or mention `$<name>`. |
 | `compatibility` | No | Checked up to 500 characters; diagnostics warn if exceeded. |
 | `allowed-tools` | No | Parsed from frontmatter, not enforced by mare. |
 
@@ -75,6 +75,20 @@ Invoke any loaded skill as a slash command, with optional arguments appended aft
 ```
 
 Running `/skills` with no arguments opens a searchable picker of loaded skills and prints any scan warnings. Before each prompt, mare checks modification times and sizes on `SKILL.md` files and rebuilds the cached system prompt if anything changed. The `/skill:` and prompt-template commands follow the same changes: a skill or template added or removed on disk shows up or goes after the current turn (or when `/skills` opens), and a command reads its file each time it runs.
+
+### Mention a skill anywhere
+
+Write `$<name>` anywhere in a message to send a skill's instructions along with it:
+
+```text
+check $release-notes before tagging, then follow $changelog
+```
+
+A mention is a `$` at the start of the message or after whitespace, followed by letters, digits, `_` and `-`. The name ends at the first other character, so `$release-notes.` and `$release-notes,` both mention `release-notes`, while `$release-notes-v2` is a different name. Only the exact name of an enabled skill counts: `$HOME`, `$5`, `a$release-notes` and names that match no skill stay as written. Your words are sent unchanged, and each mentioned skill's instructions follow them once, in the order first mentioned. A skill's own instructions are not searched for further mentions.
+
+Mentions also work in the text after `/skill:<name>` and in prompts you scheduled through a plugin. Messages from peers and untrusted sources never load a skill this way.
+
+A skill whose name contains a character other than letters, digits, `_` and `-` (a dot, a space or a colon, for example) cannot be mentioned; load it with `/skill:<name>`.
 
 ## Prompt templates
 

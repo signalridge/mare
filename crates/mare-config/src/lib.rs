@@ -58,7 +58,7 @@ pub const PLUGIN_CONFIG_API: &str = include_str!("../preset/plugin_config_api.lu
 /// lazy.nvim-style deep merge for plugin opts and `mare.on`.
 pub const CONFIG_API: &str = include_str!("../preset/config_api.lua");
 
-/// UI layout validation submodule invoked directly by [`CONFIG_API`].
+/// UI config validation submodule (`ui.layout`, `ui.working`) invoked directly by [`CONFIG_API`].
 pub const CONFIG_API_UI_LAYOUT: &str = include_str!("../preset/config_api_ui_layout.lua");
 
 /// Appearance option entries (`border`, `icons`, `spinner`, `markdown`, `flavor*`) merged into the
