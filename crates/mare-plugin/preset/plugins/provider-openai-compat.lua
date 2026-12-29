@@ -227,6 +227,7 @@ local PRESETS = {
 		models_dev = "xai",
 		base_url = "https://api.x.ai/v1",
 		api_key_env = "XAI_API_KEY",
+		supports_long_cache_retention = false,
 		default_model = "grok-4.7",
 		models = { { model_id = "grok-4.7" } },
 	},

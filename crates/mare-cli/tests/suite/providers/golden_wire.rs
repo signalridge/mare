@@ -352,7 +352,8 @@ async fn wire_bodies_for_kimi_code_and_lmstudio_presets() {
 
 /// The shipped `xai` preset (pi `test/xai-responses.test.ts:157-209`): `<base>/responses` with
 /// `XAI_API_KEY` as the Bearer, stateless streaming with encrypted reasoning, the session id as
-/// the cache key, and tool schemas rewritten for the grok dialect.
+/// the cache key, no long-retention field even when asked for, and tool schemas rewritten for the
+/// grok dialect.
 #[tokio::test]
 async fn wire_bodies_for_the_xai_preset() {
     local(async {
@@ -378,7 +379,8 @@ async fn wire_bodies_for_the_xai_preset() {
             local tools = { { name = "grep", description = "Search", parameters = { type = "object",
               properties = { pattern = { type = "string", pattern = "[^]+" } } } } }
             LLM:stream({ model = m, system = "You are a careful coding assistant.", session_id = "sess-xai",
-              effort = "xhigh", messages = msgs, tools = tools, no_fallback = true }, function() end)
+              effort = "xhigh", cache_retention = "long", messages = msgs, tools = tools, no_fallback = true },
+              function() end)
             LLM:stream({ model = m, messages = msgs, no_fallback = true }, function() end)
             return "ok"
             "#,
