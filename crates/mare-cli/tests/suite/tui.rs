@@ -452,11 +452,20 @@ impl Term {
     }
 }
 
-/// Screen text without trailing blank lines, temp paths and elapsed timers masked (stable snapshots).
+/// Screen text without trailing blank lines; temp paths, elapsed timers and context usage masked (stable snapshots).
 fn trimmed(s: &str) -> String {
-    let lines: Vec<String> = s.lines().map(|l| mask_working_elapsed(&mask_turn_end(&mask_tmp(l.trim_end())))).collect();
+    let lines: Vec<String> =
+        s.lines().map(|l| mask_context_usage(&mask_working_elapsed(&mask_turn_end(&mask_tmp(l.trim_end()))))).collect();
     let end = lines.iter().rposition(|l| !l.is_empty()).map(|i| i + 1).unwrap_or(0);
     lines[..end].join("\n")
+}
+
+/// The numbers after the status line's context gauge (`▱▱▱▱▱▱ 5k/100k 6%` → `▱▱▱▱▱▱ Nk/NNNk N%`): they follow
+/// the size of the system prompt and the tool list, and the length of the temp path.
+fn mask_context_usage(l: &str) -> String {
+    let Some((head, usage)) = l.rsplit_once("▱ ") else { return l.to_string() };
+    let usage: String = usage.chars().map(|c| if c.is_ascii_digit() { 'N' } else { c }).collect();
+    format!("{head}▱ {usage}")
 }
 
 /// Mask wall-clock elapsed seconds (and delayed tips) on the working row (`… (0s · Esc to interrupt)` → `… (Ns · Esc to interrupt)`).
