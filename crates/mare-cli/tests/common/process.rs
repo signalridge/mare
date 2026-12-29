@@ -234,8 +234,10 @@ pub fn mare_bin() -> &'static str {
 /// For a PTY child whose environment the test builds by hand (nothing inherited): sets the
 /// offline guard in `env` (unless `MARE_TEST_ALLOW_LIVE=1`) and returns the program to start.
 pub fn mare_pty_program(env: &mut Vec<(std::ffi::OsString, std::ffi::OsString)>) -> &'static str {
-    if !env.iter().any(|(name, _)| name == "BROWSER") {
-        env.push(("BROWSER".into(), "true".into()));
+    for (default, value) in [("BROWSER", "true"), ("MARE_LOCALE", "en")] {
+        if !env.iter().any(|(name, _)| name == default) {
+            env.push((default.into(), value.into()));
+        }
     }
     if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() != Ok("1") {
         env.retain(|(name, _)| name != "MARE_TEST_OFFLINE");

@@ -365,6 +365,24 @@ return {
 			},
 		},
 	},
+	["locale"] = {
+		owner = "kernel",
+		doc = "Interface language change event.",
+		events = {
+			["changed"] = {
+				doc = "The active interface language changed.",
+				mode = "emit",
+				expose = "lua",
+				scope = "host",
+				retain = "last",
+				emitters = { "locale-default" },
+				data = object(
+					{ locale = string, chain = { type = "array", items = string }, label = string },
+					{ "locale", "chain", "label" }
+				),
+			},
+		},
+	},
 	["key"] = {
 		owner = "kernel",
 		doc = "Terminal interrupt key events.",

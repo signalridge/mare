@@ -34,6 +34,7 @@ const BUILTIN_APPLY_REQUIRE_CAPS: &[(&str, u32)] = &[
     ("jobs", 6),
     ("keymap-default", 0),
     ("llm", 9),
+    ("locale-default", 3),
     ("lua-console", 0),
     ("mcp", 7),
     ("message", 0),
@@ -111,7 +112,7 @@ async fn all_builtin_plugins_apply_synchronously_within_require_caps() {
         let h = Host::new(HostOptions {
             cwd: env.cwd.clone(),
             mode: Mode::Print,
-            config: json!({}),
+            config: json!({ "locale": "en" }),
             load_init: false,
             project_trusted: false,
             args: json!({ "no_session": true }),

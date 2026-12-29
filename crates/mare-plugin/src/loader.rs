@@ -17,6 +17,7 @@ macro_rules! builtins {
         $($m)::+![
             "keymap-default",
             "theme-default",
+            "locale-default",
             "llm",
             "provider-openai",
             "provider-anthropic",

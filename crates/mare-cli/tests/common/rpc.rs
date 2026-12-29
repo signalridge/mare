@@ -404,7 +404,7 @@ impl RpcClient {
     pub fn spawn_with_env_removed(args: &[&str], env: &BTreeMap<String, String>, cwd: &Path, removed: &[&str]) -> Self {
         ensure_test_offline();
         let mut cmd = Command::new(mare_bin());
-        cmd.args(args).current_dir(cwd).env("BROWSER", "true");
+        cmd.args(args).current_dir(cwd).env("BROWSER", "true").env("MARE_LOCALE", "en");
         for (k, v) in env {
             cmd.env(k, v);
         }

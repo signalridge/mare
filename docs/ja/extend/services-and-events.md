@@ -311,6 +311,7 @@ end)
 | `option/changed` | notify | `mare.o.<name> = value` または再読み込みの後の `{ name, value?, redacted? }`。`redacted = true` は機密値が置換されたことを示し、通常の更新ではフラグは省略されます。 |
 | `option/apply` | checked | 実行時のプラグインオプション書き込みで、通知の前に送られる `{ name = "plugins.<p>.<path>", value }`。所有プラグインがここで適用し、エラーなら書き込みは失敗してすべて元に戻ります。 |
 | `theme/changed` | notify | テーマのスナップショット。 |
+| `locale/changed` | notify | インターフェースの言語が変わったときの `{ locale, chain, label }`: 言語コード、そのコードとフォールバック、その言語自身の名前。 |
 | `theme/palette` | waterfall | スタイルが組み立てられる前に、フレーバーのパレットを調整します。 |
 | `ui/caps` | waterfall | ターミナルの機能を追加または上書きします。 |
 | `ui/commit-before` | waterfall | スクロールバックに入ろうとしている `{ lines }`。 |

@@ -311,6 +311,7 @@ Public stream and protocol events are generated from the registry in [Event refe
 | `option/changed` | notify | `{ name, value?, redacted? }` after `mare.o.<name> = value` or a reload; `redacted = true` indicates sensitive values were replaced and the flag is omitted for ordinary updates. |
 | `option/apply` | checked | `{ name = "plugins.<p>.<path>", value }` for a runtime plugin option write, before it is announced: the owner applies it, and an error fails the write and puts everything back. |
 | `theme/changed` | notify | A theme snapshot. |
+| `locale/changed` | notify | `{ locale, chain, label }` when the interface language changed: its code, the code with its fallbacks, and its own name. |
 | `theme/palette` | waterfall | Adjust a flavor's palette before styles are built. |
 | `ui/caps` | waterfall | Add or override terminal capabilities. |
 | `ui/commit-before` | waterfall | `{ lines }` about to enter the scrollback. |

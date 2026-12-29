@@ -562,6 +562,13 @@
 ---@field usage {cache_read?: integer, cache_write?: integer, cache_write_1h?: integer, cost?: number, cost_unknown?: boolean, input?: integer, output?: integer, reasoning?: integer, service_tier?: string, [string]: any}
 ---@field [string] any
 
+--- The active interface language changed.
+--- `locale/changed` (`mode = emit`, `delivery = required`, `scope = host`, `ignorable = false`, `retain = true`, `on_error = continue`)
+---@class (exact) mare.event.locale__changed
+---@field chain string[]
+---@field label string
+---@field locale string
+
 --- CLI subcommand request for interactive login.
 --- `login/cli` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@alias mare.event.login__cli table<string, any>
@@ -1511,6 +1518,7 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "llm/rate-limits", listener: (fun(data: mare.event.llm__rate_limits, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "llm/retry", listener: (fun(data: mare.event.llm__retry, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "llm/usage", listener: (fun(data: mare.event.llm__usage, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "locale/changed", listener: (fun(data: mare.event.locale__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "login/cli", listener: (fun(data: mare.event.login__cli, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "mcp/changed", listener: (fun(data: mare.event.mcp__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "mcp/cli", listener: (fun(data: mare.event.mcp__cli, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()

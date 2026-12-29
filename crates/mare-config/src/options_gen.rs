@@ -20,6 +20,7 @@ pub const CORE_OPTIONS: &[&str] = &[
     "images_protocol",
     "key_conflicts",
     "keys",
+    "locale",
     "logo",
     "lua_memory_mb",
     "markdown",

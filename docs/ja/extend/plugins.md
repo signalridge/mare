@@ -202,7 +202,7 @@ mare.plugin("jobs", { enabled = true }) -- 必要なものを戻す
 | コア | `agent`、`cells`、`compact`、`context`、`conversations`、`fs`、`jobs`、`llm`、`mcp`、`message`、`proc`、`query`、`query-disk`、`session`、`spill`、`subagent`、`tasks`、`terminal`、`tools`、`tools-apply-patch`、`web`、`web-fetch-http`、`webserver` |
 | プロバイダー | `provider-anthropic`、`provider-google`、`provider-openai`、`provider-openai-compat`、`provider-opencode-go`、`provider-faux` (デバッグビルド、または `faux` フィーチャーを有効にしたリリースビルドのみ) |
 | 安全性 | `permissions`、`approvals`、`approval-review-model`、`agent-approvals`、`repeat-guard` |
-| インターフェース | `ui`、`statusline`、`theme-default`、`keymap-default`、`commands`、`copy`、`images`、`file-ref` (`@` 補完のワークスペースファイル検索である `file_ref` サービスも提供)、`shell-mode`、`agents`、`review`、`changes`、`notify`、`usage`、`status` |
+| インターフェース | `ui`、`statusline`、`theme-default`、`locale-default`、`keymap-default`、`commands`、`copy`、`images`、`file-ref` (`@` 補完のワークスペースファイル検索である `file_ref` サービスも提供)、`shell-mode`、`agents`、`review`、`changes`、`notify`、`usage`、`status` |
 | 管理 | `plugins`、`profile`、`lua-console`、`update-check`、`onboarding`、`user-config` |
 
 ## 確認と再読み込み
