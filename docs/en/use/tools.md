@@ -1,6 +1,6 @@
 # Tools and shell mode
 
-Every built-in tool in mare is registered by Lua plugins (`tools`, `tools-apply-patch`, `jobs`, `web`, `subagent`, `permissions`) and executed through one guarded pipeline that validates arguments, checks policy, enforces the OS sandbox, and captures file snapshots for mare's file tools (`write`, `edit`, `apply_patch`; shell subprocess side effects are not snapshotted).
+Every built-in tool in mare is registered by Lua plugins (`tools`, `tools-apply-patch`, `jobs`, `web`, `subagent`, `permissions`, `plugins`) and executed through one guarded pipeline that validates arguments, checks policy, enforces the OS sandbox, and captures file snapshots for mare's file tools (`write`, `edit`, `apply_patch`; shell subprocess side effects are not snapshotted).
 
 ## Built-in tools
 
@@ -19,6 +19,7 @@ Every built-in tool in mare is registered by Lua plugins (`tools`, `tools-apply-
 | `call_tool` | `tools` | Invoke a deferred tool by name and arguments on models without native mid-conversation tool updates (`tool_update = "addition_only"`), keeping `tools[]` fixed for prompt caching. |
 | `subagent`, `subagent_*` | `subagent` | Spawn and manage child agents (see [Subagents and side threads](subagents.md)). |
 | `request_permissions` | `permissions` | Request additional read/write paths or network hosts with a justification and `turn` or `session` scope (see [Permissions and sandbox](permissions.md#requesting-additional-permissions)). |
+| `plugins` | `plugins` | List the optional plugins of the catalog, or enable one after you confirm (see [Asking the agent](../configure/packages.md#asking-the-agent)). Not available to subagents. |
 
 ### Read-before-edit and edit modes
 
