@@ -1,9 +1,30 @@
 use super::*;
 use mare_shared::ui::{Mode, SelectItem};
 use std::{
+    cell::RefCell,
     pin::Pin,
+    rc::Rc,
     task::{Context, Poll},
 };
+
+/// Output a test can read while `drive` is still writing it.
+#[derive(Clone, Default)]
+struct LiveOut(Rc<RefCell<Vec<u8>>>);
+
+impl LiveOut {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.borrow()).into_owned()
+    }
+}
+
+impl std::io::Write for LiveOut {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 #[tokio::test]
 async fn plain_multi_select_returns_all_chosen_indices() {
@@ -476,6 +497,8 @@ async fn plain_prompt_waits_for_turn_end_summary_and_dedups_chooser_preview() {
             };
             let host = Host::with_ui(opts, ui.clone()).await.unwrap();
             let (in_tx, in_rx) = tokio::io::duplex(64);
+            let mut out = LiveOut::default();
+            let seen = out.clone();
             tokio::task::spawn_local(async move {
                 let _ = tx.send(UiCmd::Working { label: Some("Thinking".into()), detail: None, background: false });
                 tokio::task::yield_now().await;
@@ -490,12 +513,18 @@ async fn plain_prompt_waits_for_turn_end_summary_and_dedups_chooser_preview() {
                     },
                 });
                 let _ = tx.send(UiCmd::BlockFinish { id: 99 });
-                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                // No prompt is printed once the input has ended, so keep it open until the prompt is there.
+                let prompted = || seen.text().split_once("worked 3s").is_some_and(|(_, rest)| rest.contains("\n> "));
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                    while !prompted() {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await;
                 drop(in_tx);
             });
-            let mut out = Vec::new();
             let _ = drive(host.clone(), ui, rx, tokio::io::BufReader::new(in_rx), &mut out, None, true).await;
-            let text = String::from_utf8_lossy(&out);
+            let text = out.text();
             let summary_pos = text.find("worked 3s · 5 tokens · 00:42").expect("summary printed");
             let after_summary = &text[summary_pos..];
             assert!(after_summary.contains("\n> "), "prompt must follow summary:\n{text}");

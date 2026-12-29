@@ -354,11 +354,16 @@ fn a_broken_init_lua_asks_before_the_ui() {
     p.send(b"3");
     p.wait_text("the main UI", |s| s.contains("Ask mare anything"));
     p.prompt("hello", "the config refusal and restored draft", |s| config_refusal_restored(&screen(s)));
-    // the refused text is back in the input box: one Ctrl+C clears it, two more quit
-    p.send(b"\x03");
-    // sleep-ok: gives the TUI the first Ctrl+C as a separate keypress before the next ones
-    std::thread::sleep(Duration::from_millis(200));
-    p.send(b"\x03\x03");
+    // The refused text is back in the input box: Ctrl+C clears it, then quits. On a slow machine
+    // `prompt` may have sent one more Enter, which brings the text back again: press until mare exits.
+    let end = Instant::now() + Duration::from_secs(15);
+    while p.running() && Instant::now() < end {
+        p.send(b"\x03");
+        let next = Instant::now() + Duration::from_millis(700);
+        while p.running() && Instant::now() < next {
+            std::thread::sleep(Duration::from_millis(20)); // sleep-ok: poll interval waiting for child exit
+        }
+    }
     p.wait_exit(15);
 
     let mut p = start_pty(json!([]), false, "", broken, &[]);

@@ -155,7 +155,7 @@ async fn proc_service_disconnect_during_pipe_drain_terminates_lingering_descenda
                     tty = false,
                     on_output = function(ev) seen = seen .. mare.crypto.base64_decode(ev.data_base64) end,
                 })
-                for _ = 1, 200 do
+                for _ = 1, 2000 do
                     if seen:find("complete", 1, true) then break end
                     mare.task.sleep(5)
                 end

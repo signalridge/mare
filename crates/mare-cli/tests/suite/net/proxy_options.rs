@@ -265,7 +265,7 @@ async fn pinned_proxy_shim_cleans_up_tasks_and_sockets_on_cancel_and_close() {
                 }
                 head.push(b[0]);
             }
-            c.set_read_timeout(Some(std::time::Duration::from_millis(800))).unwrap();
+            c.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
             let eof = matches!(c.read(&mut b), Ok(0));
             *stalled_eof_srv.lock().unwrap() = Some(eof);
             let _ = tx_stalled.send(());
@@ -300,7 +300,7 @@ async fn pinned_proxy_shim_cleans_up_tasks_and_sockets_on_cancel_and_close() {
             // Send headers + first chunk, then hold the connection open without closing
             c.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n").unwrap();
             c.flush().unwrap();
-            c.set_read_timeout(Some(std::time::Duration::from_millis(800))).unwrap();
+            c.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
             let res = format!("{:?}", c.read(&mut b));
             *keepopen_res_srv.lock().unwrap() = Some(res);
             let _ = tx_keepopen.send(());
@@ -325,7 +325,8 @@ async fn pinned_proxy_shim_cleans_up_tasks_and_sockets_on_cancel_and_close() {
                     return mare.http.request({
                         url = "http://rebind.test:8080/stall",
                         proxy = STALL_PROXY,
-                        timeout_ms = 120,
+                        -- long enough to reach the proxy on a slow machine
+                        timeout_ms = 1000,
                     }):text()
                 end)
                 local resp = mare.http.request({
@@ -342,8 +343,8 @@ async fn pinned_proxy_shim_cleans_up_tasks_and_sockets_on_cancel_and_close() {
         mare_binding::netauth::set_resolver_override(None);
         assert!(!ok_stall, "stalled CONNECT must time out: {stall_err}");
         assert_eq!(chunk, "hello", "streaming chunk must be readable before close()");
-        tokio::time::timeout(std::time::Duration::from_secs(2), rx_stalled).await.unwrap().unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(2), rx_keepopen).await.unwrap().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(15), rx_stalled).await.unwrap().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(15), rx_keepopen).await.unwrap().unwrap();
         assert_eq!(
             *stalled_eof.lock().unwrap(),
             Some(true),

@@ -88,7 +88,10 @@ async fn a_forwarded_approval_outlives_the_callback_timeout_and_can_still_be_ans
             assert_eq!(state["result"]["busy"], true, "the turn must still be waiting for the approval: {state}");
             assert_eq!(state["result"]["turn_cancelled"], false, "{state}");
 
-            // the original request is still live: answering it runs the command
+            // the original request is still live: answering it runs the command. That is a real child
+            // process, so go back to real time first: a paused clock skips ahead whenever the runtime
+            // is idle, and would run through `rpc_read`'s 60 s deadline while the child still works
+            tokio::time::resume();
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":ask["id"],"result":{"decision":"allow"}})).await;
             loop {
                 let m = rpc_read(&mut cr).await;
