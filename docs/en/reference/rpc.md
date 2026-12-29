@@ -1149,7 +1149,19 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `data` | `{ current: boolean, desc: string, label: string, level: string, like: "read-only" \| "auto" \| "full-access", name: string }[]` | yes |  |
+| `data` | `mare.PermissionPreset[]` | yes |  |
+
+`data[]` (`mare.PermissionPreset`):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `above_trust` | `boolean` | yes | The folder is untrusted and this preset exceeds what it may start or resume with. |
+| `current` | `boolean` | yes |  |
+| `desc` | `string` | yes |  |
+| `label` | `string` | yes |  |
+| `level` | `string` | yes |  |
+| `like` | `"read-only" \| "auto" \| "full-access"` | yes |  |
+| `name` | `string` | yes |  |
 
 #### `permissions.set`
 

@@ -3969,6 +3969,10 @@
           "items": {
             "additionalProperties": false,
             "properties": {
+              "above_trust": {
+                "description": "The folder is untrusted and this preset exceeds what it may start or resume with.",
+                "type": "boolean"
+              },
               "current": {
                 "type": "boolean"
               },
@@ -3999,8 +4003,10 @@
               "desc",
               "like",
               "level",
-              "current"
+              "current",
+              "above_trust"
             ],
+            "title": "mare.PermissionPreset",
             "type": "object"
           },
           "type": "array"

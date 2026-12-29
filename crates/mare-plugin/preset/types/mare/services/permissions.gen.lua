@@ -47,7 +47,7 @@ function M:grants() end
 function M:is_partial() end
 
 --- Available permission presets (built-in and configured) with display metadata and active indicator.
----@return {data: ({current: boolean, desc: string, label: string, level: string, like: "read-only"|"auto"|"full-access", name: string})[]}
+---@return {data: mare.PermissionPreset[]}
 function M:list() end
 
 --- Monotonic revision counter incremented whenever permission policy or rules change.

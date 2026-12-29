@@ -347,6 +347,8 @@ return function(D)
 				D.sync_external_sandbox()
 			end
 			local active = P.sandbox_ready and P.preset or "off"
+			-- the ceiling a resume applies while the folder is untrusted (lifecycle.lua)
+			local ceiling = not mare.trusted and Pr.initial_preset() or nil
 			local out = mare.json.array()
 			for _, name in ipairs(PRESETS) do
 				out[#out + 1] = {
@@ -356,6 +358,7 @@ return function(D)
 					like = LIKE[name],
 					level = LEVEL[name],
 					current = name == active,
+					above_trust = Pr.exceeds_ceiling(name, ceiling),
 				}
 			end
 			return { data = out }
