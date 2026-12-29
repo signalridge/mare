@@ -53,7 +53,7 @@ mare が書き込む実行時状態です。再構築できるセッションイ
 | `crashes/<timestamp>/report.txt` | 秘匿処理済みのクラッシュレポート。パニックで mare が終了したときに書かれます。 |
 | `history.jsonl` | エディターのプロンプト履歴。`prompt_history = "memory"` のときと `--no-session` の実行では書き込まれません。 |
 | `lua-history` | Lua コンソールの履歴。`--no-session` の実行では書き込まれません。`lua-console` の `history_max = 0` で無効にできます。 |
-| `permissions.json` | 承認の確認から保存した権限ルール。`permissions.json.lock` が書き込みを保護します。 |
+| `permissions.json` | 承認の確認から保存した権限ルール。`/permission rules` で取り消せます。`permissions.json.lock` が書き込みを保護します。 |
 | `news.json` | パッケージのお知らせの状態。 |
 | `models-cache/<provider>.json` | `mare model refresh` が取得したモデル一覧。 |
 | `skills-cache/*.json` | スキル検出のキャッシュ。 |

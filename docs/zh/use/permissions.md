@@ -24,7 +24,7 @@ mare --yolo                          # same as --permission full-access
 mare.plugin("permissions", { preset = "auto" })
 ```
 
-在会话内，`/permission` 打开选择器，`/permission read-only`（或 `auto`、`full-access`）直接切换，`Shift+Tab` 按 `read-only` → `auto` → `full-access` → `read-only` 顺序循环。`/yolo` 切换到 `full-access`；mare 会请你确认。`/permission log` 显示做出了什么决定及原因，`/permission caps` 显示本机沙箱后端能强制执行什么。会话会记录它的预设，所以恢复会话时会还原。
+在会话内，`/permission` 打开选择器，`/permission read-only`（或 `auto`、`full-access`）直接切换，`Shift+Tab` 按 `read-only` → `auto` → `full-access` → `read-only` 顺序循环。`/yolo` 切换到 `full-access`；mare 会请你确认。`/permission log` 显示做出了什么决定及原因，`/permission caps` 显示本机沙箱后端能强制执行什么，`/permission rules` [列出并撤销已记住的规则](#查看与撤销)。会话会记录它的预设，所以恢复会话时会还原。
 
 在不受信任的项目中（见下文），显式传入的命令行标志预设（`--permission` 或 `--yolo`）仍优先；未通过这两个标志指定时，mare 会使用可配置的 `untrusted_preset`（默认为 `read-only`），而不使用常规 `preset`（包括 `--set plugins.permissions.preset=...`），撤销项目信任后也会按该上限降级。在未受信任目录中，按 `Shift+Tab` 仍可直接降级到 `read-only`（例如从 `full-access` 切回 `read-only`）；若下一档为 `auto` 或 `full-access`，则会打开与 `/permission` 相同的选择器并默认选中当前档，而不会单次按键直接提权。按 `Esc` 保持当前预设不变，显式选择 `auto` 立即生效，选择 `full-access` 仍需确认；切换预设不会改变目录的信任状态。
 
@@ -63,6 +63,14 @@ mare.plugin("permissions", {
 `Esc` 拒绝该调用并让这一轮继续。在审批弹窗打开时按 `Ctrl+T`（`select.transcript`），可在不丢弃或自动应答待决审批的情况下查看完整对话记录；之后按 `Esc`、`q` 或 `Ctrl+T` 即可返回该审批。对于额外沙箱权限的请求，选项是仅限这一轮或限于本会话。一次只显示一个审批。
 
 如果调用来自子智能体，对话框会写明它的名称。子智能体在启动时继承父会话当前生效的预设与沙箱：父会话收紧会立即收紧运行中的子智能体；父会话放宽预设（例如切到 `full-access`）会在续用（`subagent_steer`）时重同步未锁定子智能体的预设与沙箱上限，父端处理未锁定子智能体的在途沙箱请求时也会依据父当前预设直接放行，而显式只读子智能体始终受限（详见[子代理与临时旁路对话](subagents.md#权限继承与父会话切换规则)）。
+
+### 查看与撤销
+
+`/permission rules` 列出不随会话结束而失效的权限规则：用“Allow and remember”保存的规则、配置中设置的规则，以及插件添加的规则（附插件名）。在 `/permission` 选择器中按 `Ctrl+G` 会打开同一个列表。
+
+在已记住的规则上按 `Enter` 或 `Ctrl+D` 即可撤销它；mare 会请你确认。所有 mare 会话从下一次工具调用起就不再使用该规则，无需重启。“Allow for this session”的批准另行记录：不在此列出，并且仍然有效。如果规则文件无法读取，列表会说明原因，mare 不会改动该文件。
+
+配置和插件的规则在这里是只读的：请修改配置，或禁用该插件。没有交互界面时，该命令以文本形式输出列表。这个列表不会发送给模型。
 
 ### 申请额外权限
 
@@ -127,7 +135,7 @@ mare.plugin("permissions", {
 })
 ```
 
-`decision` 是 `allow`、`prompt`（总是询问）或 `forbidden`（总是拒绝），且每条规则必须至少指定一个匹配项（`argv`、`tool`、`path` 或 `op`；`tool` 不能与 `argv` 同时使用，`path`/`op` 也不能与 `argv` 同时使用）。多条规则匹配时，最严格的生效：先是 `forbidden`，然后是 `prompt`，最后是 `allow`。可选字段有 `path`（路径 glob）、`op`（`"read"`、`"write"`、`"create"` 或 `"delete"`）、`cwd`（如 `~/src/**` 这样的 glob）、`scope`（`"all"`、`"danger-full-access"`、`"network"`、`"workspace-write"`、`"network:<...>"` 或 `"write:<path>"`）、`deny_args`、`justification`、`name`、`description` 和 `expires`（`"session"` 或 `"never"`）。用“Allow and remember”保存的规则存放在 `~/.local/state/mare/permissions.json` 中，多个会话可以安全地共用它；可以编辑它，或设置 `rules_file` 来移动它。
+`decision` 是 `allow`、`prompt`（总是询问）或 `forbidden`（总是拒绝），且每条规则必须至少指定一个匹配项（`argv`、`tool`、`path` 或 `op`；`tool` 不能与 `argv` 同时使用，`path`/`op` 也不能与 `argv` 同时使用）。多条规则匹配时，最严格的生效：先是 `forbidden`，然后是 `prompt`，最后是 `allow`。可选字段有 `path`（路径 glob）、`op`（`"read"`、`"write"`、`"create"` 或 `"delete"`）、`cwd`（如 `~/src/**` 这样的 glob）、`scope`（`"all"`、`"danger-full-access"`、`"network"`、`"workspace-write"`、`"network:<...>"` 或 `"write:<path>"`）、`deny_args`、`justification`、`name`、`description` 和 `expires`（`"session"` 或 `"never"`）。用“Allow and remember”保存的规则存放在 `~/.local/state/mare/permissions.json` 中，多个会话可以安全地共用它；用 `/permission rules` 查看或撤销这些规则，或设置 `rules_file` 来移动该文件。
 
 ## 项目信任
 

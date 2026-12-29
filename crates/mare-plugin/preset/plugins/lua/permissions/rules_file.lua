@@ -4,8 +4,8 @@
 -- Several writers share one file: two sessions, or a parent writing a rule its sub-agent's
 -- "always allow" produced while the sub-agent reads it. So the file is never written from a
 -- copy read at startup: every write takes the cross-process lock `<file>.lock`
--- (mare.lock.file, the primitive the credential store uses), re-reads the file, merges the new
--- rule into what is there now and writes atomically (temp file + rename, 0600) — a rule another
+-- (mare.lock.file, the primitive the credential store uses), re-reads the file, adds or removes
+-- the one rule in what is there now and writes atomically (temp file + rename, 0600) — a rule another
 -- process added in between is kept (locked read-modify-write, then refresh the policy).
 -- A file that isn't a JSON object is never overwritten. Readers pick up other writers' rules on
 -- the next `refresh()`; compare contents so same-size, same-mtime replacements are not missed.
@@ -91,8 +91,9 @@ return function(path, bump_policy_revision)
 		return S.rules
 	end
 
-	--- add `rule` under the lock: re-read, merge, write atomically. -> true | nil, err
-	function S.add(rule)
+	--- `edit` the rule list under the lock: re-read, edit, write atomically. `edit(rules)` returns
+	--- the list to save, or nil, why to leave the file as it is. -> true | nil, err
+	local function rewrite(edit)
 		local okg, guard = pcall(mare.lock.file, path .. ".lock", { timeout_ms = 5000 })
 		if not okg then
 			return nil, tostring(guard)
@@ -102,13 +103,9 @@ return function(path, bump_policy_revision)
 			if not doc then
 				return nil, e
 			end
-			local rules = type(doc.rules) == "table" and doc.rules or {}
-			local dup = false
-			for _, r in ipairs(rules) do
-				dup = dup or same(r, rule)
-			end
-			if not dup then
-				rules[#rules + 1] = rule
+			local rules, why = edit(type(doc.rules) == "table" and doc.rules or {})
+			if not rules then
+				return nil, why
 			end
 			doc.rules = mare.json.array(rules)
 			doc.version = VERSION
@@ -125,6 +122,36 @@ return function(path, bump_policy_revision)
 			return nil, tostring(res)
 		end
 		return res, err
+	end
+
+	--- add `rule` unless the file already has it. -> true | nil, err
+	function S.add(rule)
+		return rewrite(function(rules)
+			for _, r in ipairs(rules) do
+				if same(r, rule) then
+					return rules
+				end
+			end
+			rules[#rules + 1] = rule
+			return rules
+		end)
+	end
+
+	--- remove every entry equal to `rule` (a hand-edited file can hold copies); matching by value
+	--- finds it whatever other writers added or reordered. -> true | nil, "gone" | nil, err
+	function S.remove(rule)
+		return rewrite(function(rules)
+			local kept = {}
+			for _, r in ipairs(rules) do
+				if not same(r, rule) then
+					kept[#kept + 1] = r
+				end
+			end
+			if #kept == #rules then
+				return nil, "gone"
+			end
+			return kept
+		end)
 	end
 
 	return S

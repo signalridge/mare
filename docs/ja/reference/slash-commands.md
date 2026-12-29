@@ -42,7 +42,7 @@
 | `/new` | Start a new session | `/clear` |
 | `/news` | Show the update notes of mare and the enabled plugins again |  |
 | `/notifications` | Show recent notifications (TUI only) |  |
-| `/permission [read-only\|auto\|full-access\|log\|caps]` | Permission preset (read-only / auto / full-access) · /permission log · /permission caps | `/permissions` |
+| `/permission [read-only\|auto\|full-access\|log\|caps\|rules]` | Permission preset (read-only / auto / full-access) · /permission log · /permission caps · /permission rules | `/permissions` |
 | `/plugins [tree\|list]` | Manage plugins or show the runtime tree |  |
 | `/profile` | Startup timeline and plugin load times |  |
 | `/reload [plugin\|config]` | Reload plugins (/reload [plugin]) or the configuration (/reload config) |  |

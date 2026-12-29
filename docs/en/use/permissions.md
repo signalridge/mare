@@ -24,7 +24,7 @@ mare --yolo                          # same as --permission full-access
 mare.plugin("permissions", { preset = "auto" })
 ```
 
-Inside a session, `/permission` opens a picker, `/permission read-only` (or `auto`, `full-access`) switches directly, and `Shift+Tab` cycles through `read-only` → `auto` → `full-access` → `read-only`. `/yolo` switches to `full-access`; mare asks you to confirm. `/permission log` shows what was decided and why, and `/permission caps` shows what the sandbox backend on this machine can enforce. The session records its preset, so resuming restores it.
+Inside a session, `/permission` opens a picker, `/permission read-only` (or `auto`, `full-access`) switches directly, and `Shift+Tab` cycles through `read-only` → `auto` → `full-access` → `read-only`. `/yolo` switches to `full-access`; mare asks you to confirm. `/permission log` shows what was decided and why, `/permission caps` shows what the sandbox backend on this machine can enforce, and `/permission rules` [lists and revokes remembered rules](#reviewing-and-revoking). The session records its preset, so resuming restores it.
 
 In an untrusted project (see below), an explicit CLI flag preset (`--permission` or `--yolo`) still wins first; otherwise mare starts in `untrusted_preset`, whose default is `read-only`, instead of the configured `preset` (including values set via `--set plugins.permissions.preset=...`), and downgrades to that ceiling if project trust is revoked. Pressing `Shift+Tab` in an untrusted directory still steps down directly to `read-only` (for example from `full-access`), and when the next preset in the cycle is `auto` or `full-access`, it opens the same picker as `/permission` with the current preset selected instead of raising permissions on a single keypress. Pressing `Esc` leaves the current preset unchanged, choosing `auto` applies to the session, choosing `full-access` still asks for confirmation, and switching presets never changes project trust.
 
@@ -63,6 +63,14 @@ When a tool call needs your decision, mare shows a dialog titled `Allow <tool>?`
 `Esc` denies the call and lets the turn continue. Press `Ctrl+T` (`select.transcript`) while an approval dialog is open to inspect the full transcript without dropping or answering the pending prompt, then press `Esc`, `q`, or `Ctrl+T` to return to it. For a request for extra sandbox rights the choices are for this turn or for this session. Only one approval is shown at a time.
 
 If the call comes from a sub-agent, the dialog names it. Sub-agents inherit the parent's effective preset and sandbox at spawn time: narrowing the parent tightens running sub-agents immediately, while widening the parent to a looser preset (such as `full-access`) resynchronizes unpinned sub-agents on continuation (`subagent_steer`) and auto-allows in-flight sandbox requests already covered by the parent's current preset, while explicit read-only sub-agents remain restricted (see [Subagents and side threads](subagents.md#permission-inheritance-and-parent-changes)).
+
+### Reviewing and revoking
+
+`/permission rules` lists the permission rules that outlive a session: the ones you saved with "Allow and remember", the ones set in your configuration, and the ones added by plugins (with the plugin's name). `Ctrl+G` in the `/permission` picker opens the same list.
+
+Press `Enter` or `Ctrl+D` on a remembered rule to revoke it; mare asks you to confirm. Every mare session stops using the rule at its next tool call, without a restart. "Allow for this session" approvals are separate: they are not listed here and stay in effect. If the rules file cannot be read, the list says why, and mare leaves the file as it is.
+
+Configured and plugin rules are read-only here: edit your configuration, or disable the plugin. Without an interactive UI the command prints the list as text. The list is never sent to the model.
 
 ### Requesting additional permissions
 
@@ -127,7 +135,7 @@ mare.plugin("permissions", {
 })
 ```
 
-`decision` is `allow`, `prompt` (always ask) or `forbidden` (always deny), and each rule must match at least one selector (`argv`, `tool`, `path`, or `op`; `tool` cannot be combined with `argv`, and `path`/`op` cannot be combined with `argv`). When several rules match, the strictest wins: `forbidden`, then `prompt`, then `allow`. Optional fields are `path` (path glob), `op` (`"read"`, `"write"`, `"create"`, or `"delete"`), `cwd` (a glob such as `~/src/**`), `scope` (`"all"`, `"danger-full-access"`, `"network"`, `"workspace-write"`, `"network:<...>"`, or `"write:<path>"`), `deny_args`, `justification`, `name`, `description`, and `expires` (`"session"` or `"never"`). Rules saved with "Allow and remember" live in `~/.local/state/mare/permissions.json`, which several sessions share safely; edit it or set `rules_file` to move it.
+`decision` is `allow`, `prompt` (always ask) or `forbidden` (always deny), and each rule must match at least one selector (`argv`, `tool`, `path`, or `op`; `tool` cannot be combined with `argv`, and `path`/`op` cannot be combined with `argv`). When several rules match, the strictest wins: `forbidden`, then `prompt`, then `allow`. Optional fields are `path` (path glob), `op` (`"read"`, `"write"`, `"create"`, or `"delete"`), `cwd` (a glob such as `~/src/**`), `scope` (`"all"`, `"danger-full-access"`, `"network"`, `"workspace-write"`, `"network:<...>"`, or `"write:<path>"`), `deny_args`, `justification`, `name`, `description`, and `expires` (`"session"` or `"never"`). Rules saved with "Allow and remember" live in `~/.local/state/mare/permissions.json`, which several sessions share safely; review or revoke them with `/permission rules`, or set `rules_file` to move the file.
 
 ## Project trust
 
