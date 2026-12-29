@@ -248,7 +248,7 @@ return {
 					_, err = compile(buf)
 				end
 				if buf then
-					-- `--no-session`: nothing typed in this run is kept on disk; Up still recalls it
+					-- `--no-session`: nothing typed in this run is kept on disk
 					if not (mare.args and mare.args.no_session) then
 						save_history(buf)
 					end
