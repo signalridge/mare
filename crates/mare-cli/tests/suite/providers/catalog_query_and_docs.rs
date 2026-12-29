@@ -1206,8 +1206,16 @@ async fn all_builtin_provider_presets_expose_current_models_and_metadata() {
         assert_eq!(v["luna_default_effort"], "max", "{v}");
         assert_eq!(v["gpt62_ctx"], 922_000, "{v}");
         assert_eq!(v["gpt62_out"], 128_000, "{v}");
-        assert_eq!(v["gpt62_cost"], json!({ "input": 2, "output": 10, "cache_read": 0.1, "cache_write": 2.5 }), "{v}");
-        assert_eq!(v["gpt62a_cost"], json!({ "input": 8, "output": 40, "cache_read": 0.4, "cache_write": 10 }), "{v}");
+        assert_eq!(
+            v["gpt62_cost"],
+            json!({ "input": 2, "output": 10, "cache_read": 0.1, "cache_write": 2.5, "tiers": [{ "size": 272000, "input": 4, "output": 15, "cache_read": 0.2, "cache_write": 5 }] }),
+            "{v}"
+        );
+        assert_eq!(
+            v["gpt62a_cost"],
+            json!({ "input": 8, "output": 40, "cache_read": 0.4, "cache_write": 10, "tiers": [{ "size": 272000, "input": 16, "output": 60, "cache_read": 0.8, "cache_write": 20 }] }),
+            "{v}"
+        );
         assert_eq!(v["goo_default"], "gemini-4-carbon", "{v}");
         assert_eq!(v["goo_has_legacy25"], false, "{v}");
         assert_eq!(v["carbon_ctx"], 1_048_576, "{v}");
