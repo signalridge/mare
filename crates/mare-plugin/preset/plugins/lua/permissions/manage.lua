@@ -148,8 +148,7 @@ return function(D)
 		add_rules("session_rule", P.session_rules, "this session")
 		local calls = {}
 		for _, approval in pairs(P.session_cache) do
-			-- one that added a grant can't allow the call without it (vote.lua), so the
-			-- grant's row stands for it
+			-- one that added a grant is listed as that grant and ends with it (revoke_right)
 			if not approval.granted then
 				calls[#calls + 1] = { label = call_label(approval), approval = approval }
 			end
@@ -195,6 +194,15 @@ return function(D)
 			return nil, "gone"
 		end
 		P.approved[kind] = D.escalation.inc_empty(store) and {} or store
+		if kind == "session" then
+			-- left behind, an approval would allow its call again, past a rule that asks, once
+			-- another grant covers the same access
+			for key, approval in pairs(P.session_cache) do
+				if approval.granted then
+					P.session_cache[key] = nil
+				end
+			end
+		end
 		return {}
 	end
 

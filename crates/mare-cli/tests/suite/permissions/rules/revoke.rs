@@ -476,3 +476,38 @@ async fn revoking_an_approval_that_added_no_grant_asks_again() {
     })
     .await
 }
+
+/// The approval that came with a revoked grant must not come back to life, past a rule that asks,
+/// when a later grant covers the same access.
+#[tokio::test]
+async fn a_revoked_grant_stays_revoked_when_a_wider_one_follows() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(
+            &env,
+            true,
+            json!({ "preset": "read-only", "accept_partial": ["fs_protect"],
+                    "rules": [{ "argv": ["git", "push"], "decision": "prompt" }] }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        exec(&h, VOTE).await;
+        exec(&h, RULES).await;
+        exec(&h, ANSWER).await;
+        let (allowed, revoked, wider): (String, String, String) = eval(
+            &h,
+            r#"
+            local function PUSH() return BASH("git push origin x", "network:example.com", "push") end
+            ANSWER(PUSH(), "allow_session")
+            local allowed = VOTE(PUSH()).decision
+            RULES("network example.com", true)
+            local revoked = VOTE(PUSH()).decision
+            ANSWER(BASH("curl https://example.org", "network", "fetch"), "allow_session")
+            return allowed, revoked, VOTE(PUSH()).decision"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!((allowed.as_str(), revoked.as_str(), wider.as_str()), ("allow", "ask", "ask"));
+    })
+    .await
+}
