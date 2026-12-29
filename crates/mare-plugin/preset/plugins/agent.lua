@@ -27,7 +27,7 @@ return {
 	-- `policy` its decisions; session, compact and context are read when present (mare_lib.follow)
 	inject = { "llm", "tools", "kernel", "task", "bus", "policy" },
 	config_schema = {
-		max_turns = { type = "integer", min = 0, default = 200, desc = "Most model turns in one run." },
+		max_turns = { type = "integer", min = 0, desc = "Most model turns in one run; unset means no limit." },
 		-- concurrency-safe tool calls of one turn run in parallel, at most this many at once
 		-- results are committed in the model's order
 		max_parallel = {

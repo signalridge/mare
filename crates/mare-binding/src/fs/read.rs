@@ -376,6 +376,8 @@ pub(super) struct ReadWindowResult {
     pub hash: String,
     pub truncated: bool,
     pub truncated_lines: Vec<usize>,
+    /// The file's text encoding: "utf-8", or "utf-16le"/"utf-16be" when decoded from UTF-16.
+    pub encoding: &'static str,
 }
 
 struct Utf8StreamValidator {
@@ -437,26 +439,37 @@ impl Utf8StreamValidator {
 
 /// Stream an already-opened regular handle line by line, keeping lines `offset..offset+limit`
 /// bounded by `max_output_bytes` and `max_line_bytes`, while hashing and counting every line.
+/// A file with a UTF-16 byte order mark is decoded to UTF-8 first (`super::text_bom`).
 pub(super) fn read_window_file(f: std::fs::File, opts: ReadWindowOpts, shown: &str) -> FsResult<ReadWindowResult> {
-    use sha2::{Digest, Sha256};
-    use std::io::BufRead;
-
     let meta = f.metadata()?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err(FsFailure::io_failed(format!("cannot read {shown}: not a regular file")));
     }
-    let too_large = |limit_bytes: u64, what: String| {
-        FsFailure::too_large(format!("cannot read {shown}: {what} exceeds the {limit_bytes}-byte limit (too_large)"))
-    };
     if let Some(max) = opts.max_bytes {
         let len = meta.len();
         if len > max {
-            return Err(too_large(max, format!("{len} bytes")));
+            return Err(too_large(shown, max, format!("{len} bytes")));
         }
     }
+    match super::text_bom::read_utf16_window(std::io::BufReader::with_capacity(64 * 1024, f), opts, shown)? {
+        Ok(decoded) => Ok(decoded),
+        Err(r) => window_lines(r, opts, shown),
+    }
+}
+
+fn too_large(shown: &str, limit_bytes: u64, what: String) -> FsFailure {
+    FsFailure::too_large(format!("cannot read {shown}: {what} exceeds the {limit_bytes}-byte limit (too_large)"))
+}
+
+/// The line window over UTF-8 text from `r`; `size` and `hash` cover the bytes read.
+pub(super) fn window_lines(
+    mut r: impl std::io::BufRead,
+    opts: ReadWindowOpts,
+    shown: &str,
+) -> FsResult<ReadWindowResult> {
+    use sha2::{Digest, Sha256};
 
     let offset = opts.offset.max(1);
-    let mut r = std::io::BufReader::with_capacity(64 * 1024, f);
     let (mut hasher, mut size, mut total) = (Sha256::new(), 0u64, 0usize);
     let mut lines = Vec::new();
     let mut truncated_lines = Vec::new();
@@ -552,7 +565,7 @@ pub(super) fn read_window_file(f: std::fs::File, opts: ReadWindowOpts, shown: &s
             if let Some(max) = opts.max_bytes
                 && new_size > max
             {
-                return Err(too_large(max, "the content".into()));
+                return Err(too_large(shown, max, "the content".into()));
             }
             raw_line_bytes = raw_line_bytes.saturating_add(take);
             if opts.max_line_bytes.is_none()
@@ -675,6 +688,7 @@ pub(super) fn read_window_file(f: std::fs::File, opts: ReadWindowOpts, shown: &s
         hash: hex::encode(hasher.finalize()),
         truncated: output_truncated,
         truncated_lines,
+        encoding: "utf-8",
     })
 }
 

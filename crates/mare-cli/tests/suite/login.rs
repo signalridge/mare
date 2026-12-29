@@ -1618,6 +1618,182 @@ async fn login_api_key_avoids_ambiguous_prefix_scrollback_and_onboarding_refresh
     .await
 }
 
+const KEY_VARS: [&str; 9] = [
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "OPENCODE_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "MOONSHOT_API_KEY",
+    "KIMI_API_KEY",
+    "OPENROUTER_API_KEY",
+];
+
+/// Esc (or Ctrl+C) at an API-key prompt cancels the login: the error keeps its code and says
+/// `login cancelled` with `data.cancelled`, nothing is saved, and `/login` shows no error for it.
+/// An empty key is still a failure.
+#[tokio::test]
+async fn cancelling_the_api_key_prompt_is_a_quiet_cancel() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        for var in KEY_VARS {
+            env.set_var(var, "");
+        }
+        let server = MockServer::start().await;
+        let h = host(&env, &server, json!({})).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        let res_json: String = eval(
+            &h,
+            r#"
+            local function try(provider, ...)
+                local answer = table.pack(...)
+                local ok, err = pcall(function()
+                    LLM:login(provider, {
+                        method = "api_key",
+                        say = function() end,
+                        ask = function() return table.unpack(answer, 1, answer.n) end,
+                    })
+                end)
+                return {
+                    ok = ok,
+                    code = type(err) == "table" and err.code or tostring(err),
+                    message = type(err) == "table" and err.message or tostring(err),
+                    cancelled = type(err) == "table" and type(err.data) == "table" and err.data.cancelled == true,
+                    saved = LLM:has_api_key(provider, {}),
+                }
+            end
+            return mare.json.encode({
+                ds_cancelled = try("deepseek", nil, "cancelled"),
+                ds_interrupted = try("deepseek", nil, "interrupted"),
+                ds_empty = try("deepseek", ""),
+                ant_cancelled = try("anthropic", nil, "cancelled"),
+                ant_empty = try("anthropic", "  "),
+            })
+            "#,
+        )
+        .await;
+        let v: Value = serde_json::from_str(&res_json).unwrap();
+        for case in ["ds_cancelled", "ds_interrupted", "ant_cancelled"] {
+            assert_eq!(
+                v[case],
+                json!({ "ok": false, "code": "llm.login_failed", "message": "login cancelled", "cancelled": true, "saved": false }),
+                "{case}: {v}"
+            );
+        }
+        for case in ["ds_empty", "ant_empty"] {
+            assert_eq!(
+                v[case],
+                json!({ "ok": false, "code": "llm.login_failed", "message": "no API key given", "cancelled": false, "saved": false }),
+                "{case}: {v}"
+            );
+        }
+
+        // /login: a cancelled prompt shows nothing; an empty key still shows the failure.
+        exec(
+            &h,
+            r#"
+            mare.ui.connected = function() return true end
+            _G.__notified, _G.__asked = {}, 0
+            _G.__answer = { n = 2, nil, "cancelled" }
+            mare.ui.notify = function(msg, lvl)
+                _G.__notified[#_G.__notified + 1] = tostring(lvl) .. ":" .. tostring(msg)
+            end
+            mare.ui.input = function()
+                _G.__asked = _G.__asked + 1
+                return table.unpack(_G.__answer, 1, _G.__answer.n)
+            end
+            CM:run("/login deepseek")
+            "#,
+        )
+        .await;
+        wait_until(10, "/login key prompt", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return _G.__asked == 1").await }
+        })
+        .await;
+        exec(&h, r#"_G.__answer = { n = 1, "" }; CM:run("/login deepseek")"#).await;
+        wait_until(10, "/login failure notice", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return #_G.__notified > 0").await }
+        })
+        .await;
+        let notified: String = eval(&h, "return mare.json.encode(mare.json.array(_G.__notified))").await;
+        assert_eq!(serde_json::from_str::<Value>(&notified).unwrap(), json!(["error:Login failed: no API key given"]));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The welcome flow treats Esc at the key prompt as a skip (no toast) and shows other login
+/// failures by their message, without the internal error code.
+#[tokio::test]
+async fn onboarding_key_prompt_cancel_is_quiet_and_failures_show_no_error_code() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        for var in KEY_VARS {
+            env.set_var(var, "");
+        }
+        let h = env
+            .host()
+            .builtins(&["onboarding"])
+            .config(json!({
+                "model": "",
+                "plugins": {
+                    "provider-faux": { "enabled": false },
+                    "onboarding": { "enabled": true, "plugins": false },
+                },
+            }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            mare.mode = "tui"
+            mare.ui.connected = function() return true end
+            _G.__notified, _G.__asked = {}, 0
+            _G.__answer = { n = 2, nil, "cancelled" }
+            mare.ui.print = function() end
+            mare.ui.notify = function(msg, lvl)
+                _G.__notified[#_G.__notified + 1] = tostring(lvl) .. ":" .. tostring(msg)
+            end
+            mare.ui.input = function()
+                _G.__asked = _G.__asked + 1
+                return table.unpack(_G.__answer, 1, _G.__answer.n)
+            end
+            mare.ui.select = function(t)
+                for i, it in ipairs(t.items) do
+                    if it.label == "deepseek" then return i end
+                end
+                error("deepseek not in provider picker")
+            end
+            C.cordis:get("bus"):emit("ui/ready")
+            "#,
+        )
+        .await;
+        wait_until(10, "onboarding key prompt", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return _G.__asked == 1").await }
+        })
+        .await;
+        exec(&h, r#"_G.__answer = { n = 1, "" }; C.cordis:get("bus"):emit("ui/ready")"#).await;
+        wait_until(10, "onboarding failure notice", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return #_G.__notified > 0").await }
+        })
+        .await;
+        let notified: String = eval(&h, "return mare.json.encode(mare.json.array(_G.__notified))").await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&notified).unwrap(),
+            json!(["error:Login failed: no API key given — try /login later"])
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Opening `/model` updates the open picker in place when `llm/providers-changed` fires after a
 /// catalog refresh, and selecting the newly added item switches to that live model.
 #[tokio::test]

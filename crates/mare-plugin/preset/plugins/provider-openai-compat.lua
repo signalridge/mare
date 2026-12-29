@@ -69,6 +69,7 @@ local PRESETS = {
 		models_dev = "moonshotai-cn",
 		base_url = "https://api.moonshot.cn/v1",
 		api_key_env = "MOONSHOT_API_KEY",
+		max_tokens_key = "max_completion_tokens",
 		default_model = "kimi-k3.1-pro",
 		models = {
 			{
@@ -132,6 +133,7 @@ local PRESETS = {
 		reasoning_toggle_off = true,
 		base_url = "https://api.kimi.ai/coding/v1",
 		api_key_env = "KIMI_API_KEY",
+		max_tokens_key = "max_completion_tokens",
 		default_model = "kimi-for-coding",
 		models = {
 			{

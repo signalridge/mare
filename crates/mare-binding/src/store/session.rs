@@ -164,8 +164,9 @@ fn finish_close_with(
         if let Some(f) = file.as_mut()
             && checkpoint
             && !matches!(record_checkpoint(f, root), Ok(true))
+            && let Err(error) = f.flush()
         {
-            let _ = f.flush();
+            tracing::warn!("session close could not make pending writes durable: {error}");
         }
         remove_res
     };

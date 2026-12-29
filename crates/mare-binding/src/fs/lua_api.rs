@@ -10,9 +10,7 @@ use super::dir::{WalkOpts, build_glob, walk};
 use super::error::{FsFailure, FsResult};
 #[cfg(not(any(test, debug_assertions)))]
 use super::read::read_file_capped_typed;
-use super::read::{
-    MAX_SNIFF_BYTES, ReadOpenError, ReadWindowOpts, open_authorized_regular, read_window_file, sniff_kind,
-};
+use super::read::{MAX_SNIFF_BYTES, ReadOpenError, ReadWindowOpts, open_authorized_regular, read_window_file};
 use super::write::{Beneath, WriteOptions, anchored_mkdir_all, anchored_remove, anchored_rename, write_file_typed};
 use super::{mtime, resolve};
 
@@ -479,9 +477,11 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             {
                 use std::os::unix::fs::PermissionsExt;
                 t.set("mode", m.permissions().mode() & 0o7777)?;
-                // hard links to this file (edits of a linked file write in place to keep them)
+                // hard links to this file (edits of a linked file write in place to keep them), Windows too
                 t.set("nlink", std::os::unix::fs::MetadataExt::nlink(&m))?;
             }
+            #[cfg(windows)]
+            t.set("nlink", mare_store::link_count(&target))?;
             Ok(MultiValue::from_vec(vec![Value::Table(t)]))
         })?,
     )?;
@@ -580,7 +580,7 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
         })?,
     )?;
     // read_window(path, {offset=1, limit, max_bytes?, max_output_bytes?, max_line_bytes?})
-    // -> {lines, total, size, hash, truncated, truncated_lines} | nil, err, kind
+    // -> {lines, total, size, hash, truncated, truncated_lines, encoding} | nil, err, kind
     // — streams the file line by line: only the bounded window is kept, the whole content is
     // hashed (sha256 hex, same as mare.crypto.sha256) for the read-before-edit record; a line that
     // isn't UTF-8 is a refusal ending in "(not_text)".
@@ -649,6 +649,7 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                         t.set("hash", res.hash)?;
                         t.set("truncated", res.truncated)?;
                         t.set("truncated_lines", res.truncated_lines)?;
+                        t.set("encoding", res.encoding)?;
                         Ok(MultiValue::from_vec(vec![Value::Table(t)]))
                     }
                     Err(ReadOpenError::ActiveDenied(denial)) => {
@@ -660,8 +661,7 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             }
         })?,
     )?;
-    // sniff(path) -> {binary, kind, size}: a look at the first 8 KiB only (rejects binary files
-    // with their type and size; never loads a large binary to find out)
+    // sniff(path) -> {binary, kind, size, encoding?}: looks at the first 8 KiB only, never a whole binary
     let c = cwd.to_path_buf();
     t.set(
         "sniff",
@@ -711,11 +711,11 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                             return Err(rt_err(failure.with_context("read", &p)));
                         }
                     };
-                let kind = sniff_kind(&head);
-                let binary = kind.is_some() || head.contains(&0);
+                let sniffed = super::text_bom::sniff(&head);
                 let t = lua.create_table()?;
-                t.set("binary", binary)?;
-                t.set("kind", kind.unwrap_or(if binary { "binary data" } else { "text" }))?;
+                t.set("binary", sniffed.binary)?;
+                t.set("kind", sniffed.kind)?;
+                t.set("encoding", sniffed.encoding)?;
                 t.set("size", size)?;
                 Ok(t)
             }

@@ -10,13 +10,14 @@ mare にはメインの会話から作業を切り離す仕組みが 2 通りあ
 
 | ツール | 役割 |
 |---|---|
-| `subagent` | `prompt`、任意の `type`、`fork` (`"none"`、`"all"`、またはターン数)、`name`、`cwd`、`model`、`effort`、`tools`、`system`、`wait` (既定は `false`) を指定して子エージェントを起動します。 |
+| `subagent` | `prompt`、任意の `type`、`fork` (`"none"`、`"all"`、またはターン数)、`description` (タスクの短い要約。`name` がない場合はラベルにも使われます)、`name`、`cwd`、`model`、`effort`、`tools`、`system`、`wait` (既定は `false`) を指定して子エージェントを起動します。 |
 | `subagent_wait` | 子エージェントの終了 (または `timeout_ms`) まで待機し、最終出力を返します。 |
 | `subagent_steer` | 実行中の子エージェントへステアリングメッセージを送ります。 |
+| `subagent_resume` | 完了した子エージェントを `id` (または一意な名前) で指定し、続きの `prompt` で再開します。それまでの会話は保持されます。`wait` の既定は `false` です。再開できるのは現在のセッションで完了したサブエージェントだけで、実行中、失敗、キャンセル済み、中断済みのものは拒否されます。 |
 | `subagent_cancel` | サブエージェントとその配下の子スレッドをキャンセルします。 |
 | `subagent_list` | 現在のセッションで起動したサブエージェントの ID、名前、状態、タスクを一覧表示します。 |
 
-既定では `subagent` はバックグラウンドで起動し、完了時に親セッションへ 1 行の完了サマリー (`[subagent <id> finished: <status>...]`) を届けます。出力本文またはエラーがある場合にのみ `<subagent-output agent="…">` ブロックが付きます。結果をその場で待ちたい場合は `wait = true` を渡します。
+既定では `subagent` はバックグラウンドで起動し、完了時に親セッションへ 1 行の完了サマリー (`[subagent <id> finished: <status>...]`) を届けます。出力本文またはエラーがある場合にのみ `<subagent-output agent="…">` ブロックが付きます。結果をその場で待ちたい場合は `wait = true` を渡します。`subagent_resume` も同じように動作します。
 
 バックグラウンドサブエージェントは、それを起動した mare プロセスに属します。サブエージェントの完了前にそのプロセスが終了またはクラッシュした場合、親セッションを再開すると未完了のサブエージェントは `interrupted` とマークされます。`subagent_list` と `subagent_wait` でその状態を確認でき、親セッションにはサブエージェントの識別子と記録ファイルの場所を含む通知が 1 件届くため、作業をやり直せます。
 
@@ -27,6 +28,8 @@ mare にはメインの会話から作業を切り離す仕組みが 2 通りあ
 | `general` | 通常の実装や調査の委譲タスク | 親セッションのツールと権限上限を継承 |
 | `explore` | ファイルを変更せずにコードを調査して根拠を報告 | `read`、`ls`、`bash` (読み取り専用サンドボックス) |
 | `plan` | ファイルを変更せずに具体的な実装計画を設計 | `read`、`ls`、`bash` (読み取り専用サンドボックス) |
+
+`explore` または `plan` 型のサブエージェントと `/review` のレビュアーは既定のシステムプロンプト (作業ディレクトリ、環境、AGENTS.md、信頼できない内容のルールを含むルール、スキル、サンドボックス) を保ち、その上に各自の役割を追加します。`SYSTEM.md` による置き換えが有効な場合、これらのサブエージェントは `general` と同じく `SYSTEM.md` を使い、役割の文は追加されません。読み取り専用は権限によって維持されます。`--agent explore` または `--agent plan` で始めたセッションは、`SYSTEM.md` の場合も含め、システムプロンプトに役割を追加します。
 
 ### カスタムエージェント定義
 
@@ -47,7 +50,7 @@ effort: high
 You are a read-only security reviewer. Report concrete findings with file and line numbers.
 ```
 
-フロントマターは `name`、`description` (必須)、`when_to_use`、`tools`、`disallowed_tools`、`model`、`effort` を受け付け、Markdown 本文がシステムプロンプトになります。
+フロントマターは `name`、`description` (必須)、`when_to_use`、`tools`、`disallowed_tools`、`model`、`effort` を受け付け、Markdown 本文がシステムプロンプト全体になります。既定のプロンプトを置き換えるため、本文に書かない限り作業ディレクトリ、環境、AGENTS.md は伝わりません。
 
 > `tools` はツール名の絞り込みのみで、権限上限は親セッションから継承されます。読み取り専用を強制するには `bash` などの変更系ツールを外すか、`mare --permission read-only --agent security-auditor` を指定してください (組み込みの `explore`、`plan`、`/review` は `permission = "read-only"` を設定します)。
 

@@ -311,7 +311,7 @@ fn sanitize_ansi() {
 #[test]
 fn image_prefix_offsets_accumulate_without_touching_payload() {
     let payload = "\r\x1b_Ga=T,i=17,p=1;PNGDATA\x1b\x5c";
-    let image = Line { spans: vec![], fill_bg: None, raw: Some(payload.into()), priority: 0 };
+    let image = Line { raw: Some(payload.into()), ..Line::EMPTY };
     assert_eq!(image.clone().prefixed(vec![]).raw.as_deref(), Some(payload));
     let nested = image.prefixed(vec![Span::raw("中")]).prefixed(vec![Span::raw("  ")]);
     assert_eq!(nested.raw.as_deref(), Some("\r\x1b[2C\x1b[2C\x1b_Ga=T,i=17,p=1;PNGDATA\x1b\x5c"));
@@ -477,4 +477,28 @@ fn cells_color_parse_and_hyperlink_edge_cases() {
     let id2 = link_id("https://example.com/a");
     assert_eq!(id1, id2);
     assert_eq!(super::model::link_url(id1).as_deref(), Some("https://example.com/a"));
+}
+
+/// Rows after the first of a wrapped line carry a soft-wrap marker (so copying can rejoin them):
+/// with `space` where the wrap consumed whitespace, without it where a token was hard-broken, and
+/// the hanging indent as `indent`. Ported from Codex codex-rs/tui/src/transcript_view/text_tests.rs:18-31
+/// (`copying_wrapped_text_preserves_only_hard_newlines`).
+#[test]
+fn wrapped_rows_are_marked_as_soft_wraps() {
+    let rows = wrap_line(&Line::raw("alpha beta gamma"), 10);
+    let marks: Vec<_> = rows.iter().map(|r| r.soft_wrap).collect();
+    assert_eq!(rows.iter().map(Line::plain).collect::<Vec<_>>(), ["alpha beta", "gamma"]);
+    assert_eq!(marks, [None, Some(SoftWrap { space: true, indent: 0, pad: 0 })]);
+    let rows = wrap_line(&Line::raw("y".repeat(30)), 10);
+    let marks: Vec<_> = rows.iter().map(|r| r.soft_wrap).collect();
+    let hard = Some(SoftWrap { space: false, indent: 0, pad: 0 });
+    assert_eq!(marks, [None, hard, hard]);
+    let rows = wrap_line_indent(&Line::raw("one two three four"), 9, &[Span::raw("  ")]);
+    assert_eq!(rows[1].plain(), "  three");
+    assert_eq!(rows[1].soft_wrap, Some(SoftWrap { space: true, indent: 2, pad: 0 }));
+    // a gutter put before a continuation row is not text either
+    let gutter = rows[1].clone().prefixed(vec![Span::raw("│ ")]);
+    assert_eq!(gutter.soft_wrap, Some(SoftWrap { space: true, indent: 4, pad: 0 }));
+    // a row that fits is not a continuation
+    assert_eq!(wrap_line(&Line::raw("short"), 10)[0].soft_wrap, None);
 }

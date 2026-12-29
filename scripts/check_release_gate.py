@@ -24,6 +24,12 @@ LINUX_SHARD_JOBS = (
     "test (ubuntu-latest, shard 3/4)",
     "test (ubuntu-latest, shard 4/4)",
 )
+WINDOWS_SHARD_JOBS = (
+    "test (windows-latest, shard 1/4)",
+    "test (windows-latest, shard 2/4)",
+    "test (windows-latest, shard 3/4)",
+    "test (windows-latest, shard 4/4)",
+)
 
 REQUIRED_JOBS = (
     "lint",
@@ -33,7 +39,7 @@ REQUIRED_JOBS = (
     "stylua · public-api-lint",
     *LINUX_SHARD_JOBS,
     "test (macos-latest)",
-    "test (windows-latest)",
+    *WINDOWS_SHARD_JOBS,
 )
 
 ALLOWED_CONCLUSIONS = ("success", "skipped")
@@ -290,6 +296,8 @@ class ReleaseGateSelfTests(unittest.TestCase):
             if job.startswith("test (ubuntu-latest, shard "):
                 self.assertIn("test (ubuntu-latest, shard ${{ matrix.shard }}/4)", ci_text)
                 self.assertIn("shard: [1, 2, 3, 4]", ci_text)
+            elif job.startswith("test (windows-latest, shard "):
+                self.assertIn("test (windows-latest, shard ${{ matrix.shard }}/4)", ci_text)
             elif job == BUILD_LINUX_JOB:
                 self.assertIn(f"name: {BUILD_LINUX_JOB}", ci_text)
             elif job.endswith(")"):

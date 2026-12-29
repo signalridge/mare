@@ -127,6 +127,23 @@ mare.setup {
 }
 ```
 
+### 扩展目录
+
+Discover 先列出官方目录 `signalridge/mare-plugins` 中的条目，再列出 `plugins.sources` 中每个仓库的条目（重复的名称会被忽略）。目录是一个 git 仓库，按包的方式解析（最新的 semver 标签，否则为默认分支），但它的地址以及其条目所引用的包的地址，始终使用默认的 GitHub `url_format`，无论 `plugins.url_format` 如何设置。
+
+每个条目是一个包含 `mare-plugin.toml` 的目录 `plugins/<dir>/`；启用条目时，会从目录的检出中把该目录作为插件加载。没有 `mare-plugin.toml` 的目录会被忽略。清单无法解析、没有 `name` 或 `name` 含点号、与同一目录中已有的名称重复，或未通过 `requires`、`platforms` 检查的条目会被跳过，并由 `mare doctor` 和 `/plugins` 报告；其他条目照常加载。条目读取以下字段：
+
+| 字段 | 效果 |
+|---|---|
+| `name` | Discover 和 `mare plugin install` 使用的短名称。必填。 |
+| `requires`、`platforms` | mare 版本范围，以及由 `linux`、`macos`、`windows` 组成的列表。与当前 mare 或操作系统不匹配的条目会被跳过。 |
+| `description`、`category`、`version`、`provides` | 在 Discover 中显示，Discover 按 `category` 分组（未设置时为 `other`）。`provides` 列出插件新增的内容（`tools`、`commands`、`hooks`、`skills`、`prompts`、`themes`、`services`、`flags`、`mcp`）。 |
+| `news` | 条目目录中的更新说明文件（默认 `NEWS.md`），对已启用的条目显示。 |
+| `plugins` | 与本条目一同启用的其他目录条目。 |
+| `conflicts` | 不能同时启用的条目：启用一个与已启用条目冲突的条目会被拒绝。 |
+| `[deps]` `required`、`optional` | 包（`owner/repo`）。条目启用期间会安装 `required` 中的包；`optional` 中的包只会列出。 |
+| `[recommended]` `root`、`cmd` | 当项目目录或其上级目录中存在某个 `root` 标记，或某个 `cmd` 程序在 `PATH` 上时，条目会被标记为推荐，除非它与已启用的条目冲突。对于已启用的条目，`mare doctor` 会报告不在 `PATH` 上的 `cmd`。 |
+
 ## 启动与重新加载
 
 启动时，在插件加载之前，mare 会在锁定的提交上安装缺失的已声明包，并在 TUI 中显示进度。然后运行每个包的 `init` 钩子，按依赖顺序加载每个已安装包的插件，最后运行每个包的 `config` 钩子。
@@ -146,4 +163,4 @@ mare.setup {
 | `themes/` | 主题文件。见[外观](ui.md)。 |
 | `types/` | LuaLS 定义，会为你的编辑器镜像一份。 |
 
-根目录中可选的 `mare-plugin.toml` 可以设置 `requires = ">=0.4"`（需要更新 mare 的包不会加载）、`dependencies`、`name`、`description`、`version`，以及声明静态 Web 资源与面板的 `[web]`（`dir`、`prefix`、`index`、`fallback`、`build_manifest`、`[[web.panels]]`）。声明了 `build_manifest` 的包会依据 `web-build.json`（`mare-dist-v1`）及 git 锁定/标签信息在 `webserver.list_assets` 中计算 `provenance_status`。要发布你自己的包，推送一个包含这些目录的仓库，并用 `v1.0.0` 这样的 semver 标签给版本打标签。[编写插件](../extend/writing-a-plugin.md)展示了目录布局。
+根目录中可选的 `mare-plugin.toml` 可以设置 `requires = ">=0.4"`（需要更新 mare 的包不会加载）、`dependencies`、`name`、`description`、`version`，以及声明静态 Web 资源与面板的 `[web]`（`dir`、`prefix`、`index`、`fallback`、`build_manifest`、`[[web.panels]]`）。声明了 `build_manifest` 的包会依据 `web-build.json`（`mare-dist-v1`）及 git 锁定/标签信息在 `webserver.list_assets` 中计算 `provenance_status`。目录条目还会读取更多字段，见[扩展目录](#扩展目录)。要发布你自己的包，推送一个包含这些目录的仓库，并用 `v1.0.0` 这样的 semver 标签给版本打标签。[编写插件](../extend/writing-a-plugin.md)展示了目录布局。

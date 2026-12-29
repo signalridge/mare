@@ -616,7 +616,7 @@ async fn wave3e_enum_choices_min_bounds_and_invocation_only_runtime_checks() {
             assert!(warnings.contains(path), "missing schema warning for `{path}`: {warnings}");
         }
 
-        // `agent.max_turns = 0` must remain valid (disable turn cap), while runtime `invocation_only` fails.
+        // `agent.max_turns = 0` must remain valid (stop before the first turn), while runtime `invocation_only` fails.
         let runtime_checks: String = eval(
             &h,
             r#"

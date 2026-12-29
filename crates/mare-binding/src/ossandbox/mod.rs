@@ -41,6 +41,8 @@ mod bwrap;
 mod bwrap_guard;
 #[cfg(target_os = "linux")]
 mod bwrap_lifecycle;
+#[cfg(target_os = "linux")]
+mod bwrap_probe;
 mod caps;
 mod classify;
 pub mod credentials;

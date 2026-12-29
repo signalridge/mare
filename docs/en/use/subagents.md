@@ -10,13 +10,14 @@ The `subagent` plugin lets the model spawn independent child sessions with their
 
 | Tool | Role |
 |---|---|
-| `subagent` | Start a child agent with `prompt`, optional `type`, `fork` (`"none"`, `"all"`, or turn count), `name`, `cwd`, `model`, `effort`, `tools`, `system`, and `wait` (`false` by default). |
+| `subagent` | Start a child agent with `prompt`, optional `type`, `fork` (`"none"`, `"all"`, or turn count), `description` (a short summary of the task, also used as its label when there is no `name`), `name`, `cwd`, `model`, `effort`, `tools`, `system`, and `wait` (`false` by default). |
 | `subagent_wait` | Block until a child finishes (or until `timeout_ms`), returning its final output. |
 | `subagent_steer` | Send a steering message into a running child agent. |
+| `subagent_resume` | Continue a completed child by `id` (or unique name) with a follow-up `prompt`, keeping its earlier conversation; `wait` is `false` by default. Only completed subagents of the current session can be resumed: running, failed, cancelled and interrupted ones are refused. |
 | `subagent_cancel` | Cancel a subagent and its descendants. |
 | `subagent_list` | List subagents spawned in the current session with their ids, names, statuses, and tasks. |
 
-By default, `subagent` starts the child in the background. When it finishes, mare delivers a one-line completion summary (`[subagent <id> finished: <status>...]`) to the parent, attaching a `<subagent-output agent="…">` block only when the child produced output or error text. Set `wait = true` to block on the result inline.
+By default, `subagent` starts the child in the background. When it finishes, mare delivers a one-line completion summary (`[subagent <id> finished: <status>...]`) to the parent, attaching a `<subagent-output agent="…">` block only when the child produced output or error text. Set `wait = true` to block on the result inline. `subagent_resume` behaves the same way.
 
 A background subagent belongs to the mare process that started it. If that process exits or crashes before the subagent finishes, resuming the session marks it `interrupted`: `subagent_list` and `subagent_wait` report that status, and the model gets one notice naming the subagent and its transcript so it can start the work again.
 
@@ -27,6 +28,8 @@ A background subagent belongs to the mare process that started it. If that proce
 | `general` | General delegated implementation or investigation work | Inherits available tools and permissions from the parent |
 | `explore` | Inspect code and locate evidence without modifying files | `read`, `ls`, `bash` (read-only sandbox) |
 | `plan` | Design a concrete implementation plan without modifying files | `read`, `ls`, `bash` (read-only sandbox) |
+
+Subagents of type `explore` or `plan` and the `/review` reviewer keep the default system prompt (working directory, environment, AGENTS.md, rules including the untrusted-content rule, skills and the sandbox) and add their role to it. With a `SYSTEM.md` replacement active, these subagents use `SYSTEM.md` like `general` does and their role text is not added; they stay read-only through their permission. A session started with `--agent explore` or `--agent plan` adds the role to its system prompt, `SYSTEM.md` included.
 
 ### Custom subagent types
 
@@ -47,7 +50,7 @@ effort: high
 You are a read-only security reviewer. Report concrete findings with file and line numbers.
 ```
 
-Frontmatter fields: `name`, `description` (required), `when_to_use`, `tools`, `disallowed_tools`, `model`, and `effort`. The Markdown body becomes the agent's system prompt.
+Frontmatter fields: `name`, `description` (required), `when_to_use`, `tools`, `disallowed_tools`, `model`, and `effort`. The Markdown body becomes the agent's whole system prompt: it replaces the default prompt, so the agent is not told its working directory, environment or AGENTS.md unless the body says so.
 
 > `tools` filters tool names only; custom subagents inherit the parent's permission ceiling. To enforce a read-only boundary, omit mutating tools such as `bash` or launch with `--permission read-only` (for example `mare --permission read-only --agent security-auditor`; built-in `explore`, `plan`, and `/review` set `permission = "read-only"`).
 

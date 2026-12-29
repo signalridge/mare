@@ -21,7 +21,7 @@ function M:get_caller() end
 function M:is_builtin(name) end
 
 --- list currently open sessions across managed runtimes (or this standalone host)
----@return {session_epoch?: string, session_id: string}[]
+---@return {busy?: boolean, session_epoch?: string, session_id: string}[]
 function M:list_sessions() end
 
 --- mark the running service export call as past its commit boundary

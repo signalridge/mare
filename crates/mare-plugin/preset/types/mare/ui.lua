@@ -639,7 +639,7 @@ function ui.clear() end
 function ui.exit(opts) end
 --- While on, a user's exit (quit keys, /exit) emits `app/exit-requested` instead of quitting;
 --- the guard's owner calls `ui.exit{ force = true }` once confirmed (the jobs plugin does this
---- while background jobs run).
+--- while background jobs, subagents or workflow runs are running).
 ---@param on boolean
 function ui.exit_guard(on) end
 ---@param node mare.Node

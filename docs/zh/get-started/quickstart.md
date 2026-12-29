@@ -4,7 +4,7 @@
 
 ## 登录 provider
 
-mare 需要一个模型 provider。内置的 provider 如下：
+mare 需要一个模型 provider。下面列出常用的内置 provider，完整列表见[模型](../use/models.md)：
 
 | Provider 名称 | 凭据 | 环境变量 |
 | --- | --- | --- |
@@ -35,7 +35,7 @@ mare 会打开浏览器。在没有浏览器的机器上（例如通过 SSH）�
 mare login openai --device-auth
 ```
 
-对于使用 API 密钥的 provider，请通过标准输入传入密钥。mare 绝不会在终端上提示输入密钥：
+对于使用 API 密钥的 provider，请通过标准输入传入密钥。`mare login` 绝不会在终端上提示输入密钥（在 mare 内部，`/login` 和首次运行引导会用遮蔽输入框请求密钥）：
 
 ```sh
 printenv ANTHROPIC_API_KEY | mare login anthropic --with-api-key

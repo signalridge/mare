@@ -10,13 +10,14 @@
 
 | 工具 | 作用 |
 |---|---|
-| `subagent` | 启动子代理，参数包括 `prompt`、可选的 `type`、`fork`（`"none"`、`"all"` 或轮数）、`name`、`cwd`、`model`、`effort`、`tools`、`system` 和 `wait`（默认 `false`）。 |
+| `subagent` | 启动子代理，参数包括 `prompt`、可选的 `type`、`fork`（`"none"`、`"all"` 或轮数）、`description`（任务的简短概述，没有 `name` 时也用作标签）、`name`、`cwd`、`model`、`effort`、`tools`、`system` 和 `wait`（默认 `false`）。 |
 | `subagent_wait` | 阻塞等待指定子代理完成（或到 `timeout_ms` 超时），返回最终输出。 |
 | `subagent_steer` | 向运行中的子代理发送引导消息。 |
+| `subagent_resume` | 按 `id`（或唯一名称）用后续 `prompt` 继续一个已完成的子代理，保留它之前的对话；`wait` 默认 `false`。只能继续当前会话中已完成的子代理：运行中、失败、已取消和已中断的都会被拒绝。 |
 | `subagent_cancel` | 取消指定子代理及其后代线程。 |
 | `subagent_list` | 列出当前会话派生的子代理及其 id、名称、状态和任务说明。 |
 
-默认情况下，`subagent` 在后台启动子代理。结束后，mare 会向父会话投递一行完成摘要（`[subagent <id> finished: <status>...]`），仅在有输出正文或错误信息时附带 `<subagent-output agent="…">` 标签块。把 `wait = true` 传入就会同步等它跑完。
+默认情况下，`subagent` 在后台启动子代理。结束后，mare 会向父会话投递一行完成摘要（`[subagent <id> finished: <status>...]`），仅在有输出正文或错误信息时附带 `<subagent-output agent="…">` 标签块。把 `wait = true` 传入就会同步等它跑完。`subagent_resume` 的行为相同。
 
 后台子代理属于启动它的 mare 进程。如果该进程在子代理完成前退出或崩溃，恢复父会话时未完成的子代理会被标为 `interrupted`：`subagent_list` 和 `subagent_wait` 可查到该状态，父会话会收到一条带子代理标识及其对话记录位置的通知，以便重新发起任务。
 
@@ -27,6 +28,8 @@
 | `general` | 常规委派实现或排查任务 | 继承父会话可用工具与权限上限 |
 | `explore` | 检索代码、追踪行为但不改文件 | `read`、`ls`、`bash`（只读沙箱） |
 | `plan` | 基于源码制定实施方案但不改文件 | `read`、`ls`、`bash`（只读沙箱） |
+
+`explore` 或 `plan` 类型的子代理和 `/review` 的审查者保留默认系统提示词（工作目录、环境、AGENTS.md、规则（含不可信内容规则）、技能和沙箱），并在其上加入各自的角色说明。启用 `SYSTEM.md` 替换时，这些子代理和 `general` 一样使用 `SYSTEM.md`，不再加入角色说明；只读仍由其权限保证。用 `--agent explore` 或 `--agent plan` 启动的会话会把角色说明加到系统提示词中，`SYSTEM.md` 也一样。
 
 ### 自定义子代理类型
 
@@ -47,7 +50,7 @@ effort: high
 你是一名只读安全审阅员。只报告有确切文件和行号依据的问题。
 ```
 
-Frontmatter 支持 `name`、`description`（必填）、`when_to_use`、`tools`、`disallowed_tools`、`model`、`effort`；正文作为该类型的系统提示词。
+Frontmatter 支持 `name`、`description`（必填）、`when_to_use`、`tools`、`disallowed_tools`、`model`、`effort`；正文作为该类型的完整系统提示词：它替换默认提示词，因此除非正文写明，该代理不会得知工作目录、环境或 AGENTS.md。
 
 > `tools` 仅过滤工具名称，自定义子代理继承父会话的权限上限。要强制只读边界，省略 `bash` 等写入工具或使用 `mare --permission read-only --agent security-auditor`（内置 `explore`、`plan` 和 `/review` 均显式设置 `permission = "read-only"`）。
 

@@ -53,6 +53,7 @@ mare.subagent = {}
 ---@field config? table
 ---@field tool_ceiling_denied? string[]
 ---@field system? string Disk resume only: the whole prompt; an in-memory resume keeps its original spec.
+---@field sections? table[] Disk resume only: prompt sections, as for `mare.subagent.start`; an in-memory resume keeps its original spec.
 
 ---@class (exact) mare.SubagentWaitOpts
 ---@field timeout_ms? integer

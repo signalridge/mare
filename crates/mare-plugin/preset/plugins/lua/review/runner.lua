@@ -563,7 +563,13 @@ function M.create(ctx, cfg, svc)
 		local ok, serr = pcall(function()
 			handle = mare.subagent.start({
 				prompt = req.prompt,
-				system = RUBRIC,
+				-- the rubric is layered over the default prompt (cwd, environment, AGENTS.md, rules,
+				-- skills); the default "make the change" guidance is blanked for a read-only review
+				sections = {
+					{ name = "review_rubric", order = 10, interpolate = false, text = RUBRIC },
+					{ name = "approach", text = "" },
+					{ name = "deliverables", text = "" },
+				},
 				cwd = req.cwd,
 				model = m.ref,
 				effort = llm:effort(),

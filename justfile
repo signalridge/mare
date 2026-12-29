@@ -24,11 +24,13 @@ lint:
     python3 scripts/check_release_policy.py
 
 # Nextest is required so each test is started by the isolated-home wrapper.
+# workspace tests through nextest, plus doctests
 test *args:
     if ! command -v cargo-nextest >/dev/null; then echo "cargo-nextest 0.9.138 or newer is required" >&2; exit 1; fi
     cargo nextest run --workspace {{args}}
     python3 scripts/nextest_test_home.py --doc
 
+# lint + test
 check: lint test
 
 # verify generated options and reference documentation are up to date
@@ -46,19 +48,21 @@ presets-drift *args:
 run *ARGS:
     cargo run --bin mare -- {{ARGS}}
 
+# cargo build --release
 release:
     cargo build --release
 
-# unused dependencies (cargo install cargo-shear)
-# provenance of the vendored cordis-lua (crates/mare-kernel/lua/cordis/VENDOR); needs a cordis-lua
-# checkout ($CORDIS_LUA_REPO or ../cordis-lua), so it is not part of `test`
+# vendored copy: crates/mare-kernel/lua/cordis/VENDOR; cordis-lua checkout: $CORDIS_LUA_REPO or
+# ../cordis-lua; not part of `test`
+# provenance check of the vendored cordis-lua; needs a cordis-lua checkout
 vendor-check:
     scripts/vendor-cordis.sh --check
-# cordis-lua's own test suite on the mlua executor against the vendored copy; needs a cordis-lua
-# checkout, so it is not part of `test`
+# needs a cordis-lua checkout, so it is not part of `test`
+# cordis-lua's own test suite on the mlua executor against the vendored copy
 cordis-suite *args:
     scripts/cordis-suite.sh {{args}}
 
+# unused dependencies (cargo install cargo-shear)
 shear:
     cargo shear
 
@@ -66,15 +70,15 @@ shear:
 deny:
     if command -v cargo-deny >/dev/null; then cargo deny check; else echo "cargo-deny not installed (cargo install cargo-deny)" >&2; exit 1; fi
 
-# local final acceptance on this platform: fmt, stylua,
-# clippy, nextest, doctests, cargo-deny; never runs live tests (`just live`).
 # Appends a per-platform section to ${XDG_CACHE_HOME:-~/.cache}/mare/acceptance/<YYYY-MM-DD>.md
+# and never runs live tests (`just live`).
+# local final acceptance on this platform: fmt, stylua, clippy, nextest, doctests, cargo-deny
 accept *args:
     #!/usr/bin/env sh
     exec sh scripts/accept.sh {{args}}
 
-# performance reference values: startup, RSS, frame p99, plugin load — not run in CI
 # `just bench --check` fails only when measurements are incomplete or invalid
+# performance reference values: startup, RSS, frame p99, plugin load (not in CI)
 bench *args:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -85,18 +89,15 @@ bench *args:
         *) python3 scripts/bench.py "$target_dir/release/mare" {{args}} ;;
     esac
 
-# end-to-end tests against a real model: opencode Go `glm-5.3-flash` (override with
-# MARE_LIVE_MODEL; deepseek-v4.1-flash is only its per-test fallback when glm is unavailable).
-# Requires OPENCODE_API_KEY (or MARE_LIVE_OPENCODE_KEY for `just live`) in the environment; never in CI.
-# complex real-model evals through Harbor: evals/tasks (tool-use cases, dev-* development tasks)
-# and fixed subsets of Terminal-Bench 2.0, SWE-bench Verified, FeatureBench-lite and Aider
-# polyglot (evals/*.txt). One try per task, billed model: the table reports time and cost. Needs
-# Docker and `uv tool install harbor`; not in CI.
-# group: own | tbench | dev | swebench | featurebench | polyglot | all (default: all)
 # eval helpers: sync evals/lib/mare_log.py into every task's tests/ dir (for direct `harbor run`)
 eval-sync:
     python3 -c 'from evals.run import sync_helpers; sync_helpers()'
 
+# complex real-model evals through Harbor: evals/tasks (tool-use cases, dev-* development tasks)
+# and fixed subsets of Terminal-Bench 2.0, SWE-bench Verified, FeatureBench-lite and Aider
+# polyglot (evals/*.txt). One try per task, billed model: the table reports time and cost. Needs
+# Docker and `uv tool install harbor`; not in CI. Default group: all.
+# Harbor real-model evals: group own|tbench|dev|swebench|featurebench|polyglot|all
 eval group="all" *args:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -134,6 +135,9 @@ tui-e2e:
     export OPENCODE_API_KEY="${OPENCODE_API_KEY:-}"
     python3 scripts/tui_e2e.py
 
+# opencode Go `glm-5.3-flash` (override with MARE_LIVE_MODEL; deepseek-v4.1-flash is only its
+# per-test fallback when glm is unavailable). Accepts MARE_LIVE_OPENCODE_KEY instead of OPENCODE_API_KEY.
+# end-to-end tests against a real model (needs OPENCODE_API_KEY; never in CI)
 live *args:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -150,9 +154,9 @@ live *args:
         cargo test -p mare-cli --test all -- --ignored --nocapture live:: {{args}}
     fi
 
-# re-record an opencode-go cassette (tool call, compaction, session resume) into
-# crates/mare-cli/tests/fixtures/cassettes/mare-record/ through mare's HTTP recorder; replaced only
-# after it replays. `just record [model] [route]` (default glm-5.3-flash anthropic)
+# writes crates/mare-cli/tests/fixtures/cassettes/mare-record/ through mare's HTTP recorder; the
+# cassette is replaced only after it replays. Defaults: glm-5.3-flash, anthropic route.
+# re-record an opencode-go cassette (tool call, compaction, session resume)
 record model="glm-5.3-flash" route="anthropic":
     #!/usr/bin/env bash
     set -euo pipefail

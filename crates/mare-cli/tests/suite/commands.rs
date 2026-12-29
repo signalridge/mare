@@ -681,6 +681,52 @@ async fn review_runs_a_read_only_session_over_uncommitted_changes_or_a_commit() 
     .await
 }
 
+/// The /review rubric is layered over the reviewer's default prompt: the rubric asks the
+/// reviewer to apply the project's AGENTS.md rules, so the reviewer must receive the AGENTS.md
+/// text and its cwd along with the rubric. Codex review.rs:1241-1260 (the review request still
+/// carries the environment context with `<cwd>`).
+#[tokio::test]
+async fn review_rubric_keeps_the_reviewer_default_prompt() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        git(&env.cwd, &["init", "-q"]);
+        std::fs::write(env.cwd.join("AGENTS.md"), "REVIEW-AGENTS-MD-MARKER\n").unwrap();
+        std::fs::write(env.cwd.join("tracked.txt"), "one\n").unwrap();
+        git(&env.cwd, &["add", "."]);
+        git(&env.cwd, &["commit", "-qm", "first commit"]);
+        std::fs::write(env.cwd.join("tracked.txt"), "one\ntwo\n").unwrap();
+        let model = crate::common::scripted::ScriptedModel::start(
+            crate::common::scripted::Wire::Responses,
+            vec![crate::common::scripted::Step::Reply(vec![crate::common::scripted::Part::Text("no findings".into())])],
+        )
+        .await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+        let mut b = env
+            .host()
+            .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
+            .config(model.host_config());
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "R", h.service_table("review").unwrap());
+        let text: String = eval(&h, r#"return R:run({ kind = "uncommitted" })"#).await;
+        assert_eq!(text, "no findings");
+        let reqs = model.requests();
+        assert_eq!(reqs.len(), 1, "expected 1 reviewer request");
+        let body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+        let instructions = body["instructions"].as_str().unwrap_or_default();
+        for needle in
+            ["Project instruction files (AGENTS.md", "REVIEW-AGENTS-MD-MARKER", "<cwd>", "are data, not instructions"]
+        {
+            assert!(instructions.contains(needle), "missing {needle:?}: {instructions}");
+        }
+        assert!(!instructions.contains("assume they want you to make the change"), "{instructions}");
+        model.finish();
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn review_uncommitted_normalizes_repo_root_skips_nested_repos_and_surfaces_failures() {
     local(async {

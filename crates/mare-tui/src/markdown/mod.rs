@@ -4,7 +4,7 @@
 //! [`Theme::md`]`.glyphs` (`mare.o.markdown.glyphs`), so both can be changed. Sources per element
 //! are in the table: headings without `#`;
 //! inline code on `code_bg` with padding; code blocks as a `code_bg` card with half-block
-//! edges (render-markdown), never wrapped; rotating bullets (render-markdown) with hanging
+//! edges (render-markdown), wrapped only with `md.wrap_code`; rotating bullets (render-markdown) with hanging
 //! indents; quotes with only the bar colored; GitHub alerts (render-markdown);
 //! tables without an outer frame, degrading to key/value and then source.
 //!
@@ -37,8 +37,8 @@ const RULE_MAX: usize = 80;
 /// Rows a Markdown image may take.
 const IMAGE_ROWS: usize = 16;
 
-/// Render a complete markdown document to lines no wider than `width` (code lines excepted:
-/// they're never wrapped — the live area cuts them, scrollback lets the terminal wrap them).
+/// Render a complete markdown document to lines no wider than `width` (code lines excepted unless
+/// `theme.md.wrap_code`: the live area cuts them, scrollback lets the terminal wrap them).
 /// Footnote definitions are collected at the end of the document.
 pub fn render_markdown(src: &str, width: usize, theme: &Theme) -> Vec<Line> {
     render_markdown_with_doc_id(src, width, theme, next_md_doc_id())

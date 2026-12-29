@@ -12,10 +12,26 @@ use super::{Backend, Network, Policy, SANDBOX_UNAVAILABLE};
 use crate::netproxy::ProxyHandle;
 
 /// One line for `mare doctor` / `/permission`: the backend and the dimensions it enforces here.
+/// On Linux it also names why an installed bubblewrap was not usable.
 pub fn capability_summary() -> (bool, String) {
     let b = backend();
+    #[cfg(target_os = "linux")]
+    let probe_note = super::bwrap_probe::failure_note();
+    #[cfg(not(target_os = "linux"))]
+    let probe_note = None;
+    summary_with(b, probe_note)
+}
+
+pub(super) fn summary_with(b: Backend, probe_note: Option<String>) -> (bool, String) {
+    let with_note = |mut s: String| {
+        if let Some(note) = &probe_note {
+            let _ = write!(s, "; {note}");
+        }
+        s
+    };
     if b == Backend::None {
-        return (false, format!("no sandbox backend usable — confined calls are refused ({SANDBOX_UNAVAILABLE})"));
+        let s = format!("no sandbox backend usable — confined calls are refused ({SANDBOX_UNAVAILABLE})");
+        return (false, with_note(s));
     }
     let have = b.caps();
     let missing: Vec<&str> = Cap::ALL.iter().filter(|c| !have.contains(c)).map(|c| c.name()).collect();
@@ -27,7 +43,7 @@ pub fn capability_summary() -> (bool, String) {
             missing.join(", ")
         );
     }
-    (true, s)
+    (true, with_note(s))
 }
 
 /// One line for `mare doctor` (`sandbox net_proxy`): whether a filtered network (domain rules)

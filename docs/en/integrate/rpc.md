@@ -187,7 +187,7 @@ mare sends these as requests. Answer each with a result or an error.
 | Callback | Params | Result |
 |---|---|---|
 | `callback.call` | `{registration_id, callback, session_id?, turn_id?, tool_call_id?, caller_id?, arguments}` | Declared return value for the registration: for tools `{content, is_error?, terminate?}` (when every result of a batch sets `terminate: true`, the run stops unless `agent/turn-stopping` continues); for hooks, `null` (ignored) on `emit`, `{"value"?: ...}` (omitted/`null` `value` returns `nil` or abstains) on `serial`/`parallel`/`policy`, or `{"next":true}` / `{"next":true,"value":...}` / `{"value":...}` on `waterfall` / `tool/rewrite`; for registered services/providers/web/renderers their declared JSON result |
-| `approval.request` | `{session_id, turn_id?, kind: "tool"\|"network", approval_id?, tool_call_id?, tool?, arguments, command?, diff?, host?, cwd, reason?, side_effect?, unconfined, proposed_amendment?, requested_permissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
+| `approval.request` | `{session_id, turn_id?, kind: "tool"\|"network", approval_id?, tool_call_id?, tool?, arguments, command?, diff?, host?, cwd, reason?, side_effect?, unconfined, proposed_amendment?, session_allowed?, requested_permissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
 | `mcp.elicitation` | `{session_id, turn_id?, server, request_id?, mode?, message, requested_schema?, url?, elicitation_id?, _meta?}` | `{action, content?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}` (`null` = cancelled) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (`null` = cancelled) |
@@ -209,7 +209,9 @@ For a long-running `callback.call` (such as a host tool or registered provider s
 | `deny` | Refuse. |
 | `abort` | Refuse and end the current turn. |
 
-No answer, an invalid answer, a timeout or a disconnect counts as `deny`. A decision value mare does not know is rejected and treated as `deny`. Network access needs an explicit affirmative answer; listeners that abstain do not grant it.
+When `session_allowed` is `false` (protected arguments, or a turn-scoped permission request), mare applies `allow_session` and `allow_amend` as `allow`: one run, or a grant for this turn on a `request_permissions` call. A client should then offer only `allow`, `deny` and `abort`. When the field is absent (older mare), treat it as `true`.
+
+No answer, an invalid answer, a timeout or a disconnect counts as `deny`. One exception delays the disconnect case: when the transport of the connection answering approvals drops while a request is pending (for example a `mare web` page reloads), mare holds the request for a reconnect grace (default 5 s, set with `MARE_APPROVAL_RECONNECT_GRACE_MS`; `0` turns it off) and sends `approval.request` again to the next connection that declares `capabilities.approvals`, in `initialize` or `connection.set_capabilities`. Pending UI requests are held the same way. If none arrives in time, or the turn is cancelled or the session changes first, the request counts as `deny`. Closing the primary stdio connection, which owns the mare process, is not held. A decision value mare does not know is rejected and treated as `deny`. Network access needs an explicit affirmative answer; listeners that abstain do not grant it.
 
 ### Hook answers
 
@@ -225,6 +227,8 @@ mare sends `$/cancel_request {id}` when a callback is no longer active (and acce
 | Policy hooks and `approval.request` | `deny`. |
 | `serial` and `waterfall` hooks | The error propagates to the dispatch. |
 | UI calls | Cancelled. |
+
+A dropped transport reaches these results for `approval.request` and UI calls only after the reconnect grace described under Approvals.
 
 ## Notifications
 

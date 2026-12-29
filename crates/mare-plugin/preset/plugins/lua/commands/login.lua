@@ -69,6 +69,11 @@ return function(ctx, args)
 		local ok, err = pcall(ctx:get("llm").login, ctx:get("llm"), p.name, login_opts)
 		if ok then
 			ui.notify("Logged in to " .. p.name, "success")
+		elseif
+			type(err) == "table"
+			and (err.code == "cancelled" or (type(err.data) == "table" and err.data.cancelled == true))
+		then
+			return
 		else
 			ui.notify(
 				"Login failed: " .. tostring(type(err) == "table" and (err.message or mare.json.encode(err)) or err),

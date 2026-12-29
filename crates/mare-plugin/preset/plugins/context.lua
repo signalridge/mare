@@ -406,6 +406,10 @@ return {
 					stamp = freshness_stamp,
 					invalidate = function()
 						cache = nil
+						-- /skill: and template commands follow the same change (context/slash.lua)
+						if D.sync_commands then
+							D.sync_commands()
+						end
 					end,
 					build = function(model)
 						context.system_prompt(context, ctx, model)

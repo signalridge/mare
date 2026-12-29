@@ -295,3 +295,72 @@ fn rpc_queue_persistence_failure_and_abort_reply_preserve_complete_inputs() {
     rpc.call_raw("shutdown", json!({}), |_| json!(null));
     rpc.wait_exit();
 }
+
+#[test]
+fn rpc_approval_request_says_when_a_reusable_answer_is_applied_as_allow() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = dunce::canonicalize(home.path()).unwrap();
+    let reports = cwd.join("reports");
+    std::fs::create_dir_all(&reports).unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("register-secret.lua"),
+        r#"return { name = "register-secret", apply = function(ctx)
+            KEEP_SECRET = mare.projection.register("RPC_PROTECTED_SECRET_42")
+        end }"#,
+    )
+    .unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(
+        &script,
+        json!([
+            {"tool_calls":[{"name":"request_permissions", "arguments":{
+                "additional_permissions":{"write":[reports]}, "scope":"turn", "justification":"write reports"
+            }}]},
+            {"tool_calls":[{"name":"write", "arguments":{"path":cwd.join("secret.txt"), "content":"RPC_PROTECTED_SECRET_42"}}]},
+            {"tool_calls":[{"name":"write", "arguments":{"path":cwd.join("a.txt"), "content":"x"}}]},
+            {"text":"done"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut cmd = mare_cmd();
+    cmd.args([
+        "--rpc",
+        "--permission",
+        "read-only",
+        "--approval-policy",
+        "ask",
+        "--model",
+        "faux/echo",
+        "--no-session",
+    ])
+    .env("MARE_HOME", home.path())
+    .env("MARE_FAUX_SCRIPT", &script)
+    .current_dir(home.path())
+    .stderr(Stdio::null());
+    let mut c = RpcClient::spawn_cmd(&mut cmd);
+    let init = c
+        .call_raw("initialize", json!({"protocol_version": "3.0", "capabilities":{"approvals":true}}), |_| json!(null));
+    let sid = init["result"]["session"]["session_id"].as_str().expect("session_id").to_string();
+    let mut asked = Vec::new();
+    let mut answer = |m: &serde_json::Value| {
+        if m["method"] == "approval.request" {
+            asked.push((m["params"]["tool"].clone(), m["params"]["session_allowed"].clone()));
+            json!({"decision": "deny"})
+        } else {
+            json!(null)
+        }
+    };
+    let started = c.call_raw("agent.prompt", json!({"session_id":sid,"input":"go"}), &mut answer);
+    let done = c.call_raw("agent.wait", json!({"session_id":sid,"turn_id":started["result"]["turn_id"]}), &mut answer);
+    assert!(done.get("error").is_none(), "{done}");
+    assert_eq!(
+        asked,
+        [(json!("request_permissions"), json!(false)), (json!("write"), json!(false)), (json!("write"), json!(true))],
+        "a turn-scoped request and protected arguments apply allow_session as allow; an ordinary ask honours it"
+    );
+    c.call_raw("shutdown", json!({}), |_| json!(null));
+    c.wait_exit();
+}

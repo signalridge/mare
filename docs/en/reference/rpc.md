@@ -79,6 +79,7 @@ Result:
 | `session_id` | `string` |  |  |
 | `turn_cancelled` | `boolean` |  |  |
 | `turn_id` | `string` |  |  |
+| `wake_pending` | `boolean` |  | A notification is waiting to wake the idle agent into a new turn. |
 
 #### `agent.list_messages`
 
@@ -3410,6 +3411,7 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | `side_effect` | `string \| null` |  | "read" \| "write" \| "external" |
 | `unconfined` | `boolean` |  | runs outside the local sandbox (MCP / RPC-host tools) (default `false`) |
 | `proposed_amendment` | `any` |  | a rule the policy proposes for `allow_amend` (opaque to core) |
+| `session_allowed` | `boolean \| null` |  | false: the host applies `allow_session` / `allow_amend` as `allow` (protected arguments or a turn-scoped permission request), so offer only allow / deny / abort. Absent (older hosts): treat as true. |
 | `requested_permissions` | `PermissionProfile \| null` |  | Explicit permission increment requested by this tool call (read/write paths, network hosts). |
 | `scope` | `PermissionGrantScope \| null` |  | Requested maximum lifetime, when this is a structured permission request. |
 | `origin` | `ApprovalOrigin \| null` |  | Subagent origin metadata when the request originated from a delegated child subagent. |

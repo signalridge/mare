@@ -69,7 +69,7 @@ mare が書き込む実行時状態です。再構築できるセッションイ
 | `mcp-approvals.json` | 保存済みのプロジェクトおよび `$MARE_MCP_CONFIG` の MCP サーバー承認 (サーバー名と設定ハッシュでキー付け)。 |
 | `mcp-disabled.json` | プロジェクトごとに無効化した MCP サーバー。 |
 | `mcp-tools/` | MCP サーバーのツールスキーマキャッシュ。 |
-| `mcp-output/` | 切り詰められた MCP の結果の完全な形。 |
+| `mcp-output/` | 切り詰められた MCP の結果とバイナリの MCP リソースの予備の保存先。`spill` プラグインが無効か保存に失敗したときだけ書き込まれます (通常はセッション所有の `spill-results/` に保存されます)。`spill` プラグインがその `cleanup_period_days` を過ぎたものを削除します。 |
 | `mcp-oauth/<server>-<hash>.json` | MCP サーバーの OAuth トークン。 |
 | `peers/<pid>.json`、`peers/<pid>.sock` | 実行中のセッションのセッションレジストリとピアソケット。終了時に削除され、古いエントリは整理されます。[RPC](../integrate/rpc.md) を参照。 |
 | `pgroups/` | mare が起動したプロセスグループのレジストリ。クラッシュ後の後始末に使います。 |

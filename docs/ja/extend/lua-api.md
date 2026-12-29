@@ -35,7 +35,7 @@
 | `ctx.agent:continue(opts)` | Resume an interrupted turn or run queued inputs (`steer` and `follow_up`). |
 | `ctx.agent:delete_queued(input_id)` | Remove one queued input item by `input_id`. |
 | `ctx.agent:enqueue(input, owner, opts)` | Durably enqueue an input item into the active session inbox without starting a turn, returning a receipt scoped to the active session owner. |
-| `ctx.agent:get()` | Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `model`, `effort`, `activity`). |
+| `ctx.agent:get()` | Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `wake_pending`, `model`, `effort`, `activity`). |
 | `ctx.agent:input_turn(input_id)` | Return the `turn_id` that claimed a queued `input_id` in the current session, independent of model context compaction. |
 | `ctx.agent:interrupted()` | True when the conversation context ends mid-turn and the loop can resume via `continue()`. |
 | `ctx.agent:list_messages(opts)` | Current conversation messages visible to the model (optionally paginated by cursor and limit). |
@@ -984,8 +984,8 @@
 |---|---|
 | `mare.fs.resolve(p)` |  |
 | `mare.fs.relative(p)` | `p` without the working directory in front when it lies below it, else `p` as given (Windows: separators, case and `\\?\` folded; canonical forms compared as a fallback). |
-| `mare.fs.read(p, opts)` | Read all bytes of `p`, returning `content` on success or `nil, err, kind` on failure. Failure kinds (`mare.FsErrorKind`): `"denied"` (explicit `opts.policies` refusal), `"too_large"` (exceeded `max_bytes`), `"not_found"`, `"already_exists"` (`create_new` conflict), `"not_text"` (invalid UTF-8 in `read_window`), `"io_failed"` (`EACCES`, `ELOOP`, `ENOTDIR`, non-regular file). Active tool execution context policy refusals and malformed arguments raise a Lua error. |
-| `mare.fs.read_window(p, opts)` | Read a 1-based line slice of `p`, returning `{lines, total, size, hash, truncated, truncated_lines}` or `nil, err, kind`. Active tool execution context policy refusals and malformed arguments raise a Lua error. |
+| `mare.fs.read(p, opts)` | Read all bytes of `p`, returning `content` on success or `nil, err, kind` on failure. Failure kinds (`mare.FsErrorKind`): `"denied"` (explicit `opts.policies` refusal), `"too_large"` (exceeded `max_bytes`), `"not_found"`, `"already_exists"` (`create_new` conflict), `"not_text"` (invalid UTF-8 in `read_window`, or invalid UTF-16 in a file with a UTF-16 BOM), `"io_failed"` (`EACCES`, `ELOOP`, `ENOTDIR`, non-regular file). Active tool execution context policy refusals and malformed arguments raise a Lua error. |
+| `mare.fs.read_window(p, opts)` | Read a 1-based line slice of `p`, returning `{lines, total, size, hash, truncated, truncated_lines, encoding}` or `nil, err, kind`. A file starting with a UTF-16LE/BE byte order mark is decoded strictly to UTF-8 lines without the BOM; `size`, `hash` and `max_bytes` stay over the raw bytes. Active tool execution context policy refusals and malformed arguments raise a Lua error. |
 | `mare.fs.write(p, data, opts)` | Write `data` to `p`, returning `true` on success or `nil, err, kind` on failure. Active tool execution context policy refusals and malformed arguments raise a Lua error. `sync_boundary`: for atomic writes, also sync ancestor entries up to this vouched durable directory. `atomic`: temp file + fsync + rename (keeps an existing file's permissions); `create_new`: fail if the path exists (with atomic: hard-linked into place, never clobbers). |
 | `mare.fs.realpath(p)` | Canonical path (symlinks resolved), or the absolute path when it doesn't exist yet. |
 | `mare.fs.resolve_path(path, base)` | Resolve the logical and physical forms of a path, failing if its identity is ambiguous. `case_insensitive` reports best-effort directory/filesystem ASCII case-insensitivity (defaulting to `true` when indeterminate on Windows, and `false` on Unix). |
@@ -997,7 +997,7 @@
 | `mare.fs.git_branch(p)` | Synchronously read the current Git branch name (or 7-character detached HEAD commit prefix) by walking upward from `p` (default: working directory) to the nearest validated `.git` directory or gitfile and reading `HEAD`. Returns nil outside a Git repository or at an invalid `.git` file. Inside a tool call, an unreadable metadata path raises like the other fs functions. |
 | `mare.fs.stat(p, opts)` | Inspect `p` metadata. When `strict` is false/omitted, unreadable or policy-denied targets return `nil` (active tool execution context denials still raise unless `strict = true`). When `strict` is true, failures return `nil, err, kind`. Malformed arguments raise a Lua error. |
 | `mare.fs.identity(p)` | Stable cross-platform file identity (`dev:ino` on Unix; volume/index on Windows) when `p` exists. |
-| `mare.fs.sniff(p)` | Async bounded content sniff for `p` (`binary`, `"text"`/`"empty"`/`"image"`/`"pdf"`/`"binary"`, and byte `size`). |
+| `mare.fs.sniff(p)` | Async bounded content sniff for `p` (`binary`, `"text"`/`"empty"`/`"image"`/`"pdf"`/`"binary"`, and byte `size`). A UTF-16LE/BE byte order mark makes it text (`kind` `"UTF-16LE text"`/`"UTF-16BE text"`, `encoding` `"utf-16le"`/`"utf-16be"`) unless the decoded start holds a NUL character; `encoding` is absent otherwise. |
 | `mare.fs.mkdir(p)` |  |
 | `mare.fs.remove(p, recursive)` |  |
 | `mare.fs.rename(a, b)` |  |
@@ -1331,7 +1331,7 @@
 | `mare.spill.inherits(child_session_id, ancestor_session_id)` | Return whether `child_session_id` equals or inherits from `ancestor_session_id`. |
 | `mare.spill.save_bytes(session_id, bytes, opts)` | Persist raw bytes (including NUL/non-UTF-8); at most 8 MiB per call. Same spill_ids, owner checks, permission policy, cancellation cleanup and explicit delete as text save. |
 | `mare.spill.read_bytes(spill_id, opts)` | Read a byte page without text decoding. Cursor is zero-based, beyond EOF is refused. Default limit 1 MiB, maximum 8 MiB. EOF returns empty bytes, more=false. Text read still rejects non-UTF-8; byte read works for both text and binary output. No image/MIME inference. Inside a confined call, `opts.session_id` may only equal the active context session; passing a different session fails with `denied`. |
-| `mare.spill.new_local(opts)` | Construct an owned local backend, using the same text/binary I/O and permissions. Relative root resolves against the host session cwd, fixed at construction. cleanup_period_days defaults to 30; integer 0 disables cleanup. A one-shot background sweep removes only strictly expired managed private regular files, never follows links, preserves active directories and reports failures as warnings without blocking saves. Maintenance freezes its originating policy and optional cancellation token; it never reads a later wider global policy. Supply the operation token when constructing inside cancelable work; an available execution-context cancel token is inherited by default. Reads never start maintenance. Call dispose from the owning context's ctx:effect cleanup; cached methods then reject calls. Reconstructing the same root permits reading its surviving session-owned spill objects. |
+| `mare.spill.new_local(opts)` | Construct an owned local backend, using the same text/binary I/O and permissions. Relative root resolves against the host session cwd, fixed at construction. cleanup_period_days defaults to 30; integer 0 disables cleanup. A one-shot background sweep removes only strictly expired managed private regular files, never follows links, preserves active directories and reports failures as warnings without blocking saves. `sweep_bash_spills` (default: on when `root` is not given) extends that sweep to the `<state>/spill` bash spill logs and the `<state>/mcp-output` files of `mare.mcp.spill`. Maintenance freezes its originating policy and optional cancellation token; it never reads a later wider global policy. Supply the operation token when constructing inside cancelable work; an available execution-context cancel token is inherited by default. Reads never start maintenance. Call dispose from the owning context's ctx:effect cleanup; cached methods then reject calls. Reconstructing the same root permits reading its surviving session-owned spill objects. |
 
 ## mare.state
 
@@ -1667,7 +1667,7 @@
 | `ui.theme(colors)` |  |
 | `ui.clear()` |  |
 | `ui.exit(opts)` | Leave mare. Without `force`, an exit guard (`ui.exit_guard`) gets to ask first. |
-| `ui.exit_guard(on)` | While on, a user's exit (quit keys, /exit) emits `app/exit-requested` instead of quitting; the guard's owner calls `ui.exit{ force = true }` once confirmed (the jobs plugin does this while background jobs run). |
+| `ui.exit_guard(on)` | While on, a user's exit (quit keys, /exit) emits `app/exit-requested` instead of quitting; the guard's owner calls `ui.exit{ force = true }` once confirmed (the jobs plugin does this while background jobs, subagents or workflow runs are running). |
 | `ui.render_text(node, width)` |  |
 | `ui.style(name, spec)` | Set (or with one argument, read) a named style. |
 | `ui.styles()` |  |

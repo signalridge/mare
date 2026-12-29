@@ -219,7 +219,7 @@ return function(D)
 			local i = lio.choose("OpenAI login", items)
 			method = i and items[i] and items[i].method
 			if not method then
-				lib.fail("llm.login_failed", "login cancelled")
+				lib.fail("llm.login_failed", "login cancelled", { cancelled = true })
 			end
 		end
 		if method == "auto" then

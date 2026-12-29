@@ -405,6 +405,11 @@ esac
 
 step "acceptance selftests" python3 scripts/test_accept.py
 step "test home selftests" python3 scripts/test_nextest_test_home.py
+if [ "$is_windows" -eq 1 ]; then
+	na "release tooling selftests" "Linux/macOS only"
+else
+	step "release tooling selftests" python3 -m unittest scripts/test_prerelease_explore.py scripts/test_bench_protocol.py
+fi
 step "third-party notices" sh -c 'python3 scripts/check_notices.py --self-test && python3 scripts/check_notices.py'
 step "file size ratchet" sh -c 'python3 scripts/check_file_size.py --self-test && python3 scripts/check_file_size.py'
 if [ "$is_windows" -eq 1 ]; then

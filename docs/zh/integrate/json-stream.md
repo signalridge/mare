@@ -83,8 +83,8 @@ mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="item/d
 
 | 字段 | 含义 |
 |---|---|
-| `text` | 最终的助手文本。 |
-| `usage` | token 计数，以及用量插件报告了费用时的 `cost`。 |
+| `text` | 最终的助手文本：后台任务把智能体唤醒出更多轮次时，是最后一轮的文本。 |
+| `usage` | 整个运行的 token 计数，以及用量插件报告了费用时的 `cost`。 |
 | `error` | 运行失败时的结构化错误对象 `{code, message, data?}`。 |
 | `exit_code` | 进程退出码。 |
 | `reason` | 运行结束的原因。 |
@@ -111,6 +111,7 @@ mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="item/d
 - 记录由单一写入方按顺序写入，每条记录都先刷新，下一条才会被接纳。
 - 事件顺序就是智能体产生它们的顺序。`lagged` 标记在序列中保持其位置。
 - `settled.exit_code` 等于进程退出码。
+- 后台子智能体、工作流运行和任务会让运行保持打开：它们的完成通知唤醒的每个轮次都像第一轮一样输出（其 `turn/started` 带 `trigger: "notification"`），`settled` 只在最后一轮之后写一次，带有该轮的文本和退出码。永不结束的后台任务会让流一直保持打开，直到 `--timeout` 或 SIGINT。见 [无界面模式](../use/headless.md)。
 - 如果读取方消失了（`mare --json ... | head`），mare 会停止这一轮，而不是为无人读取的输出白白消耗 token，并以 141 退出。
 - `--timeout` 既涵盖智能体的工作，也涵盖输出的送达。如果读取方永久阻塞，流可能在没有 `settled` 记录的情况下结束，同时在标准错误上给出消息，并以非零退出码退出。请将缺失的 `settled` 视为运行失败。
 - 第一次 SIGINT 会取消这一轮，并仍然写入 reason 为 `interrupted` 的 `settled`。第二次会立即以退出码 130 退出，且没有 `settled`。

@@ -110,7 +110,9 @@ fn wrap_line_inner(line: &Line, width: usize, indent: &[Span], break_urls: bool)
         }
     }
     let mut lines: Vec<Line> = Vec::new();
-    let mut cur = Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority };
+    // rows after the first continue it (a soft wrap); `space` and `indent` are settled below
+    let next_row = || Line { soft_wrap: Some(SoftWrap { space: false, indent: 0, pad: 0 }), ..Line::blank_like(line) };
+    let mut cur = Line { soft_wrap: line.soft_wrap, ..Line::blank_like(line) };
     let mut cur_w = 0usize;
     let mut first = true;
     let mut i = 0;
@@ -150,19 +152,15 @@ fn wrap_line_inner(line: &Line, width: usize, indent: &[Span], break_urls: bool)
         if toks[i].space {
             // drop the space at a wrap point
             i += 1;
-            lines.push(std::mem::replace(
-                &mut cur,
-                Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority },
-            ));
+            let mut next = next_row();
+            next.soft_wrap = Some(SoftWrap { space: true, indent: 0, pad: 0 });
+            lines.push(std::mem::replace(&mut cur, next));
             cur_w = 0;
             first = false;
             continue;
         }
         if cur_w > 0 && word_w <= avail_for_next(width, indent_w) {
-            lines.push(std::mem::replace(
-                &mut cur,
-                Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority },
-            ));
+            lines.push(std::mem::replace(&mut cur, next_row()));
             cur_w = 0;
             first = false;
             continue;
@@ -172,10 +170,7 @@ fn wrap_line_inner(line: &Line, width: usize, indent: &[Span], break_urls: bool)
         // whole and the terminal soft-wraps it; the live area cuts it with `…`
         if is_url {
             if cur_w > 0 {
-                lines.push(std::mem::replace(
-                    &mut cur,
-                    Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority },
-                ));
+                lines.push(std::mem::replace(&mut cur, next_row()));
                 first = false;
             }
             for t in &toks[i..j] {
@@ -189,10 +184,7 @@ fn wrap_line_inner(line: &Line, width: usize, indent: &[Span], break_urls: bool)
         while i < j {
             let avail = if first { width } else { width.saturating_sub(indent_w).max(1) };
             if cur_w + toks[i].w > avail && cur_w > 0 {
-                lines.push(std::mem::replace(
-                    &mut cur,
-                    Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority },
-                ));
+                lines.push(std::mem::replace(&mut cur, next_row()));
                 cur_w = 0;
                 first = false;
                 continue;
@@ -205,10 +197,20 @@ fn wrap_line_inner(line: &Line, width: usize, indent: &[Span], break_urls: bool)
     if !cur.spans.is_empty() || lines.is_empty() {
         lines.push(cur);
     }
-    // trim trailing spaces and apply indent to continuation lines
+    // trim trailing spaces and apply indent to continuation lines; a row after trimmed spaces
+    // joins its row above with a space when copied
+    let mut trimmed_above = false;
     for (n, l) in lines.iter_mut().enumerate() {
+        if n > 0
+            && let Some(wrap) = &mut l.soft_wrap
+        {
+            wrap.space |= trimmed_above;
+            wrap.indent = u16::try_from(indent_w).unwrap_or(u16::MAX);
+        }
+        trimmed_above = false;
         if let Some(last) = l.spans.last_mut() {
             let trimmed = last.text.trim_end_matches(' ').len();
+            trimmed_above = trimmed < last.text.len();
             last.text.truncate(trimmed);
         }
         if n > 0 && !indent.is_empty() {

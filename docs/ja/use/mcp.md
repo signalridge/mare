@@ -76,7 +76,7 @@ MCP プラグインのオプションは、`tier` (既定は `deferred`)、`star
 
 ## プロジェクトのサーバーを承認する
 
-`$MARE_MCP_CONFIG`、`.mcp.json`、`.mare/mcp.json` のサーバーは、承認するまで起動しません。リポジトリを開いただけで、そのコマンドが実行されてはならないためです。承認は、サーバー名とハッシュの組で `~/.local/state/mare/mcp-approvals.json` に記憶されます。ハッシュの対象には、実行・認証・トランスポート・公開設定の各フィールド (`command`、`args`、`env`、`env_file`、`env_include`、`env_exclude`、`cwd`、`url`、`headers`、`env_http_headers`、`bearer_token`、`bearer_token_env_var`、`oauth`、`tls`、`type`、`tier`、`tools`、`enabled_tools`、`disabled_tools`、`enabled`、`required`、`description`、および部分的なプロジェクトオーバーレイ) が含まれます。これらを変更するとハッシュが変わり、再度承認を求められます。プロジェクトの stdio サーバーには、プロジェクトが [信頼](permissions.md) されていることも必要です。
+`$MARE_MCP_CONFIG`、`.mcp.json`、`.mare/mcp.json` のサーバーは、承認するまで起動しません。リポジトリを開いただけで、そのコマンドが実行されてはならないためです。承認は、サーバー名とハッシュの組で `~/.local/state/mare/mcp-approvals.json` に記憶されます。ハッシュの対象には、実行・認証・トランスポート・公開設定の各フィールド (`command`、`args`、`env`、`env_file`、`env_include`、`env_exclude`、`cwd`、`url`、`headers`、`env_http_headers`、`bearer_token`、`bearer_token_env_var`、`oauth`、`tls`、`type`、`tier`、`tools`、`enabled_tools`、`disabled_tools`、`enabled`、`required`、`description`、および部分的なプロジェクトオーバーレイ) が含まれます。これらを変更するとハッシュが変わり、再度承認を求められます。プロジェクトの stdio サーバーには、プロジェクトが [信頼](permissions.md) されていることも必要です。`fs_protect` を報告するバックエンドでは、サンドボックス内のコマンドは既存のプロジェクトの `.mcp.json` を変更できませんが、存在しない `.mcp.json` は作成できます。そのサーバーもこの承認を待ちます ([権限](permissions.md) を参照)。
 
 - 対話型: `/mcp enable <server>`、または `/mcp` でサーバーを選んで Enable を選びます。
 - ヘッドレス: `--approve-mcps` を渡すとすべてを承認します。同じ記憶された承認が `mcp-approvals.json` に書き込まれるため、以降の実行 (ヘッドレスでも対話型でも) では、ハッシュが変わるまで再確認なしでそれらのサーバーが起動します。

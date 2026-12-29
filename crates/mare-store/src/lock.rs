@@ -210,13 +210,7 @@ pub(crate) fn file_id(f: &File) -> std::io::Result<(u64, u64)> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
-        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-        // SAFETY: a valid handle owned by `f`; `info` is a properly sized out parameter
-        if unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut info) } == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
+        let info = by_handle_information(f)?;
         Ok((info.dwVolumeSerialNumber as u64, ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64))
     }
     #[cfg(not(any(unix, windows)))]
@@ -224,6 +218,32 @@ pub(crate) fn file_id(f: &File) -> std::io::Result<(u64, u64)> {
         let _ = f;
         Ok((0, 0))
     }
+}
+
+#[cfg(windows)]
+fn by_handle_information(
+    f: &File,
+) -> std::io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid handle owned by `f`; `info` is a properly sized out parameter
+    if unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(info)
+}
+
+/// The number of hard links (directory entries) naming the file at `path`, following a final
+/// symlink like `std::fs::metadata`. Unix callers read `MetadataExt::nlink`; on Windows std's
+/// `number_of_links` is unstable, so this asks the handle (`nNumberOfLinks`), opened with no
+/// access rights the way `std::fs::metadata` does. None when the file can't be opened.
+#[cfg(windows)]
+pub fn link_count(path: &Path) -> Option<u32> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    let file = OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path).ok()?;
+    by_handle_information(&file).ok().map(|info| info.nNumberOfLinks)
 }
 
 /// The identity of the file at `path` as "dev:ino" (Windows: "volume:index"), for keys that must

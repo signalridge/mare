@@ -48,6 +48,12 @@ If the reader of stdout goes away (`... | head`), mare stops the run instead of 
 
 For a long-lived two-way connection use `--rpc` instead; see [RPC](../integrate/rpc.md).
 
+### Background work
+
+A background subagent, workflow run or background shell job that the prompt starts keeps the run open. When it finishes, its completion notice wakes the agent into a new turn, as in the TUI, and the run ends once nothing is running and no notice is waiting. That last turn's answer is the result: `-p` prints only that answer, and in `--json` each woken turn's events are streamed and `settled` comes once, at the end, with the last turn's text and exit code. Token counts in `settled.usage` cover every turn of the run. If a woken turn fails, the run fails.
+
+A background job that never ends (a dev server, a watcher) keeps the run open until `--timeout` or Ctrl+C, and so does a job whose wake-ups are used up (`jobs.max_wakeups`) until it ends. A run with `--output-schema` ends after the prompt's own turn, because a woken turn is not constrained by the schema; whatever still runs in the background is stopped.
+
 ### Structured output (`--output-schema`)
 
 Pass `--output-schema FILE` in headless mode (`-p` or `--json`) to constrain the final answer to a JSON Schema and validate it before exiting.
@@ -89,7 +95,7 @@ Validation and error semantics:
 | Option | Effect |
 | --- | --- |
 | `--max-turns N` | Stop after `N` model turns in one prompt. Exit code 4. |
-| `--timeout DURATION` | Stop the run after this long. Accepts `90`, `90s`, `1500ms`, `5m`, `1h`. Exit code 4. Headless only. |
+| `--timeout DURATION` | Stop the run after this long, including the wait for background work. Accepts `90`, `90s`, `1500ms`, `5m`, `1h`. Exit code 4. Headless only. |
 | `--output-schema FILE` | Validate the final response against a JSON Schema file (`structured` field in `--json`). Headless only. |
 | `--tools a,b` | Offer the model only these tools, for example `--tools read,ls`. |
 | `--exclude-tools TOOLS` | Exclude matching tools (repeatable or comma-separated; supports `*` globs), for example `--exclude-tools bash,write`. Excluded tools are hidden from requests and refused at execution. |

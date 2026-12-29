@@ -146,7 +146,7 @@ mare.setup {
 }
 ```
 
-よく使うフィールドは、`name`、`context_window`、`max_output`、`reasoning`、`efforts`、`input` (`{ "text", "image" }` のようなリスト)、`cost` (`input`、`output`、`cache_read`。100 万トークンあたり) です。それ以外で情報のないモデルには、設定するまで 1,000,000 トークンのコンテキストウィンドウと 16,384 の最大出力が割り当てられます。コンテキストウィンドウは重要です。[自動コンパクション](sessions.md) はこれを基準に発動します。
+よく使うフィールドは、`name`、`context_window`、`max_output`、`reasoning`、`efforts`、`input` (`{ "text", "image" }` のようなリスト)、`cost` (`input`、`output`、`cache_read`、`cache_write`、`cache_write_1h`。100 万トークンあたり。加えて `tiers`: キャッシュ分を含むプロンプトが `size` を超えるリクエストの価格を表す `{ size = ..., input = ..., ... }` のリスト) です。それ以外で情報のないモデルには、設定するまで 1,000,000 トークンのコンテキストウィンドウと 16,384 の最大出力が割り当てられます。コンテキストウィンドウは重要です。[自動コンパクション](sessions.md) はこれを基準に発動します。コンテキストウィンドウの半分を超える `max_output` は、組み込みの値でも、プロバイダーの一覧の値でも、プロバイダーと一緒に宣言した値でも半分まで下げられ、残りは会話に使われます。`models` で設定した値はそのまま使われます。
 
 プロバイダーのモデル一覧がモデルに `max_context_window` を示す場合 (ChatGPT の一覧は示します)、それを超えて設定した `context_window` はその値まで下げられます。これは一覧上のすべてのモデルに当てはまり、mare に組み込みエントリのないモデル (お使いの mare より後に公開されたモデルなど) も含みます。そのモデルの `models` のエントリは設定したフィールドだけを上書きし、残りは一覧の値のままです。そのようなモデルが一覧から消えるか、ログアウトすると、上記の情報のないモデル向けの既定値に戻ります。
 
@@ -198,6 +198,8 @@ mare -m claude-proxy/claude-sonnet-5-6
 ```
 
 4 つのワイヤー共通の主なフィールド: 認証のないサーバー向けの `no_key = true`、モデル一覧取得 (`GET /models` や `GET /v1/models`) を無効化する `list_models = false`、`api_key`、`api_key_env`、`default_model`、`default_context`、`default_max_output`、`default_reasoning`、`key_prefixes`、`models_dev` (models.dev のプロバイダー ID、または補完を無効化する `false`)、`headers`、`query_params`、`retries`、`stream_idle_timeout_ms`、`connect_timeout_ms`、`drop_fields`、`transport`、`proxy`。`anthropic` (`anthropic-messages`) エンドポイントでは、プロバイダー単位の `auth` (`"x-api-key"` または `"bearer"`)、`replay_unsigned_reasoning`、`fine_grained_tool_streaming`、`reasoning_budgets`、`reasoning_display`、`supports_long_cache_retention`、および明示的に有効化する `tool_update = "addition_only"` (カスタムエンドポイントでは既定で無効) も利用できます。WebSocket (`transport = "websocket"`) を使う `responses` (`openai-responses`) エンドポイントでは、`incremental = true` にすると、前回のリクエストに追記するだけのリクエストは新しい項目だけを `previous_response_id` 付きで送ります (既定は無効。サーバー側の対応が必要で、HTTP では常に完全な入力を送ります)。`providers.openai` ではこのフィールドが `provider-openai` のオプション `incremental` より優先されます。このオプションが既定で有効になるのは `api.openai.com` と `chatgpt.com` だけです。`chat` (`openai-chat`) エンドポイントではさらに、`dialect` (`"deepseek"`、`"openrouter"`、`"kimi"`、`"cerebras"`、`"zai"`、`"together"`、`"qwen"` など)、`effort_param` (`"reasoning_effort"` または `"openrouter"`)、`reasoning_format`、`max_tokens_key` (`"max_tokens"` または `"max_completion_tokens"`、既定は `"max_tokens"`)、`cache_control_format`、`needs_reasoning_placeholder`、およびモデル単位の `structured_output` (`false` の場合は `output_schema` リクエストを `json_schema` から `{ type = "json_object" }` へフォールバックして調整履歴に記録) によりプロバイダー名に依存せずプロトコル固有の挙動を指定できます。より具体的なフィールドが `dialect` に優先し、その次にホストやモデル ID からの自動判定が適用されます。
+
+新しいプロバイダーでも組み込みプロバイダーへのオーバーレイでも、`mare.provider` の `headers` と `query_params` の各値は `api_key` と同じく環境変数やコマンドを指定でき、リクエストのたび (モデル一覧の取得を含む) に解決されます。大文字・数字・`_` だけからなり英字で始まる文字列 (`"MY_TENANT"` など) は環境変数名として読み取られ、その変数が未設定または空のときはそのヘッダーやパラメーターを送りません。`{ env = "NAME" }` は変数を明示的に読み取り、未設定のときは送りません。`{ cmd = { ... }, refresh_interval_ms = n }` はコマンドの出力の前後の空白を除いて送り、コマンドが失敗したか何も出力しなかったときは送りません。それ以外の文字列はそのまま送ります。
 
 ### オーバーレイと地域エンドポイント
 

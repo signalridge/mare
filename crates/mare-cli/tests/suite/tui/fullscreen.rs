@@ -482,3 +482,207 @@ async fn fullscreen_dock_height_change_and_external_output_reuse_finished_block_
     })
     .await;
 }
+
+/// The wheel over an approval scrolls its diff and never moves the highlighted decision, so the
+/// next Enter still answers with the choice the user saw (and a typed-ahead guard stays armed).
+/// Ported from Kimi apps/kimi-code/test/tui/components/dialogs/approval-panel-element.test.ts:480-500
+/// (the wheel scrolls, the choice stays) and dim crates/dim-cli/src/ui/render/fullscreen.rs:3749
+/// (an overlay owns the wheel).
+#[tokio::test]
+async fn fullscreen_wheel_over_an_approval_scrolls_the_diff_not_the_decision() {
+    local(async {
+        let content: String = (1..=60).map(|i| format!("wheel-row-{i:02}\n")).collect();
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "a.txt", "content": content } }] },
+            { "text": "wrote a" },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "b.txt", "content": content } }] },
+            { "text": "wrote b" }
+        ]);
+        let cfg = json!({
+            "reduce_motion": true,
+            "terminal": { "alternate_screen": "always" },
+            "plugins": { "permissions": { "enabled": true, "preset": "read-only" } }
+        });
+        let mut t = Term::with(script, cfg, 80, 30).await;
+        let cwd = t._env.cwd.clone();
+        t.submit("write a").await;
+        t.until("the approval with its diff", |s| s.contains("1 of 5") && s.contains("wheel-row-01")).await;
+        for _ in 0..3 {
+            t.vt.mouse(MouseEventKind::ScrollDown, 20, 10);
+        }
+        t.step().await;
+        let scrolled = t.screen();
+        assert!(scrolled.contains("1 of 5"), "the wheel must not move the decision:\n{scrolled}");
+        assert!(!scrolled.contains("wheel-row-01"), "the wheel must scroll the diff:\n{scrolled}");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert!(cwd.join("a.txt").exists(), "Enter answers with \"Allow once\"");
+
+        // a typed key arms the approval guard; the wheel must not disarm it
+        t.submit("write b").await;
+        t.until("the second approval", |s| s.contains("1 of 5") && s.contains("b.txt")).await;
+        t.key(KeyCode::Char('z'), Modifiers::NONE);
+        t.step().await;
+        for _ in 0..3 {
+            t.vt.mouse(MouseEventKind::ScrollDown, 20, 10);
+        }
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        t.step().await;
+        assert!(t.screen().contains("1 of 5"), "a guarded Enter must not answer:\n{}", t.screen());
+        assert!(!cwd.join("b.txt").exists(), "nothing was decided yet");
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.idle().await;
+        assert!(cwd.join("b.txt").exists(), "y still answers the approval");
+    })
+    .await;
+}
+
+/// Fullscreen owns every row, so a fenced code line wider than the pane is wrapped instead of cut
+/// with `…`: its tail stays on screen (inline mode leaves it to the terminal's soft-wrap).
+/// Ported from dim crates/dim-cli/src/ui/render/markdown.rs:896-901 and Codex
+/// codex-rs/tui/src/transcript_view/text_tests.rs:18-50 (a wrapped code block in the owned view).
+#[tokio::test]
+async fn fullscreen_wraps_a_code_line_wider_than_the_pane() {
+    local(async {
+        let reply = format!("Run this:\n\n```sh\nprintf {}TAILMARKER42\n```\n\ndone", "a".repeat(70));
+        let mut t = Term::fullscreen(json!([{ "text": reply }]), 60, 16).await;
+        t.submit("show me").await;
+        t.idle().await;
+        t.until("the reply", |s| s.contains("done")).await;
+        t.vt.dismiss_notices();
+        t.step().await;
+        let screen = t.screen();
+        let joined: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(joined.contains(&format!("printf{}TAILMARKER42", "a".repeat(70))), "{screen}");
+        assert!(!screen.lines().any(|l| l.contains("aaaa") && l.contains('…')), "no code row may be cut:\n{screen}");
+    })
+    .await;
+}
+
+/// Screen `(row, col)` of the first occurrence of `needle` (columns in cells; ASCII screens).
+fn find_on_screen(screen: &str, needle: &str) -> (u16, u16) {
+    let (row, line) = screen.lines().enumerate().find(|(_, l)| l.contains(needle)).expect(needle);
+    (row as u16, line[..line.find(needle).unwrap()].chars().count() as u16)
+}
+
+/// A drag across a soft-wrapped paragraph, a hard-broken path and a wrapped code line copies each
+/// as the line it came from, not with a newline at every screen row. Ported from Codex
+/// codex-rs/tui/src/transcript_view/text_tests.rs:18-31 and Kimi
+/// packages/pi-tui/test/tui-dom-selection.test.ts:245.
+#[tokio::test]
+async fn fullscreen_drag_copies_wrapped_rows_without_hard_newlines() {
+    local(async {
+        let sentence = "Startwrap alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima endwrap";
+        let path = "/srv/data/very-long-directory-name/another-long-segment/file-endpath.txt";
+        let code = format!("printf '%s'  {}  endcode", "--opt=val ".repeat(5));
+        let reply = format!("{sentence}\n\n{path}\n\n```sh\n{code}\n```\n");
+        let mut t = Term::fullscreen(json!([{ "text": reply }]), 40, 30).await;
+        t.submit("wrap").await;
+        t.idle().await;
+        t.until("the reply", |s| s.contains("endwrap") && s.contains("endcode")).await;
+        let screen = t.screen();
+        for (first, last, want) in
+            [("Startwrap", "endwrap", sentence), ("/srv", "endpath.txt", path), ("printf", "endcode", code.as_str())]
+        {
+            let (r0, c0) = find_on_screen(&screen, first);
+            let (r1, c1) = find_on_screen(&screen, last);
+            assert!(r1 > r0, "{first} must wrap:\n{screen}");
+            t.vt.mouse(MouseEventKind::Down(MouseButton::Left), c0, r0);
+            t.vt.mouse(MouseEventKind::Drag(MouseButton::Left), c1 + last.len() as u16 - 1, r1);
+            t.step().await;
+            assert_eq!(t.vt.selection_text().as_deref(), Some(want), "screen:\n{screen}");
+            t.vt.mouse(MouseEventKind::Up(MouseButton::Left), c1 + last.len() as u16 - 1, r1);
+            t.step().await;
+        }
+    })
+    .await;
+}
+
+/// The screen row of the composer's top border (the first dock row below the transcript).
+fn composer_top_row(screen: &str) -> u16 {
+    screen.lines().enumerate().filter(|(_, l)| l.contains('╭') && l.contains('╮')).map(|(i, _)| i).last().unwrap()
+        as u16
+}
+
+/// A drag held past the transcript's last row scrolls it and keeps extending the selection, so
+/// more than one screen can be copied; dragging along an edge row without leaving it does not
+/// scroll. Ported from Codex codex-rs/tui/src/transcript_view_tests.rs:940
+/// (`selecting_within_an_edge_row_does_not_start_selection_autoscroll`) and dim
+/// crates/dim-cli/src/ui/render/fullscreen.rs:1038-1042 (an edge drag scrolls one row).
+#[tokio::test]
+async fn fullscreen_drag_past_the_viewport_edge_scrolls_and_selects_beyond_one_screen() {
+    local(async {
+        let mut t = Term::fullscreen(json!([{ "text": long_reply("sel", 60) }]), 80, 16).await;
+        t.submit("long").await;
+        t.idle().await;
+        t.until("tail visible", |s| s.contains("sel-line-60")).await;
+        t.key(KeyCode::Home, Modifiers::CONTROL);
+        t.until("top visible", |s| s.contains("sel-line-05")).await;
+        let screen = t.screen();
+        assert!(!screen.contains("sel-line-25"), "{screen}");
+        let dock = composer_top_row(&screen);
+
+        // along the viewport's last row only: no scroll
+        let edge = screen.lines().enumerate().filter(|(_, l)| l.contains("sel-line-")).last().unwrap().0 as u16;
+        t.vt.mouse(MouseEventKind::Down(MouseButton::Left), 2, edge);
+        for col in 3..12 {
+            t.vt.mouse(MouseEventKind::Drag(MouseButton::Left), col, edge);
+        }
+        t.step().await;
+        assert!(t.screen().contains("sel-line-01"), "an edge-row drag must not scroll:\n{}", t.screen());
+        t.vt.mouse(MouseEventKind::Up(MouseButton::Left), 12, edge);
+        t.step().await;
+
+        let (r5, c5) = find_on_screen(&screen, "sel-line-05");
+        t.vt.mouse(MouseEventKind::Down(MouseButton::Left), c5, r5);
+        t.vt.mouse(MouseEventKind::Drag(MouseButton::Left), 10, r5 + 1);
+        for _ in 0..25 {
+            t.vt.mouse(MouseEventKind::Drag(MouseButton::Left), 20, dock);
+            t.step().await;
+        }
+        let copied = t.vt.selection_text().expect("a held selection");
+        assert!(copied.starts_with("sel-line-05"), "{copied}");
+        for i in 6..=25 {
+            assert!(copied.contains(&format!("sel-line-{i:02}\n")), "line {i} missing:\n{copied}");
+        }
+        assert!(t.screen().contains("sel-line-30"), "the drag scrolled the transcript:\n{}", t.screen());
+        t.vt.mouse(MouseEventKind::Up(MouseButton::Left), 20, dock);
+        t.step().await;
+        assert!(!t.vt.selecting(), "release copies and ends the selection");
+    })
+    .await;
+}
+
+/// The wheel during a held drag scrolls the transcript and keeps the selection; the next drag
+/// extends it to the row then under the pointer. Ported from Kimi
+/// packages/pi-tui/test/tui-dom-selection.test.ts:1394 and Codex
+/// codex-rs/tui/src/transcript_view_tests.rs:1028 (the wheel pauses autoscroll until the next drag).
+#[tokio::test]
+async fn fullscreen_wheel_during_a_held_drag_keeps_the_selection() {
+    local(async {
+        let mut t = Term::fullscreen(json!([{ "text": long_reply("whl", 60) }]), 80, 16).await;
+        t.submit("long").await;
+        t.idle().await;
+        t.until("tail visible", |s| s.contains("whl-line-60")).await;
+        t.key(KeyCode::Home, Modifiers::CONTROL);
+        t.until("top visible", |s| s.contains("whl-line-03")).await;
+        let screen = t.screen();
+        let (r3, c3) = find_on_screen(&screen, "whl-line-03");
+        t.vt.mouse(MouseEventKind::Down(MouseButton::Left), c3, r3);
+        t.vt.mouse(MouseEventKind::Drag(MouseButton::Left), 20, r3 + 2);
+        t.step().await;
+        let before = t.vt.selection_text().expect("a held selection");
+        t.vt.mouse(MouseEventKind::ScrollDown, 20, r3 + 2);
+        t.step().await;
+        assert!(t.vt.selecting(), "the wheel must not cancel a held drag");
+        assert_eq!(t.vt.selection_text().as_deref(), Some(before.as_str()), "the head waits for the next drag");
+        t.vt.mouse(MouseEventKind::Drag(MouseButton::Left), 20, r3 + 2);
+        t.step().await;
+        let after = t.vt.selection_text().expect("a held selection");
+        assert!(after.starts_with("whl-line-03") && after.contains("whl-line-07"), "{after}");
+        t.vt.mouse(MouseEventKind::Up(MouseButton::Left), 20, r3 + 2);
+        t.step().await;
+    })
+    .await;
+}

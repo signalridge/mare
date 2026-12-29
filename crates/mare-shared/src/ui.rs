@@ -617,7 +617,7 @@ pub enum UiCmd {
     /// leave now, past any exit guard (the guard's owner confirmed)
     ExitForce,
     /// on: user-initiated exits go through `app/exit-requested` (the jobs plugin sets it while
-    /// background jobs run)
+    /// background jobs, subagents or workflow runs are running)
     ExitGuard {
         on: bool,
     },

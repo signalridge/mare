@@ -135,7 +135,7 @@ mare -p --strict-config "summarize README.md"
 
 ## 敏感值
 
-不要把 API 密钥写进 `init.lua`。`mare login` 把凭据保存在 `~/.config/mare/auth.json` 中。对于 provider，`api_key` 接受环境变量名，或一个输出密钥的命令：
+不要把 API 密钥写进 `init.lua`。`mare login` 把凭据保存在 `~/.config/mare/auth.json` 中。对于 provider，`api_key` 以及 `headers`、`query_params` 中的每个值都接受环境变量名，或一个输出该值的命令（见[模型](../use/models.md)）：
 
 ```lua
 mare.provider("openai", {

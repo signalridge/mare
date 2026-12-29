@@ -174,8 +174,8 @@ async fn same_host_resume_by_label_keeps_untyped_read_only_narrowing() {
 }
 
 /// Same host, resume by label: the child is still in memory, so it resumes from its start spec
-/// like a resume by id, keeping the custom `system` prompt the `/review` reviewer is started with
-/// (`review/runner.lua` `system = RUBRIC`), which its transcript on disk does not carry. Codex
+/// like a resume by id, keeping a custom `system` prompt it was started with, which its
+/// transcript on disk does not carry. Codex
 /// resumes a live thread before falling back to its rollout
 /// (codex-rs/core/src/agent/control/resume.rs:112-123).
 #[tokio::test]
@@ -208,6 +208,58 @@ async fn same_host_resume_by_label_keeps_start_system_prompt() {
         .await;
         assert!(text.contains("REVIEW-RUBRIC-MARKER"), "label resume lost the start system prompt: {text:?}");
         h.shutdown().await;
+    })
+    .await
+}
+
+/// A disk resume (fresh host) of a built-in `explore` child rebuilds its role on top of the
+/// default prompt, like the start path: the resumed child still gets its role, its cwd and the
+/// project's AGENTS.md. Codex reapplies the saved role on a rollout resume
+/// (codex-rs/core/src/agent/control/spawn.rs:1219) over the full base prompt
+/// (codex-rs/core/src/agent/role.rs:187-188).
+#[tokio::test]
+async fn disk_resume_of_explore_keeps_its_role_over_the_default_prompt() {
+    local(async {
+        let env = TestEnv::new().await;
+        install_write_provider(&env);
+        std::fs::write(env.cwd.join("AGENTS.md"), "RESUMED-EXPLORE-AGENTS-MARKER\n").unwrap();
+
+        let h1 = full_access_host(&env).build().await;
+        expose(&h1);
+        let parent_path: String = eval(
+            &h1,
+            r#"
+            S:create()
+            local svc = C.cordis:get("subagent")
+            local child = svc:start({ type = "explore", name = "explorer", prompt = "turn 1 inspect", model = "ronarrow/m" })
+            assert(svc:wait(child.subagent_id, { timeout_ms = 10000 }).status == "completed")
+            return S:info().path
+            "#,
+        )
+        .await;
+        h1.shutdown().await;
+        drop(h1);
+
+        let h2 = full_access_host(&env).build().await;
+        expose(&h2);
+        global(&h2, "SAVED_PARENT", parent_path);
+        let text: String = eval(
+            &h2,
+            r#"
+            S:load({ path = SAVED_PARENT })
+            assert(mare.subagent.get("explorer") == nil)
+            local svc = C.cordis:get("subagent")
+            local info = svc:resume("explorer", "SYSTEM?")
+            local res = svc:wait(info.subagent_id, { timeout_ms = 15000 })
+            assert(res.status == "completed", tostring(res.status))
+            return tostring(res.text or "")
+            "#,
+        )
+        .await;
+        for needle in ["Inspect the repository without modifying it.", "<cwd>", "RESUMED-EXPLORE-AGENTS-MARKER"] {
+            assert!(text.contains(needle), "disk-resumed explore child lost {needle:?}: {text:?}");
+        }
+        h2.shutdown().await;
     })
     .await
 }

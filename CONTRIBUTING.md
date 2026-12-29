@@ -4,7 +4,11 @@
 
 - Rust `1.100.0+` (matching `Cargo.toml`)
 - `cargo-nextest` (`0.9.138+`), `cargo-deny`, `stylua`, `python3`, and `just`
+- `lua-language-server` and `ast-grep` (with Lua support): `just lint` and `just check` run `scripts/check_lua_public_api.py`, which exits without them on every platform (`just accept` skips that check on Windows)
+- A Lua 5.4+ interpreter (`lua`): `just docs-check` runs it through `scripts/gen_options.py` and `scripts/gen_docs.py`, and `just accept` requires it on Linux/macOS (on Windows without `lua`, accept marks "generated docs current" n/a)
 - Node.js (`>=22.23.4`) and npm (`>=9.6.5`) for `docs-site/` builds
+
+CI pins the versions of `stylua`, `lua-language-server`, `ast-grep` and `lua` in `.github/ci-tools.json`. Use the same `stylua` version: a different one can format Lua differently from CI.
 
 ## Common Checks
 
@@ -26,10 +30,11 @@ cd docs-site && npm ci && npm run build
 
 - Keep process sandboxing, trust checks, session persistence, and credential isolation in Rust; keep high-level agent, tool, provider, and UI behavior in built-in Lua plugins (`crates/mare-plugin/preset/`) using public `mare.*` and service APIs.
 - **Plugins first.** Features ship as plugins (built-in Lua plugins or user plugins) that can be disabled or replaced. The core (kernel, host, bindings, TUI, CLI, store, protocol) only gains generic primitives and events, never feature-specific code. A pull request that changes the core says why the change cannot be a plugin.
-- **One file, one job.** Put new code in the module it belongs to, or add a focused module. A Rust file over about 1000 lines or a Lua file over about 800 lines needs a stated reason, or a split. A split does not change behavior or tests. `scripts/check_file_size.py` (run by `just lint` and `just accept`) records the files already over the limit in `scripts/file_size_baseline.json` and only lets that list shrink: a listed file may not grow, no other file may cross the limit, and the change that shrinks or splits a listed file runs `python3 scripts/check_file_size.py --update` to lower or remove its entry. The baseline is compared with the one at the merge-base with `origin/main`, so a branch cannot raise or add entries, including by renaming a listed file.
+- **One file, one job.** Put new code in the module it belongs to, or add a focused module. A Rust file over about 1000 lines or a Lua file over about 800 lines needs a stated reason, or a split. A split does not change behavior or tests. `scripts/check_file_size.py` (run by `just lint`, `just accept` and CI) records the files already over the limit in `scripts/file_size_baseline.json` and only lets that list shrink: a listed file may not grow, no other file may cross the limit, and the change that shrinks or splits a listed file runs `python3 scripts/check_file_size.py --update` to lower or remove its entry. The baseline is compared with the one at the merge-base with `origin/main`, so a branch cannot raise or add entries, including by renaming a listed file.
 - **Lua uses only the public API, including in tests.** Plugins and the fixture plugins written inside tests use only the public `mare.*` and service APIs: no `require("mare_kernel.*")`, no private fields, and no new public API added only so a test can reach a value. `scripts/check_lua_public_api.py` (run by `just check` and CI) checks the built-in plugins and `crates/mare-plugin/preset/tests/` specs; reviewers check fixtures embedded in Rust tests.
 - **Test scope.** Tests cover behavior contracts, safety and permission guarantees, persistence and crash correctness, wire and protocol shapes, and regressions of real bugs. Do not add a test per config value or option; an option is covered once through the generic mechanism it goes through. A new test fails without the change it covers.
 - Regenerate schemas/docs (`python3 scripts/gen_options.py`, `python3 scripts/gen_docs.py`) whenever options, CLI flags, RPC methods, or public Lua APIs change.
+- Hand-written pages under `docs/en`, `docs/zh` and `docs/ja` change in all three languages in the same pull request. Generated pages are exempt: `scripts/gen_options.py` and `scripts/gen_docs.py` produce them.
 - Run `cargo fmt` and `stylua crates/mare-plugin/preset` before committing.
 
 ## Commits and pull requests

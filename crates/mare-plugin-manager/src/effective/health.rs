@@ -114,7 +114,7 @@ pub fn installed(cfg: &serde_json::Value) -> Vec<InstalledPackage> {
 
 /// Catalog and installed subplugin problems, with their source paths and constraints.
 pub fn diagnostics(cfg: &serde_json::Value) -> Vec<ManifestDiagnostic> {
-    let mut out = crate::extras::catalog::scan_catalog(cfg).map(|(_, diagnostics)| diagnostics).unwrap_or_default();
+    let mut out = crate::extras::catalog::scan_catalog(cfg).map(|scan| scan.diagnostics).unwrap_or_default();
     for spec in specs(cfg) {
         let dir = spec.root();
         if dir.exists() && blocked(&dir).is_none() {

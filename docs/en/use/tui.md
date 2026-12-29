@@ -144,7 +144,7 @@ You can keep typing while the agent works.
 | `PageUp` / `PageDown`, `Shift+PageUp` / `Shift+PageDown` | Scroll the conversation a page. |
 | `Ctrl+Home` / `Ctrl+End`, `Alt+<` / `Alt+>` | Top / bottom. |
 
-The mouse wheel scrolls the conversation. Drag with the left button to select text; releasing copies it to the clipboard (through OSC 52 over SSH). While you are scrolled up, new output does not move the view, and a pill on the bottom row (`↓ Back to bottom`, or `↓ New output` once something new arrived) shows that you are not following it; click it or press `Ctrl+End` to jump back to the bottom.
+Code lines wider than the window wrap onto the next row instead of being cut. The mouse wheel scrolls the conversation. Drag with the left button to select text; releasing copies it to the clipboard (through OSC 52 over SSH). A line the screen wraps is copied as one line. Dragging onto the conversation's top or bottom row scrolls it, and the wheel scrolls it while you hold the button, so a selection can span more than one screen. While you are scrolled up, new output does not move the view, and a pill on the bottom row (`↓ Back to bottom`, or `↓ New output` once something new arrived) shows that you are not following it; click it or press `Ctrl+End` to jump back to the bottom.
 
 Quitting restores the terminal as it was before mare started, so the conversation is not left in its scrollback; mare prints only the command to resume the session (`mare -r <id>`). Reopen it with that command or `mare -c`, or run `/export` before quitting to keep a Markdown copy.
 
@@ -192,7 +192,7 @@ See [UI](../configure/ui.md) for layouts and themes.
 
 ## Notifications
 
-When a turn that took at least five seconds finishes, or mare is waiting for you (a question or an approval), it sends a terminal notification (OSC 9, 777 or 99, or a bell) while the terminal is unfocused. Tune it with the `notify` plugin:
+When a turn that took at least five seconds finishes, or mare is waiting for you (a question or an approval), it sends a terminal notification while the terminal is unfocused: OSC 9, 777 or 99 on a terminal known to show it, and a bell on any other terminal. Tune it with the `notify` plugin:
 
 ```lua
 mare.plugin("notify", { min_turn_ms = 10000, only_unfocused = true })

@@ -140,6 +140,8 @@ return function(ctx, cfg, web, has_selected)
 				or "Fetch the content of a specific HTTP(S) URL",
 			side_effect = "external",
 			idempotent = true,
+			-- Reads only external data, so the calls of one response may run in one parallel batch.
+			concurrency_safe = true,
 			timeout_ms = cfg[kind .. "_timeout_ms"],
 			summary = function(args)
 				return ("web_%s(%s)"):format(kind, kind == "search" and table.concat(args.queries, ", ") or args.url)

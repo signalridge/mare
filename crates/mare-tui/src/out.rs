@@ -627,10 +627,26 @@ pub fn notify(title: &str, body: &str, protocol: &str, bell: bool) {
 
 /// The bytes [`notify`] writes.
 pub fn notify_bytes(title: &str, body: &str, protocol: &str, bell: bool) -> Vec<u8> {
-    if protocol == "bel" {
+    notify_bytes_in(title, body, protocol, bell, &|k| std::env::var(k).ok())
+}
+
+/// [`notify_bytes`] with `"auto"` resolved against `var` (an environment lookup).
+fn notify_bytes_in(
+    title: &str,
+    body: &str,
+    protocol: &str,
+    bell: bool,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> Vec<u8> {
+    let proto = match protocol {
+        "auto" | "" => notification_protocol_for(var),
+        p => p,
+    };
+    // a plain bell: one BEL, never doubled by `bell` and never wrapped for tmux / screen
+    if proto == "bel" {
         return b"\x07".to_vec();
     }
-    let seq = notification_sequence(title, body, protocol);
+    let seq = notification_sequence(title, body, proto);
     if bell { format!("{seq}\x07") } else { seq }.into_bytes()
 }
 
@@ -650,9 +666,11 @@ pub fn osc52(text: &str) -> mare_shared::ui::Osc52Status {
     mare_shared::ui::Osc52Status::Written
 }
 
-/// Desktop-notification escape sequence: OSC 9 (iTerm2, WezTerm, Ghostty, …),
+/// Desktop-notification escape sequence: OSC 9 (iTerm2, WezTerm, Ghostty, Warp),
 /// OSC 777 (urxvt, foot, VTE terminals), kitty's OSC 99. `protocol` = "auto" | "osc9" |
-/// "osc777" | "osc99". Inside tmux / GNU screen the sequence is wrapped in a DCS passthrough.
+/// "osc777" | "osc99" | "bel"; "auto" picks the one the terminal is known to show, and a plain
+/// BEL for any other terminal. Inside tmux / GNU screen an OSC sequence is wrapped in a DCS
+/// passthrough.
 pub fn notification_sequence(title: &str, body: &str, protocol: &str) -> String {
     let clean = |s: &str| mare_shared::ansi::label(s, 200).replace(';', ",");
     let (title, body) = (clean(title), clean(body));
@@ -661,6 +679,7 @@ pub fn notification_sequence(title: &str, body: &str, protocol: &str) -> String 
         p => p,
     };
     let seq = match proto {
+        "bel" => return "\x07".into(),
         "osc777" => format!("\x1b]777;notify;{title};{body}\x1b\\"),
         "osc99" => format!("\x1b]99;i=1:d=0;{title}\x1b\\\x1b]99;i=1:d=1:p=body;{body}\x1b\\"),
         _ => format!("\x1b]9;{title}: {body}\x07"),
@@ -669,14 +688,31 @@ pub fn notification_sequence(title: &str, body: &str, protocol: &str) -> String 
 }
 
 fn detect_notification_protocol() -> &'static str {
-    let term = std::env::var("TERM").unwrap_or_default();
-    if std::env::var_os("KITTY_WINDOW_ID").is_some() || term.contains("kitty") {
-        "osc99"
-    } else if std::env::var_os("VTE_VERSION").is_some() || term.contains("rxvt") || term.starts_with("foot") {
-        "osc777"
-    } else {
-        "osc9"
+    notification_protocol_for(&|k| std::env::var(k).ok())
+}
+
+/// The `"auto"` protocol for the terminal `var` describes: kitty's OSC 99, OSC 777 for
+/// VTE / urxvt / foot, OSC 9 only for terminals known to show it (the Codex list: iTerm2,
+/// WezTerm, Ghostty, Warp), and `"bel"` for every other one (Apple Terminal, Alacritty,
+/// VS Code, Konsole, Windows Terminal, …), which drop OSC 9 silently. `TERM_PROGRAM=tmux`
+/// names the multiplexer, not the terminal, so the terminal's own variables decide there.
+fn notification_protocol_for(var: &dyn Fn(&str) -> Option<String>) -> &'static str {
+    let term = var("TERM").unwrap_or_default();
+    if var("KITTY_WINDOW_ID").is_some() || term.contains("kitty") {
+        return "osc99";
     }
+    if var("VTE_VERSION").is_some() || term.contains("rxvt") || term.starts_with("foot") {
+        return "osc777";
+    }
+    let osc9 = match var("TERM_PROGRAM").filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("tmux")) {
+        Some(program) => matches!(program.as_str(), "iTerm.app" | "WezTerm" | "ghostty" | "WarpTerminal"),
+        None => {
+            var("LC_TERMINAL").as_deref() == Some("iTerm2")
+                || ["ITERM_SESSION_ID", "WEZTERM_PANE", "GHOSTTY_RESOURCES_DIR"].iter().any(|k| var(k).is_some())
+                || term == "xterm-ghostty"
+        }
+    };
+    if osc9 { "osc9" } else { "bel" }
 }
 
 #[cfg(test)]

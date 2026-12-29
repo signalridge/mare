@@ -187,7 +187,7 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 | コールバック | パラメーター | 結果 |
 |---|---|---|
 | `callback.call` | `{registration_id, callback, session_id?, turn_id?, tool_call_id?, caller_id?, arguments}` | 登録時に宣言された戻り値（ツールは `{content, is_error?, terminate?}`。バッチのすべてが `terminate: true` なら `agent/turn-stopping` が続行しない限り停止。フックはモードに応じ、`emit` は `null`（無視）、`serial`・`parallel`・`policy` は `{"value"?: ...}`（省略・`null` は `nil` または棄権）、`waterfall`・`tool/rewrite` は `{"next":true}`・`{"next":true,"value":...}`・`{"value":...}`。サービス/プロバイダー/Web/レンダラーは宣言済み JSON 結果） |
-| `approval.request` | `{session_id, turn_id?, kind: "tool"\|"network", approval_id?, tool_call_id?, tool?, arguments, command?, diff?, host?, cwd, reason?, side_effect?, unconfined, proposed_amendment?, requested_permissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
+| `approval.request` | `{session_id, turn_id?, kind: "tool"\|"network", approval_id?, tool_call_id?, tool?, arguments, command?, diff?, host?, cwd, reason?, side_effect?, unconfined, proposed_amendment?, session_allowed?, requested_permissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
 | `mcp.elicitation` | `{session_id, turn_id?, server, request_id?, mode?, message, requested_schema?, url?, elicitation_id?, _meta?}` | `{action, content?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}` (`null` = 取り消し) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (`null` = 取り消し) |
@@ -209,7 +209,9 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 | `deny` | 拒否します。 |
 | `abort` | 拒否して、現在のターンを終了します。 |
 
-応答がない、応答が不正、タイムアウト、切断はいずれも `deny` として扱われます。mare が知らない判断の値は拒否され、`deny` として扱われます。ネットワークアクセスには明示的な肯定の回答が必要で、棄権したリスナーは許可を与えません。
+`session_allowed` が `false` のとき（引数が保護されている場合や、範囲がこのターンの権限リクエストの場合）、mare は `allow_session` と `allow_amend` を `allow` として扱います。1 回だけ実行し、`request_permissions` の呼び出しではこのターンだけ許可します。このときクライアントは `allow`、`deny`、`abort` だけを提示してください。このフィールドがない場合（古い mare）は `true` として扱います。
+
+応答がない、応答が不正、タイムアウト、切断はいずれも `deny` として扱われます。ただし切断には、扱いを遅らせる例外が 1 つあります。承認に応答している接続のトランスポートがリクエストの保留中に切れた場合 (たとえば `mare web` のページを再読み込みした場合)、mare は再接続の猶予期間 (既定 5 秒、`MARE_APPROVAL_RECONNECT_GRACE_MS` で設定、`0` で無効) のあいだリクエストを保留し、`initialize` または `connection.set_capabilities` で `capabilities.approvals` を宣言した次の接続に `approval.request` を送り直します。保留中の UI リクエストも同じように保留されます。期限内にそうした接続が現れない場合、またはその前にターンが取り消されたりセッションが切り替わったりした場合、リクエストは `deny` として扱われます。mare プロセスを所有するプライマリの stdio 接続を閉じた場合は保留されません。mare が知らない判断の値は拒否され、`deny` として扱われます。ネットワークアクセスには明示的な肯定の回答が必要で、棄権したリスナーは許可を与えません。
 
 ### フックの応答
 
@@ -225,6 +227,8 @@ mare はコールバックがもうアクティブでなくなると、`$/cancel
 | ポリシーフックと `approval.request` | `deny`。 |
 | `serial` と `waterfall` のフック | エラーはディスパッチに伝播します。 |
 | UI 呼び出し | 取り消し。 |
+
+トランスポートが切れた場合、`approval.request` と UI 呼び出しがこれらの結果になるのは、「承認」で説明した再接続の猶予期間が過ぎてからです。
 
 ## 通知
 
