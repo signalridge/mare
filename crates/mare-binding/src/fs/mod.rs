@@ -8,6 +8,7 @@ mod lua_api;
 mod no_follow;
 mod path_glob;
 mod read;
+mod stat;
 #[cfg(all(test, unix))]
 mod tests;
 #[cfg(test)]
@@ -42,12 +43,4 @@ pub fn resolve_path(cwd: &Path, p: &str) -> PathBuf {
 
 pub(super) fn resolve(cwd: &Path, p: &str) -> PathBuf {
     crate::realpath::expand(p, cwd)
-}
-
-pub(super) fn mtime(meta: &std::fs::Metadata) -> f64 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs_f64() * 1000.0)
-        .unwrap_or(0.0)
 }

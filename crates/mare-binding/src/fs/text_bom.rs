@@ -27,7 +27,7 @@ fn name(encoding: &'static Encoding) -> &'static str {
     if encoding == UTF_16LE { "utf-16le" } else { "utf-16be" }
 }
 
-pub(super) struct Sniff {
+pub(crate) struct Sniff {
     pub binary: bool,
     pub kind: &'static str,
     /// Set for text in an encoding other than UTF-8.
@@ -36,7 +36,7 @@ pub(super) struct Sniff {
 
 /// Classify a file by its first bytes: a known binary format, any NUL byte, or (for UTF-16
 /// text) a NUL character, is binary.
-pub(super) fn sniff(head: &[u8]) -> Sniff {
+pub(crate) fn sniff(head: &[u8]) -> Sniff {
     if let Some(encoding) = utf16_bom(head) {
         let mut decoder = encoding.new_decoder_with_bom_removal();
         let mut text = String::with_capacity(decoder.max_utf8_buffer_length(head.len()).unwrap_or(head.len() * 3));

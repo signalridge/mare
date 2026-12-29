@@ -2,7 +2,7 @@
   "crates/mare-binding/src/clipboard.rs": 2887,
   "crates/mare-binding/src/danger/mod.rs": 1491,
   "crates/mare-binding/src/danger/wrappers.rs": 1314,
-  "crates/mare-binding/src/fs/lua_api.rs": 1069,
+  "crates/mare-binding/src/fs/lua_api.rs": 1046,
   "crates/mare-binding/src/fs/write_anchored.rs": 1250,
   "crates/mare-binding/src/image.rs": 2381,
   "crates/mare-binding/src/job.rs": 1905,
