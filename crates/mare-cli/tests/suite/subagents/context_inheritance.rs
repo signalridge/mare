@@ -1268,9 +1268,9 @@ async fn child_transcript_preserves_schema_with_literal_session_secret_and_proje
                 end
                 local path_main, path_sess, path_key
                 for _, f in ipairs(files) do
-                    if f.path:find("004%-") then path_main = f.path end
-                    if f.path:find("005%-") then path_sess = f.path end
-                    if f.path:find("006%-") then path_key = f.path end
+                    if f.path:find("[/\\]004%-") then path_main = f.path end
+                    if f.path:find("[/\\]005%-") then path_sess = f.path end
+                    if f.path:find("[/\\]006%-") then path_key = f.path end
                 end
                 return mare.json.encode({{
                     subagent_id = child:subagent_id(),
