@@ -517,6 +517,24 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `session_epoch` | `string` | はい |  |
 | `seq` | `integer ≥ 0` | はい | sequence number at which the stream continues (`next_seq` for `live`/`baseline`, `last_seq + 1` for `replay`) |
 
+### file_ref
+
+#### `file_ref.search`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `limit` | `integer` |  |  |
+| `query` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+| `expected_epoch` | `string` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `{ is_directory: boolean, path: string }[]` | はい |  |
+| `truncated` | `boolean` |  |  |
+
 ### flags
 
 #### `flags.get`

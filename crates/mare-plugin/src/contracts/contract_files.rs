@@ -14,6 +14,7 @@ pub const CONTRACT_FILES: &[&str] = &[
     "compact.lua",
     "context.lua",
     "commands.lua",
+    "file_ref.lua",
     "fs.lua",
     "hooks.lua",
     "kernel.lua",

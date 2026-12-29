@@ -190,6 +190,14 @@
 | `ctx.copy:text(text, target)` | Copy text to the clipboard, reporting the path used, and emit `copy/completed`. |
 | `ctx.copy:write(text, lang)` | Write text to `mare-copy-<time>.<ext>` in the working directory and return the path, or nil on error. |
 
+## ctx.file_ref
+
+定义于 `types/mare/services/file_ref.gen.lua`.
+
+| | |
+|---|---|
+| `ctx.file_ref:search(query, opts)` | Fuzzy-search the session's workspace files and directories (gitignore-aware), best first. Paths are relative to the session cwd, absolute for other workspace directories, and use `/` as the separator on every platform; directories end in `/`. An empty query returns the first indexed paths. |
+
 ## ctx.fs
 
 定义于 `types/mare/services/fs.gen.lua`.
