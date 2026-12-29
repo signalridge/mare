@@ -517,6 +517,24 @@ Result: `EventsSubscribeResult`
 | `session_epoch` | `string` | yes |  |
 | `seq` | `integer ≥ 0` | yes | sequence number at which the stream continues (`next_seq` for `live`/`baseline`, `last_seq + 1` for `replay`) |
 
+### file_ref
+
+#### `file_ref.search`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `limit` | `integer` |  |  |
+| `query` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `{ is_directory: boolean, path: string }[]` | yes |  |
+| `truncated` | `boolean` |  |  |
+
 ### flags
 
 #### `flags.get`

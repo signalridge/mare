@@ -1832,6 +1832,64 @@
       "type": "object"
     }
   },
+  "file_ref.search": {
+    "description": "Fuzzy-search the session's workspace files and directories (gitignore-aware), best first. Paths are relative to the session cwd, absolute for other workspace directories, and use `/` as the separator on every platform; directories end in `/`. An empty query returns the first indexed paths.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "is_directory": {
+                "type": "boolean"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "is_directory"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
   "fs.list": {
     "description": "List directory entries filtered by the active sandbox read policy.",
     "params": {

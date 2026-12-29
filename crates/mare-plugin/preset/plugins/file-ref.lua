@@ -1,5 +1,5 @@
--- file-ref: `@path` completion in the editor (index: lua/file-ref/index.lua); referenced files are
--- attached to the prompt.
+-- file-ref: `@path` completion in the editor and the `file_ref` search service behind it (one
+-- index, lua/file-ref/index.lua); referenced files are attached to the prompt.
 -- `@"path with spaces"` quotes a path. A reference that can't be
 -- attached (missing, too large, binary, denied, over the total budget) is never dropped silently:
 -- a one-line note says why and points at the read tool.
@@ -7,6 +7,7 @@ return {
 	name = "file-ref",
 	-- `policy` decides whether a referenced file may be read
 	inject = { "policy" },
+	provide = { "file_ref" },
 	config_schema = {
 		max_bytes = { type = "integer", default = 100 * 1024, desc = "Byte cap per referenced file." },
 		max_total_bytes = {
@@ -24,7 +25,8 @@ return {
 	apply = function(ctx, cfg)
 		-- the optional permissions service, read on each call
 		local svc = require("mare_lib").followers(ctx, { "permissions" })
-		-- built on the first search and again after the workspace directories change
+		-- one index for the completion and the service, so both rank the same; built on the first
+		-- search and again after the workspace directories change
 		local index = nil
 		local function search(query, limit)
 			index = index or require("file-ref.index")(cfg.refresh_ms)
@@ -33,6 +35,16 @@ return {
 		ctx:on("workspace/changed", function()
 			index = nil
 		end)
+
+		local FileRef = require("cordis").class("FileRefService", mare.Service)
+		function FileRef:constructor(owner)
+			FileRef.super.constructor(self, owner, "file_ref")
+		end
+		function FileRef:search(query, opts)
+			local found = search(query, opts and opts.limit or cfg.limit)
+			return { data = mare.json.array(found.data), truncated = found.truncated }
+		end
+		ctx:plugin(FileRef)
 
 		ctx:inject({ "ui" }, function(sub)
 			sub.ui:completion_register({

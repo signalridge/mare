@@ -517,6 +517,24 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `session_epoch` | `string` | 是 |  |
 | `seq` | `integer ≥ 0` | 是 | sequence number at which the stream continues (`next_seq` for `live`/`baseline`, `last_seq + 1` for `replay`) |
 
+### file_ref
+
+#### `file_ref.search`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `limit` | `integer` |  |  |
+| `query` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `{ is_directory: boolean, path: string }[]` | 是 |  |
+| `truncated` | `boolean` |  |  |
+
 ### flags
 
 #### `flags.get`
