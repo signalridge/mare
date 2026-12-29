@@ -663,7 +663,7 @@ jobs:
       # `file_ref.search` promises `/` in every path; only Windows has native `\` directories
       - name: Windows `@` file search paths
         if: matrix.shard == 1
-        run: cargo nextest run -p mare-cli --test all --profile ci --no-capture -E 'test(/suite::frontends::file_ref_search::/)'
+        run: cargo nextest run -p mare-cli --profile ci --no-capture -E 'test(/suite::frontends::file_ref_search::/)'
       # Issue #244: the real TUI under ConPTY must keep the terminal's CSI-u base layout key.
       - name: Windows CSI-u base layout input (ConPTY)
         if: matrix.shard == 1
