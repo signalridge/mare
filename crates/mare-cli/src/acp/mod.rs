@@ -3,13 +3,16 @@
 //! on the main LocalSet (actor model) and are driven through channels.
 
 mod approvals;
+mod config;
 mod created;
 mod delete;
+mod error;
 mod fork;
 mod helpers;
 mod initialize;
 mod replay;
 mod session_info;
+mod sync;
 mod turns;
 mod wire;
 
@@ -46,16 +49,18 @@ use mare_shared::ui::Mode;
 
 use crate::rpc::call_service;
 use crate::session_addr::{SelectorError, resolve_session};
+use config::{config_options, set_config_option};
 use created::{NewSessionReply, register_new_host, reply_created, spawn_created_reply};
+use error::{AcpErr, session_lookup_error};
 use helpers::{
-    available_commands, available_commands_update, command_result_text, config_options, extract_prompt, find_session,
-    image_refusal, list_sessions, resolve_available_command, resolve_cwd, same_directory, set_config_option,
-    translate_mcp_servers,
+    available_commands, available_commands_update, command_result_text, extract_prompt, find_session, image_refusal,
+    list_sessions, resolve_available_command, resolve_cwd, same_directory, translate_mcp_servers,
 };
 use mare_shared::wire_projection::WireProjector;
+use sync::ConfigSync;
 use turns::{
-    AcpSessionAliases, ConfigSync, ForwarderTarget, PROMPT_DRAIN_TIMEOUT, SessionForwarders, TurnCancels,
-    map_turn_result, wait_for_queued_input, wait_for_started_turn,
+    AcpSessionAliases, ForwarderTarget, PROMPT_DRAIN_TIMEOUT, SessionForwarders, TurnCancels, map_turn_result,
+    wait_for_queued_input, wait_for_started_turn,
 };
 use wire::{send_reply, send_update};
 
@@ -138,83 +143,6 @@ async fn execute_slash_command(
     match forwarders.flush(session, PROMPT_DRAIN_TIMEOUT).await {
         Ok(()) => stop,
         Err(e) => Err(AcpErr::Internal(e)),
-    }
-}
-
-enum AcpErr {
-    InvalidParams(String),
-    /// A session-scoped request names a session that does not exist or is not active: ACP's
-    /// `-32002` Resource not found, with the session id (and why) in `data`.
-    SessionNotFound {
-        session_id: String,
-        message: String,
-    },
-    /// A session restore (`session/resume` or `session/load`) targets an occupied session
-    /// (already active in this process, or locked by another writer process): keeps `-32602`
-    /// Invalid params while attaching structured machine-readable busy data alongside the
-    /// human-readable message.
-    SessionBusy {
-        session_id: String,
-        reason: &'static str,
-        message: String,
-    },
-    Internal(String),
-    Scoped(Box<Self>, Vec<WireProjector>),
-}
-
-/// The error for a request whose session the manager cannot hand out: one that is not loaded
-/// (never existed, or closed) is not found; one still closing is a conflict with this request.
-fn session_lookup_error(err: SessionError, session: &str) -> AcpErr {
-    match err {
-        SessionError::NotLoaded(_) => {
-            AcpErr::SessionNotFound { session_id: session.to_string(), message: format!("unknown session `{session}`") }
-        }
-        SessionError::Closing(_) => AcpErr::InvalidParams(format!("session is already closing: {session}")),
-        other => AcpErr::InvalidParams(other.to_string()),
-    }
-}
-
-impl AcpErr {
-    fn into_rpc(self) -> agent_client_protocol::Error {
-        match self {
-            Self::InvalidParams(msg) => agent_client_protocol::Error::invalid_params().data(msg),
-            Self::SessionNotFound { session_id, message } => agent_client_protocol::Error::from(
-                agent_client_protocol::ErrorCode::from(agent_client_protocol::v1::schema::ErrorCode::ResourceNotFound),
-            )
-            .data(serde_json::json!({ "sessionId": session_id, "message": message })),
-            Self::SessionBusy { session_id, reason, message } => {
-                agent_client_protocol::Error::invalid_params().data(serde_json::json!({
-                    "code": "session_busy",
-                    "reason": reason,
-                    "busy": true,
-                    "sessionId": session_id,
-                    "message": message,
-                }))
-            }
-            Self::Internal(msg) => agent_client_protocol::Error::internal_error().data(msg),
-            Self::Scoped(error, projectors) => wire::project_error(error.into_rpc(), &projectors),
-        }
-    }
-
-    fn with_projector(self, host: &Host) -> Self {
-        self.with_hook(mare_shared::wire_projection::hook(host.lua()))
-    }
-
-    fn with_hook(self, projector: Option<WireProjector>) -> Self {
-        self.with_hooks(projector.into_iter().collect())
-    }
-
-    fn with_hooks(self, projectors: Vec<WireProjector>) -> Self {
-        if projectors.is_empty() {
-            return self;
-        }
-        match self {
-            Self::Scoped(error, mut existing) => {
-                existing.extend(projectors);
-                Self::Scoped(error, existing)
-            }
-            error => Self::Scoped(Box::new(error), projectors),
-        }
     }
 }
 
