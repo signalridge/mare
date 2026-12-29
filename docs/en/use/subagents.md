@@ -64,7 +64,7 @@ skills: [docs-style]
 You write user documentation. Follow the docs-style skill.
 ```
 
-- Without `skills`, the agent is offered none: its body is the whole prompt. Only a type registered without `system`, like `general`, is offered every skill.
+- Without `skills`, the agent is offered none: its body is the whole prompt. Types that keep the default prompt, like `general`, `explore` and `plan`, are offered every skill.
 - With a list, those skills are listed after the body. Skills the model may not load by itself stay hidden, and a name that is not installed is logged and skipped.
 - `skills: []` offers none.
 
