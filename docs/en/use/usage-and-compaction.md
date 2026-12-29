@@ -70,6 +70,8 @@ mare.plugin("compact", {
 })
 ```
 
+To run summaries on the shared [auxiliary model](models.md#auxiliary-model), set `summary_model = "auxiliary"`.
+
 Run `/context` (or `/context all`) to inspect how many tokens the system prompt, tools, skills, instruction files, and messages consume right now.
 
 ## Startup and runtime profiling (`/profile`)

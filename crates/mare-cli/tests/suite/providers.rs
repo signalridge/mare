@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 mod agent_turns;
 mod anthropic_cache_usage;
 mod auth;
+mod auxiliary_model;
 mod cache_retention;
 mod catalog;
 mod catalog_query_and_docs;

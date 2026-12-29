@@ -491,7 +491,9 @@ return {
 				lua_result = "mare.Model[]",
 			},
 			resolve = {
-				doc = "Resolve a model reference string (`provider/id` or alias) to a `mare.Model`, or nil.",
+				doc = "Resolve a model reference string (`provider/id` or alias) to a `mare.Model`, or nil. "
+					.. "`primary` is the caller's current model. `auxiliary` is the `auxiliary_model` option, or "
+					.. "the current model when that option is unset. `set_model` refuses both.",
 				lua_unchecked = true,
 				params = object({ ref = string }, { "ref" }),
 				order = { "ref" },

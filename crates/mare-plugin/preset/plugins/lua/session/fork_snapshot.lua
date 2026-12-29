@@ -22,10 +22,10 @@ return function(D)
 		end
 		local llm = D.follow.llm and D.follow.llm() or nil
 		local model_ref = opts.model
-		if model_ref and llm and lib.callable(llm.resolve) then
-			local resolved = llm:resolve(model_ref)
+		if model_ref and llm and lib.callable(llm.capabilities) then
+			local resolved, why = llm:capabilities(model_ref)
 			if not resolved then
-				lib.fail("invalid_arguments", ("unknown model: %s"):format(model_ref))
+				lib.fail("invalid_arguments", tostring(why))
 			end
 			model_ref = resolved.ref or model_ref
 		end
