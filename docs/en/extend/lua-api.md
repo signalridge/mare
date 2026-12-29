@@ -519,7 +519,7 @@ Defined in `types/mare/services/session.gen.lua`.
 | `ctx.session:label_item(label, opts)` | Set or clear a label on a session entry (defaults to the current leaf). |
 | `ctx.session:leaf()` | Return the id of the current session leaf entry, or nil before the first message. |
 | `ctx.session:list(opts)` | List saved sessions in the index, newest first. |
-| `ctx.session:list_items(opts)` | List semantic items of the open session, optionally filtered by branch, item type, or order. Compaction items are included unless `types` excludes them. Custom records appear as `record` items only for the kinds in `record_kinds`, placed after the entry they were written at. |
+| `ctx.session:list_items(opts)` | List semantic items of the open session, optionally filtered by branch, item type, or order. Compaction items are included unless `types` excludes them. Custom records appear as `record` items only for the kinds in `record_kinds`, placed after the entry they were written at. A `desc` cursor on the current branch stays valid while new entries are appended. |
 | `ctx.session:list_records(kind, opts)` | List custom plugin records of the given kind in the open session. |
 | `ctx.session:live_snapshot()` | Return a detached live snapshot of the active session for step-bounded history queries, or nil. |
 | `ctx.session:load(opts)` | Load an existing session by session_id, unique prefix, name, or (for primary) path. |

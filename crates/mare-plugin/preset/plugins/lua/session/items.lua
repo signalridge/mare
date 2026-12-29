@@ -165,7 +165,9 @@ return function(D)
 					direction = direction,
 					types = types_key,
 					record_kinds = kinds_key,
-					leaf = (branch == "current") and (S.leaf or false) or false,
+					-- Appends only add newer items, so what a desc cursor has left to read stays
+					-- the same; a navigation that drops its anchor fails in find_start.
+					leaf = (branch == "current" and direction == "asc") and (S.leaf or false) or false,
 				},
 				"item_id",
 				function(row)
