@@ -16,7 +16,7 @@ Run the workspace lint, type/schema guards, and test suite before opening a pull
 
 ```sh
 just check       # fmt, clippy -D warnings, stylua, API/schema checks, nextest
-just docs-check  # generated options, CLI/RPC/Lua reference docs, unit tests
+just docs-check  # generated options, CLI/RPC/Lua reference docs, SDK types, unit tests
 just run         # run the debug binary (reads crates/mare-plugin/preset from disk)
 ```
 
@@ -36,6 +36,7 @@ cd docs-site && npm ci && npm run build
 - **Lua uses only the public API, including in tests.** Plugins and the fixture plugins written inside tests use only the public `mare.*` and service APIs: no `require("mare_kernel.*")`, no private fields, and no new public API added only so a test can reach a value. `scripts/check_lua_public_api.py` (run by `just check` and CI) checks the built-in plugins and `crates/mare-plugin/preset/tests/` specs; reviewers check fixtures embedded in Rust tests.
 - **Test scope.** Tests cover behavior contracts, safety and permission guarantees, persistence and crash correctness, wire and protocol shapes, and regressions of real bugs. Do not add a test per config value or option; an option is covered once through the generic mechanism it goes through. A new test fails without the change it covers.
 - Regenerate schemas/docs (`python3 scripts/gen_options.py`, `python3 scripts/gen_docs.py`) whenever options, CLI flags, RPC methods, or public Lua APIs change.
+- Run `just sdk-gen` when RPC methods, callbacks, notifications, events or error codes change: it writes the SDK wire types (`sdk/typescript/src/protocol.gen.ts`) from `mare rpc schema`. `just docs-check` fails when they are stale.
 - Interface text that goes through `mare.i18n` (Lua `T"..."`, Rust `tx.tr("...")`) has a zh-CN and a ja entry in `crates/mare-plugin/preset/plugins/lua/locale-default/`, in the same pull request. A translation keeps `{placeholders}`, `/commands` and key hints as they are. `scripts/check_i18n.py` (run by `just lint`, `just accept` and CI) checks this; do not add tests that assert a translation. Text that the model reads is never translated.
 - Hand-written pages under `docs/en`, `docs/zh` and `docs/ja` change in all three languages in the same pull request. Generated pages are exempt: `scripts/gen_options.py` and `scripts/gen_docs.py` produce them.
 - Run `cargo fmt` and `stylua crates/mare-plugin/preset` before committing.
