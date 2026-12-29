@@ -1,5 +1,6 @@
-//! Clipboard types shared by the binding layer (`mare.clipboard`) and the host: the backend
-//! preference held by [`crate::ui::UiShared`] (re-exported as `mare_shared::ui::ClipboardBackend`).
+//! Clipboard types shared by the binding layer (`mare.clipboard`), the host and the TUI: the
+//! backend preference held by [`crate::ui::UiShared`] and the outcome of its OSC 52 hook (both
+//! re-exported from `mare_shared::ui`).
 
 /// Clipboard backend selection (`terminal.clipboard` / `mare.clipboard.copy(..., { backend = ... })`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,4 +36,15 @@ impl ClipboardBackend {
             _ => Self::Auto,
         }
     }
+}
+
+/// Outcome of writing an OSC 52 clipboard sequence through the TUI write exit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Osc52Status {
+    /// Sequence queued to the terminal write exit.
+    Written,
+    /// Payload exceeded the OSC 52 byte cap.
+    TooLarge,
+    /// Terminal is currently handed off to an external program; no bytes were written.
+    HandedOff,
 }

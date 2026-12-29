@@ -83,8 +83,8 @@ fn main() {
     // startup skips parsing ~110 KB of Lua source.
     compile_config_engine(&lua, &out);
 
-    // Precompile preset runtime prelude/UI/keymap/test scripts so startup doesn't parse them.
-    for file in ["ui_prelude.lua", "ui_components.lua", "ui_shell.lua", "keymap.lua", "test.lua"] {
+    // Precompile preset runtime prelude/UI/keymap/i18n/test scripts so startup doesn't parse them.
+    for file in ["ui_prelude.lua", "ui_components.lua", "ui_shell.lua", "keymap.lua", "i18n.lua", "test.lua"] {
         let p = preset_dir.join(file);
         println!("cargo:rerun-if-changed={}", p.display());
         let src = std::fs::read_to_string(&p).unwrap();
@@ -788,7 +788,8 @@ fn compute_runtime_fingerprint(preset_dir: &Path) -> String {
         println!("cargo:rerun-if-changed={}", p.display());
         entries.push((format!("plugins/lua/{rel}"), p));
     }
-    for file in ["ui_prelude.lua", "ui_components.lua", "ui_shell.lua", "keymap.lua", "test.lua", "NEWS.md"] {
+    for file in ["ui_prelude.lua", "ui_components.lua", "ui_shell.lua", "keymap.lua", "i18n.lua", "test.lua", "NEWS.md"]
+    {
         let p = preset_dir.join(file);
         println!("cargo:rerun-if-changed={}", p.display());
         entries.push((file.to_string(), p));

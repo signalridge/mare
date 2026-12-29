@@ -2,22 +2,23 @@
 //!
 //! Rust creates one core handle table per VM in the Lua registry (unreachable from Lua because
 //! the `debug` library is not loaded) and passes it to every core chunk (`config_*`, `keymap.lua`,
-//! `ui_components.lua`, `ui_shell.lua`, `test.lua`). Each engine owns its namespace:
-//! `core.config`, `core.keymap`, and `core.ui`.
+//! `i18n.lua`, `ui_components.lua`, `ui_shell.lua`, `test.lua`). Each engine owns its namespace:
+//! `core.config`, `core.keymap`, `core.i18n`, and `core.ui`.
 //!
-//! All Rust access to core-Lua internal fields routes through [`config`], [`keymap`], and [`ui`]
-//! so no Rust code outside `mare-shared/src/lua/core/` names underscore fields directly.
+//! All Rust access to core-Lua internal fields routes through [`config`], [`keymap`], [`i18n`],
+//! and [`ui`] so no Rust code outside `mare-shared/src/lua/core/` names underscore fields directly.
 
 use mlua::{Lua, Table, Value};
 
 pub mod config;
+pub mod i18n;
 pub mod keymap;
 pub mod ui;
 
 const CORE_HANDLE_KEY: &str = "mare.core_handle";
 
 /// Return the VM's core handle table from the Lua registry, creating it with empty
-/// `config`, `keymap`, and `ui` namespaces on first access.
+/// `config`, `keymap`, `i18n`, and `ui` namespaces on first access.
 pub fn ensure(lua: &Lua) -> mlua::Result<Table> {
     if let Ok(Value::Table(core)) = lua.named_registry_value::<Value>(CORE_HANDLE_KEY) {
         ensure_namespaces(lua, &core)?;
@@ -38,14 +39,14 @@ pub fn get(lua: &Lua) -> mlua::Result<Option<Table>> {
     }
 }
 
-/// Return one named engine namespace table (`"config"`, `"keymap"`, or `"ui"`) on the core handle.
+/// Return one named engine namespace table (`"config"`, `"keymap"`, `"i18n"`, or `"ui"`) on the core handle.
 pub fn namespace(lua: &Lua, name: &str) -> mlua::Result<Table> {
     let core = ensure(lua)?;
     ensure_subtable(lua, &core, name)
 }
 
 fn ensure_namespaces(lua: &Lua, core: &Table) -> mlua::Result<()> {
-    for name in ["config", "keymap", "ui"] {
+    for name in ["config", "keymap", "i18n", "ui"] {
         let sub = ensure_subtable(lua, core, name)?;
         if name == "keymap" && matches!(sub.raw_get::<Value>("normalize_key_seq")?, Value::Nil) {
             let f = super::reg::internal_sync_fn(lua, |_, raw: String| {
@@ -82,7 +83,7 @@ mod tests {
         let core = ensure(&lua).unwrap();
         assert!(get(&lua).unwrap().is_some());
         assert!(lua.globals().get::<Value>("core").unwrap().is_nil());
-        for ns in ["config", "keymap", "ui"] {
+        for ns in ["config", "keymap", "i18n", "ui"] {
             assert!(core.get::<Table>(ns).is_ok(), "missing namespace {ns}");
         }
         // Repeated ensure returns the same table identity.

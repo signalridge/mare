@@ -42,11 +42,12 @@ pub use llm_codec::install_event_codecs;
 pub use mare_shared::lua::isolated_env;
 pub use mare_shared::ui::Mode;
 pub use preset_texts::{
-    NEWS_VERSION, keymap_lua, news_text, read_builtin_resource, skill_texts, test_lua, types_texts, ui_components,
-    ui_prelude, ui_shell,
+    NEWS_VERSION, i18n_lua, keymap_lua, news_text, read_builtin_resource, skill_texts, test_lua, types_texts,
+    ui_components, ui_prelude, ui_shell,
 };
 pub(crate) use preset_texts::{
-    decode_resource_bytes, keymap_chunk, ui_components_chunk, ui_prelude_chunk, ui_shell_chunk, validate_resource_path,
+    decode_resource_bytes, i18n_chunk, keymap_chunk, ui_components_chunk, ui_prelude_chunk, ui_shell_chunk,
+    validate_resource_path,
 };
 pub use spec_runner::{SpecFailure, SpecOptions, SpecReport, run_spec, run_spec_with_options};
 pub use vm::{DEFAULT_LUA_MEMORY_MB, GC_MINOR_MULTIPLIER, flush_lua_cov, new_lua, set_memory_limit_mb};

@@ -171,6 +171,28 @@ end
 
 上面所有的代码片段都按顺序放在 `apply` 里，`local calls = 0` 放在最前面。`inject` 和 `config_schema` 与 `apply` 一起放在返回的表中。最终结果是一个约 55 行的文件。
 
+### 翻译插件的文本
+
+界面文本用英语书写，并经过 `mare.i18n`。英语文本就是键，因此没有译文的文本按原样显示：
+
+```lua
+-- lua/tally/lang/ja.lua
+return {
+  ["{count} calls"] = "{count} 回の呼び出し",
+}
+```
+
+```lua
+apply = function(ctx)
+  mare.i18n.register("tally", "ja", function() return require("tally.lang.ja") end)
+  local T = mare.i18n.bind("tally")
+  -- 在绘制文本的地方
+  ui.notify(T("{count} calls", { count = calls }))
+end
+```
+
+第一个参数是命名空间：使用你的插件名。该函数只在对应语言启用时运行。请在绘制文本的地方调用 `T`，而不是在加载时调用一次，这样文本才会跟随语言切换；切换之后 mare 会重绘。译文中的 `{占位符}`、`/命令` 和按键名保持原样，并且不要翻译模型也会读到的文本，例如工具描述和工具结果。
+
 ### 子智能体子 VM（`mare.mode == "child"`）
 
 同一受信任工作区内运行的子智能体会继承该项目的信任状态，因此项目插件会在每个子 VM 中再次执行 `apply(ctx)`（若切换到不同工作区，仍按该工作区自身的信任状态判断）。请在检查 `mare.mode` 之前注册工具与权限钩子，并对只应在父会话中执行的启动操作加上守卫：
