@@ -169,3 +169,5 @@ mare.setup {
 ```
 
 On a terminal that supports the Kitty, iTerm2 or sixel image protocols, mare draws images inline in the transcript. Elsewhere the transcript shows `[image]`. The `images` plugin controls which images are drawn; see [UI](../configure/ui.md).
+
+If the current model's `input` metadata does not include `image`, mare shows a warning when you send a message with images attached: the model gets only a text placeholder for each image. The message and its images are still sent and kept in the session, so after you switch to a model that accepts images, that model sees them.
