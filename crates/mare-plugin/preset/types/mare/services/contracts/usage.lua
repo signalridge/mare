@@ -1,14 +1,14 @@
 ---@meta _
 -- The `usage` service contract. Part of the built-in contracts (see contracts/schema.lua).
 local S = ...
-local object, integer, number, string, usage_totals, boolean, cost, rate_limit =
-	S.object, S.integer, S.number, S.string, S.usage_totals, S.boolean, S.cost, S.rate_limit
+local object, integer, number, string, usage_totals, spend_totals, boolean, rate_limit =
+	S.object, S.integer, S.number, S.string, S.usage_totals, S.spend_totals, S.boolean, S.rate_limit
 return {
 	["usage"] = {
 		doc = "Token and cost accounting of the session.",
 		events = {
 			["changed"] = {
-				doc = "Session token usage and cost totals changed.",
+				doc = "Session token usage and cost totals changed. `cost` includes finished subagent runs; `descendants` is that part.",
 				mode = "emit",
 				expose = "both",
 				delivery = "lossy",
@@ -44,8 +44,13 @@ return {
 			},
 			-- Lua-only, with wire schemas so a remote provider can implement the whole contract.
 			totals = {
-				doc = "The session's totals: reset by a new session, recounted on resume.",
+				doc = "The session's totals: reset by a new session, recounted on resume. `cost` includes finished subagent runs; `descendants` is that part.",
 				result = usage_totals,
+			},
+			spent = {
+				optional = true, -- a provider written before it stays valid; its runs report no spend
+				doc = "Usage added since this session was opened in this host: requests made here plus finished subagent runs, not what was recounted from the file.",
+				result = spend_totals,
 			},
 			context_tokens = { doc = "Tokens occupying the context window after the last request.", result = integer },
 			set_context = {

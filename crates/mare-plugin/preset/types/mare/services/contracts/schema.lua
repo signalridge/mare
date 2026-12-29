@@ -40,6 +40,31 @@ end
 local function page_of(items, extra)
 	return object(merged({ data = { type = "array", items = items }, next_cursor = string }, extra), { "data" })
 end
+-- What finished agent runs spent: `usage:spent()`, `subagent/completed.spend` and the
+-- `descendants` part of the usage totals (the only one with `runs`).
+local spend_totals = object({
+	runs = integer,
+	requests = integer,
+	subscription_requests = integer,
+	input = integer,
+	output = integer,
+	reasoning = integer,
+	cache_read = integer,
+	cache_write = integer,
+	cache_write_1h = integer,
+	cost = number,
+	cost_unknown = boolean,
+}, {
+	"requests",
+	"subscription_requests",
+	"input",
+	"output",
+	"cache_read",
+	"cache_write",
+	"cost",
+	"cost_unknown",
+})
+-- `cost` and `cost_unknown` include `descendants`; every other field is the session's own.
 local usage_totals = object({
 	input = integer,
 	output = integer,
@@ -54,6 +79,7 @@ local usage_totals = object({
 	side_requests = integer,
 	last_context = integer,
 	last_cache_read = integer,
+	descendants = spend_totals,
 }, {
 	"input",
 	"output",
@@ -230,6 +256,7 @@ return {
 	list_of = list_of,
 	page_of = page_of,
 	usage_totals = usage_totals,
+	spend_totals = spend_totals,
 	boolean = boolean,
 	map = map,
 	theme_style = theme_style,

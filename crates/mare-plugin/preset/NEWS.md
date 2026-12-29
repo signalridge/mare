@@ -8,6 +8,9 @@ version, `## <version>`.
 - Messages sent while `/compact` or another compaction between turns is running are queued and run when it ends, instead of being refused. For RPC, ACP and peer clients `agent.prompt` now returns `queued` there; `when_busy = "reject"` still returns `busy`.
 - Fast on the ChatGPT plan: `/fast` switches a model that offers it between Fast and the standard speed, remembered per model, shown in the status line and followed by subagents. ChatGPT models whose list defaults to Fast now use it, which draws on the plan's usage faster; `/fast off` goes back to the standard speed and is remembered.
 - Fullscreen: click the first row of a tool call or thinking block to open or close just that block; `Ctrl+O` still switches all of them and clears those choices.
+- ACP: editors can switch the permission preset from their mode picker during a session. In an untrusted folder only presets up to `untrusted_preset` are offered.
+- The session cost now includes what subagents, `/review` and other child runs spent: in `/usage`, `/status`, the status line, ACP and `mare -p`. `/usage` and `/status` show that part in a `subagents` row, and resuming or forking a session keeps it.
+- Subagent types (`agents/*.md`) take a `skills` list: the agent is offered only those skills, also when its body replaces the system prompt; `skills: []` offers none.
 
 ## 1.3.0
 

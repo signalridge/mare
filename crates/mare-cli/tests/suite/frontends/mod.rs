@@ -11,6 +11,7 @@ mod acp;
 mod acp_load;
 mod doctor;
 mod errors_and_themes;
+mod file_ref_search;
 mod headless;
 mod headless_audit;
 mod headless_background;

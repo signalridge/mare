@@ -382,6 +382,17 @@ return {
 				result = { type = "object", additionalProperties = true },
 				lua_result = "mare.AgentActivity",
 			},
+			last_request = {
+				doc = "Deep copy of the request the agent loop last sent to the model (after `request/build`, `llm:constrain_request`, tool binding and the system-prompt refresh; a fallback model's request replaces it), without its `cancel` token; nil before the first request and after the conversation is replaced.",
+				expose = "lua",
+				optional = true, -- a replacement agent provider need not keep it
+				poisoned = "allow",
+				lua_unchecked = true,
+				params = object({}),
+				order = {},
+				result = { oneOf = { { type = "object", additionalProperties = true }, { type = "null" } } },
+				lua_result = "mare.LlmRequest|nil",
+			},
 			register_activity = {
 				doc = "Register a namespaced synchronous JSON snapshot provider owned by the caller ctx; returns an unregister disposer.",
 				registration = true,

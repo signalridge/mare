@@ -34,6 +34,8 @@ mare -c                    # continue the last session in this directory
 
 大段粘贴会在输入框中折叠成占位符，发送时再展开。提示词历史保存在 `~/.local/state/mare/history.jsonl`（或 `$XDG_STATE_HOME/mare` 下）。设置 `prompt_history = "memory"`（或 `MARE_PROMPT_HISTORY=memory`）可只在本次运行中保留。`--no-session` 运行从不写入它。删除该文件即可清空。
 
+插件可以在 agent 空闲时于空输入框中显示一条建议。它只是占位文字：不会被发送，也不会成为输入内容。
+
 并非所有终端都能区分地发送 `Shift+Enter` 和 `Alt+Enter`。运行 `/terminal-setup` 检查你的终端并查看如何修复。
 
 ### 外部编辑器

@@ -9,8 +9,11 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use unicode_segmentation::UnicodeSegmentation;
 
+mod editor;
+
 pub use crate::clipboard::ClipboardBackend;
 use crate::style::{Line, Span, Theme};
+pub use editor::{ShellStyle, suggestion_arg};
 
 mod headless_editor;
 use headless_editor::*;
@@ -362,15 +365,6 @@ pub struct ViewKey {
     pub label: String,
 }
 
-/// How the input looks in shell mode: set by the plugin that
-/// owns shell mode through `mare.ui.editor_config{ shell = … }`.
-#[derive(Debug, Clone, Default)]
-pub struct ShellStyle {
-    pub placeholder: String,
-    pub private_placeholder: String,
-    pub border: Option<String>,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TranscriptComposerSpec {
     pub prompt: Option<String>,
@@ -560,6 +554,8 @@ pub enum UiCmd {
         /// `Some(Some(style))` turns shell mode (`!` / `!!` on an empty input) on with that look,
         /// `Some(None)` turns it off; without a plugin that sets it there is no shell mode
         shell: Option<Option<ShellStyle>>,
+        /// see [`suggestion_arg`]
+        suggestion: Option<Option<String>>,
     },
     EditorHint {
         text: String,

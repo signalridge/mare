@@ -8,6 +8,8 @@ use mare_shared::cancel::cancel_or_pending;
 
 use super::*;
 
+mod editor_config;
+
 #[derive(Default)]
 struct SelectLiveState {
     items: Vec<proto::UiSelectItem>,
@@ -672,24 +674,7 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
         Ok(())
     })?;
 
-    let wr = Rc::downgrade(rpc);
-    let wh = Arc::downgrade(host);
-    let ec_sid = sid_owned.clone();
-    set_ui_sync_fn(lua, &ui, "editor_config", move |_, t: Table| {
-        if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
-            let sid = current_session_id(&host, &ec_sid);
-            let params = proto::UiEditorConfigParams {
-                session_id: Some(sid),
-                prompt: t.get("prompt")?,
-                placeholder: t.get("placeholder")?,
-                busy_placeholder: t.get("busy_placeholder")?,
-                border: t.get("border")?,
-            };
-            host.shell.set_editor_config(&params);
-            rpc.broadcast_ui(&host, methods::UI_EDITOR_CONFIG, serde_json::to_value(params).unwrap_or(J::Null));
-        }
-        Ok(())
-    })?;
+    editor_config::mirror(rpc, &sid_owned, host, lua, &ui)?;
 
     let wr = Rc::downgrade(rpc);
     let wh = Arc::downgrade(host);

@@ -1009,6 +1009,7 @@
 ---@field error? {code: string, message: string, data?: any}|nil
 ---@field error_kind? string|nil
 ---@field usage? any
+---@field spend? any
 ---@field output_truncated? boolean|nil
 ---@field stop_reason? string|nil
 ---@field truncated? boolean|nil
@@ -1342,7 +1343,7 @@
 --- `update-check/available` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@alias mare.event.update_check__available table<string, any>
 
---- Session token usage and cost totals changed.
+--- Session token usage and cost totals changed. `cost` includes finished subagent runs; `descendants` is that part.
 --- `usage/changed` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class (exact) mare.event.usage__changed
 ---@field cache_read integer
@@ -1350,6 +1351,7 @@
 ---@field cache_write_1h? integer
 ---@field cost number
 ---@field cost_unknown? boolean
+---@field descendants? {cache_read: integer, cache_write: integer, cache_write_1h?: integer, cost: number, cost_unknown: boolean, input: integer, output: integer, reasoning?: integer, requests: integer, runs?: integer, subscription_requests: integer}
 ---@field input integer
 ---@field last_cache_read integer
 ---@field last_context integer

@@ -527,6 +527,7 @@ mod tests {
                 "get",
                 "input_turn",
                 "interrupted",
+                "last_request",
                 "list_messages",
                 "list_queue",
                 "messages",

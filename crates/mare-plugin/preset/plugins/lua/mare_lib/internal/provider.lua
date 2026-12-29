@@ -56,7 +56,7 @@ return function(M)
 				}
 			or nil
 
-		return {
+		local auth = {
 			envs = envs,
 			raw_key = raw_key,
 			live_entry = live_entry,
@@ -67,6 +67,19 @@ return function(M)
 			is_configured = is_configured,
 			catalog_scope = catalog_scope,
 		}
+
+		--- Completes the provider table `p` a wire's factory builds: fills in the fields auth owns
+		--- where `p` leaves them unset. Returns `p`.
+		function auth.provider(p)
+			for _, field in ipairs({ "login", "login_label" }) do
+				if p[field] == nil then
+					p[field] = auth[field]
+				end
+			end
+			return p
+		end
+
+		return auth
 	end
 
 	local COMPACTION_SUMMARY_PREFIX =

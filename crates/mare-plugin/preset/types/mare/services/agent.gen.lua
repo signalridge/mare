@@ -69,6 +69,10 @@ function M:input_turn(input_id) end
 ---@return boolean
 function M:interrupted() end
 
+--- Deep copy of the request the agent loop last sent to the model (after `request/build`, `llm:constrain_request`, tool binding and the system-prompt refresh; a fallback model's request replaces it), without its `cancel` token; nil before the first request and after the conversation is replaced.
+---@return mare.LlmRequest|nil
+function M:last_request() end
+
 --- Current conversation messages visible to the model (optionally paginated by cursor and limit).
 ---@param opts? {cursor?: string, limit?: integer}
 ---@return {data: table[], next_cursor?: string}

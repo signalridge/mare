@@ -4,7 +4,7 @@ Built-in public protocol and contract events, with their payload schemas. See [J
 
 > This page is generated from the code by `scripts/gen_docs.py`. Do not edit it by hand.
 
-Protocol version: **3.2**
+Protocol version: **3.3**
 
 ## turn
 
@@ -373,6 +373,7 @@ Subagent run completed.
 | `error` | `EventError \| null` |  |  |
 | `error_kind` | `string \| null` |  |  |
 | `usage` | `any` |  |  |
+| `spend` | `any` |  |  |
 | `output_truncated` | `boolean \| null` |  |  |
 | `stop_reason` | `string \| null` |  |  |
 | `truncated` | `boolean \| null` |  | True when the outbound event tap truncated strings or projected images to stay within `EVENT_MAX_BYTES`. |
@@ -949,7 +950,7 @@ Ephemeral UI print output outside the durable session log.
 
 ### `usage/changed`
 
-Session token usage and cost totals changed.
+Session token usage and cost totals changed. `cost` includes finished subagent runs; `descendants` is that part.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
@@ -962,6 +963,7 @@ Session token usage and cost totals changed.
 | `cache_write_1h` | `integer` |  |  |
 | `cost` | `number` | yes |  |
 | `cost_unknown` | `boolean` |  |  |
+| `descendants` | `object` |  |  |
 | `input` | `integer` | yes |  |
 | `last_cache_read` | `integer` | yes |  |
 | `last_context` | `integer` | yes |  |

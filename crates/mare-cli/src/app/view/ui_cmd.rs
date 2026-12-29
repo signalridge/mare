@@ -664,7 +664,10 @@ impl App {
                     self.register_restored_editor_attachments(&text, restored_elements);
                 }
             }
-            UiCmd::EditorConfig { prompt, placeholder, busy_placeholder, border, shell } => {
+            UiCmd::EditorConfig { prompt, placeholder, busy_placeholder, border, shell, suggestion } => {
+                if let Some(s) = suggestion {
+                    self.editor_suggestion = s;
+                }
                 if let Some(p) = prompt {
                     self.editor_prompt = p;
                 }

@@ -254,6 +254,8 @@ struct App {
     fullscreen: Option<FullscreenState>,
     editor_prompt: String,
     editor_placeholder: Option<String>,
+    /// transient idle placeholder (`editor_config{ suggestion }`), over `editor_placeholder`
+    editor_suggestion: Option<String>,
     editor_busy_placeholder: Option<String>,
     /// shell mode's look; set by the plugin that owns it, `None` = no shell mode
     shell_style: Option<mare_shared::ui::ShellStyle>,

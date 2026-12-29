@@ -81,8 +81,8 @@ function M:delete_markdown(document_id) end
 ---@return string?
 function M:editor(opts) end
 
---- Configure editor appearance options (`prompt`, `placeholder`, `busy_placeholder`, `border`, `shell`).
----@param opts? {border?: string, busy_placeholder?: string, placeholder?: string, prompt?: string, shell?: table<string, any>|boolean, [string]: any}
+--- Configure editor appearance options (`prompt`, `placeholder`, `busy_placeholder`, `border`, `shell`, `suggestion`). `suggestion` is a transient placeholder shown while the editor is empty and the agent idle; `false` removes it and the `placeholder` shows again.
+---@param opts? {border?: string, busy_placeholder?: string, placeholder?: string, prompt?: string, shell?: table<string, any>|boolean, suggestion?: string|boolean, [string]: any}
 ---@return table
 function M:editor_config(opts) end
 

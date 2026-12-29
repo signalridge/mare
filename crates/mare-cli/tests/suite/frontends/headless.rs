@@ -160,6 +160,50 @@ fn headless_run_in(script: Value, extra: &[&str], config_files: &[(&str, &str)])
     (out.status.code(), ev["data"].clone(), stderr)
 }
 
+/// `settled.usage.cost` includes subagent runs, also one that is still running when the parent's
+/// turn ends: the run waits for it before it settles.
+#[test]
+fn headless_settled_cost_includes_a_background_subagent() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let child_script = json!([{ "text": "child reply in chunks", "delay_ms": 300 }]).to_string();
+    std::fs::write(
+        config.join("init.lua"),
+        format!(
+            r#"
+local started = false
+mare.on("turn/started", function()
+    if started then return end
+    started = true
+    mare.subagent.start({{ prompt = "child work", no_session = true,
+        config = {{ plugins = {{ ["provider-faux"] = {{ script_json = {child_script:?} }} }} }} }})
+end)
+"#
+        ),
+    )
+    .unwrap();
+    let out = mare_cmd()
+        .args(["-p", "--no-session", "--json", "--model", "faux/echo", "parent prompt"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let events: Vec<Value> = stdout.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let position =
+        |kind: &str| events.iter().position(|ev| ev["type"] == kind).unwrap_or_else(|| panic!("no {kind}: {stdout}"));
+    let completed = position("subagent/completed");
+    assert!(position("turn/completed") < completed, "the child must outlive the parent's turn: {stdout}");
+    let child_cost = events[completed]["data"]["spend"]["cost"].as_f64().unwrap();
+    let usage = &events.last().unwrap()["data"]["usage"];
+    // the faux model costs $1 / $2 per million input / output tokens
+    let own_cost = (usage["input"].as_f64().unwrap() + 2.0 * usage["output"].as_f64().unwrap()) / 1e6;
+    assert!(child_cost > 0.0 && own_cost > 0.0, "{stdout}");
+    let cost = usage["cost"].as_f64().unwrap();
+    assert!((cost - own_cost - child_cost).abs() < 1e-9, "{cost} is not {own_cost} + {child_cost}");
+}
+
 /// Headless exit codes: each outcome has its code, and `settled` says the same.
 #[test]
 fn headless_exit_codes_follow_the_outcome_and_are_in_settled() {

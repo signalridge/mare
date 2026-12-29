@@ -4,7 +4,7 @@
 
 > このページは `scripts/gen_docs.py` がコードから生成します。手で編集しないでください。説明文はコード由来のため英語のままです。
 
-プロトコルバージョン: **3.2**
+プロトコルバージョン: **3.3**
 
 ## メソッド（クライアント → mare）
 
@@ -516,6 +516,24 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `mode` | `SubscribeMode` | はい |  |
 | `session_epoch` | `string` | はい |  |
 | `seq` | `integer ≥ 0` | はい | sequence number at which the stream continues (`next_seq` for `live`/`baseline`, `last_seq + 1` for `replay`) |
+
+### file_ref
+
+#### `file_ref.search`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `limit` | `integer` |  |  |
+| `query` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+| `expected_epoch` | `string` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `{ is_directory: boolean, path: string }[]` | はい |  |
+| `truncated` | `boolean` |  |  |
 
 ### flags
 
@@ -3225,6 +3243,7 @@ An event stream is incomplete and this connection will close.
 | `placeholder` | `string \| null` |  |  |
 | `busy_placeholder` | `string \| null` |  |  |
 | `border` | `string \| null` |  |  |
+| `suggestion` | `string \| null` |  | Transient placeholder of the empty editor while idle; `null` removes it, absent leaves it unchanged. |
 
 ### `ui.editor_hint`
 

@@ -337,6 +337,19 @@ return function(S)
 	function agent.persist_error(_, _)
 		return A.persist_error or (A.persist_inflight > 0 and "session persistence in progress" or nil)
 	end
+	function agent.last_request(_, _)
+		if not D.last_request then
+			return nil
+		end
+		local lib = require("mare_lib")
+		local out = {}
+		for k, v in pairs(D.last_request) do
+			if k ~= "cancel" then
+				out[k] = lib.copy_deep(v)
+			end
+		end
+		return out
+	end
 	local in_extras = false
 	local function current_activity()
 		if in_extras then

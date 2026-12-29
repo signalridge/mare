@@ -279,7 +279,9 @@ mod deadlock_tests {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
             }
-            if start.elapsed() > std::time::Duration::from_secs(5) {
+            // A deadlocked child never exits. The limit leaves time to start the test binary and
+            // resolve the backtrace's symbols on a loaded machine.
+            if start.elapsed() > std::time::Duration::from_secs(60) {
                 let _ = child.kill();
                 let _ = child.wait();
                 panic!("crash hook self-deadlocked when panic happened inside LogWriter");

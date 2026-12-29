@@ -95,6 +95,7 @@ impl App {
             fullscreen,
             editor_prompt: "❯ ".into(),
             editor_placeholder: None,
+            editor_suggestion: None,
             editor_busy_placeholder: None,
             shell_style: None,
             editor_border: None,

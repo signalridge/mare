@@ -202,7 +202,7 @@ mare.plugin("jobs", { enabled = true }) -- 需要什么再加回来
 | 核心 | `agent`、`cells`、`compact`、`context`、`conversations`、`fs`、`jobs`、`llm`、`mcp`、`message`、`proc`、`query`、`query-disk`、`session`、`spill`、`subagent`、`tasks`、`terminal`、`tools`、`tools-apply-patch`、`web`、`web-fetch-http`、`webserver` |
 | Provider | `provider-anthropic`、`provider-google`、`provider-openai`、`provider-openai-compat`、`provider-opencode-go`、`provider-faux`（仅 debug 构建或显式启用 `faux` 特性的 release 构建提供） |
 | 安全 | `permissions`、`approvals`、`approval-review-model`、`agent-approvals`、`repeat-guard` |
-| 界面 | `ui`、`statusline`、`theme-default`、`keymap-default`、`commands`、`copy`、`images`、`file-ref`、`shell-mode`、`agents`、`review`、`changes`、`notify`、`usage`、`status` |
+| 界面 | `ui`、`statusline`、`theme-default`、`keymap-default`、`commands`、`copy`、`images`、`file-ref`（同时提供 `file_ref` 服务，即 `@` 背后的工作区文件搜索）、`shell-mode`、`agents`、`review`、`changes`、`notify`、`usage`、`status` |
 | 日常维护 | `plugins`、`profile`、`lua-console`、`update-check`、`onboarding`、`user-config` |
 
 ## 检查与重新加载

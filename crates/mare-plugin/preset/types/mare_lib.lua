@@ -55,6 +55,7 @@ function M.valid_window(n) end
 ---@return number|nil
 function M.window_of_limit(limit) end
 
+--- Auth for a data-tier provider. The result's `.provider(p)` fills provider table `p` with the auth-owned fields it leaves unset, and returns `p`.
 ---@param llm any
 ---@param name string
 ---@param entry table
@@ -481,6 +482,17 @@ function M.openrouter_cost(usage) end
 ---@param subscription? boolean
 ---@return number|nil
 function M.usage_cost(model, usage, subscription) end
+
+--- Cost of a usage totals table as text: "$0.1234", "subscription, not billed", or both when mixed.
+---@param totals { requests: integer, subscription_requests: integer, cost: number, cost_unknown?: boolean }
+---@param fmt? string
+---@return string
+function M.cost_text(totals, fmt) end
+
+--- The `descendants` part of the usage totals on one line: runs, requests, tokens and cost.
+---@param descendants table
+---@return string
+function M.descendants_text(descendants) end
 
 --- Derive a model's image capability (`true`, `false`, or `nil` when unknown).
 ---@param model mare.Model|table|nil

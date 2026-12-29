@@ -1,6 +1,6 @@
 # Local WebSocket and HTTP listener
 
-mare includes an authenticated host HTTP/WebSocket listener (`--web` / `webserver`) that exposes mare RPC protocol 3.2 (JSON-RPC 2.0 envelope) over WebSocket, plugin HTTP routes, and declarative static web assets (`web = { dir }`). The `mare` binary does not embed a frontend app itself; instead, when you launch `--web` or `--web-listen` and no web UI plugin mounting `/` or `/ui` is already configured or installed, mare automatically installs `signalridge/mare-web` (`webserver.ui_package`) unless you pass `--no-web-ui`, set `webserver.auto_install = false`, or set `MARE_OFFLINE=1` (when not already cloned). When no web UI plugin is mounted at `/` or `/ui`, `GET`/`HEAD` on `/`, `/ui`, and `/ui/` serve a built-in recovery page directly with `200 OK` (`/` only returns `303 See Other` to `/ui/` when a web UI plugin mounts `/ui` without mounting `/`).
+mare includes an authenticated host HTTP/WebSocket listener (`--web` / `webserver`) that exposes mare RPC protocol 3.3 (JSON-RPC 2.0 envelope) over WebSocket, plugin HTTP routes, and declarative static web assets (`web = { dir }`). The `mare` binary does not embed a frontend app itself; instead, when you launch `--web` or `--web-listen` and no web UI plugin mounting `/` or `/ui` is already configured or installed, mare automatically installs `signalridge/mare-web` (`webserver.ui_package`) unless you pass `--no-web-ui`, set `webserver.auto_install = false`, or set `MARE_OFFLINE=1` (when not already cloned). When no web UI plugin is mounted at `/` or `/ui`, `GET`/`HEAD` on `/`, `/ui`, and `/ui/` serve a built-in recovery page directly with `200 OK` (`/` only returns `303 See Other` to `/ui/` when a web UI plugin mounts `/ui` without mounting `/`).
 
 To sign in and work from the browser, see [Web UI](web-ui.md).
 
@@ -44,7 +44,7 @@ Opening that `?token=...` URL in a browser exchanges it for a session cookie and
 | Path | Auth required | Purpose |
 |---|---|---|
 | `/readyz`, `/healthz` | No | Health check: `GET` returns `{"status":"ready"}`, `HEAD` returns status `200` with an empty body |
-| `/rpc`, `/` (WebSocket upgrade) | Yes | Bidirectional mare RPC protocol 3.2 stream using JSON-RPC 2.0 envelopes (`one JSON object per text frame`, max `64 MiB` message size; binary frames close with `1003`). Closing or dropping the socket cancels pending callbacks and releases connection-owned subscriptions and registrations |
+| `/rpc`, `/` (WebSocket upgrade) | Yes | Bidirectional mare RPC protocol 3.3 stream using JSON-RPC 2.0 envelopes (`one JSON object per text frame`, max `64 MiB` message size; binary frames close with `1003`). Closing or dropping the socket cancels pending callbacks and releases connection-owned subscriptions and registrations |
 | Plugin routes (`webserver.register_route`) | Yes | Dynamic HTTP handlers registered by Lua plugins or RPC (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `ANY`; max 256 routes, `16 MiB` default max request body) |
 | Static assets (`web = { dir }`) | Yes | Static files mounted by plugins or `webserver.register_assets` (max 64 mounts, `32 MiB` max per file) |
 | `/`, `/ui`, `/ui/` recovery page | Yes | Built-in setup/recovery page served directly (`200 OK`) when no web UI plugin mounts `/` or `/ui` (when a plugin mounts `/ui` without `/`, `/` redirects with `303` to `/ui/`) |
@@ -158,6 +158,6 @@ Active mounts and routes stay registered across the `HostManager` and are cleane
 
 ## Related
 
-- [mare RPC protocol 3.2](../integrate/rpc.md) for the protocol spoken over `/rpc`
+- [mare RPC protocol 3.3](../integrate/rpc.md) for the protocol spoken over `/rpc`
 - [Options](../configure/options.md) for every `webserver` field and default
 - [Plugins](../extend/plugins.md) for plugin lifecycle and `web` definitions

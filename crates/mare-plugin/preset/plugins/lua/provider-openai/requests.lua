@@ -870,7 +870,7 @@ return function(D)
 				endpoint_config = eff,
 			}
 		end
-		return {
+		return auth.provider({
 			route = "responses",
 			wire = "openai-responses",
 			endpoint = custom_endpoint,
@@ -881,8 +881,6 @@ return function(D)
 				return M.stream(custom_endpoint, req, sink)
 			end,
 			no_key = entry.no_key or nil,
-			login = auth.login,
-			login_label = auth.login_label,
 			tool_id_policy = { max = 64 },
 			default_reasoning = entry.reasoning ~= false,
 			hosted_tools = hosted,
@@ -913,7 +911,7 @@ return function(D)
 					decode = decode_openai_models(name),
 				}
 			end or nil,
-		}
+		})
 	end
 
 	llm:register_wire({

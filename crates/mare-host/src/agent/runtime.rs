@@ -5,6 +5,10 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::approvals::bridge_approvals;
+use super::capture::{
+    EndSnapshot, capture_child_messages, capture_child_model, capture_child_spend, capture_child_status,
+    drain_descendants,
+};
 use super::{ChildEvent, ParentHost};
 use crate::agent_registry::{AgentRegistry, AgentStatus, PermissionSync, SteerMessage};
 use crate::child_transcript::Transcript;
@@ -113,7 +117,7 @@ struct ChildEndOutcome {
     usage: Option<serde_json::Value>,
     truncated: bool,
     stop_reason: Option<String>,
-    final_status: Option<serde_json::Value>,
+    snapshot: EndSnapshot,
 }
 
 impl ChildEndOutcome {
@@ -128,7 +132,7 @@ impl ChildEndOutcome {
             usage: None,
             truncated: false,
             stop_reason: None,
-            final_status: None,
+            snapshot: EndSnapshot::default(),
         }
     }
 }
@@ -150,9 +154,10 @@ fn send_child_end(lifecycle: Option<&mpsc::UnboundedSender<ChildEvent>>, meta: C
             error: outcome.error,
             error_kind: outcome.error_kind,
             usage: outcome.usage,
+            spend: outcome.snapshot.spend,
             truncated: outcome.truncated,
             stop_reason: outcome.stop_reason,
-            final_status: outcome.final_status,
+            final_status: outcome.snapshot.status,
         })));
     }
 }
@@ -319,7 +324,7 @@ fn run_child_thread(args: ChildRuntimeArgs) {
     let local = tokio::task::LocalSet::new();
     let cleanup_scope = args.scope.clone();
     let cleanup_transcript = transcript.clone();
-    let (mut res, final_status) = local.block_on(
+    let (mut res, snapshot) = local.block_on(
         &rt,
         run_child_host(ChildHostArgs {
             prompt: args.prompt,
@@ -403,7 +408,7 @@ fn run_child_thread(args: ChildRuntimeArgs) {
         usage,
         truncated,
         stop_reason,
-        final_status,
+        snapshot,
     });
     let _ = args.res_tx.send(Some(res));
 }
@@ -478,11 +483,9 @@ impl Drop for ChildHostTeardownGuard<'_> {
     }
 }
 
-async fn run_child_host(
-    mut args: ChildHostArgs,
-) -> (Result<serde_json::Value, super::ChildError>, Option<serde_json::Value>) {
+async fn run_child_host(mut args: ChildHostArgs) -> (Result<serde_json::Value, super::ChildError>, EndSnapshot) {
     if args.cancel.is_cancelled() {
-        return (Err(super::ChildError::Cancelled), None);
+        return (Err(super::ChildError::Cancelled), EndSnapshot::default());
     }
     let mut child_args = serde_json::Map::new();
     for key in [
@@ -553,10 +556,10 @@ async fn run_child_host(
     );
     let host = tokio::select! {
         biased;
-        _ = args.cancel.cancelled() => return (Err(super::ChildError::Cancelled), None),
+        _ = args.cancel.cancelled() => return (Err(super::ChildError::Cancelled), EndSnapshot::default()),
         host = startup => match host {
             Ok(h) => h,
-            Err(e) => return (Err(super::ChildError::Failed(e.to_string())), None),
+            Err(e) => return (Err(super::ChildError::Failed(e.to_string())), EndSnapshot::default()),
         },
     };
     #[cfg(test)]
@@ -564,13 +567,13 @@ async fn run_child_host(
     let mut teardown_guard = ChildHostTeardownGuard { host: &host, done: false };
     if let Err(e) = mare_binding::projection::inherit_into(host.lua(), &args.inherited_projection) {
         host.shutdown().await;
-        return (Err(super::ChildError::Failed(e.to_string())), None);
+        return (Err(super::ChildError::Failed(e.to_string())), EndSnapshot::default());
     }
     if let Some(t) = &args.transcript
         && let Err(e) = crate::child_transcript::install(&host, t.clone())
     {
         host.shutdown().await;
-        return (Err(super::ChildError::Failed(e.to_string())), None);
+        return (Err(super::ChildError::Failed(e.to_string())), EndSnapshot::default());
     }
     // the child's identity (`mare.agent_id`): background jobs it starts belong to it,
     // not to the main agent
@@ -668,10 +671,11 @@ async fn run_child_host(
     transcript_task.abort();
     let _ = steer_task.await;
     let _ = transcript_task.await;
-    let final_status = capture_child_status(&host);
+    drain_descendants(&host).await;
+    let snapshot = EndSnapshot { status: capture_child_status(&host), spend: capture_child_spend(&host) };
     let retained_messages = capture_child_messages(&host);
     let (last_model, last_effort) = capture_child_model(&host);
-    args.registry.set_final_snapshot(&progress_id, retained_messages, final_status.clone());
+    args.registry.set_final_snapshot(&progress_id, retained_messages, snapshot.status.clone());
     args.registry.update_resume_model(&progress_id, last_model, last_effort);
     let persist_error = host
         .service_table(mare_shared::AGENT_SERVICE_NAME)
@@ -683,9 +687,9 @@ async fn run_child_host(
     crate::session_orchestrator::teardown_closed_host_lua(&host);
     teardown_guard.done = true;
     if let Some(error) = persist_error {
-        return (Err(super::ChildError::Failed(format!("child transcript persistence failed: {error}"))), final_status);
+        return (Err(super::ChildError::Failed(format!("child transcript persistence failed: {error}"))), snapshot);
     }
-    (r, final_status)
+    (r, snapshot)
 }
 
 fn is_child_transcript_event(name: &str) -> bool {
@@ -710,39 +714,6 @@ fn is_child_transcript_event(name: &str) -> bool {
             | "compact/idle"
             | "pipeline/tool-dispatching"
     )
-}
-
-fn capture_child_status(host: &Host) -> Option<serde_json::Value> {
-    let svc = host.service_table("status")?;
-    let get_fn: Function = svc.get("get").ok()?;
-    let val: mlua::Value = get_fn.call(svc).ok()?;
-    mare_shared::lua::lua_to_json(host.lua(), val).ok()
-}
-
-fn capture_child_messages(host: &Host) -> Option<Vec<serde_json::Value>> {
-    let svc = host.service_table(mare_shared::AGENT_SERVICE_NAME)?;
-    let list_fn: Function = svc.get("list_messages").ok()?;
-    let val: mlua::Value = list_fn.call(svc).ok()?;
-    let json = mare_shared::lua::lua_to_json(host.lua(), val).ok()?;
-    json.get("data").and_then(|v| v.as_array()).cloned()
-}
-
-fn capture_child_model(host: &Host) -> (Option<String>, Option<String>) {
-    let Some(svc) = host.service_table(mare_shared::LLM_SERVICE_NAME) else {
-        return (None, None);
-    };
-    let model = svc
-        .get::<Function>("current")
-        .ok()
-        .and_then(|f| f.call::<Option<Table>>(svc.clone()).ok().flatten())
-        .and_then(|t| t.get::<Option<String>>("ref").ok().flatten())
-        .filter(|s| !s.is_empty());
-    let effort = svc
-        .get::<Function>("effort")
-        .ok()
-        .and_then(|f| f.call::<Option<String>>(svc).ok().flatten())
-        .filter(|s| !s.is_empty());
-    (model, effort)
 }
 
 async fn attach_child_transcript(

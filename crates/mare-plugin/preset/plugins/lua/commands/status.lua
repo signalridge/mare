@@ -90,6 +90,9 @@ return function(ctx)
 			)
 		)
 		lines[#lines + 1] = row("cost", usage.cost_text and usage:cost_text() or ("$%.4f"):format(t.cost))
+		if t.descendants then
+			lines[#lines + 1] = row("  subagents", require("mare_lib").descendants_text(t.descendants))
+		end
 		local used, estimated = require("mare_lib").context_display_usage(ctx, usage, svc(ctx, "compact"))
 		local basis_note = estimated and "est., incl. system/tools" or "measured"
 		local est = estimated and "~" or ""

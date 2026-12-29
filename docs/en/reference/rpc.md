@@ -4,7 +4,7 @@ Every method, notification and callback of `mare --rpc`, taken from `mare rpc sc
 
 > This page is generated from the code by `scripts/gen_docs.py`. Do not edit it by hand.
 
-Protocol version: **3.2**
+Protocol version: **3.3**
 
 ## Methods (client → mare)
 
@@ -516,6 +516,24 @@ Result: `EventsSubscribeResult`
 | `mode` | `SubscribeMode` | yes |  |
 | `session_epoch` | `string` | yes |  |
 | `seq` | `integer ≥ 0` | yes | sequence number at which the stream continues (`next_seq` for `live`/`baseline`, `last_seq + 1` for `replay`) |
+
+### file_ref
+
+#### `file_ref.search`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `limit` | `integer` |  |  |
+| `query` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `{ is_directory: boolean, path: string }[]` | yes |  |
+| `truncated` | `boolean` |  |  |
 
 ### flags
 
@@ -3225,6 +3243,7 @@ An event stream is incomplete and this connection will close.
 | `placeholder` | `string \| null` |  |  |
 | `busy_placeholder` | `string \| null` |  |  |
 | `border` | `string \| null` |  |  |
+| `suggestion` | `string \| null` |  | Transient placeholder of the empty editor while idle; `null` removes it, absent leaves it unchanged. |
 
 ### `ui.editor_hint`
 

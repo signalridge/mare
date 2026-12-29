@@ -1,4 +1,5 @@
--- file-ref: `@path` completion in the editor; referenced files are attached to the prompt.
+-- file-ref: `@path` completion in the editor and the `file_ref` search service behind it (one
+-- index, lua/file-ref/index.lua); referenced files are attached to the prompt.
 -- `@"path with spaces"` quotes a path. A reference that can't be
 -- attached (missing, too large, binary, denied, over the total budget) is never dropped silently:
 -- a one-line note says why and points at the read tool.
@@ -6,6 +7,7 @@ return {
 	name = "file-ref",
 	-- `policy` decides whether a referenced file may be read
 	inject = { "policy" },
+	provide = { "file_ref" },
 	config_schema = {
 		max_bytes = { type = "integer", default = 100 * 1024, desc = "Byte cap per referenced file." },
 		max_total_bytes = {
@@ -23,43 +25,26 @@ return {
 	apply = function(ctx, cfg)
 		-- the optional permissions service, read on each call
 		local svc = require("mare_lib").followers(ctx, { "permissions" })
-		-- built on the first `@`, then kept current incrementally (mare.fs.index: one stat per
-		-- known directory, changed directories re-listed —), not rescanned
-		local indexes, files = nil, nil -- { {idx, prefix, gen} }, the combined list
-
-		local function all_files()
-			if not indexes then
-				indexes = { { idx = mare.fs.index(".", { limit = 50000, dirs = true }), prefix = "" } }
-				-- extra workspace directories (/add-dir): absolute paths
-				if mare.workspace then
-					for _, d in ipairs(mare.workspace.dirs()) do
-						if d ~= mare.cwd then
-							indexes[#indexes + 1] =
-								{ idx = mare.fs.index(d, { limit = 20000, dirs = true }), prefix = d .. "/" }
-						end
-					end
-				end
-			end
-			local changed = files == nil
-			for _, x in ipairs(indexes) do
-				local gen = x.idx:refresh({ min_interval_ms = cfg.refresh_ms })
-				changed = changed or gen ~= x.gen
-				x.gen = gen
-			end
-			if changed then
-				files = {}
-				for _, x in ipairs(indexes) do
-					for _, p in ipairs(x.idx:files()) do
-						files[#files + 1] = x.prefix .. p
-					end
-				end
-			end
-			return files
+		-- one index for the completion and the service, so both rank the same; built on the first
+		-- search and again after the workspace directories change
+		local index = nil
+		local function search(query, limit)
+			index = index or require("file-ref.index")(cfg.refresh_ms)
+			return index(query, limit)
 		end
-
 		ctx:on("workspace/changed", function()
-			indexes, files = nil, nil
+			index = nil
 		end)
+
+		local FileRef = require("cordis").class("FileRefService", mare.Service)
+		function FileRef:constructor(owner)
+			FileRef.super.constructor(self, owner, "file_ref")
+		end
+		function FileRef:search(query, opts)
+			local found = search(query, opts and opts.limit or cfg.limit)
+			return { data = mare.json.array(found.data), truncated = found.truncated }
+		end
+		ctx:plugin(FileRef)
 
 		ctx:inject({ "ui" }, function(sub)
 			sub.ui:completion_register({
@@ -75,17 +60,7 @@ return {
 					local open_q = string.match(tok, "^@([\"'])")
 					local raw = open_q and string.sub(tok, 3) or string.sub(tok, 2)
 					local q = open_q and string.gsub(raw, "\\([\\" .. open_q .. "])", "%1") or raw
-					local list = all_files() or {}
-					local matched
-					if q == "" then
-						matched = {}
-						local limit = math.min(#list, cfg.limit)
-						for i = 1, limit do
-							matched[i] = list[i]
-						end
-					else
-						matched = mare.text.fuzzy(q, list, cfg.limit)
-					end
+					local matched = search(q, cfg.limit).data
 					local unclosed_quote = false
 					if open_q then
 						unclosed_quote = true
@@ -124,8 +99,8 @@ return {
 						return '@"' .. string.gsub(escaped, '"', '\\"') .. '"', true
 					end
 					local items = {}
-					for _, p in ipairs(matched) do
-						local is_dir = string.sub(p, -1) == "/"
+					for _, m in ipairs(matched) do
+						local p, is_dir = m.path, m.is_directory
 						local ref, quoted = format_ref(p)
 						items[#items + 1] = {
 							label = ref,

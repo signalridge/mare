@@ -1242,6 +1242,9 @@ async fn shell_mode_spill_ownership_survives_reload_and_session_change() {
         assert!(after_reload.contains("owner-a-120"), "reload must not invalidate the block's spill reference");
 
         t.submit("/new").await;
+        // The new session id is visible before the switch ends; a command typed in between belongs to
+        // the old session, and the switch cancels it.
+        t.until("the switch to the new session", |screen| screen.contains("New session")).await;
         let owner_b: String = eval(&t.vt.host, "return SHELL_353_SESSION:info().session_id").await;
         assert_ne!(owner_a, owner_b, "/new must switch to a new spill owner");
         let (old_output, owner_b_can_read_a): (String, bool) = eval(
@@ -1399,6 +1402,30 @@ async fn shell_mode_exists_only_while_a_plugin_enables_it() {
         assert!(!s.contains("Shell command"), "{s}");
         t.vt.type_str("x");
         assert_eq!(t.vt.editor_text(), "!x");
+    })
+    .await
+}
+
+/// `editor_config{ suggestion }` stands in the empty idle composer until text or a turn takes
+/// its place; `false` gives the configured placeholder back.
+#[tokio::test]
+async fn a_suggestion_is_a_transient_placeholder() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "ok", "delay_ms": 3000 }]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(&t.vt.host, "mare.ui.editor_config({ placeholder = 'CONFIGURED' })").await;
+        exec(&t.vt.host, "mare.ui.editor_config({ suggestion = 'SUGGESTED' })").await;
+        t.until("suggestion", |s| s.contains("SUGGESTED") && !s.contains("CONFIGURED")).await;
+        t.vt.type_str("x");
+        t.until("typing hides it", |s| !s.contains("SUGGESTED")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Backspace, Modifiers::NONE));
+        t.until("shown again on the empty editor", |s| s.contains("SUGGESTED")).await;
+        t.vt.type_str("go");
+        t.vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
+        t.until("busy", |s| s.contains("Queue a message") && !s.contains("SUGGESTED")).await;
+        t.until("idle again", |s| s.contains("SUGGESTED")).await;
+        exec(&t.vt.host, "mare.ui.editor_config({ suggestion = false })").await;
+        t.until("placeholder restored", |s| s.contains("CONFIGURED") && !s.contains("SUGGESTED")).await;
     })
     .await
 }
