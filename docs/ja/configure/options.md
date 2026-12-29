@@ -251,7 +251,7 @@
 | オプション | 型 | 既定値 | 説明 |
 |---|---|---|---|
 | `enabled` | boolean | `true` | Offer the guided first-run login when no credentials exist. |
-| `plugins` | boolean | `true` | Offer optional plugins on first open. |
+| `plugins` | boolean | `true` | Offer optional plugins on first open (TUI). |
 
 ### `permissions`
 

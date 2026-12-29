@@ -176,7 +176,7 @@
 --- Options for built-in plugin `onboarding` (`mare.plugin("onboarding", { ... })`).
 ---@class (exact) mare.PluginOpts.Onboarding
 ---@field enabled? boolean Offer the guided first-run login when no credentials exist.
----@field plugins? boolean Offer optional plugins on first open.
+---@field plugins? boolean Offer optional plugins on first open (TUI).
 
 --- Options for built-in plugin `permissions` (`mare.plugin("permissions", { ... })`).
 ---@class (exact) mare.PluginOpts.Permissions

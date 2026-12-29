@@ -54,6 +54,7 @@ mod readiness;
 mod record_termination;
 mod render;
 mod replay_corpus;
+mod rpc_first_run;
 mod rpc_tool_updates;
 mod rpc_tree_hooks;
 mod sandbox;

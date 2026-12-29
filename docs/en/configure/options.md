@@ -251,7 +251,7 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `enabled` | boolean | `true` | Offer the guided first-run login when no credentials exist. |
-| `plugins` | boolean | `true` | Offer optional plugins on first open. |
+| `plugins` | boolean | `true` | Offer optional plugins on first open (TUI). |
 
 ### `permissions`
 

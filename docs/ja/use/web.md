@@ -2,6 +2,8 @@
 
 mare には認証付きのホスト HTTP/WebSocket リスナー (`--web` / `webserver`) が組み込まれており、WebSocket 越しの mare RPC プロトコル 3.2 (JSON-RPC 2.0 エンベロープ)、プラグインの HTTP ルート、宣言的な静的アセット (`web = { dir }`) を公開できます。`mare` バイナリ自体はフロントエンドアプリを内蔵していませんが、`--web` または `--web-listen` を起動した際に `/` や `/ui` をマウントする Web UI プラグインが見つからない場合、`--no-web-ui`、`webserver.auto_install = false`、または（未クローン時の）`MARE_OFFLINE=1` が指定されていなければ自動的に `signalridge/mare-web` (`webserver.ui_package`) をインストールします。`/` にも `/ui` にも Web UI プラグインがマウントされていない場合、`/`、`/ui`、`/ui/` への `GET`/`HEAD` は組み込みのリカバリーページを直接 `200 OK` で返します（`/` が `/ui/` へ `303 See Other` リダイレクトするのは、プラグインが `/` をマウントせずに `/ui` をマウントしている場合のみです）。
 
+ブラウザーでのログインと利用については [Web UI](web-ui.md) を参照してください。
+
 ## リスナーの起動
 
 ホストリスナーは RPC モードでのみ起動します。`init.lua` に `webserver.enabled = true` を書いても、通常の TUI (`mare`) を実行しただけではリスナーは立ち上がりません。RPC モードを選ぶ `--web` や `--web-listen` で起動するか、`webserver.enabled = true` と合わせて `mare --rpc` を実行してください。

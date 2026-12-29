@@ -49,7 +49,7 @@ mare login status
 
 Remove credentials with `mare logout [provider]`.
 
-You can also skip this step. When no provider has a credential, the interactive UI starts a guided first-run flow: pick a provider, log in and choose a default model. `/login [provider]` does the same from inside a session.
+You can also skip this step. When no provider has a credential, the TUI and the [web UI](../use/web-ui.md) (`mare --web`) start a guided first-run flow: pick a provider, log in and choose a default model. `/login [provider]` does the same from inside a session.
 
 ## Start in a project
 
