@@ -534,13 +534,14 @@ fn peer_options_set_cannot_modify_owner_only_authorization_options() {
 }
 
 #[test]
-fn inbound_message_approved_during_compaction_is_rejected_not_delivered() {
+fn inbound_message_approved_during_compaction_is_delivered_and_runs_after_it() {
     let mut s = session_ui(
         json!([
             { "text": "first ".repeat(8000) },
             { "text": "second ".repeat(8000) },
             { "text": "third ".repeat(8000) },
-            { "text": "slow summary ".repeat(200), "delay_ms": 40 }
+            { "text": "slow summary ".repeat(5000), "delay_ms": 40 },
+            { "text": "peer request handled" }
         ]),
         "",
         true,
@@ -549,7 +550,7 @@ fn inbound_message_approved_during_compaction_is_rejected_not_delivered() {
     let mut c = s.peer();
     s.primary.call_raw(
         "events.subscribe",
-        json!({ "scope": "all", "include": ["compact/started", "compact/completed", "peer/released", "peer/rejected"] }),
+        json!({ "scope": "all", "include": ["compact/started", "compact/completed", "peer/released", "peer/rejected", "turn/completed"] }),
         |_| json!(null),
     );
     for msg in ["msg 1", "msg 2", "msg 3"] {
@@ -582,7 +583,7 @@ fn inbound_message_approved_during_compaction_is_rejected_not_delivered() {
     };
     s.primary.send(json!({ "jsonrpc": "2.0", "id": ask["id"], "result": { "index": 0 } }));
 
-    // Peer must receive status="rejected" (not "delivered") with the compaction rejection reason.
+    // The message is queued behind the compaction, which counts as delivered.
     let t0 = Instant::now();
     let status = loop {
         assert!(t0.elapsed() < Duration::from_secs(30), "sender got no status");
@@ -591,31 +592,35 @@ fn inbound_message_approved_during_compaction_is_rejected_not_delivered() {
             break m;
         }
     };
-    assert_eq!(
-        status["params"]["status"], "rejected",
-        "approved peer message during compaction must not report delivered: {status}"
-    );
-    let reason = status["params"]["reason"].as_str().unwrap_or("");
-    assert!(reason.contains("compaction in progress"), "expected compaction rejection reason, got: {status}");
+    assert_eq!(status["params"]["status"], "delivered", "{status}");
 
-    // Public events must match the final status: peer/rejected emitted, peer/released NOT emitted.
-    let mut saw_rejected = false;
+    // It is held until the compaction releases (here cancelled), then runs as one turn.
+    let sid = s.sid();
+    s.primary.request("agent.cancel", json!({ "session_id": sid, "clear_queue": false }));
     let t0 = Instant::now();
-    while !saw_rejected {
-        assert!(t0.elapsed() < Duration::from_secs(10), "expected peer/rejected event");
+    let (mut released, mut compacted) = (false, false);
+    loop {
+        assert!(t0.elapsed() < Duration::from_secs(30), "the queued peer message never ran");
         let m = s.primary.read();
-        if m["method"] == "event" {
-            let ty = m["params"]["type"].as_str().unwrap_or("");
-            assert_ne!(ty, "peer/released", "rejected peer message must not emit peer/released: {m}");
-            if ty == "peer/rejected" {
-                saw_rejected = true;
+        if m["method"] != "event" {
+            continue;
+        }
+        match m["params"]["type"].as_str().unwrap_or("") {
+            "peer/released" => released = true,
+            "peer/rejected" => panic!("delivered peer message reported rejected: {m}"),
+            "compact/completed" => compacted = true,
+            "turn/completed" => {
+                assert!(compacted, "the queued peer turn ran before compaction completed: {m}");
+                break;
             }
+            _ => {}
         }
     }
-
-    // Clean up compaction.
+    assert!(released, "delivered peer message must emit peer/released");
     let sid = s.sid();
-    s.primary.call_raw("agent.cancel", json!({ "session_id": sid, "mode": "halt" }), |_| json!(null));
+    let messages = s.primary.call_raw("agent.list_messages", json!({ "session_id": sid }), |_| json!(null)).to_string();
+    assert!(messages.contains("please run the deploy") && messages.contains("peer request handled"), "{messages}");
+
     drop(c);
     s.shutdown();
 }

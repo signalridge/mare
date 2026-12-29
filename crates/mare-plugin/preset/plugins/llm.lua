@@ -24,6 +24,14 @@ for i, e in ipairs(EFFORTS) do
 	EFFORT_INDEX[e] = i
 end
 
+-- The reserved refs of side tasks (llm/auxiliary), each with why it can't name a conversation
+-- model: `llm.resolve` alone knows them; the lookup in llm/models, behind everything that selects
+-- a conversation model, refuses them.
+local RESERVED = {}
+for _, ref in ipairs({ "primary", "auxiliary" }) do
+	RESERVED[ref] = "`primary` and `auxiliary` name side-task models; use a model ref here"
+end
+
 return {
 	name = "llm",
 	-- in the minimal plugin set
@@ -48,6 +56,10 @@ return {
 				end
 			end
 			if type(def.alias) == "string" and def.alias ~= "" then
+				assert(
+					not RESERVED[def.alias],
+					("mare.model: alias %q is reserved for side-task models"):format(def.alias)
+				)
 				C.model_aliases = C.model_aliases or {}
 				C.model_aliases[def.alias] = ref
 				-- an alias with plain parameter values pins them: `/model glm-deep` = the model with
@@ -138,6 +150,10 @@ return {
 			default = 16 * 1024 * 1024,
 			desc = "Longest SSE event (its lines together); longer is a malformed_response.",
 		},
+		auxiliary_model = {
+			type = "string",
+			desc = "Model ref or alias for side tasks set to `auxiliary`: `compact.summary_model`, `approval-review-model.model`, `fallback_models`. Unset: the conversation model.",
+		},
 		-- model catalogue: providers with `list_models` have their listed models cached
 		-- in <state>/models-cache/<provider>.json; read at registration, refreshed in the
 		-- background after ui/ready when older than this; the static table stays the fallback
@@ -210,6 +226,7 @@ return {
 			EFFORT_INDEX = EFFORT_INDEX,
 			EFFORTS = EFFORTS,
 			IDLE_MULT = IDLE_MULT,
+			RESERVED = RESERVED,
 			startup_done = mare.g[STARTUP_DONE_KEY] == true,
 			shutting_down = false,
 		}
@@ -290,6 +307,18 @@ return {
 		D.params = require("llm.params")(D)
 		D.directory = require("llm.directory")(D)
 		D.models = require("llm.models")(D)
+		local resolve = llm.resolve
+		local ensure_auxiliary = lib.lazy(function()
+			return require("llm.auxiliary")(D, resolve)
+		end)
+		function llm.resolve(self, caller, ref)
+			return (RESERVED[ref] and ensure_auxiliary().resolve or resolve)(self, caller, ref)
+		end
+		ctx:on("kernel/doctor", function(checks)
+			if cfg.auxiliary_model then
+				ensure_auxiliary().on_doctor(checks)
+			end
+		end)
 		D.directory.init()
 		D.lazy_params_api = true
 		function llm.define_params(_, caller, rule, layer)

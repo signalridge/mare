@@ -38,6 +38,9 @@ return function(D, args)
 		end
 		body[#body + 1] = ("transport: %s %s"):format(lib.sanitize_label(kind), lib.sanitize_label(where))
 		body[#body + 1] = ("source: %s (%s)"):format(lib.sanitize_label(e.source), lib.sanitize_label(e.file))
+		if e.package then
+			body[#body + 1] = "package: " .. lib.sanitize_label(e.package.name)
+		end
 		if D.approval_details then
 			for _, line in ipairs(D.approval_details(e.raw)) do
 				body[#body + 1] = lib.sanitize_label(line)

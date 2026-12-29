@@ -438,6 +438,57 @@ async fn an_overlong_summary_request_trims_tool_results_before_dropping_anything
     .await
 }
 
+/// The model a summary goes to. `summary_model = "auxiliary"` follows `auxiliary_model`; without a
+/// `summary_model` summaries stay on the conversation model, whose prompt cache they reuse, even
+/// when an auxiliary model is configured (dsh
+/// packages/llm/auxiliary-model/tests/selection.spec.ts:427 and :441: the primary model without an
+/// auxiliary one, the task's own default without a per-task row).
+#[tokio::test]
+async fn summary_model_auxiliary_follows_the_auxiliary_model_option() {
+    local(async {
+        for (summary, auxiliary, expected) in [
+            (Some("auxiliary"), Some("faux/echo2"), "faux/echo2"),
+            (Some("auxiliary"), None, "faux/echo"),
+            (None, Some("faux/echo2"), "faux/echo"),
+        ] {
+            let env = TestEnv::new().await;
+            let mut cfg = json!({ "model": "faux/echo", "plugins": { "llm": {}, "compact": {
+                "auto": false, "keep_recent_tokens": 1, "recent_user_tokens": 0, "stages": ["local"]
+            } } });
+            if let Some(m) = summary {
+                cfg["plugins"]["compact"]["summary_model"] = json!(m);
+            }
+            if let Some(m) = auxiliary {
+                cfg["plugins"]["llm"]["auxiliary_model"] = json!(m);
+            }
+            let h = env
+                .host()
+                .builtins(&["compact"])
+                .faux(json!([{ "text": "## Summary\nThe parser was fixed." }]))
+                .config(cfg)
+                .no_session()
+                .build()
+                .await;
+            expose(&h);
+            global(&h, "K", h.service_table("compact").unwrap());
+            exec(&h, &long_history(3)).await;
+            let (status, models): (String, Vec<String>) = eval(
+                &h,
+                r#"local msgs, models = A:list_messages().data, {}
+                   msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
+                   A:set_messages(msgs)
+                   C.cordis:on("llm/usage", function(ev) models[#models + 1] = ev.model_ref end)
+                   return tostring(K:run().status), models"#,
+            )
+            .await;
+            assert_eq!(status, "compacted");
+            assert_eq!(models, [expected], "summary_model = {summary:?}, auxiliary_model = {auxiliary:?}");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
 /// Summary model window/limit failure falls back once to the current model and records both usages.
 #[tokio::test]
 async fn summary_model_window_or_limit_failure_falls_back_to_current_model_and_records_both_usages() {

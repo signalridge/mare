@@ -6,15 +6,16 @@ The `mcp` plugin is built in and on by default. It does nothing until you config
 
 ## Configuring servers
 
-Servers can come from five places. Later sources override earlier ones for a server of the same name.
+Servers can come from six places. Later sources override earlier ones for a server of the same name.
 
 | Order | Source | Notes |
 | --- | --- | --- |
-| 1 | `servers` in `mare.plugin("mcp", { ... })` in `init.lua` | |
-| 2 | `~/.config/mare/mcp.json` | User file. |
-| 3 | The file named by `$MARE_MCP_CONFIG` | Needs approval (below). |
-| 4 | `.mcp.json` in the project resource root | Project file (nearest `.mare/` or `.mcp.json`, up to the git root; may be in an ancestor of the working directory); needs approval. |
-| 5 | `.mare/mcp.json` in the project resource root | Project file in the same project resource root; needs approval. |
+| 1 | `mcp.json` at the root of an installed [package](../configure/packages.md) | Shown as `package`. No approval: installing the package is the consent. |
+| 2 | `servers` in `mare.plugin("mcp", { ... })` in `init.lua` | |
+| 3 | `~/.config/mare/mcp.json` | User file. |
+| 4 | The file named by `$MARE_MCP_CONFIG` | Needs approval (below). |
+| 5 | `.mcp.json` in the project resource root | Project file (nearest `.mare/` or `.mcp.json`, up to the git root; may be in an ancestor of the working directory); needs approval. |
+| 6 | `.mare/mcp.json` in the project resource root | Project file in the same project resource root; needs approval. |
 
 JSON files use the common layout, `{ "mcpServers": { ... } }` (`mcp_servers` and `servers` are also read), and accept the camelCase spellings used by other clients (`enabledTools`, `bearerTokenEnvVar`, `startupTimeoutMs` and so on).
 
@@ -54,7 +55,17 @@ mare.plugin("mcp", {
 
 Server names may contain letters, digits, `_` and `-`. Strings expand `${VAR}`, `${env:VAR}` and `${VAR:-default}`; a variable that is not set is reported by `/mcp` and `mare doctor`.
 
-A project entry that has no `command`, `url` or `type` is an override of the user's server with the same name: it can change only `enabled`, `tier`, `tools`, `enabled_tools`, `disabled_tools`, `description` and `required`.
+An entry that has no `command`, `url` or `type` is an override of the server with the same name from an earlier source: it can change only `enabled`, `tier`, `tools`, `enabled_tools`, `disabled_tools`, `description` and `required`.
+
+### Servers from packages
+
+A stdio server from a package's `mcp.json` starts in the package's root directory; a relative `cwd` is relative to that directory. `${MARE_PACKAGE_ROOT}` expands to the root's absolute path in entries a package defines, and nowhere else. Both still apply when your own `mcp.json` overrides only settings of the server, for example its tier:
+
+```json
+{ "mcpServers": { "issues": { "tier": "direct" } } }
+```
+
+An entry of yours with `command` or `url` replaces the package's server. When two packages define the same name, the one loaded first is used, and `/mcp` and `mare doctor` report the other. `/mcp` shows which package a server comes from.
 
 ### Server keys
 

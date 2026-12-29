@@ -7,7 +7,10 @@ local function array_of(items)
 	return { type = "array", items = items }
 end
 local any_object = { type = "object", additionalProperties = true }
-local session_item_type = { type = "string", enum = { "user_message", "assistant_message", "tool_call", "custom" } }
+local session_item_type = {
+	type = "string",
+	enum = { "user_message", "assistant_message", "tool_call", "custom", "compaction", "record" },
+}
 local session_item = object({
 	item_id = string,
 	entry_id = string,
@@ -19,6 +22,12 @@ local session_item = object({
 	provider_call_id = string,
 	arguments = {},
 	result_entry_id = string,
+	summary = string,
+	tokens_before = integer,
+	tokens_after = integer,
+	kind = string,
+	data = {},
+	at_entry_id = string,
 	session_id = string,
 	title = string,
 	position = object({ seq = integer, text_offset = integer }, { "seq", "text_offset" }),
@@ -532,7 +541,7 @@ return {
 				errors = { "unknown_item", "file_conflict" },
 			},
 			list_items = {
-				doc = "List semantic items of the open session, optionally filtered by branch, item type, or order.",
+				doc = "List semantic items of the open session, optionally filtered by branch, item type, or order. Compaction items are included unless `types` excludes them. Custom records appear as `record` items only for the kinds in `record_kinds`, placed after the entry they were written at.",
 				expose = "both",
 				access = "peer",
 				scope = "session",
@@ -540,6 +549,7 @@ return {
 				params = object(S.merged(S.page_params_props, {
 					branch = { type = "string", enum = { "current", "all" } },
 					types = array_of(session_item_type),
+					record_kinds = { type = "array", items = string, maxItems = 16 },
 					direction = { type = "string", enum = { "asc", "desc" } },
 				})),
 				order = { "..." },

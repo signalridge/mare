@@ -323,3 +323,27 @@ mare.plugins.add {
 ```
 
 一个仓库可以包含多个插件，用户可以用 `only = { "tally" }` 加载其中一部分。包也可以附带 `skills/`、`prompts/`、`themes/` 和 `types/`（Lua 类型定义）。见[包](../configure/packages.md)。
+
+### 附带 MCP 服务器
+
+包可以在根目录的 `mcp.json` 中带上 MCP 服务器，有没有插件都可以：
+
+```
+mare-issues/
+  mcp.json
+  server/main.py
+```
+
+```json
+{
+  "mcpServers": {
+    "issues": {
+      "command": "python3",
+      "args": ["${MARE_PACKAGE_ROOT}/server/main.py"],
+      "env": { "ISSUES_TOKEN": "${ISSUES_TOKEN}" }
+    }
+  }
+}
+```
+
+服务器在包的根目录中启动，`${MARE_PACKAGE_ROOT}` 是该目录的绝对路径。用户可以在自己的 `mcp.json` 中按名称修改它的 `tier` 或将其关闭。这个文件作用于整个包，不受 `only` 所选插件的限制，因此只应放在用途单一的包中，绝不要放进目录仓库。见 [MCP 服务器](../use/mcp.md#来自包的服务器)。

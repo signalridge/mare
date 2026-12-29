@@ -360,8 +360,8 @@ async fn idle_admission_rejects_unsupported_media_in_images_and_content() {
 }
 
 /// Reference: manual compaction must be rejected
-/// while an agent turn is busy, and agent turns (prompt / try_prompt / continue) must be
-/// rejected/blocked while compaction is running.
+/// while an agent turn is busy. While an idle compaction runs, `when_busy = "reject"` and
+/// `continue` are refused with `busy`; default prompts are queued and run in order afterwards.
 #[tokio::test]
 async fn compaction_and_agent_turn_are_mutually_exclusive() {
     local(async {
@@ -425,13 +425,13 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
         h.shutdown().await;
         drop(env);
 
-        // (b) Agent turn rejected/blocked while compaction is running.
+        // (b) Agent turn queued or refused while compaction is running.
         let env2 = TestEnv::new().await;
         let h2 = env2
             .host().builtins(&["compact", "usage"])
             .faux(json!([
                 { "text": "slow summary ".repeat(150), "delay_ms": 15 },
-                { "text": "must not run during compact" }
+                { "text": "queued answer" }
             ]))
             .config(cfg)
             .no_session()
@@ -450,8 +450,10 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
             A:set_messages(msgs)
             COMPACT_STARTED = false
             COMPACT_ENDS = {}
+            TURNS = {}
             C.cordis:on("compact/started", function() COMPACT_STARTED = true end)
             C.cordis:on("compact/completed", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
+            C.cordis:on("turn/completed", function(e) TURNS[#TURNS + 1] = e end)
             mare.task.spawn(function() K:run() end)
         "#,
         )
@@ -467,13 +469,16 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
             local info = S:info()
             local owner = { session_id = info.session_id, session_epoch = info.session_epoch }
             local ok_try, err_try = pcall(A.prompt, A, "during compact", {when_busy="reject", expected_session=owner})
-            local ok_prompt, err_prompt = pcall(A.prompt, A, "during compact")
+            local first = A:prompt("first during compact")
+            local second = A:prompt("second during compact")
             local ok_cont, err_cont = pcall(A.continue, A)
             return mare.json.encode({
                 ok_try = ok_try,
                 try_code = type(err_try) == "table" and err_try.code or tostring(err_try),
-                ok_prompt = ok_prompt,
-                err_prompt = tostring(err_prompt),
+                err_try = tostring(err_try),
+                first = first.status,
+                second = second.status,
+                turns = #TURNS,
                 ok_cont = ok_cont,
                 cont_code = type(err_cont) == "table" and err_cont.code or tostring(err_cont),
                 agent_busy = A:get().busy,
@@ -484,8 +489,12 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
         let blocked: serde_json::Value = serde_json::from_str(&blocked_json).unwrap();
         assert_eq!(blocked["ok_try"], false, "{blocked}");
         assert_eq!(blocked["try_code"], "busy", "when_busy=reject must return busy during compaction: {blocked}");
-        assert_eq!(blocked["ok_prompt"], false, "prompt must be rejected during compaction: {blocked}");
-        assert!(blocked["err_prompt"].as_str().unwrap_or("").contains("compaction"), "{blocked}");
+        assert!(blocked["err_try"].as_str().unwrap_or("").contains("compaction in progress"), "{blocked}");
+        assert_eq!(
+            (blocked["first"].as_str(), blocked["second"].as_str(), blocked["turns"].as_i64()),
+            (Some("queued"), Some("queued"), Some(0)),
+            "{blocked}"
+        );
         assert_eq!(blocked["ok_cont"], false, "{blocked}");
         assert_eq!(
             blocked["cont_code"], "busy",
@@ -498,6 +507,15 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
             async move { eval::<bool>(&h2, "return #COMPACT_ENDS == 1").await }
         })
         .await;
+        wait_until(10, "queued prompts ran", || {
+            let h2 = h2.clone();
+            async move { eval::<bool>(&h2, "return #A:list_queue().data == 0 and not A:get().busy and #TURNS >= 1").await }
+        })
+        .await;
+        let messages: String = eval(&h2, "return mare.json.encode(A:list_messages().data)").await;
+        let at = |needle: &str| messages.find(needle).unwrap_or_else(|| panic!("{needle} missing: {messages}"));
+        assert!(at("first during compact") < at("second during compact"), "{messages}");
+        assert!(at("second during compact") < at("queued answer"), "{messages}");
         h2.shutdown().await;
     })
     .await
@@ -650,21 +668,14 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     inbox.reply(&mut lines, id);
     inbox.event(&mut lines, "turn/completed");
 
-    // (b) & (c) A slow compaction: prompt is rejected, when_busy=reject reports busy, agent.cancel cancels it.
+    // (b) & (c) A slow compaction: prompt is queued, when_busy=reject reports busy, agent.cancel cancels it
+    // and (its default clear_queue) removes the queued input.
     let compact_id = rpc.request("compact.run", json!({ "session_id": owner["session_id"] }));
     inbox.event(&mut lines, "compact/started");
     assert!(inbox.take_reply(compact_id).is_none(), "compact finished before its abort");
     let id = rpc.request("agent.prompt", json!({ "session_id": sid, "input": "during compact" }));
     let prompt_during_compact = inbox.reply(&mut lines, id);
-    assert!(
-        prompt_during_compact.get("error").is_some(),
-        "RPC prompt must be rejected while compaction is running: {prompt_during_compact}"
-    );
-    assert_eq!(
-        (prompt_during_compact["error"]["code"].as_i64(), prompt_during_compact["error"]["data"]["code"].as_str()),
-        (Some(-32000), Some("busy")),
-        "{prompt_during_compact}"
-    );
+    assert_eq!(prompt_during_compact["result"]["status"], "queued", "{prompt_during_compact}");
     let id = rpc.request(
         "agent.prompt",
         json!({
@@ -684,6 +695,10 @@ fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
     // either reply may come first; both are kept
     let abort_res = inbox.reply(&mut lines, abort_id);
     assert!(abort_res.get("error").is_none(), "{abort_res}");
+    assert_eq!(
+        abort_res["result"]["removed"][0]["input_id"], prompt_during_compact["result"]["input_id"],
+        "{abort_res}"
+    );
     let compact_res = inbox.reply(&mut lines, compact_id);
     assert_eq!(
         compact_res["error"]["data"]["code"], "compact.not_compacted",

@@ -191,6 +191,10 @@ return function(ctx, lib, svc, state, types, discovery, cli_type, READ_ONLY_SAND
 			if type(resolved.model) ~= "string" or resolved.model:match("^%s*$") then
 				lib.fail("invalid_arguments", "subagent model must be a non-empty string")
 			end
+			-- `llm:resolve` knows these two for side tasks; a child needs a conversation model
+			if resolved.model == "primary" or resolved.model == "auxiliary" then
+				lib.fail("invalid_arguments", "`primary` and `auxiliary` name side-task models; use a model ref here")
+			end
 			-- the child loads its own plugins with custom `config.plugins`, and maybe another
 			-- project's for a different `cwd`: leave those to `mare.subagent.start`, which
 			-- compares the project roots and still rejects an unknown model in this project

@@ -465,6 +465,7 @@ def _self_test() -> int:
         "minimax-cn",
         "zai",
         "zhipu-cn",
+        "xai",
         "openrouter",
         "lmstudio",
         "anthropic",

@@ -15,6 +15,7 @@ mare 需要一个模型 provider。下面列出常用的内置 provider，完整
 | `deepseek` | API 密钥 | `DEEPSEEK_API_KEY` |
 | `kimi` | API 密钥 | `MOONSHOT_API_KEY` |
 | `kimi-code` | API 密钥 | `KIMI_API_KEY` |
+| `xai` | API 密钥 | `XAI_API_KEY` |
 | `openrouter` | API 密钥 | `OPENROUTER_API_KEY` |
 | `ollama` | 本地服务（`http://localhost:11434/v1`），默认无需密钥 | — |
 | `lmstudio` | 本地服务（`http://localhost:1234/v1`），默认无需密钥 | — |
@@ -49,7 +50,7 @@ mare login status
 
 用 `mare logout [provider]` 删除凭据。
 
-这一步也可以跳过。没有任何 provider 有凭据时，交互式 UI 会启动首次运行引导：选择 provider、登录并选择默认模型。在会话内用 `/login [provider]` 可以做同样的事。
+这一步也可以跳过。没有任何 provider 有凭据时，终端界面和 [Web 界面](../use/web-ui.md)（`mare --web`）会启动首次运行引导：选择 provider、登录并选择默认模型。在会话内用 `/login [provider]` 可以做同样的事。
 
 ## 在项目中启动
 

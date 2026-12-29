@@ -892,6 +892,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `error` | `string` |  |  |
 | `missing` | `string[]` |  |  |
 | `name` | `string` | はい |  |
+| `package` | `string` |  |  |
 | `source` | `string` |  |  |
 | `state` | `string` | はい |  |
 | `target` | `string` |  |  |
@@ -991,6 +992,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `error` | `string` |  |  |
 | `missing` | `string[]` |  |  |
 | `name` | `string` | はい |  |
+| `package` | `string` |  |  |
 | `source` | `string` |  |  |
 | `state` | `string` | はい |  |
 | `target` | `string` |  |  |
@@ -1518,7 +1520,8 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `cursor` | `string` |  |  |
 | `direction` | `"asc" \| "desc"` |  |  |
 | `limit` | `integer` |  |  |
-| `types` | `"user_message" \| "assistant_message" \| "tool_call" \| "custom"[]` |  |  |
+| `record_kinds` | `string[]` |  |  |
+| `types` | `"user_message" \| "assistant_message" \| "tool_call" \| "custom" \| "compaction" \| "record"[]` |  |  |
 | `session_id` | `string` | はい |  |
 | `expected_epoch` | `string` |  |  |
 

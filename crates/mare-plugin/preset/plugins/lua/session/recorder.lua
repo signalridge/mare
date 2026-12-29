@@ -45,6 +45,10 @@ return function(D)
 		["sandbox/mode"] = true,
 		["session/transition-initial"] = true,
 	}
+	--- Whether list_records and list_items may return this custom record.
+	function D.record_listed(e)
+		return not TRUSTED_FILTERED_KINDS[e.kind] or e.provenance == "session-host"
+	end
 
 	function session.add_record(_, caller, kind, data, opts)
 		local lib = require("mare_lib")
@@ -302,12 +306,10 @@ return function(D)
 		local row_keys = {}
 		local function collect(entries)
 			for _, e in ipairs(entries) do
-				if e.type == "custom" and e.kind == kind then
-					if not TRUSTED_FILTERED_KINDS[kind] or e.provenance == "session-host" then
-						rows[#rows + 1] = e.data
-						row_keys[#row_keys + 1] = (type(e.entry_id) == "string" and e.entry_id ~= "") and e.entry_id
-							or ("idx:" .. tostring(#rows))
-					end
+				if e.type == "custom" and e.kind == kind and D.record_listed(e) then
+					rows[#rows + 1] = e.data
+					row_keys[#row_keys + 1] = (type(e.entry_id) == "string" and e.entry_id ~= "") and e.entry_id
+						or ("idx:" .. tostring(#rows))
 				end
 			end
 		end

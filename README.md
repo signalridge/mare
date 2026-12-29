@@ -76,7 +76,7 @@ cd ~/src/my-project
 mare
 ```
 
-You can also initialize config and credentials explicitly with `mare init`, `mare login openai` (or pipe an API key with `--with-api-key`), and `mare doctor`.
+You can also initialize config and credentials explicitly with `mare init`, `mare login openai` (or pipe an API key with `--with-api-key`, for example `mare login xai --with-api-key` for xAI), and `mare doctor`.
 
 **3. Configure (`~/.config/mare/init.lua`).** Extend mare with packages from [mare-plugins](https://github.com/signalridge/mare-plugins) or your own Lua plugins built on [cordis-lua](https://github.com/signalridge/cordis-lua):
 

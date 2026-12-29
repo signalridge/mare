@@ -89,6 +89,25 @@ bench *args:
         *) python3 scripts/bench.py "$target_dir/release/mare" {{args}} ;;
     esac
 
+# Linux only (the probes need an isolated network). The reference is built from `git archive` into
+# target/bench-ref; `tar -m` keeps cargo from taking the older commit mtimes as already built.
+# REF defaults to the newest v* tag before HEAD.
+# same-machine A/B of the performance probes against a previous release
+bench-compare ref="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ref={{ quote(ref) }}
+    ref="${ref:-$(git describe --tags --abbrev=0 --match 'v*' HEAD^)}"
+    sha="$(git rev-parse --short=12 "$ref^{commit}")"
+    target_dir="$(pwd)/target/bench-ref"
+    src="$(mktemp -d "${MARE_TMPDIR:-${TMPDIR:-/tmp}}/mare-bench-ref-$sha.XXXXXX")"
+    trap 'rm -rf "$src"' EXIT
+    git archive "$ref" | tar -x -m -C "$src"
+    (cd "$src" && CARGO_TARGET_DIR="$target_dir" cargo build --release -p mare-cli --bin mare --features faux)
+    cargo build --release -p mare-cli --bin mare --features faux
+    echo "comparing with $ref ($sha)"
+    python3 scripts/bench.py "${CARGO_TARGET_DIR:-target}/release/mare" --compare "$target_dir/release/mare"
+
 # eval helpers: sync evals/lib/mare_log.py into every task's tests/ dir (for direct `harbor run`)
 eval-sync:
     python3 -c 'from evals.run import sync_helpers; sync_helpers()'

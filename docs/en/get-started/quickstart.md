@@ -15,6 +15,7 @@ mare needs one model provider. Common built-in providers are listed below; see [
 | `deepseek` | API key | `DEEPSEEK_API_KEY` |
 | `kimi` | API key | `MOONSHOT_API_KEY` |
 | `kimi-code` | API key | `KIMI_API_KEY` |
+| `xai` | API key | `XAI_API_KEY` |
 | `openrouter` | API key | `OPENROUTER_API_KEY` |
 | `ollama` | Local server (`http://localhost:11434/v1`); no key required by default | — |
 | `lmstudio` | Local server (`http://localhost:1234/v1`); no key required by default | — |
@@ -49,7 +50,7 @@ mare login status
 
 Remove credentials with `mare logout [provider]`.
 
-You can also skip this step. When no provider has a credential, the interactive UI starts a guided first-run flow: pick a provider, log in and choose a default model. `/login [provider]` does the same from inside a session.
+You can also skip this step. When no provider has a credential, the TUI and the [web UI](../use/web-ui.md) (`mare --web`) start a guided first-run flow: pick a provider, log in and choose a default model. `/login [provider]` does the same from inside a session.
 
 ## Start in a project
 

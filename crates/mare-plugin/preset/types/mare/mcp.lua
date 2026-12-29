@@ -197,6 +197,7 @@ function mare.mcp.redact(s) end
 ---@field name string
 ---@field state string
 ---@field source? string
+---@field package? string the package that defines the server
 ---@field tier? string
 ---@field transport? string
 ---@field target? string

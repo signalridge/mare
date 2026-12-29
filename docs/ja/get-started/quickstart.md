@@ -15,6 +15,7 @@ mare にはモデルプロバイダーが 1 つ必要です。主な組み込み
 | `deepseek` | API キー | `DEEPSEEK_API_KEY` |
 | `kimi` | API キー | `MOONSHOT_API_KEY` |
 | `kimi-code` | API キー | `KIMI_API_KEY` |
+| `xai` | API キー | `XAI_API_KEY` |
 | `openrouter` | API キー | `OPENROUTER_API_KEY` |
 | `ollama` | ローカルサーバー (`http://localhost:11434/v1`)、既定でキー不要 | — |
 | `lmstudio` | ローカルサーバー (`http://localhost:1234/v1`)、既定でキー不要 | — |
@@ -49,7 +50,7 @@ mare login status
 
 認証情報は `mare logout [provider]` で削除します。
 
-この手順は省略することもできます。どのプロバイダーにも認証情報がない場合、対話型 UI は初回起動のガイドを開始します。プロバイダーの選択、ログイン、既定モデルの選択を行います。セッション内から `/login [provider]` でも同じことができます。
+この手順は省略することもできます。どのプロバイダーにも認証情報がない場合、TUI と [Web UI](../use/web-ui.md)（`mare --web`）は初回起動のガイドを開始します。プロバイダーの選択、ログイン、既定モデルの選択を行います。セッション内から `/login [provider]` でも同じことができます。
 
 ## プロジェクトで起動する
 

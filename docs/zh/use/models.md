@@ -21,6 +21,7 @@
 | `minimax-cn` | `provider-openai-compat` | MiniMax 中国区 API 密钥 | `MINIMAX_API_KEY` |
 | `zai` | `provider-openai-compat` | Z.ai API 密钥 | `ZAI_API_KEY` |
 | `zhipu-cn` | `provider-openai-compat` | 智谱 GLM 中国区 API 密钥 | `ZHIPU_API_KEY` |
+| `xai` | `provider-openai-compat` | xAI API 密钥 | `XAI_API_KEY` |
 | `openrouter` | `provider-openai-compat` | API 密钥 | `OPENROUTER_API_KEY` |
 | `ollama` | `provider-openai-compat` | 无（`http://localhost:11434/v1`） | |
 | `lmstudio` | `provider-openai-compat` | 无（`http://localhost:1234/v1`） | |
@@ -38,6 +39,7 @@ mare login openai --oauth               # 显式使用浏览器 OAuth 登录
 mare login openai --device-auth         # ChatGPT 设备码登录（SSH 或无浏览器环境）
 printenv ANTHROPIC_API_KEY | mare login anthropic --with-api-key
 printenv OPENAI_API_KEY | mare login openai --with-api-key
+printenv XAI_API_KEY | mare login xai --with-api-key
 mare login status                       # 查看全部 provider 及其凭据状态
 mare logout openai                      # 清理本地凭据（仅对 openai-codex 尽力吊销 OAuth 令牌）
 ```
@@ -96,6 +98,27 @@ mare.model { provider = "openai", id = "gpt-6-luna", alias = "main" }
 ```
 
 之后 `-m main`、`/model main` 和 `fallback_models` 都接受 `main`。
+
+## 辅助模型
+
+有些插件会在对话之外自己发起模型请求。`auxiliary_model` 为这类附带任务指定一个模型，通常更便宜或更快；想用它的任务在自己的选项里写 `auxiliary`：
+
+```lua
+mare.plugin("llm", { auxiliary_model = "opencode-go/glm-5.3-flash" })
+mare.plugin("compact", { summary_model = "auxiliary" })             -- conversation summaries
+mare.plugin("approval-review-model", { model = "auxiliary" })       -- automatic approval reviews
+```
+
+这些选项和 `fallback_models` 接受两个保留名：
+
+- `auxiliary` 是 `auxiliary_model` 指定的模型；没有设置该选项时，就是对话模型。
+- `primary` 是对话模型。
+
+只设置 `auxiliary_model` 不会改变任何行为：摘要和审批复核仍用对话模型，直到你把它们指向 `auxiliary`。用对话模型写摘要还能复用它的提示词缓存。如果 `auxiliary_model` 写的是 mare 不认识的模型，各任务按未知模型处理：摘要改用对话模型，审批复核失败，fallback 条目被跳过。`mare doctor` 会对此给出警告。
+
+这两个名字只代表附带任务的模型。`/model`、`model`、`--model` 和子代理的 `model` 会拒绝它们，`mare.model` 也不接受它们作为 `alias`。
+
+附带任务会把一部分对话内容发给它的模型。如果辅助模型属于另一个 provider，这些内容会发到那个 provider，并在那里计费。
 
 ## 推理强度
 

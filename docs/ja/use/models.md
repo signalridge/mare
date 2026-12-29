@@ -21,6 +21,7 @@
 | `minimax-cn` | `provider-openai-compat` | MiniMax 中国リージョン API キー | `MINIMAX_API_KEY` |
 | `zai` | `provider-openai-compat` | Z.ai API キー | `ZAI_API_KEY` |
 | `zhipu-cn` | `provider-openai-compat` | Zhipu GLM 中国リージョン API キー | `ZHIPU_API_KEY` |
+| `xai` | `provider-openai-compat` | xAI API キー | `XAI_API_KEY` |
 | `openrouter` | `provider-openai-compat` | API キー | `OPENROUTER_API_KEY` |
 | `ollama` | `provider-openai-compat` | なし (`http://localhost:11434/v1`) | |
 | `lmstudio` | `provider-openai-compat` | なし (`http://localhost:1234/v1`) | |
@@ -38,6 +39,7 @@ mare login openai --oauth               # ブラウザー OAuth を明示的に�
 mare login openai --device-auth         # SSH やブラウザーなし環境向けのデバイスコードログイン
 printenv ANTHROPIC_API_KEY | mare login anthropic --with-api-key
 printenv OPENAI_API_KEY | mare login openai --with-api-key
+printenv XAI_API_KEY | mare login xai --with-api-key
 mare login status                       # 各プロバイダーの認証状態を表示
 mare logout openai                      # ローカル認証情報を削除 (OAuth 失効は openai-codex のみベストエフォート)
 ```
@@ -96,6 +98,27 @@ mare.model { provider = "openai", id = "gpt-6-luna", alias = "main" }
 ```
 
 これ以降、`-m main`、`/model main`、`fallback_models` で `main` を使えます。
+
+## 補助モデル
+
+一部のプラグインは、会話とは別に独自のモデルリクエストを送ります。`auxiliary_model` はこうした付随タスク用のモデルを 1 つ指定します。通常は、より安価か高速なモデルです。それを使わせたいタスクのオプションには `auxiliary` と書きます。
+
+```lua
+mare.plugin("llm", { auxiliary_model = "opencode-go/glm-5.3-flash" })
+mare.plugin("compact", { summary_model = "auxiliary" })             -- conversation summaries
+mare.plugin("approval-review-model", { model = "auxiliary" })       -- automatic approval reviews
+```
+
+これらのオプションと `fallback_models` では、2 つの予約名を使えます。
+
+- `auxiliary` は `auxiliary_model` で指定したモデルです。このオプションが未設定なら会話のモデルになります。
+- `primary` は会話のモデルです。
+
+`auxiliary_model` を設定しただけでは何も変わりません。要約と承認レビューは、`auxiliary` を指定するまで会話のモデルを使います。会話のモデルで要約すると、そのプロンプトキャッシュも再利用できます。`auxiliary_model` が mare の知らないモデルを指している場合、各タスクは未知のモデルと同じように扱います。要約は会話のモデルを使い、承認レビューは失敗し、フォールバックの項目はスキップされます。`mare doctor` はこれを警告します。
+
+この 2 つの名前は付随タスクのモデルだけを表します。`/model`、`model`、`--model`、サブエージェントの `model` では拒否され、`mare.model` の `alias` にも使えません。
+
+付随タスクは会話の一部をそのモデルに送ります。補助モデルが別のプロバイダーのものなら、その内容はそのプロバイダーに送られ、そこで課金されます。
 
 ## 推論の強度
 

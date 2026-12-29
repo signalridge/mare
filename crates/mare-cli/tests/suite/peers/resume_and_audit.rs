@@ -148,8 +148,7 @@ fn session_resume_lookup_failure_is_masked_internal_for_peers() {
 
 /// b25 ADMIT #2: an inbound peer message whose delivery fails internally (here the receiving
 /// session is poisoned with a reason carrying a secret marker and a path) tells the sender only
-/// a fixed reason — for an ordinary delivery and for `queue_only`. The compaction-busy test above
-/// keeps the positive case (a caller-actionable reason is passed on).
+/// a fixed reason — for an ordinary delivery and for `queue_only`.
 #[test]
 fn inbound_message_internal_delivery_failure_reaches_the_sender_masked() {
     let poison = r#"

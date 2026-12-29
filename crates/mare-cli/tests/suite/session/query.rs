@@ -4,6 +4,14 @@ use std::process::Stdio;
 
 use super::*;
 
+/// `session.queries` in a bare VM, with the `session.items` part it requires.
+fn load_session_queries(lua: &mlua::Lua) -> mlua::Function {
+    let items = lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/session/items.lua"));
+    let preload: mlua::Table = lua.globals().get::<mlua::Table>("package").unwrap().get("preload").unwrap();
+    preload.set("session.items", items.into_function().unwrap()).unwrap();
+    lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/session/queries.lua")).eval().unwrap()
+}
+
 #[test]
 fn custom_records_return_record_id_without_forging_item_events() {
     let lua = mlua::Lua::new();
@@ -16,8 +24,7 @@ fn custom_records_return_record_id_without_forging_item_events() {
         lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/mare_lib.lua")).eval().unwrap();
     let factory: mlua::Function =
         lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/session/recorder.lua")).eval().unwrap();
-    let query_factory: mlua::Function =
-        lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/session/queries.lua")).eval().unwrap();
+    let query_factory = load_session_queries(&lua);
     let exercise: mlua::Function = lua
         .load(
             r#"
@@ -154,8 +161,7 @@ fn paginated_list_items_and_records_use_stateless_keyset_cursors() {
         lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/mare_lib.lua")).eval().unwrap();
     let factory: mlua::Function =
         lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/session/recorder.lua")).eval().unwrap();
-    let query_factory: mlua::Function =
-        lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/session/queries.lua")).eval().unwrap();
+    let query_factory = load_session_queries(&lua);
     let exercise: mlua::Function = lua
         .load(
             r#"
@@ -2130,8 +2136,7 @@ fn session_list_skips_caching_when_filesystem_stamp_changes_mid_scan() {
     crate::common::preload_mare_lib_internals(&lua);
     let mare_lib: mlua::Table =
         lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/mare_lib.lua")).eval().unwrap();
-    let query_factory: mlua::Function =
-        lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/session/queries.lua")).eval().unwrap();
+    let query_factory = load_session_queries(&lua);
 
     let report: String = lua
         .load(

@@ -62,7 +62,7 @@ The server implements these messages:
 | `session/close` | request | Closes an active session. |
 | `session/delete` | request | Permanently deletes a saved, inactive session listed by `session/list`, together with its child agent sessions. A session that is active in this server is refused as busy; close it first. |
 | `session/set_config_option` | request | Changes a session's model or reasoning effort. |
-| `session/prompt` | request | Runs one turn and returns the stop reason when it ends. |
+| `session/prompt` | request | Runs one turn and returns the stop reason when it ends. A prompt sent while the session is compacting waits and runs after the compaction. |
 | `session/cancel` | notification | Aborts the running turn of that session. |
 | `session/request_permission` | server request | Asks the client to approve a tool or network operation. Options are `allow-once`, `reject-once`, and `allow-always` when offered. |
 

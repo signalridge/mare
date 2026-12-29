@@ -196,15 +196,11 @@ async fn precheck_llm_options(
             local llm, model_ref, effort = ...
             local target
             if model_ref ~= nil then
-                local m = llm:resolve(model_ref)
-                if not m then
-                    return "unknown model: " .. tostring(model_ref)
-                end
-                local desc, err = llm:capabilities(m)
+                local desc, err = llm:capabilities(model_ref)
                 if not desc then
                     return tostring(err or ("model unavailable: " .. tostring(model_ref)))
                 end
-                target = m
+                target = llm:resolve(desc.ref)
             end
             if effort ~= nil then
                 local m = target or llm:current()

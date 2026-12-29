@@ -11,6 +11,7 @@ mod codemode;
 mod human_wait;
 mod listing;
 mod login_cli;
+mod packages;
 mod refresh;
 mod required;
 mod results;

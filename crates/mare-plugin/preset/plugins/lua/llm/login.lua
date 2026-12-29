@@ -68,12 +68,15 @@ return function(D)
 		end
 		out.say = out.say
 			or function(text)
+				text = tostring(text)
 				if mare.mode == "rpc" and mare.ui.connected() then
-					mare.ui.notify(tostring(text), "info")
-					return
+					-- reaches every UI connection, also a host-scoped `llm.login` caller with no
+					-- session subscription; the stable id replaces the toast instead of stacking.
+					-- The print below keeps the text readable after the toast is gone.
+					mare.ui.notify(text, "info", { id = "llm.login" })
 				end
 				local lines = {}
-				for l in (tostring(text) .. "\n"):gmatch("(.-)\n") do
+				for l in (text .. "\n"):gmatch("(.-)\n") do
 					lines[#lines + 1] = mare.ui.Line({ mare.ui.Span(l) })
 				end
 				mare.ui.print(mare.ui.Lines(lines))

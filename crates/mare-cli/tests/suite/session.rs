@@ -5,6 +5,7 @@
 use crate::common::*;
 use serde_json::{Value, json};
 
+mod branch_queue;
 mod branching;
 mod cold_compression;
 mod crash;
@@ -14,6 +15,7 @@ mod filters;
 #[cfg(debug_assertions)]
 mod fork_durability;
 mod lifecycle;
+mod list_items;
 mod metadata_and_transitions;
 mod origin;
 mod persistence;

@@ -21,6 +21,7 @@ A model is named `provider/id`, for example `openai/gpt-6-luna`. The providers a
 | `minimax-cn` | `provider-openai-compat` | MiniMax China API key | `MINIMAX_API_KEY` |
 | `zai` | `provider-openai-compat` | Z.ai API key | `ZAI_API_KEY` |
 | `zhipu-cn` | `provider-openai-compat` | Zhipu GLM China API key | `ZHIPU_API_KEY` |
+| `xai` | `provider-openai-compat` | xAI API key | `XAI_API_KEY` |
 | `openrouter` | `provider-openai-compat` | API key | `OPENROUTER_API_KEY` |
 | `ollama` | `provider-openai-compat` | none (`http://localhost:11434/v1`) | |
 | `lmstudio` | `provider-openai-compat` | none (`http://localhost:1234/v1`) | |
@@ -38,6 +39,7 @@ mare login openai --oauth               # force browser OAuth explicitly
 mare login openai --device-auth         # ChatGPT with a device code, for SSH or no browser
 printenv ANTHROPIC_API_KEY | mare login anthropic --with-api-key
 printenv OPENAI_API_KEY | mare login openai --with-api-key
+printenv XAI_API_KEY | mare login xai --with-api-key
 mare login status                       # every provider and whether it has credentials
 mare logout openai                      # remove local stored credentials (best-effort OAuth revocation for openai-codex only)
 ```
@@ -96,6 +98,27 @@ mare.model { provider = "openai", id = "gpt-6-luna", alias = "main" }
 ```
 
 After that `-m main`, `/model main` and `fallback_models` accept `main`.
+
+## Auxiliary model
+
+A few plugins make model requests of their own beside the conversation. `auxiliary_model` names one model for such side tasks, usually a cheaper or faster one, and each task you want on it refers to it as `auxiliary`:
+
+```lua
+mare.plugin("llm", { auxiliary_model = "opencode-go/glm-5.3-flash" })
+mare.plugin("compact", { summary_model = "auxiliary" })             -- conversation summaries
+mare.plugin("approval-review-model", { model = "auxiliary" })       -- automatic approval reviews
+```
+
+Two reserved names work in these options and in `fallback_models`:
+
+- `auxiliary` is the model set with `auxiliary_model`, or the conversation model while that option is unset.
+- `primary` is the conversation model.
+
+Setting `auxiliary_model` alone changes nothing: summaries and approval reviews stay on the conversation model until you point them at `auxiliary`. Summaries on the conversation model also reuse its prompt cache. If `auxiliary_model` names a model mare does not know, each task treats it like any unknown model: summaries use the conversation model, an approval review fails, and a fallback entry is skipped. `mare doctor` warns about it.
+
+The names stand for side-task models only. `/model`, `model`, `--model` and a subagent's `model` refuse them, and `mare.model` does not accept them as an `alias`.
+
+A side task sends part of the conversation to its model. When the auxiliary model belongs to another provider, that content goes to that provider and is billed there.
 
 ## Reasoning effort
 

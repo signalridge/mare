@@ -156,7 +156,8 @@ return function(D)
 		return lines
 	end
 
-	local function expand(s, missing, guard)
+	--- `pkg_root`: the root of the package that defines the entry, for `${MARE_PACKAGE_ROOT}`
+	local function expand(s, missing, guard, pkg_root)
 		if type(s) ~= "string" then
 			return s
 		end
@@ -165,6 +166,9 @@ return function(D)
 				local name, default = parse_var_ref(inner)
 				if not name then
 					return nil -- not a variable reference: keep as written
+				end
+				if pkg_root and name == "MARE_PACKAGE_ROOT" then
+					return pkg_root
 				end
 				if guard and is_blocked_project_env(name, guard.allow) then
 					guard.blocked[name] = true
@@ -185,13 +189,13 @@ return function(D)
 
 	local copy_tree = lib.copy_plain
 
-	local function expand_tree(v, missing, guard)
+	local function expand_tree(v, missing, guard, pkg_root)
 		if type(v) == "string" then
-			return expand(v, missing, guard)
+			return expand(v, missing, guard, pkg_root)
 		elseif type(v) == "table" then
 			local out = {}
 			for k, x in pairs(v) do
-				out[k] = expand_tree(x, missing, guard)
+				out[k] = expand_tree(x, missing, guard, pkg_root)
 			end
 			return out
 		end
@@ -326,9 +330,11 @@ return function(D)
 	end
 
 	local OVERLAY = { "enabled", "tier", "tools", "enabled_tools", "disabled_tools", "description", "required" }
-	local merged = {} -- name → { raw, source, file, overlays, rejected? }
+	-- name → { raw, source, file, overlays, rejected?, package? }; `package` = { name, root } is the
+	-- package that defines the server: an overlay keeps it, a redefinition drops it
+	local merged = {}
 	local order = {}
-	local function add_source(map, source, file)
+	local function add_source(map, source, file, pkg)
 		if type(map) ~= "table" then
 			return
 		end
@@ -347,6 +353,13 @@ return function(D)
 				)
 			elseif type(raw) ~= "table" then
 				config_errors[#config_errors + 1] = ("%s: server %s is not an object"):format(file, name)
+			elseif pkg and merged[name] then
+				-- packages load before every other source, so this name is another package's
+				config_errors[#config_errors + 1] = ("%s: server %s is already defined by package %s; skipped"):format(
+					file,
+					name,
+					merged[name].package.name
+				)
 			else
 				local rejected = nil
 				if not accept_external_aliases then
@@ -379,7 +392,7 @@ return function(D)
 					if not prev then
 						order[#order + 1] = name
 					end
-					merged[name] = { raw = raw, source = source, file = file, rejected = rejected }
+					merged[name] = { raw = raw, source = source, file = file, rejected = rejected, package = pkg }
 				end
 			end
 		end
@@ -387,12 +400,21 @@ return function(D)
 	local function servers_of(j)
 		return type(j) == "table" and (j.mcpServers or j.mcp_servers or j.servers) or nil
 	end
-	local function add_file(path, source, project_safe)
+	local function add_file(path, source, project_safe, pkg)
 		local j, err = read_json(path, project_safe)
 		if err then
 			config_errors[#config_errors + 1] = err
 		elseif j then
-			add_source(servers_of(j), source, path)
+			add_source(servers_of(j), source, path, pkg)
+		end
+	end
+	local function add_packages()
+		local seen = {} -- a package that both the user and the project use is listed once per scope
+		for _, p in ipairs(mare.plugins.dirs()) do
+			if not seen[p.dir] then
+				seen[p.dir] = true
+				add_file(p.dir .. "/mcp.json", "package", false, { name = p.name, root = p.dir })
+			end
 		end
 	end
 	local sources_loaded = false
@@ -401,6 +423,9 @@ return function(D)
 			return
 		end
 		sources_loaded = true
+		if cfg.files ~= false then
+			add_packages()
+		end
 		add_source(cfg.servers or {}, "config", "init.lua")
 		if cfg.files ~= false then
 			add_file(mare.paths.config .. "/mcp.json", "user")
@@ -442,21 +467,21 @@ return function(D)
 	local function resolve(e)
 		e.problem = nil
 		local raw = e.raw
+		local pkg_root = e.package and e.package.root
 		local missing = {}
 		local defer_env = (e.source == "project" and (not mare.trusted or not approved(e)))
 			or (e.source == "env" and not approved(e))
 		local guard = (not defer_env and e.source == "project" and raw.command == nil)
 				and { allow = project_env_allow, blocked = {} }
 			or nil
-		local srv = defer_env and copy_tree(raw) or expand_tree(raw, missing, guard)
+		local srv = defer_env and copy_tree(raw) or expand_tree(raw, missing, guard, pkg_root)
+		if srv.cwd == nil and srv.command then
+			srv.cwd = pkg_root
+		end
 		if type(srv.cwd) == "string" and srv.cwd ~= "" and not is_abs_path(srv.cwd) then
-			local cwd_base = (
-				e.source == "project"
-				and mare.project
-				and type(mare.project.root) == "string"
-				and mare.project.root ~= ""
-			)
-					and mare.project.root
+			local project_root = e.source == "project" and mare.project and mare.project.root
+			local cwd_base = pkg_root
+				or (type(project_root) == "string" and project_root ~= "" and project_root)
 				or mare.cwd
 			srv.cwd = cwd_base .. "/" .. srv.cwd
 		end

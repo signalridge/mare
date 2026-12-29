@@ -7,6 +7,7 @@ return function(D)
 	local params = D.params
 	local apply_overrides = D.catalog.apply_overrides
 	local validate = require("llm.validate")
+	local reserved = D.RESERVED
 	local closest = lib.lazy(function()
 		return require("llm.closest")
 	end)
@@ -552,8 +553,8 @@ return function(D)
 	--- choosing; never depend on table iteration or registration order).
 	--- Returns `model | nil, err_reason`.
 	local function resolve_ref(caller, ref)
-		if type(ref) ~= "string" or ref == "" then
-			return nil, "unknown model: " .. tostring(ref)
+		if type(ref) ~= "string" or ref == "" or reserved[ref] then
+			return nil, reserved[ref] or "unknown model: " .. tostring(ref)
 		end
 		local prov, id = string.match(ref, "^([^/]+)/(.+)$")
 		if prov and providers[prov] then
@@ -647,9 +648,6 @@ return function(D)
 	end
 
 	function llm.resolve(_, caller, ref)
-		if not ref or ref == "" then
-			return nil
-		end
 		return (resolve_ref_hydrated(caller, ref))
 	end
 
@@ -1389,7 +1387,10 @@ return function(D)
 	function llm.get_model(self, caller, ref)
 		local descriptor, err = self:capabilities(caller, ref)
 		if not descriptor then
-			if type(err) == "string" and (err:match("^unknown model") or err:match("^ambiguous model")) then
+			if
+				reserved[ref]
+				or type(err) == "string" and (err:match("^unknown model") or err:match("^ambiguous model"))
+			then
 				lib.fail("llm.unknown_model", err)
 			end
 			error(err, 0)
