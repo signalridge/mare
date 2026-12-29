@@ -381,8 +381,18 @@ impl UiShellState {
         self.inner.borrow().working.is_some()
     }
 
+    /// Merge one call's fields: an absent field keeps its value, as it does for live clients.
     pub fn set_editor_config(&self, params: &UiEditorConfigParams) {
-        self.inner.borrow_mut().editor_config = Some(params.clone());
+        let mut guard = self.inner.borrow_mut();
+        let config = guard.editor_config.get_or_insert_default();
+        let UiEditorConfigParams { session_id, prompt, placeholder, busy_placeholder, border, suggestion } =
+            params.clone();
+        config.session_id = session_id.or(config.session_id.take());
+        config.prompt = prompt.or(config.prompt.take());
+        config.placeholder = placeholder.or(config.placeholder.take());
+        config.busy_placeholder = busy_placeholder.or(config.busy_placeholder.take());
+        config.border = border.or(config.border.take());
+        config.suggestion = suggestion.or(config.suggestion.take());
     }
 
     pub fn set_editor_hint(&self, text: &str) {

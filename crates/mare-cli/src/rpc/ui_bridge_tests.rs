@@ -179,6 +179,7 @@ async fn ui_attach_recovers_shell_takes_over_components_and_detaches_cleanly() {
                     mare.ui.set_widget("w_persist", "above-editor", mare.ui.Line("saved widget"), 1)
                     mare.ui.editor_hint("draft hint")
                     mare.ui.editor_config({ prompt = ">>" })
+                    mare.ui.editor_config({ suggestion = "next step" })
                     mare.ui.working("thinking", "step 1", { background = true })
                 "#,
                 )
@@ -222,6 +223,7 @@ async fn ui_attach_recovers_shell_takes_over_components_and_detaches_cleanly() {
             assert_eq!(snap["widgets"][0]["node"]["spans"][0], "saved widget", "{snap}");
             assert_eq!(snap["editor_hint"], "draft hint", "{snap}");
             assert_eq!(snap["editor_config"]["prompt"], ">>", "{snap}");
+            assert_eq!(snap["editor_config"]["suggestion"], "next step", "{snap}");
             assert_eq!(snap["working"]["label"], "thinking", "{snap}");
 
             // Triggering working/widget now emits `ui/component-updated` to taking-over conn2, not conn1.
