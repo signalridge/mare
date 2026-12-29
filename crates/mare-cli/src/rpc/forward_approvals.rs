@@ -327,6 +327,7 @@ fn subscribe_approvals_on(
                             side_effect: s(info, "side_effect"),
                             unconfined: info.get("unconfined").and_then(|v| v.as_bool()).unwrap_or(false),
                             proposed_amendment: verdict.get("amendment").cloned().filter(|v| !v.is_null()),
+                            session_allowed: Some(mare_binding::approval::session_allowed(call, info, verdict)),
                             origin: extract_approval_origin(call.get("origin").or_else(|| info.get("origin"))),
                             host: None,
                         }
@@ -346,6 +347,8 @@ fn subscribe_approvals_on(
                             cwd: host.cwd.to_string_lossy().into(),
                             reason: s(req, "reason"),
                             origin: extract_approval_origin(req.get("origin")),
+                            // A network `allow_session` is always cached for the session.
+                            session_allowed: Some(true),
                             ..Default::default()
                         }
                     };
