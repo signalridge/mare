@@ -1205,6 +1205,16 @@
 ---@field appearance? string
 ---@field [string] any
 
+--- A transcript block was clicked in the fullscreen TUI (press and release on the same cell). `block_id` is its `ui.push` id, `row` the 0-based row within it, `expandable` whether it has an expanded form and `expanded` whether that is what it shows now. `source` is `mouse`, or `key` for a keyboard activation, whose `row` is 0. Answer with `ui.set_expanded` to open or close the block in place.
+--- `ui/block-activate` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class (exact) mare.event.ui__block_activate
+---@field block_id integer
+---@field expandable boolean
+---@field expanded boolean
+---@field kind string
+---@field row integer
+---@field source "mouse"|"key"
+
 --- Transform detected terminal UI capabilities.
 --- `ui/caps` (`mode = waterfall`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@alias mare.event.ui__caps table<string, any>
@@ -1576,6 +1586,7 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "turn/completed", listener: (fun(data: mare.event.turn__completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "turn/started", listener: (fun(data: mare.event.turn__started, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/background", listener: (fun(data: mare.event.ui__background, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "ui/block-activate", listener: (fun(data: mare.event.ui__block_activate, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/caps", listener: (fun(data: mare.event.ui__caps, ev: mare.EventEnvelope): (table<string, any>|nil)), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/caps-changed", listener: (fun(data: mare.event.ui__caps_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "ui/card", listener: (fun(data: mare.event.ui__card, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()

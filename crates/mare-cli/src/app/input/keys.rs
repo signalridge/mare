@@ -87,13 +87,7 @@ impl App {
             "toggle-expand" => {
                 // Ctrl+O: toggle compact/expanded tool output and thinking across both committed
                 // scrollback (via debounced reflow) and live blocks.
-                self.expand_all = !self.expand_all;
-                self.transcript.invalidate_cache();
-                if let Some(fs) = self.fullscreen.as_mut() {
-                    fs.invalidate_cache();
-                }
-                self.refresh_held_commits();
-                self.reflow.force_invalidated(app_now());
+                self.set_expand_all(!self.expand_all);
                 let mode = if self.expand_all { "expanded" } else { "compact" };
                 self.push_notice_with_id(
                     (format!("Tool output: {mode}"), "info".into(), app_now()),

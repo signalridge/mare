@@ -561,7 +561,7 @@ async fn fullscreen_wraps_a_code_line_wider_than_the_pane() {
 }
 
 /// Screen `(row, col)` of the first occurrence of `needle` (columns in cells; ASCII screens).
-fn find_on_screen(screen: &str, needle: &str) -> (u16, u16) {
+pub(super) fn find_on_screen(screen: &str, needle: &str) -> (u16, u16) {
     let (row, line) = screen.lines().enumerate().find(|(_, l)| l.contains(needle)).expect(needle);
     (row as u16, line[..line.find(needle).unwrap()].chars().count() as u16)
 }

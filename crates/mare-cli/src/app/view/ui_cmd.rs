@@ -51,6 +51,7 @@ impl App {
             | UiCmd::BlockRemove { .. }
             | UiCmd::Print { .. }
             | UiCmd::Clear => self.handle_block_cmd(cmd),
+            UiCmd::BlockDisclosure { id, value } => self.set_block_disclosure(id, value),
             UiCmd::Select { .. }
             | UiCmd::SelectUpdate { .. }
             | UiCmd::SelectPreview { .. }
@@ -82,17 +83,7 @@ impl App {
                         self.reflow.force_invalidated(app_now());
                     }
                 }
-                "expand_all" => {
-                    if self.expand_all != value {
-                        self.expand_all = value;
-                        self.transcript.invalidate_cache();
-                        if let Some(fs) = self.fullscreen.as_mut() {
-                            fs.invalidate_cache();
-                        }
-                        self.refresh_held_commits();
-                        self.reflow.force_invalidated(app_now());
-                    }
-                }
+                "expand_all" => self.set_expand_all(value),
                 // spinners hold still (static marker), no animation frames
                 "reduce_motion" => self.reduce_motion = value,
                 _ => {}
@@ -208,6 +199,7 @@ impl App {
                     md: None,
                     expanded: None,
                     expanded_has_anim: false,
+                    disclosure: None,
                     finished: false,
                     started: Instant::now(),
                     ended: None,
@@ -234,7 +226,8 @@ impl App {
                         || patch.markdown.is_some()
                         || patch.title.is_some()
                         || patch.kind.is_some()
-                        || (patch.expanded.is_some() && block.effective_expanded(self.expand_all, self.show_reasoning));
+                        || (patch.expanded.is_some()
+                            && block.effective_expanded(Expand::View(self.expand_all), self.show_reasoning));
                     let adds_visible_output = patch
                         .node
                         .as_ref()
@@ -242,7 +235,7 @@ impl App {
                         || patch.markdown.as_deref().is_some_and(|m| block.md.as_ref().map(|sm| sm.text()) != Some(m))
                         || patch.title.as_deref().is_some_and(|t| block.title.as_deref() != Some(t))
                         || patch.kind.as_deref().is_some_and(|k| k != block.kind)
-                        || (block.effective_expanded(self.expand_all, self.show_reasoning)
+                        || (block.effective_expanded(Expand::View(self.expand_all), self.show_reasoning)
                             && patch
                                 .expanded
                                 .as_ref()
@@ -301,6 +294,7 @@ impl App {
                     md: None,
                     expanded: None,
                     expanded_has_anim: false,
+                    disclosure: None,
                     finished: true,
                     started: Instant::now(),
                     ended: None,

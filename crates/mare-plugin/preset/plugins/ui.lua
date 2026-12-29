@@ -116,6 +116,7 @@ return {
 			end)
 		end
 		require("ui.input")(D)
+		require("ui.disclosure")(D)
 		-- /earlier: a resumed transcript replays its last messages; this draws one page more
 		ctx:inject({ "commands" }, function(sub)
 			sub.commands:register("earlier", {

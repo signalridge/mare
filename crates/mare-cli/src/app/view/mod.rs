@@ -2,6 +2,7 @@
 
 mod alt_diff;
 pub(in crate::app) mod block;
+mod disclosure;
 pub(in crate::app) mod fullscreen;
 mod live;
 pub(in crate::app) mod lua_components;

@@ -295,7 +295,7 @@ impl App {
         {
             return anim;
         }
-        self.blocks.iter().any(|b| b.has_animation(true, self.show_reasoning))
+        self.blocks.iter().any(|b| b.has_animation(Expand::All, self.show_reasoning))
     }
     // --------------------------------------------------------------
     // Ctrl+T transcript (alternate screen, expanded content)
@@ -434,7 +434,7 @@ impl App {
             let ranges = std::sync::Arc::make_mut(&mut c.ranges);
             let start = prefix.len();
             prefix.extend(
-                b.render(w, &theme, frame, true, self.show_reasoning, None)
+                b.render(w, &theme, frame, Expand::All, self.show_reasoning, None)
                     .into_iter()
                     .map(|l| l.prefixed(vec![Span::raw(" ")])),
             );
@@ -447,7 +447,7 @@ impl App {
         for (index, b) in self.blocks[committed..].iter_mut().enumerate() {
             let start = c.prefix.len() + suffix.len();
             suffix.extend(
-                b.render(w, &theme, frame, true, self.show_reasoning, None)
+                b.render(w, &theme, frame, Expand::All, self.show_reasoning, None)
                     .into_iter()
                     .map(|l| l.prefixed(vec![Span::raw(" ")])),
             );

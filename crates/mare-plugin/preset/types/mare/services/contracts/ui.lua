@@ -74,6 +74,19 @@ return {
 				expose = "lua",
 				data = object({ appearance = string }, nil, true),
 			},
+			["block-activate"] = {
+				doc = "A transcript block was clicked in the fullscreen TUI (press and release on the same cell). `block_id` is its `ui.push` id, `row` the 0-based row within it, `expandable` whether it has an expanded form and `expanded` whether that is what it shows now. `source` is `mouse`, or `key` for a keyboard activation, whose `row` is 0. Answer with `ui.set_expanded` to open or close the block in place.",
+				mode = "emit",
+				expose = "lua",
+				data = object({
+					block_id = integer,
+					kind = string,
+					row = integer,
+					source = { type = "string", enum = { "mouse", "key" } },
+					expandable = boolean,
+					expanded = boolean,
+				}, { "block_id", "kind", "row", "source", "expandable", "expanded" }),
+			},
 			["card"] = {
 				doc = "UI card emitted via ui.card (persistent cards are also written to session records).",
 				mode = "emit",

@@ -42,9 +42,10 @@ impl App {
             let partial = self.blocks[idx].partial;
             // a picture still being prepared: the block stays live (rows reserved) until it's
             // ready, or until the wait limit turns it into text
-            let (block, expand_all, show_reasoning) = (&mut self.blocks[idx], self.expand_all, self.show_reasoning);
+            let (block, expand, show_reasoning) =
+                (&mut self.blocks[idx], Expand::View(self.expand_all), self.show_reasoning);
             let (lines, settled) = self.image_hold.draw(block.id, mare_tui::render::clock_now(), || {
-                block.render_tail(w, theme, frame, expand_all, show_reasoning, self.height, expand_key.as_deref())
+                block.render_tail(w, theme, frame, expand, show_reasoning, self.height, expand_key.as_deref())
             });
             if !settled {
                 break;
@@ -134,7 +135,7 @@ impl App {
                             w,
                             theme,
                             frame,
-                            self.expand_all,
+                            Expand::View(self.expand_all),
                             self.show_reasoning,
                             self.height,
                             expand_key.as_deref(),

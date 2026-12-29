@@ -395,6 +395,11 @@ pub enum UiCmd {
     BlockRemove {
         id: u64,
     },
+    /// Expand (`true`) or compact (`false`) one block; `None` follows the Ctrl+O view again.
+    BlockDisclosure {
+        id: u64,
+        value: Option<bool>,
+    },
     Widget {
         id: String,
         slot: String,

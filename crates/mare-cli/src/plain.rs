@@ -381,6 +381,7 @@ impl<W: Write> Plain<'_, W> {
             | UiCmd::SetEditor { .. }
             | UiCmd::EditorConfig { .. }
             | UiCmd::EditorHint { .. }
+            | UiCmd::BlockDisclosure { .. }
             | UiCmd::Flag { .. }
             | UiCmd::SetBindings { .. }
             | UiCmd::SetBindingsBatch { .. }
