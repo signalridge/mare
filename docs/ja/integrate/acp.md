@@ -44,7 +44,7 @@ ACP クライアントはエージェントをサブプロセスとして起動�
 { "command": "mare", "args": ["acp", "--model", "openai/gpt-6.1-terra", "--set", "plugins.permissions.preset=read-only"] }
 ```
 
-セッションフラグ (`-c`、`-r`、`--no-session`) と `--permission` は `mare acp` のオプションではありません。代わりに `--set plugins.permissions.preset=...` を使ってください。値は `read-only`、`auto`、`full-access` です ([権限](../use/permissions.md) を参照)。
+セッションフラグ (`-c`、`-r`、`--no-session`) と `--permission` は `mare acp` のオプションではありません。`--set plugins.permissions.preset=...` は信頼済みフォルダーの初期モードを設定します。セッション中は、エディターのモードピッカーで切り替えてください ([権限モード](#権限モード) を参照)。
 
 ## 実装されている内容
 
@@ -61,7 +61,8 @@ ACP クライアントはエージェントをサブプロセスとして起動�
 | `session/list` | リクエスト | 保存済みの非アクティブなセッションを一覧表示します。`cwd` で絞り込むこともできます。 |
 | `session/close` | リクエスト | アクティブなセッションを終了します。 |
 | `session/delete` | リクエスト | `session/list` に出る保存済みの非アクティブなセッションを、その子エージェントセッションとともに完全に削除します。このサーバーでアクティブなセッションはビジーとして拒否されます。先に終了してください。 |
-| `session/set_config_option` | リクエスト | セッションのモデルまたは推論の強度を変更します。 |
+| `session/set_config_option` | リクエスト | セッションのモデル、推論の強度、または権限モードを変更します。 |
+| `session/set_mode` | リクエスト | セッションの権限モードを変更します。`session/set_config_option` の `mode` と同じ操作です。 |
 | `session/prompt` | リクエスト | 1 ターンを実行し、終了時に停止理由を返します。コンパクション中に送ったプロンプトは、コンパクション終了後に実行されます。 |
 | `session/cancel` | 通知 | そのセッションで実行中のターンを中止します。 |
 | `session/request_permission` | サーバーからのリクエスト | ツールまたはネットワーク操作の承認をクライアントに求めます。選択肢は `allow-once`、`reject-once` と、提示された場合の `allow-always` です。 |
@@ -69,6 +70,15 @@ ACP クライアントはエージェントをサブプロセスとして起動�
 `session/new` のたびに、指定された `cwd` に対して別個の mare ホストが作られるため、異なるフォルダーの複数のセッションを並行して実行できます。プロジェクトの信頼はセッションのワークスペースごとに判定されます。ACP は明示的な `--trust` と `--no-trust` を最優先で尊重し、指定がなければ `trust.json` の保存済み判断または `MARE_TRUST_DEFAULT` を使います ([権限](../use/permissions.md) を参照)。ACP は対話的に信頼を確認しません。フォルダーが信頼されるまで、そのプロジェクトのプラグイン、スキル、プロンプトは読み込まれません。そのフォルダーで `mare trust` を実行して記録するか、明示的に `--trust` / `--no-trust` を渡してください。
 
 `session/new`、`session/load`、`session/resume`、または `session/fork` で指定された `mcpServers` は、HTTP(S) と stdio トランスポートを受け付けます。stdio のコマンドには絶対パスが必要です。SSE トランスポートには対応していません。mare 自身の MCP 設定については [MCP](../use/mcp.md) を参照してください。
+
+### 権限モード
+
+`session/new`、`session/load`、`session/resume`、`session/fork` は、[権限プリセット](../use/permissions.md)を ACP のセッションモード (`modes`) として、また `configOptions` の `mode` 項目として返します。`read-only`、`auto`、`full-access` に続いて、自分で追加したプリセットが並びます。エディターはこれらをモードピッカーに表示します。現在の状態がプリセットでないときは、それも `custom` または `off` として一覧に入ります。
+
+- 信頼済みのフォルダーでは、モードを選ぶとすぐに切り替わります。選択そのものが確認とみなされるため、`full-access` でも mare が改めて確認することはありません。
+- 信頼されていないフォルダーでは、`untrusted_preset` (既定は `read-only`) までのプリセットと現在のモードだけが提示され、それ以外のモードは拒否されます。残りを使えるようにするには、そのフォルダーで `mare trust` を実行してから、新しいセッションを開いてください。
+
+TUI と同じく、切り替えるとそのセッションで与えた承認は消えます。すでに現在のモードを選んだ場合は何も変わりません。モードはセッションとともに保存されます。`/permission` と `/yolo` は ACP では使えません。
 
 ### プロンプト
 
@@ -99,14 +109,14 @@ ACP クライアントはエージェントをサブプロセスとして起動�
 | `tool_call` | ツール呼び出しの開始。`status` は `in_progress`、`title` はツール名とその `path` または `command` 引数、`rawInput` は引数です。 |
 | `tool_call_update` | ツール呼び出しの完了。`status` は `completed` または `failed` で、内容はツールのテキストおよび画像出力です。 |
 | `usage_update` | `last_context` と正の `context_window` を含む `usage/changed` を受けたときに、`used` と `size` を付けて送信します。 |
-| `config_option_update` | セッション中にモデルまたは推論強度が変更されたときに、更新後の `configOptions` を付けて送信します。 |
+| `current_mode_update` | セッションの権限モードが変わったとき（エディターによる変更でもプラグインによる変更でも）に、`currentModeId` を付けて送信します。 |
+| `config_option_update` | セッション中にモデル、推論強度、または権限モードが変更されたときに、更新後の `configOptions` を付けて送信します。 |
 | `session_info_update` | セッションの名前が変わったとき（`/name` やタイトルプラグインなど）に、新しい `title` を付けて送信します。空の名前では `title: null` を送ります。 |
 
 ツール呼び出しの `kind` はカーネルのツールメタデータから導出されます（`command_tool` が真なら `execute`、`side_effect` に応じて `read` / `edit`、それ以外や履歴再生でメタデータがない場合は `other`）。
 
 ## 制限事項
 
-- **セッションモードはありません。** サーバーは ACP のセッションモードを公開せず、`session/set_mode` を実装していません。
 - **追加ディレクトリの検証。** `session/new` は `additionalDirectories`（`cwd` 外の実在する物理ディレクトリ、再開時に再検証）を受け付けます。`session/load` と `session/resume` は再検証を通った記録済みの `additionalDirectories` を受け付け、未記録または無効なディレクトリには `Invalid params` を返します。
 - **音声や任意のバイナリプロンプトは使えません。** 音声ブロックと画像以外の埋め込みバイナリリソースは拒否されます（`image/png`・`image/jpeg`・`image/gif`・`image/webp` の blob は画像として受け付けます）。
 - **クライアントのファイル操作やターミナルのメソッドはありません。** mare は自分でファイルを読み書きし、コマンドを実行します。エディターの `fs/*` や `terminal/*` メソッドは呼び出しません。

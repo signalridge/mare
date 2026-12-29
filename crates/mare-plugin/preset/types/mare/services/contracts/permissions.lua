@@ -26,7 +26,12 @@ local preset_entry = object({
 	like = { type = "string", enum = { "read-only", "auto", "full-access" } },
 	level = string,
 	current = boolean,
-}, { "name", "label", "desc", "like", "level", "current" })
+	above_trust = {
+		type = "boolean",
+		description = "The folder is untrusted and this preset exceeds what it may start or resume with.",
+	},
+}, { "name", "label", "desc", "like", "level", "current", "above_trust" })
+preset_entry.title = "mare.PermissionPreset"
 
 local permission_state = object({
 	preset = string,
@@ -44,6 +49,13 @@ return {
 	["permissions"] = {
 		doc = "Sandbox permission presets, rule evaluation, and structured permission requests.",
 		essential = true,
+		types = {
+			permission_preset = {
+				class = "mare.PermissionPreset",
+				schema = preset_entry,
+				required = { "name", "label", "desc", "like", "level", "current", "above_trust" },
+			},
+		},
 		errors = {
 			unknown_preset = { doc = "no built-in or configured permission preset has that name" },
 			ceiling_exceeded = { doc = "the requested preset exceeds the sub-agent permission ceiling" },

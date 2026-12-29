@@ -1,0 +1,12 @@
+---@meta _
+-- GENERATED from types/mare/services/contracts/permissions.lua (service `permissions`, type `permission_preset`): do not edit.
+-- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
+
+---@class (exact) mare.PermissionPreset
+---@field name string
+---@field label string
+---@field desc string
+---@field like "read-only"|"auto"|"full-access"
+---@field level string
+---@field current boolean
+---@field above_trust boolean

@@ -197,6 +197,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         "mare/services/model.gen.lua",
         "mare/services/models.lua",
         "mare/services/panel_spec_v1.gen.lua",
+        "mare/services/permission_preset.gen.lua",
         "mare/services/permissions.gen.lua",
         "mare/services/review.gen.lua",
         "mare/services/update-check.gen.lua",

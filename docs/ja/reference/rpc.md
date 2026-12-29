@@ -1167,7 +1167,19 @@ take it over via the `peer/inbound` event. Never an approval.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `data` | `{ current: boolean, desc: string, label: string, level: string, like: "read-only" \| "auto" \| "full-access", name: string }[]` | はい |  |
+| `data` | `mare.PermissionPreset[]` | はい |  |
+
+`data[]` (`mare.PermissionPreset`):
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `above_trust` | `boolean` | はい | The folder is untrusted and this preset exceeds what it may start or resume with. |
+| `current` | `boolean` | はい |  |
+| `desc` | `string` | はい |  |
+| `label` | `string` | はい |  |
+| `level` | `string` | はい |  |
+| `like` | `"read-only" \| "auto" \| "full-access"` | はい |  |
+| `name` | `string` | はい |  |
 
 #### `permissions.set`
 
