@@ -71,8 +71,10 @@ pub mod content;
 
 pub use content::{AUDIO_EXTENSIONS, Attachment, AttachmentKind, ContentPart, MediaKind, VIDEO_EXTENSIONS};
 pub mod services;
+mod ui_editor;
 
 pub use fs_proc::FsChangedNotification;
+pub use ui_editor::UiEditorConfigParams;
 
 /// Structured agent run outcomes.
 pub mod outcome;
@@ -1052,20 +1054,6 @@ pub struct UiEditorHintParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub text: String,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-pub struct UiEditorConfigParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub placeholder: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub busy_placeholder: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub border: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]

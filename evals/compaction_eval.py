@@ -340,7 +340,7 @@ def run_mare(
                 lines,
                 1,
                 "initialize",
-                {"protocol_version": "3.2", "client": {"name": "compaction-eval"}},
+                {"protocol_version": "3.3", "client": {"name": "compaction-eval"}},
                 deadline,
             )
             out = _rpc_call(proc, lines, 2, "commands.run", {"line": f"/compaction-eval {case_path}"}, deadline)

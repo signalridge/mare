@@ -1406,6 +1406,30 @@ async fn shell_mode_exists_only_while_a_plugin_enables_it() {
     .await
 }
 
+/// `editor_config{ suggestion }` stands in the empty idle composer until text or a turn takes
+/// its place; `false` gives the configured placeholder back.
+#[tokio::test]
+async fn a_suggestion_is_a_transient_placeholder() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "ok", "delay_ms": 3000 }]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(&t.vt.host, "mare.ui.editor_config({ placeholder = 'CONFIGURED' })").await;
+        exec(&t.vt.host, "mare.ui.editor_config({ suggestion = 'SUGGESTED' })").await;
+        t.until("suggestion", |s| s.contains("SUGGESTED") && !s.contains("CONFIGURED")).await;
+        t.vt.type_str("x");
+        t.until("typing hides it", |s| !s.contains("SUGGESTED")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Backspace, Modifiers::NONE));
+        t.until("shown again on the empty editor", |s| s.contains("SUGGESTED")).await;
+        t.vt.type_str("go");
+        t.vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
+        t.until("busy", |s| s.contains("Queue a message") && !s.contains("SUGGESTED")).await;
+        t.until("idle again", |s| s.contains("SUGGESTED")).await;
+        exec(&t.vt.host, "mare.ui.editor_config({ suggestion = false })").await;
+        t.until("placeholder restored", |s| s.contains("CONFIGURED") && !s.contains("SUGGESTED")).await;
+    })
+    .await
+}
+
 /// A prompt a hook refuses is "not sent:
 /// <reason>" in the transcript, is not added to the conversation, and its text goes back into the
 /// input box — in front of what was typed since.

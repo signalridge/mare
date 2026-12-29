@@ -896,7 +896,7 @@ return {
 				result = object({}),
 			},
 			editor_config = {
-				doc = "Configure editor appearance options (`prompt`, `placeholder`, `busy_placeholder`, `border`, `shell`).",
+				doc = "Configure editor appearance options (`prompt`, `placeholder`, `busy_placeholder`, `border`, `shell`, `suggestion`). `suggestion` is a transient placeholder shown while the editor is empty and the agent idle; `false` removes it and the `placeholder` shows again.",
 				optional = true,
 				lua_unchecked = true,
 				params = object({
@@ -905,6 +905,7 @@ return {
 					busy_placeholder = string,
 					border = string,
 					shell = { oneOf = { { type = "object", additionalProperties = true }, boolean } },
+					suggestion = { oneOf = { string, boolean } },
 				}, nil, true),
 				order = { "..." },
 				result = object({}),

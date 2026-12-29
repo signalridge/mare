@@ -2054,6 +2054,13 @@
                   "string",
                   "null"
                 ]
+              },
+              "suggestion": {
+                "description": "Transient placeholder of the empty editor while idle; `null` removes it, absent leaves it unchanged.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             }
           },
@@ -4616,6 +4623,13 @@
           ]
         },
         "border": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "suggestion": {
+          "description": "Transient placeholder of the empty editor while idle; `null` removes it, absent leaves it unchanged.",
           "type": [
             "string",
             "null"

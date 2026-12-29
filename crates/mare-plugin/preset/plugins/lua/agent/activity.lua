@@ -25,6 +25,7 @@ return function(D)
 	end
 	local function clear()
 		request, streaming, running = nil, {}, {}
+		D.last_request = nil
 		turn_item_seq, emitted_msg, emitted_tools = 0, nil, {}
 	end
 	local function settle_run()
@@ -62,6 +63,7 @@ return function(D)
 		return remove
 	end
 	function M.request(req)
+		D.last_request = req -- agent:last_request() copies it when it is read
 		request = copy({
 			system = req.system or "",
 			source_message_count = #A.messages,

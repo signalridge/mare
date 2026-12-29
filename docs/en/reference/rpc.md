@@ -3243,6 +3243,7 @@ An event stream is incomplete and this connection will close.
 | `placeholder` | `string \| null` |  |  |
 | `busy_placeholder` | `string \| null` |  |  |
 | `border` | `string \| null` |  |  |
+| `suggestion` | `string \| null` |  | Transient placeholder of the empty editor while idle; `null` removes it, absent leaves it unchanged. |
 
 ### `ui.editor_hint`
 

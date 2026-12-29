@@ -696,7 +696,7 @@ function ui.override(name, fn) end
 ---@param opts? {cancel?: mare.Token}
 ---@return boolean|nil, string? error
 function ui.confirm(prompt, default, opts) end
----@param t {prompt?: string, placeholder?: string, busy_placeholder?: string, border?: mare.StyleName, shell?: {placeholder?: string, private_placeholder?: string, border?: mare.StyleName}|false}
+---@param t {prompt?: string, placeholder?: string, busy_placeholder?: string, border?: mare.StyleName, shell?: {placeholder?: string, private_placeholder?: string, border?: mare.StyleName}|false, suggestion?: string|false}
 function ui.editor_config(t) end
 --- Register a renderer. kind: "tool:<name>", "message:user", "message:assistant", "message:reasoning".
 ---@param kind string

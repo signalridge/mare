@@ -38,6 +38,7 @@ Defined in `types/mare/services/agent.gen.lua`.
 | `ctx.agent:get()` | Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `wake_pending`, `model`, `effort`, `activity`). |
 | `ctx.agent:input_turn(input_id)` | Return the `turn_id` that claimed a queued `input_id` in the current session, independent of model context compaction. |
 | `ctx.agent:interrupted()` | True when the conversation context ends mid-turn and the loop can resume via `continue()`. |
+| `ctx.agent:last_request()` | Deep copy of the request the agent loop last sent to the model (after `request/build`, `llm:constrain_request`, tool binding and the system-prompt refresh; a fallback model's request replaces it), without its `cancel` token; nil before the first request and after the conversation is replaced. |
 | `ctx.agent:list_messages(opts)` | Current conversation messages visible to the model (optionally paginated by cursor and limit). |
 | `ctx.agent:list_queue()` | Queued inputs in delivery order (steer items first, then follow-ups; image metadata only). |
 | `ctx.agent:messages()` | Raw lossless conversation messages array for bounded in-process host inspection. |
@@ -715,7 +716,7 @@ Defined in `types/mare/services/ui.gen.lua`.
 | `ctx.ui:delete_keymap(context, key)` | Delete the topmost runtime keymap binding of a key sequence in a context. |
 | `ctx.ui:delete_markdown(document_id)` | Remove a caller-owned Markdown document and cancel its pending work. |
 | `ctx.ui:editor(opts)` | Open an interactive multi-line editor dialog and return the edited text or `nil, err`. |
-| `ctx.ui:editor_config(opts)` | Configure editor appearance options (`prompt`, `placeholder`, `busy_placeholder`, `border`, `shell`). |
+| `ctx.ui:editor_config(opts)` | Configure editor appearance options (`prompt`, `placeholder`, `busy_placeholder`, `border`, `shell`, `suggestion`). `suggestion` is a transient placeholder shown while the editor is empty and the agent idle; `false` removes it and the `placeholder` shows again. |
 | `ctx.ui:editor_cursor()` | Return the current 0-based editor cursor position `{row, col}` aligned to grapheme boundaries. |
 | `ctx.ui:editor_hint(text)` | Set the transient hint text displayed beneath the editor. |
 | `ctx.ui:editor_insert(text)` | Insert `text` at the current cursor (replacing any active selection) as an undoable edit. |

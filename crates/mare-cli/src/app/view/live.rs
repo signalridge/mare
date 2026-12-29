@@ -228,7 +228,8 @@ impl App {
                 }
             })
         } else {
-            self.editor_placeholder.clone().unwrap_or_else(|| "Ask mare anything… (@ files, / commands, ? keys)".into())
+            let own = self.editor_suggestion.clone().or_else(|| self.editor_placeholder.clone());
+            own.unwrap_or_else(|| "Ask mare anything… (@ files, / commands, ? keys)".into())
         };
         // shell mode (look comes from the plugin that owns it): `!` on an empty input enters it
         let shell = self.ed().shell_level();
