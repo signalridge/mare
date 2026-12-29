@@ -188,13 +188,12 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         if let Some(md) = o.get::<Option<Table>>("markdown")? {
             let mut glyphs = HashMap::new();
             if let Ok(Some(g)) = md.get::<Option<Table>>("glyphs") {
-                for (k, v) in g.pairs::<String, String>().flatten() {
-                    glyphs.insert(k, v);
-                }
+                glyphs.extend(g.pairs::<String, String>().flatten());
             }
-            let numbers = md.get::<Option<bool>>("code_line_numbers").ok().flatten().unwrap_or(false);
+            let flag = |name: &str, default| md.get::<Option<bool>>(name).ok().flatten().unwrap_or(default);
             t.md.glyphs = glyphs;
-            t.md.code_line_numbers = numbers;
+            t.md.code_line_numbers = flag("code_line_numbers", false);
+            t.md.math = flag("math", true);
             changed = true;
         }
         drop(t);

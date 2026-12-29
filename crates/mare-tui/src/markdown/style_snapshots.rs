@@ -153,19 +153,19 @@ fn ambiwidth_double_keeps_columns_aligned() {
 }
 
 #[test]
-fn math_shows_its_source_in_code_style() {
+fn unsupported_math_and_the_math_fence_show_their_source_in_code_style() {
     let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let t = flavor(true);
-    let src = "Euler $e^{i\\pi}+1=0$ and $5 or $6.\n\n$$\\sum_i x_i$$\n\n```math\na^2+b^2\n```\n";
+    let src = "Euler $\\foo{e}+1=0$ and $5 or $6.\n\n$$\\foo x_i$$\n\n```math\na^2+b^2\n```\n";
     let lines = render_markdown(src, 60, &t);
     let p: Vec<String> = lines.iter().map(Line::plain).collect();
-    assert!(p[0].contains(" e^{i\\pi}+1=0 ") && p[0].contains("$5 or $6"), "{p:?}");
+    assert!(p[0].contains(" \\foo{e}+1=0 ") && p[0].contains("$5 or $6"), "{p:?}");
     // the inline formula carries the code style
     let code_bg = t.style("md.code").bg;
     assert!(code_bg.is_some());
-    assert!(lines[0].spans.iter().any(|s| s.text.contains("e^{i") && s.style.bg == code_bg), "{p:?}");
+    assert!(lines[0].spans.iter().any(|s| s.text.contains("foo{e}") && s.style.bg == code_bg), "{p:?}");
     // display math and the math fence are code cards (edge, source row, edge)
-    assert!(p.iter().any(|l| l.contains("\\sum_i x_i")) && p.iter().any(|l| l.contains("a^2+b^2")), "{p:?}");
+    assert!(p.iter().any(|l| l.contains("\\foo x_i")) && p.iter().any(|l| l.contains("a^2+b^2")), "{p:?}");
     assert_eq!(lines.iter().filter(|l| l.plain().starts_with('▄')).count(), 2, "{p:?}");
 }
 

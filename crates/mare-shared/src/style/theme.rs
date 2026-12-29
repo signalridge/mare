@@ -30,17 +30,25 @@ pub const ASCII_SPINNER_FRAMES: &[&str] = &["-", "\\", "|", "/"];
 pub const ASCII_SPINNER_STILL: &str = "*";
 
 /// Markdown options from `mare.o.markdown` plus what the terminal supports (OSC 8).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MdConfig {
     /// `mare.o.markdown.glyphs` overrides by name (`bullets`, `rule`, `code_top`, …)
     pub glyphs: HashMap<String, String>,
     /// `mare.o.markdown.code_line_numbers` (default off)
     pub code_line_numbers: bool,
+    /// `mare.o.markdown.math` (default on): draw TeX math as Unicode text
+    pub math: bool,
     /// hard-wrap code rows to the width: set by a TUI that owns the whole screen (fullscreen),
     /// where no terminal soft-wrap shows the rest of a cut row
     pub wrap_code: bool,
     /// links show only their text (the URL goes into OSC 8) when the terminal supports it
     pub osc8: bool,
+}
+
+impl Default for MdConfig {
+    fn default() -> Self {
+        Self { glyphs: HashMap::new(), code_line_numbers: false, math: true, wrap_code: false, osc8: false }
+    }
 }
 
 /// Short slot names used by the core renderers → named styles.
@@ -158,6 +166,7 @@ impl Default for Theme {
             set(h, fg(muted).bold());
         }
         set("md.code", fg(accent2).bg(code_bg));
+        set("md.math", Style::new());
         set("md.code_block", bg(code_bg));
         set("md.code_edge", fg(code_bg));
         set("md.code_lang", fg(dim));

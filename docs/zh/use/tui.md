@@ -180,6 +180,12 @@ mare.plugin("file-ref", { max_bytes = 200 * 1024 })
 
 `Ctrl+O` 会在紧凑和展开模式之间就地切换工具输出和思考内容，同时作用于已提交的回滚记录和实时输出块。在全屏模式下，它还会清除你通过点击为单个块做的选择。
 
+## 数学公式
+
+回答中的 `$…$` 和 `$$…$$` 会显示为 Unicode：`$\alpha^2 + \frac{a}{b}$` 显示为 α² + a/b，`$$…$$` 单独占一个缩进行。支持希腊字母、运算符、箭头、上标和下标、`\frac`、`\sqrt`、`\mathbb`、`\mathcal`、`\mathbf`、`\text` 以及 `\left`/`\right`。含有其他内容或超过 4096 字节的公式以代码样式显示源码。不是公式的美元符号，例如 `$5$`、`$PATH$` 或 `$x$y`，保持原样。
+
+`/copy` 和对话记录视图中的 `y` 复制 TeX 源码；鼠标选择复制屏幕上显示的内容。在 [`mare.setup`](../configure/ui.md#其他外观选项) 中设置 `markdown = { math = false }` 可以关闭此功能。
+
 ## 图片
 
 `Ctrl+V`（Windows 上为 `Alt+V`）把剪贴板中的图片附加到下一条消息。在支持图像协议（Kitty、iTerm2、sixel）的终端上，粘贴的图片和工具返回的图片会内嵌绘制；其他终端的对话记录显示 `[image]`。可以通过 `images` 插件的 `user`、`read`、`tools`、`max_rows` 和 `max_cols` 选项关闭内嵌绘制或改变大小。

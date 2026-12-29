@@ -35,6 +35,7 @@ mare.setup {
 | `MareUserMessage`、`MareUserPrompt`、`MareReasoning` | 你的消息和模型的思考。 |
 | `MareToolName`、`MareToolArgs`、`MareToolOk`、`MareToolError`、`MareToolPending`、`MareToolResult` | 工具调用行。 |
 | `MareDiffAdd`、`MareDiffDelete`、`MareDiffAddWord`、`MareDiffDeleteWord` | 差异。 |
+| `md.math` | 显示为 Unicode 的 TeX 公式；默认与周围文字样式相同。 |
 | `MareBorder`、`MareBorderActive`、`MareSelection` | 面板和选中的行。 |
 | `MareModeReadOnly`、`MareModeAuto`、`MareModeFull`、`MareModeCustom` | 状态栏中的权限胶囊。 |
 
@@ -176,7 +177,7 @@ mare.plugin("statusline", { command = "~/bin/statusline.sh", command_timeout_ms 
 | `spinner` | 字形列表，或 `{ frames = {...}, still = "•" }` | 旋转指示器的字形。 |
 | `ui.working` | `{ glyph, label, elapsed, tokens, interrupt_hint, sep, tools, interval_ms, text_throttle_ms, frames, glyphs, verbs }` | 工作状态行细粒度外观（默认 `{ glyph = "ember", label = "glint", elapsed = "auto", tokens = true, interrupt_hint = true, sep = "dot", tools = "still", text_throttle_ms = 250 }`）。 |
 | `ui.tool_call`、`ui.stopping` | `{ spinner = "braille" }` / `{ spinner = true }` | 工具调用与停止阶段的旋转指示器（设为 `false` 时显示静态圆点）。 |
-| `markdown` | `{ glyphs = {...}, code_line_numbers = false }` | Markdown 渲染（当 `icons = "nerd"` 时，围栏代码块标题自动附带语言图标）。 |
+| `markdown` | `{ glyphs = {...}, code_line_numbers = false, math = true }` | Markdown 渲染（当 `icons = "nerd"` 时，围栏代码块标题自动附带语言图标）。`math` 把 [`$…$` 和 `$$…$$`](../use/tui.md#数学公式) 显示为 Unicode；设为 `false` 则以代码样式显示源码。 |
 | `logo` | `true`、`false`、`"compact"` | 启动标志。 |
 | `reduce_motion` | 布尔值 | 用静态文本代替动画。 |
 | `images_protocol` | `kitty`、`iterm2`、`sixel`、`none` | 终端图像协议。未设置时自动检测。 |

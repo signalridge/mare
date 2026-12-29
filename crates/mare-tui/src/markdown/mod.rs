@@ -12,8 +12,8 @@
 //! preprocessing, the `event` / `start` / `end` handlers and the emit and inline helpers they
 //! share. The open and close ends of one `Tag` touch the same fields (frames, styles, inline
 //! buffer, pending blank), so splitting them apart would scatter one state machine over files.
-//! The leaves it calls live next to it: `code` (code cards), `table` (tables), `glyphs`
-//! (symbols); `stream` holds the incremental renderer.
+//! The leaves it calls live next to it: `code` (code cards), `table` (tables), `math` (math as
+//! Unicode), `glyphs` (symbols); `stream` holds the incremental renderer.
 
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -23,6 +23,7 @@ use super::style::*;
 
 mod code;
 mod glyphs;
+mod math;
 mod stream;
 mod table;
 
@@ -588,17 +589,10 @@ impl<'t> Renderer<'t> {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
             Event::Text(t) => self.text(&t),
-            Event::Code(t) | Event::InlineMath(t) => {
-                // no backticks; padding on both sides, plain spaces;
-                // `$…$` math is not rendered either: its source shows in the code style
-                let st = self.style().patch(self.st("md.code"));
-                if self.image.is_none() {
-                    if self.inline.is_empty() {
-                        self.inline.push(Line::empty());
-                    }
-                    self.inline.last_mut().unwrap().push(Span::styled(format!(" {t} "), st));
-                }
-            }
+            Event::Code(t) => self.inline_code(&t),
+            Event::InlineMath(t) => self.inline_math(&t),
+            // after a picture or display math the next row starts here already
+            Event::SoftBreak if self.inline.is_empty() => {}
             Event::SoftBreak => self.text(" "),
             Event::HardBreak => self.hard_break(),
             Event::Rule => {
@@ -642,11 +636,7 @@ impl<'t> Renderer<'t> {
                 self.text(&format!("[{r}]"));
                 self.styles.pop();
             }
-            Event::DisplayMath(m) => {
-                // `$$…$$` is not rendered: its source shows as a code card
-                self.flush_inline();
-                self.render_code("", &m, false);
-            }
+            Event::DisplayMath(m) => self.display_math(&m),
         }
     }
 

@@ -90,6 +90,7 @@ local function palette(p)
 		["md.h5"] = { fg = p.muted, bold = true },
 		["md.h6"] = { fg = p.muted, bold = true },
 		["md.code"] = { fg = p.accent2, bg = p.code_bg },
+		["md.math"] = {}, -- the paragraph's own style
 		["md.code_block"] = { bg = p.code_bg },
 		["md.code_edge"] = { fg = p.code_bg },
 		["md.code_lang"] = { fg = p.dim },

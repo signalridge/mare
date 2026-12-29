@@ -21,7 +21,7 @@ return function()
 		},
 		markdown = {
 			type = "table",
-			desc = 'Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false }',
+			desc = 'Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false, math = true }',
 		},
 		flavor = {
 			type = "string",
