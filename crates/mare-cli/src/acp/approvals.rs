@@ -32,18 +32,7 @@ fn acp_tool_kind(info: &J) -> ToolKind {
 }
 
 fn permission_options(kind: &str, a: &[J]) -> (Vec<PermissionOption>, bool) {
-    let allow_always = if kind == "tool" {
-        let (call, info, verdict) = (&a[0], &a[1], &a[2]);
-        info.pointer("/approval_detail/scope/session_allowed").and_then(J::as_bool).unwrap_or_else(|| {
-            let protected = call.get("protected_arguments").and_then(|v| v.as_bool()).unwrap_or(false);
-            let scoped = info.get("permission_request").and_then(|v| v.as_bool()).unwrap_or(false)
-                || verdict.get("permission_scope").is_some_and(|v| !v.is_null());
-            let scope_is_session = verdict.get("permission_scope").and_then(|v| v.as_str()) == Some("session");
-            !protected && (!scoped || scope_is_session)
-        })
-    } else {
-        true
-    };
+    let allow_always = if kind == "tool" { mare_binding::approval::session_allowed(&a[0], &a[1], &a[2]) } else { true };
     let mut options = vec![PermissionOption::new("allow-once", "Allow once", PermissionOptionKind::AllowOnce)];
     if allow_always {
         options.push(PermissionOption::new(

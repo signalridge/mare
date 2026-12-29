@@ -48,6 +48,8 @@ pub use files::{
     SessionInfo, cwd_slug, delete_session, list_sessions, list_sessions_with_unsupported, list_stamp, session_files,
 };
 pub use format::{CURRENT_VERSION, check_header};
+#[cfg(windows)]
+pub use lock::link_count;
 pub use lock::{LockGuard, commit_path, file_identity, lock_path, lock_session, private_dir, sync_dir};
 pub use session_file::{SessionFile, SessionSnapshot};
 pub use stable::{FileStamp, STABLE_READ_TRIES, stable_read, stamp};

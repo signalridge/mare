@@ -187,7 +187,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 | 回调 | 参数 | 结果 |
 |---|---|---|
 | `callback.call` | `{registration_id, callback, session_id?, turn_id?, tool_call_id?, caller_id?, arguments}` | 该登记声明的返回值：宿主工具为 `{content, is_error?, terminate?}`（工具批次全部设置 `terminate: true` 时，除非 `agent/turn-stopping` 继续，否则停止运行）；钩子按模式回答：`emit` 可返回 `null`（忽略）；`serial` / `parallel` / `policy` 为 `{"value"?: ...}`（省略或 `null` 表示返回 `nil` 或弃权）；`waterfall` / `tool/rewrite` 为 `{"next":true}`、`{"next":true,"value":...}` 或 `{"value":...}`；服务/provider/web/渲染器为其声明的 JSON 结果 |
-| `approval.request` | `{session_id, turn_id?, kind: "tool"\|"network", approval_id?, tool_call_id?, tool?, arguments, command?, diff?, host?, cwd, reason?, side_effect?, unconfined, proposed_amendment?, requested_permissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
+| `approval.request` | `{session_id, turn_id?, kind: "tool"\|"network", approval_id?, tool_call_id?, tool?, arguments, command?, diff?, host?, cwd, reason?, side_effect?, unconfined, proposed_amendment?, session_allowed?, requested_permissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
 | `mcp.elicitation` | `{session_id, turn_id?, server, request_id?, mode?, message, requested_schema?, url?, elicitation_id?, _meta?}` | `{action, content?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}`（`null` = 已取消） |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}`（`null` = 已取消） |
@@ -208,6 +208,8 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 | `allow_amend` | 运行，并把 `amendment` 交给 permissions 插件，持久化为一条规则。 |
 | `deny` | 拒绝。 |
 | `abort` | 拒绝并结束当前一轮。 |
+
+`session_allowed` 为 `false` 时（参数受保护，或权限请求的范围是本轮），mare 会把 `allow_session` 和 `allow_amend` 按 `allow` 执行：只运行一次；对 `request_permissions` 调用则只授予本轮。这时客户端应只提供 `allow`、`deny` 和 `abort`。没有这个字段时（较旧的 mare），按 `true` 处理。
 
 没有回答、回答无效、超时或断开都计为 `deny`。断开有一个延后处理的例外：如果应答审批的连接在请求待处理时传输断开（例如 `mare web` 页面重新加载），mare 会在重连宽限期内保留该请求（默认 5 秒，用 `MARE_APPROVAL_RECONNECT_GRACE_MS` 设置；`0` 关闭），并把 `approval.request` 重新发给下一个在 `initialize` 或 `connection.set_capabilities` 中声明 `capabilities.approvals` 的连接。待处理的 UI 请求也会这样保留。如果期限内没有这样的连接，或者这一轮先被取消、会话先发生切换，该请求计为 `deny`。关闭拥有 mare 进程的主 stdio 连接不会被保留。mare 不认识的决定值会被拒绝，并按 `deny` 处理。网络访问需要明确的肯定回答；弃权的监听器不会授予它。
 
