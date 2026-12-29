@@ -532,7 +532,7 @@ async fn actual_paste_entry_drops_old_target_after_history_navigation() {
                 }
             });
 
-            app.history.record("older entry");
+            app.history.record("older entry", false);
             app.paste_clipboard();
             started_rx.recv_timeout(Duration::from_secs(5)).expect("old paste read started");
 
@@ -910,8 +910,8 @@ async fn async_clipboard_paste_result_drops_targets_after_history_navigation() {
             let (app_tx, _app_rx) = tokio::sync::mpsc::unbounded_channel();
             let mut app = App::new(host.clone(), ui, app_tx, 80, 24);
             app.startup.starting = false;
-            app.history.record("older history entry");
-            app.history.record("newer history entry");
+            app.history.record("older history entry", false);
+            app.history.record("newer history entry", false);
 
             let target = app.capture_paste_target();
             assert!(app.run_action("text.up"));

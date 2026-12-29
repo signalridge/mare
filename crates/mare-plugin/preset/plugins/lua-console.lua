@@ -2,9 +2,10 @@
 -- separate debug VM), for writing plugins and debugging: every mare API, the services
 -- (`svc.<name>`) and `mare.g` are reachable. An expression's results are pretty-printed into the
 -- scrollback; an incomplete chunk asks for another line (multi-line, like the `lua` REPL);
--- history lives in $XDG_STATE_HOME/mare/lua-history (WezTerm `repl-history`). TUI only: the
--- command isn't registered in headless/RPC mode and is marked local-only, so RPC `commands.run`
--- and peer connections can't reach it. Errors are only reported; plugins are unaffected.
+-- history lives in $XDG_STATE_HOME/mare/lua-history (WezTerm `repl-history`; not written in a
+-- `--no-session` run). TUI only: the command isn't registered in headless/RPC mode and is marked
+-- local-only, so RPC `commands.run` and peer connections can't reach it. Errors are only
+-- reported; plugins are unaffected.
 
 return {
 	name = "lua-console",
@@ -247,7 +248,10 @@ return {
 					_, err = compile(buf)
 				end
 				if buf then
-					save_history(buf)
+					-- `--no-session`: nothing typed in this run is kept on disk; Up still recalls it
+					if not (mare.args and mare.args.no_session) then
+						save_history(buf)
+					end
 					history[#history + 1] = buf
 					run(buf)
 				end

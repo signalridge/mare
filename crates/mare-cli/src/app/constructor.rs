@@ -63,6 +63,7 @@ impl App {
             completion: CompletionState::default(),
             keymap,
             history: PromptHistory::load(),
+            no_session: false,
             renderer,
             frame: 0,
             width: w as usize,

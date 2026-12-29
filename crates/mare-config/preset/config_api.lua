@@ -224,6 +224,13 @@ mare.options = mare.options
 			desc = 'display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … }',
 		},
 		prompt = { type = "string", default = "❯", desc = "input prompt symbol" },
+		prompt_history = {
+			type = "enum",
+			choices = { "save", "memory" },
+			luals_type = '"save"|"memory"',
+			default = "save",
+			desc = 'prompt history for Up / Ctrl+R: "save" (also written to history.jsonl) | "memory" (this run only, nothing written); --no-session runs never write it',
+		},
 		update_check = {
 			type = { "boolean", "string" },
 			default = "notify",

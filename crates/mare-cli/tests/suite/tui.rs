@@ -33,6 +33,7 @@ mod matrix;
 #[path = "onboarding_extras.rs"]
 mod onboarding_extras;
 mod overlays;
+mod prompt_history;
 mod questions_native;
 mod resume;
 mod resume_earlier;

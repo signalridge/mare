@@ -36,6 +36,7 @@ Plugin options are set with `mare.plugin("name", { ... })`; `/config` shows ever
 | `plugins` | table | `{ allow_insecure = false, concurrency = 8, sources = {  }, timeout = 120, url_format = "https://github.com/%s.git" }` | packages: { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), sources = { "owner/repo", … } (more extras catalogs) } |
 | `policy_timeout_ms` | integer | `30000` | default timeout for policy/rewrite listeners without explicit timeout_ms (ms) |
 | `prompt` | string | `"❯"` | input prompt symbol |
+| `prompt_history` | enum | `"save"` | prompt history for Up / Ctrl+R: "save" (also written to history.jsonl) \| "memory" (this run only, nothing written); --no-session runs never write it |
 | `providers` | table |  | providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, max_request_body_bytes, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields |
 | `reduce_motion` | boolean | `false` | no spinner animation or other motion: static status text instead |
 | `shutdown_grace_ms` | integer | `4000` | grace period (ms) for cooperative tasks during host shutdown before process-tree termination |
