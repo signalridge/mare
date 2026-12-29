@@ -237,7 +237,7 @@ return {
 				}
 			end
 
-			return {
+			return auth.provider({
 				route = "google",
 				wire = "google-generate",
 				endpoint = custom_endpoint,
@@ -248,8 +248,6 @@ return {
 					return wire_stream(custom_endpoint, req, sink)
 				end,
 				no_key = entry.no_key or nil,
-				login = auth.login,
-				login_label = auth.login_label,
 				default_context = 1048576,
 				default_max_output = 65536,
 				default_reasoning = entry.reasoning ~= false,
@@ -283,7 +281,7 @@ return {
 						decode = decode_google_models(label),
 					}
 				end or nil,
-			}
+			})
 		end
 
 		llm:register_wire({
