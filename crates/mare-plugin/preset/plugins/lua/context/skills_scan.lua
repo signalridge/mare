@@ -297,8 +297,16 @@ return function(D)
 				for _, msg in ipairs(name_problems(name)) do
 					problem(probs, p, msg)
 				end
-				if #desc > MAX_DESCRIPTION then
-					problem(probs, p, ("description exceeds %d characters (%d)"):format(MAX_DESCRIPTION, #desc))
+				local desc_chars = utf8.len(desc) or #desc
+				if desc_chars > MAX_DESCRIPTION then
+					problem(
+						probs,
+						p,
+						("description exceeds %d characters (%d); shortened in the prompt"):format(
+							MAX_DESCRIPTION,
+							desc_chars
+						)
+					)
 				end
 				if type(fm.compatibility) == "string" and #fm.compatibility > MAX_COMPATIBILITY then
 					problem(probs, p, ("compatibility exceeds %d characters"):format(MAX_COMPATIBILITY))
@@ -522,11 +530,34 @@ return function(D)
 		error("skills changed while they were being read; retry the request", 0)
 	end
 
+	--- the loaded skills without the `disabled_skills` names, for the prompt and the /skill:
+	--- commands. Filtered after the scan (where the first of two same-named skills wins), so
+	--- disabling a name hides that skill and never brings back a shadowed one.
+	local function enabled_skills()
+		local skills = load_skills()
+		local off = {}
+		for _, name in ipairs(cfg.disabled_skills or {}) do
+			off[name] = true
+		end
+		if next(off) == nil then
+			return skills
+		end
+		local out = {}
+		for _, sk in ipairs(skills) do
+			if not off[sk.name] then
+				out[#out + 1] = sk
+			end
+		end
+		return out
+	end
+
 	--- what the last skill scan warned about or skipped, for /skills and `mare doctor`
 	local function skill_problems()
 		local _, problems = load_skills(true)
 		return problems
 	end
+
+	local budget_note -- defined with the skills section below
 
 	-- `mare doctor`: skills loaded, and every warning; fails only when a skill was dropped
 	local function doctor_check(checks)
@@ -536,10 +567,14 @@ return function(D)
 			skipped = skipped + (pr.skipped and 1 or 0)
 			lines[#lines + 1] = pr.path .. ": " .. pr.message
 		end
+		local note = budget_note()
+		if note then
+			lines[#lines + 1] = note
+		end
 		checks[#checks + 1] = {
 			name = "skills",
 			ok = skipped == 0,
-			warn = #problems > 0,
+			warn = #problems > 0 or note ~= nil,
 			detail = ("%d loaded, %d skipped, %d warning(s)"):format(#skills, skipped, #problems - skipped)
 				.. (#lines > 0 and ("; " .. table.concat(lines, "; ")) or ""),
 		}
@@ -579,14 +614,99 @@ return function(D)
 		return reader_of_defs(tools:definitions(model))
 	end
 
-	-- the skills section: name, description and location of each model-invocable skill
-	local function section_text(model, request_tools)
+	-- The skills section's size bounds: each description is cut to MAX_DESCRIPTION characters,
+	-- and the entries together get CATALOG_WINDOW_PERCENT of a known context window (estimated
+	-- tokens), else CATALOG_CHARS characters. Over that, descriptions are left out, the costliest
+	-- first (the cheapest are kept while they fit); every name and location stays, since the
+	-- model needs them to load the skill.
+	local CATALOG_WINDOW_PERCENT, CATALOG_CHARS, CUT_SUFFIX = 2, 8000, "..."
+	local function chars(s)
+		return utf8.len(s) or #s
+	end
+	local function catalog_budget(model)
+		local window = type(model) == "table" and tonumber(model.context_window) or nil
+		if window and window > 0 then
+			return math.max(1, math.floor(window * CATALOG_WINDOW_PERCENT / 100)), mare.text.tokens
+		end
+		return CATALOG_CHARS, chars
+	end
+	local function clip_description(desc)
+		desc = D.lossy(desc)
+		if chars(desc) <= MAX_DESCRIPTION then
+			return desc
+		end
+		return desc:sub(1, utf8.offset(desc, MAX_DESCRIPTION - #CUT_SUFFIX + 1) - 1) .. CUT_SUFFIX
+	end
+	local function skill_entry(sk, desc)
+		if desc then
+			return ("  <skill>\n    <name>%s</name>\n    <description>%s</description>\n    <location>%s</location>\n  </skill>"):format(
+				xml(sk.name),
+				xml(desc),
+				xml(sk.path)
+			)
+		end
+		return ("  <skill>\n    <name>%s</name>\n    <location>%s</location>\n  </skill>"):format(
+			xml(sk.name),
+			xml(sk.path)
+		)
+	end
+	--- the entries of `visible` in their order, within the budget; and how many lost their description
+	local function catalog_entries(visible, model)
+		local limit, cost = catalog_budget(model)
+		local entries, bare, extra, used = {}, {}, {}, 0
+		for i, sk in ipairs(visible) do
+			entries[i], bare[i] = skill_entry(sk, clip_description(sk.description)), skill_entry(sk, nil)
+			local base = cost(bare[i] .. "\n")
+			used = used + base
+			extra[i] = cost(entries[i] .. "\n") - base
+		end
+		local order = {}
+		for i = 1, #visible do
+			order[i] = i
+		end
+		table.sort(order, function(a, b)
+			return extra[a] < extra[b] or (extra[a] == extra[b] and a < b)
+		end)
+		local omitted = 0
+		for _, i in ipairs(order) do
+			if used + extra[i] <= limit then
+				used = used + extra[i]
+			else
+				entries[i], omitted = bare[i], omitted + 1
+			end
+		end
+		return entries, omitted
+	end
+	local function visible_skills()
 		local visible = {}
-		for _, sk in ipairs(load_skills()) do
+		for _, sk in ipairs(enabled_skills()) do
 			if sk.model_invocation then
 				visible[#visible + 1] = sk
 			end
 		end
+		return visible
+	end
+
+	--- "… descriptions left out …" while the skills section is over its budget for the current
+	--- model, for /skills and `mare doctor`; nil when every description fits
+	function budget_note()
+		local visible = visible_skills()
+		local ok, model = pcall(function()
+			return D.svc.llm and D.svc.llm:current()
+		end)
+		local _, omitted = catalog_entries(visible, ok and model or nil)
+		if omitted == 0 then
+			return nil
+		end
+		return ("skills prompt over its size budget: %d of %d descriptions left out (names and locations kept)"):format(
+			omitted,
+			#visible
+		)
+	end
+
+	-- the skills section: name, description and location of each model-invocable skill
+	local function section_text(model, request_tools)
+		local visible = visible_skills()
 		if #visible == 0 then
 			return nil
 		end
@@ -603,12 +723,8 @@ return function(D)
 			"",
 			"<available_skills>",
 		}
-		for _, sk in ipairs(visible) do
-			s[#s + 1] = ("  <skill>\n    <name>%s</name>\n    <description>%s</description>\n    <location>%s</location>\n  </skill>"):format(
-				xml(sk.name),
-				xml(sk.description),
-				xml(sk.path)
-			)
+		for _, e in ipairs((catalog_entries(visible, model))) do
+			s[#s + 1] = e
 		end
 		s[#s + 1] = "</available_skills>"
 		return table.concat(s, "\n")
@@ -617,8 +733,10 @@ return function(D)
 	return {
 		freshness_stamp = freshness_stamp,
 		load_skills = load_skills,
+		enabled_skills = enabled_skills,
 		deactivate = deactivate,
 		skill_problems = skill_problems,
+		budget_note = budget_note,
 		doctor_check = doctor_check,
 		reader_key = available_skill_reader,
 		section_text = section_text,

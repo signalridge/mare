@@ -22,7 +22,7 @@ argument-hint: "[tag]"
 3. Write the draft in `RELEASE_NOTES.md`.
 ```
 
-Only each skill's `name`, `description`, and file location enter the system prompt. When a task matches the description, the model reads `SKILL.md` with the `read` tool. You can install dozens of skills without bloating every turn.
+Only each skill's `name`, `description`, and file location enter the system prompt. When a task matches the description, the model reads `SKILL.md` with the `read` tool. Each description enters the prompt cut to 1024 characters, and the whole list is kept to a small share of the model's context window (about 8000 characters when the window is unknown). When the list is over that budget, the longest descriptions are left out first; every skill keeps its name and location, and `/skills` and `mare doctor` say how many descriptions were left out.
 
 ### Discovery order and trust
 
@@ -45,6 +45,12 @@ mare.plugin("context", {
 })
 ```
 
+To hide one skill without removing its directory, list its `name` in `disabled_skills`. This works for bundled, package, and shared `~/.agents/skills` skills too. A disabled skill leaves the system prompt and the `/skill:<name>` command; a same-named skill it shadows stays hidden as well.
+
+```lua
+mare.plugin("context", { disabled_skills = { "plugin-authoring" } })
+```
+
 > With a `.mare/` or `.mcp.json` resource root, startup trust detection still walks ancestors up to `.git` for `.agents/skills/`, so an ancestor can trigger a trust prompt even though the loader scans only the project directory resolved against `mare.project.root`.
 
 ### Frontmatter fields and validation
@@ -52,7 +58,7 @@ mare.plugin("context", {
 | Field | Required | Effect |
 |---|---|---|
 | `name` | No | Defaults to the directory name. Lowercase `a-z`, `0-9`, and hyphens (`-`), up to 64 characters. |
-| `description` | Yes | Shown to the model and `/skills`. Skills without a `description` are skipped. Maximum 1024 characters. |
+| `description` | Yes | Shown to the model and `/skills`. Skills without a `description` are skipped. Maximum 1024 characters; a longer one gets a warning and is shortened in the prompt. |
 | `argument-hint` | No | Shown after `/skill:<name>` in the `/` menu. |
 | `disable-model-invocation` | No | When `true`, omits the skill from the system prompt so it runs only when you invoke `/skill:<name>`. |
 | `compatibility` | No | Checked up to 500 characters; diagnostics warn if exceeded. |

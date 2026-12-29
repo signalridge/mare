@@ -1245,6 +1245,131 @@ async fn a_full_reload_picks_up_a_skill_added_on_disk() {
     .await
 }
 
+/// `disabled_skills` hides a skill by name from the system prompt and the `/skill:` commands,
+/// bundled ones included, and never brings back a same-named skill it shadowed.
+#[tokio::test]
+async fn disabled_skills_hides_them_from_the_prompt_and_the_commands() {
+    local(async {
+        let env = TestEnv::new().await;
+        let first = env.home.path().join("first-skills");
+        let second = env.home.path().join("second-skills");
+        write(&first.join("a/SKILL.md"), "---\nname: a\ndescription: skill a\n---\nbody\n");
+        write(&first.join("b/SKILL.md"), "---\nname: b\ndescription: skill b\n---\nbody\n");
+        write(&second.join("b/SKILL.md"), "---\nname: b\ndescription: shadowed b\n---\nbody\n");
+        let cfg = json!({ "plugins": { "context": {
+            "skill_dirs": [first.display().to_string(), second.display().to_string()],
+            "disabled_skills": ["b", "plugin-authoring"],
+        } } });
+        let h = context_host(&env, cfg).await;
+        let prompt: String = eval(&h, "return X:system_prompt(C.cordis:get('llm'):current())").await;
+        let commands: Vec<bool> = eval(
+            &h,
+            r#"return { CMD:get("skill:a") ~= nil, CMD:get("skill:b") ~= nil, CMD:get("skill:plugin-authoring") ~= nil }"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert!(prompt.contains("<name>a</name>"), "{prompt}");
+        assert!(!prompt.contains("<name>b</name>") && !prompt.contains("shadowed b"), "{prompt}");
+        assert!(!prompt.contains("plugin-authoring"), "{prompt}");
+        assert_eq!(commands, [true, false, false]);
+    })
+    .await
+}
+
+/// The `<available_skills>` entries of a prompt, as (name, description?, has a location).
+fn skill_entries(prompt: &str) -> Vec<(String, Option<String>, bool)> {
+    let tag = |e: &str, t: &str| {
+        let (open, close) = (format!("<{t}>"), format!("</{t}>"));
+        e.find(&open).map(|i| e[i + open.len()..].split(&close).next().unwrap().to_string())
+    };
+    let list = prompt.split("<available_skills>").nth(1).unwrap().split("</available_skills>").next().unwrap();
+    list.split("<skill>")
+        .skip(1)
+        .map(|e| (tag(e, "name").unwrap(), tag(e, "description"), tag(e, "location").is_some()))
+        .collect()
+}
+
+/// A description over the Agent Skills limit enters the prompt cut to 1024 characters on a
+/// character boundary, ending in "...", and the warning says so.
+#[tokio::test]
+async fn an_over_long_skill_description_is_cut_in_the_prompt() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("long-skills");
+        let long = "あ".repeat(3000);
+        write(&dir.join("long/SKILL.md"), format!("---\nname: long\ndescription: {long}\n---\nbody\n"));
+        let cfg = json!({ "plugins": { "context": { "skill_dirs": [dir.display().to_string()] } } });
+        let h = context_host(&env, cfg).await;
+        let prompt: String = eval(&h, "return (X:system_prompt())").await;
+        let problems: mlua::Value = eval(&h, "return X:skill_problems()").await;
+        let problems = to_json(&h, problems);
+        h.shutdown().await;
+        let entries = skill_entries(&prompt);
+        let (_, desc, _) = entries.iter().find(|(n, _, _)| n == "long").expect("the skill is listed");
+        let desc = desc.as_deref().expect("its description is kept");
+        assert_eq!(desc.chars().count(), 1024, "{desc}");
+        assert!(desc.starts_with("あ") && desc.ends_with("..."), "{desc}");
+        assert!(problems.to_string().contains("shortened in the prompt"), "{problems}");
+    })
+    .await
+}
+
+/// The skills list is bounded by the model's context window: over budget, the costliest
+/// descriptions are left out first while every name and location stays; with room to spare,
+/// every description is kept.
+#[tokio::test]
+async fn the_skills_list_drops_the_costliest_descriptions_to_fit_the_context_window() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("many-skills");
+        for i in 0..10 {
+            write(
+                &dir.join(format!("short-{i:02}/SKILL.md")),
+                format!("---\nname: short-{i:02}\ndescription: {}\n---\nbody\n", "s".repeat(100)),
+            );
+        }
+        for i in 0..20 {
+            write(
+                &dir.join(format!("long-{i:02}/SKILL.md")),
+                format!("---\nname: long-{i:02}\ndescription: {}\n---\nbody\n", "l".repeat(1000)),
+            );
+        }
+        let cfg = json!({ "plugins": { "context": {
+            "skill_dirs": [dir.display().to_string()],
+            "disabled_skills": ["plugin-authoring"],
+        } } });
+        let h = context_host(&env, cfg).await;
+        let prompt_for = |window: u64| {
+            format!(
+                r#"local M = {{}}
+                for k, v in pairs(C.cordis:get("llm"):current()) do M[k] = v end
+                M.ref, M.context_window = "test/window-{window}", {window}
+                return (X:system_prompt(M))"#
+            )
+        };
+        let small: String = eval(&h, &prompt_for(200_000)).await;
+        let large: String = eval(&h, &prompt_for(10_000_000)).await;
+        h.shutdown().await;
+
+        let small_entries = skill_entries(&small);
+        assert_eq!(small_entries.len(), 30, "every skill stays listed:\n{small}");
+        assert!(small_entries.iter().all(|(_, _, loc)| *loc), "every location stays:\n{small}");
+        let described = |entries: &[(String, Option<String>, bool)], prefix: &str| {
+            entries.iter().filter(|(n, d, _)| n.starts_with(prefix) && d.is_some()).count()
+        };
+        assert_eq!(described(&small_entries, "short-"), 10, "the cheap descriptions are kept:\n{small}");
+        let long_kept = described(&small_entries, "long-");
+        assert!(long_kept > 0 && long_kept < 20, "some costly descriptions are left out ({long_kept} kept):\n{small}");
+        let list = small.split("<available_skills>").nth(1).unwrap().split("</available_skills>").next().unwrap();
+        assert!(list.len() / 4 <= 200_000 / 20, "the list stays a small share of the window ({} bytes)", list.len());
+
+        let large_entries = skill_entries(&large);
+        assert_eq!(large_entries.len(), 30);
+        assert!(large_entries.iter().all(|(_, d, _)| d.is_some()), "everything fits a large window:\n{large}");
+    })
+    .await
+}
+
 /// `/skill:` and prompt-template commands follow the files without a reload: a skill added or
 /// removed on disk appears or goes after a turn, and a template edit is used on its next run.
 #[tokio::test]

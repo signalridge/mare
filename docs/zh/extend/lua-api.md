@@ -152,7 +152,7 @@
 |---|---|
 | `ctx.context:expand_template(body, args)` | Fill a template body with shell-style split arguments ($1, $@, ${1:-default}...). |
 | `ctx.context:files()` | The context files read into the prompt: {path, content}. |
-| `ctx.context:invalidate()` | Drop the cached prompt; the next request assembles it again. |
+| `ctx.context:invalidate()` | Drop the cached prompt; the next request assembles it again. The prompt precedes the whole history, so changed section text re-prefills it uncached: keep per-step state in `ctx.agent:step_participant` disclosures, not in a section. |
 | `ctx.context:preview(model, agent, opts)` | Preview the assembled prompt with candidate sections and section diagnostics without modifying the registry. |
 | `ctx.context:replaced()` | Whether SYSTEM.md or the `system` option replaces the whole default prompt, else nil. |
 | `ctx.context:report()` | Per-source /context report table. |

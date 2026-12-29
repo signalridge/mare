@@ -3,7 +3,7 @@
 return function(D)
 	local ctx, cfg, context = D.ctx, D.cfg, D.context
 	local frontmatter, one_line = D.frontmatter, D.one_line
-	local load_skills, pkg_prompt_dirs = D.skills.load_skills, D.skills.pkg_prompt_dirs
+	local enabled_skills, pkg_prompt_dirs = D.skills.enabled_skills, D.skills.pkg_prompt_dirs
 	local lib = require("mare_lib")
 
 	-- prompt templates: `/name [args]` sends the template with
@@ -485,7 +485,7 @@ return function(D)
 				end
 			end
 		end
-		for _, sk in ipairs(load_skills()) do
+		for _, sk in ipairs(enabled_skills()) do
 			local name = "skill:" .. sk.name
 			wanted[name] = {
 				path = sk.path,
@@ -575,10 +575,14 @@ return function(D)
 				run = function()
 					sync()
 					local probs = context.skill_problems(context, ctx)
-					if #probs > 0 then
-						local lines = { ("Skill warnings (%d):"):format(#probs) }
+					local note = D.skills.budget_note()
+					if #probs > 0 or note then
+						local lines = { ("Skill warnings (%d):"):format(#probs + (note and 1 or 0)) }
 						for _, pr in ipairs(probs) do
 							lines[#lines + 1] = ("%s %s: %s"):format(pr.skipped and "✗" or "!", pr.path, pr.message)
+						end
+						if note then
+							lines[#lines + 1] = "! " .. note
 						end
 						ui.notify(table.concat(lines, "\n"), "warning")
 					end
