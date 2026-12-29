@@ -25,11 +25,13 @@ fn render_display(src: &str) -> Option<Vec<String>> {
 }
 
 /// Whether a `$body$` pair is ordinary text (prices, shell variables), judged by its body and
-/// the character after the closing dollar. Chinese and Japanese put no space around math, so
-/// only a letter or digit of another script after the closer counts.
+/// the character after the closing dollar. A brace after either dollar, or `(` after the closing
+/// one, makes it the start of a `${…}` or `$(…)`. Chinese, Japanese and Korean put no space
+/// around math, so only a letter or digit of another script after the closer counts.
 fn literal_dollars(body: &str, next: Option<char>) -> bool {
     body.ends_with(char::is_whitespace)
-        || next.is_some_and(|c| c.is_alphanumeric() && !is_cjk(c))
+        || body.starts_with('{')
+        || next.is_some_and(|c| matches!(c, '{' | '(') || c.is_alphanumeric() && !is_cjk(c))
         || (body != "0"
             && body.starts_with(|c: char| c.is_ascii_digit())
             && !body.contains(['\\', '^', '_', '=', '+', '-', '*', '/', '<', '>']))
