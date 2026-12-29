@@ -194,7 +194,7 @@ return function(D)
 					kept[#kept + 1] = value
 				end
 			end
-			store[right.kind] = kept
+			store[right.kind] = #kept > 0 and kept or nil
 		end
 		if not found then
 			return nil, "gone"

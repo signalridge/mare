@@ -419,3 +419,27 @@ async fn revoking_an_escalation_grant_asks_the_same_call_again() {
     })
     .await
 }
+
+/// Revoking the last granted host leaves no network grant behind: an empty one would still be
+/// announced to the model and narrow later sandboxes.
+#[tokio::test]
+async fn revoking_the_last_host_leaves_no_network_grant() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = read_only_host(&env).await;
+        let (gone, writes): (bool, usize) = eval(
+            &h,
+            r#"
+            ANSWER(BASH("curl https://example.com", "network:example.com", "fetch"), "allow_session")
+            ANSWER(BASH("touch a", "write:.", "write"), "allow_session")
+            RULES("network example.com", true)
+            local g = P:grants()
+            return g.network == nil, #g.write"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert!(gone);
+        assert_eq!(writes, 1, "the other grant is kept");
+    })
+    .await
+}
