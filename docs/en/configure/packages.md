@@ -156,11 +156,14 @@ Package changes (a sync, an update, an edit to `init.lua`) apply on `/reload`: n
 
 ## What a package contains
 
-| Directory | Loaded by |
+| Path | Loaded by |
 |---|---|
 | `plugins/` | The plugin loader: `name.lua` or `name/init.lua` files. See [Plugins](../extend/plugins.md). |
 | `skills/`, `prompts/` | Context: skills and prompt templates. |
 | `themes/` | Theme files. See [Appearance](ui.md). |
 | `types/` | LuaLS definitions, mirrored for your editor. |
+| `mcp.json` | MCP servers. See [Servers from packages](../use/mcp.md#servers-from-packages). |
+
+`mcp.json` belongs to the package as a whole: its servers load whatever `only` selects. Ship one only in a package with a single purpose. A catalog repository must not have one, because anyone who enables a single entry would get its servers.
 
 An optional `mare-plugin.toml` at the root can set `requires = ">=0.4"` (a package that needs a newer mare does not load), `dependencies`, `name`, `description`, `version`, and a `[web]` section (`dir`, `prefix`, `index`, `fallback`, `build_manifest`, `[[web.panels]]`) for static assets and declarative panels. Packages declaring `build_manifest` are verified against `web-build.json` (`mare-dist-v1`) and git lock/tag metadata to report `provenance_status` in `webserver.list_assets`. Catalog entries read more fields; see [Extras catalogs](#extras-catalogs). To publish your own package, push a repository with these directories and tag releases with semver tags such as `v1.0.0`. [Writing a plugin](../extend/writing-a-plugin.md) shows the layout.

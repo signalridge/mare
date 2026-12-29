@@ -323,3 +323,27 @@ mare.plugins.add {
 ```
 
 A repository can hold several plugins, and a user can load some of them with `only = { "tally" }`. A package may also ship `skills/`, `prompts/`, `themes/` and `types/` (Lua type definitions). See [Packages](../configure/packages.md).
+
+### Ship an MCP server
+
+A package can bring MCP servers in a `mcp.json` at its root, with or without plugins:
+
+```
+mare-issues/
+  mcp.json
+  server/main.py
+```
+
+```json
+{
+  "mcpServers": {
+    "issues": {
+      "command": "python3",
+      "args": ["${MARE_PACKAGE_ROOT}/server/main.py"],
+      "env": { "ISSUES_TOKEN": "${ISSUES_TOKEN}" }
+    }
+  }
+}
+```
+
+The server starts in the package root, and `${MARE_PACKAGE_ROOT}` is that directory's absolute path. Users can change its tier or turn it off by name in their own `mcp.json`. The file applies to the whole package, not to the plugins that `only` selects, so keep it to single-purpose packages and never put one in a catalog repository. See [MCP servers](../use/mcp.md#servers-from-packages).

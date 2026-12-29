@@ -156,11 +156,14 @@ Discover は、公式カタログ `signalridge/mare-plugins` のエントリー�
 
 ## パッケージの内容
 
-| ディレクトリ | 読み込み元 |
+| パス | 読み込み元 |
 |---|---|
 | `plugins/` | プラグインローダー: `name.lua` または `name/init.lua` ファイル。[プラグイン](../extend/plugins.md) を参照。 |
 | `skills/`、`prompts/` | コンテキスト: スキルとプロンプトテンプレート。 |
 | `themes/` | テーマファイル。[外観](ui.md) を参照。 |
 | `types/` | LuaLS の定義。エディター向けにミラーされます。 |
+| `mcp.json` | MCP サーバー。[パッケージのサーバー](../use/mcp.md#パッケージのサーバー) を参照。 |
+
+`mcp.json` はパッケージ全体に属します。`only` で何を選んでも、そのサーバーは読み込まれます。目的が 1 つのパッケージにだけ置いてください。カタログのリポジトリに置いてはいけません。エントリーを 1 つ有効にしただけの人にも、そのサーバーが読み込まれてしまいます。
 
 ルートの任意の `mare-plugin.toml` では、`requires = ">=0.4"` (より新しい mare を必要とするパッケージは読み込まれません)、`dependencies`、`name`、`description`、`version`、および静的 Web アセット・パネルを宣言する `[web]` (`dir`、`prefix`、`index`、`fallback`、`build_manifest`、`[[web.panels]]`) を設定できます。`build_manifest` を指定したパッケージは `web-build.json` (`mare-dist-v1`) と git ロック・タグ情報に基づいて `webserver.list_assets` の `provenance_status` が検証されます。カタログのエントリーはさらに多くのフィールドを読みます。[拡張カタログ](#拡張カタログ) を参照してください。自作のパッケージを公開するには、これらのディレクトリを持つリポジトリをプッシュし、`v1.0.0` のような semver タグでリリースにタグを付けます。レイアウトは [プラグインを書く](../extend/writing-a-plugin.md) に示されています。

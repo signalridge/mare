@@ -6,15 +6,16 @@
 
 ## 配置服务器
 
-服务器可以来自五个地方。对于同名服务器，后面的来源覆盖前面的。
+服务器可以来自六个地方。对于同名服务器，后面的来源覆盖前面的。
 
 | 顺序 | 来源 | 说明 |
 | --- | --- | --- |
-| 1 | `init.lua` 中 `mare.plugin("mcp", { ... })` 的 `servers` | |
-| 2 | `~/.config/mare/mcp.json` | 用户文件。 |
-| 3 | `$MARE_MCP_CONFIG` 指定的文件 | 需要批准（见下文）。 |
-| 4 | 项目资源根中的 `.mcp.json` | 项目文件（向上直到 git 根最近的含 `.mare/` 或 `.mcp.json` 的目录，可能位于当前工作目录的上级）；需要批准。 |
-| 5 | 项目资源根中的 `.mare/mcp.json` | 同一项目资源根下的项目文件；需要批准。 |
+| 1 | 已安装[包](../configure/packages.md)根目录中的 `mcp.json` | 来源显示为 `package`。无需批准：安装包即表示同意。 |
+| 2 | `init.lua` 中 `mare.plugin("mcp", { ... })` 的 `servers` | |
+| 3 | `~/.config/mare/mcp.json` | 用户文件。 |
+| 4 | `$MARE_MCP_CONFIG` 指定的文件 | 需要批准（见下文）。 |
+| 5 | 项目资源根中的 `.mcp.json` | 项目文件（向上直到 git 根最近的含 `.mare/` 或 `.mcp.json` 的目录，可能位于当前工作目录的上级）；需要批准。 |
+| 6 | 项目资源根中的 `.mare/mcp.json` | 同一项目资源根下的项目文件；需要批准。 |
 
 JSON 文件使用通用布局 `{ "mcpServers": { ... } }`（也会读取 `mcp_servers` 和 `servers`），并接受其他客户端使用的驼峰写法（`enabledTools`、`bearerTokenEnvVar`、`startupTimeoutMs` 等）。
 
@@ -54,7 +55,17 @@ mare.plugin("mcp", {
 
 服务器名称可以包含字母、数字、`_` 和 `-`。字符串中会展开 `${VAR}`、`${env:VAR}` 和 `${VAR:-default}`；未设置的变量会由 `/mcp` 和 `mare doctor` 报告。
 
-没有 `command`、`url` 或 `type` 的项目条目，是对用户同名服务器的覆盖：它只能修改 `enabled`、`tier`、`tools`、`enabled_tools`、`disabled_tools`、`description` 和 `required`。
+没有 `command`、`url` 或 `type` 的条目，是对更早来源中同名服务器的覆盖：它只能修改 `enabled`、`tier`、`tools`、`enabled_tools`、`disabled_tools`、`description` 和 `required`。
+
+### 来自包的服务器
+
+包的 `mcp.json` 中的 stdio 服务器在包的根目录中启动；相对的 `cwd` 以该目录为基准。在包定义的条目中，`${MARE_PACKAGE_ROOT}` 会展开为包根目录的绝对路径，其他地方都不会展开它。如果你自己的 `mcp.json` 只覆盖该服务器的设置（例如它的 `tier`），这两条规则仍然有效：
+
+```json
+{ "mcpServers": { "issues": { "tier": "direct" } } }
+```
+
+你的条目如果带有 `command` 或 `url`，就会替换包的服务器。两个包定义了同一个名称时，使用先加载的那个，`/mcp` 和 `mare doctor` 会报告另一个。`/mcp` 会显示服务器来自哪个包。
 
 ### 服务器键
 
