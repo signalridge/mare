@@ -1,5 +1,5 @@
-//! Keeping an ACP client in step with a live session: config option and slash-command changes, and
-//! the session context the event translation needs.
+//! Keeping an ACP client in step with a live session: permission mode, config option and
+//! slash-command changes, and the session context the event translation needs.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,20 +9,21 @@ use serde_json::{Value as J, json};
 
 use crate::rpc::call_service;
 
-use super::config::config_options;
+use super::config::{SessionConfig, snapshot};
 use super::helpers::{
     TranslateOpts, available_commands, available_commands_update, has_truncated_image, hydrate_tool_result_update,
     to_update_with,
 };
 use super::turns::ConfigWatcher;
 
-/// Host-backed watcher for live session `configOptions` (`llm/model-changed`,
-/// `llm/providers-changed`), executable slash commands (`reload/completed`, `turn/started`,
-/// `turn/completed`), session path/capability context, and hydration of wire-truncated
-/// tool-result image payloads (`agent.messages`).
+/// Host-backed watcher for the live session's permission mode (`permission/changed`),
+/// `configOptions` (also `llm/model-changed`, `llm/providers-changed`), executable slash commands
+/// (`reload/completed`, `turn/started`, `turn/completed`), session path/capability context, and
+/// hydration of wire-truncated tool-result image payloads (`agent.messages`).
 pub(super) struct ConfigSync {
     host: std::sync::Weak<Host>,
     rx: Option<tokio::sync::watch::Receiver<u64>>,
+    last_mode: Option<String>,
     last_config: J,
     last_commands: J,
     cwd: PathBuf,
@@ -36,6 +37,7 @@ impl ConfigSync {
             let owner = host.kernel.host_owner()?;
             let (tx, rx) = tokio::sync::watch::channel(0u64);
             for event in [
+                "permission/changed",
                 "llm/model-changed",
                 "llm/providers-changed",
                 "reload/completed",
@@ -57,6 +59,7 @@ impl ConfigSync {
         Self {
             host: Arc::downgrade(host),
             rx,
+            last_mode: None,
             last_config: J::Null,
             last_commands: J::Null,
             cwd: host.cwd().to_path_buf(),
@@ -64,10 +67,16 @@ impl ConfigSync {
         }
     }
 
-    pub(super) fn set_baseline(&mut self, initial_config: J, initial_commands: J) {
-        self.last_config = initial_config;
+    /// Record what the session-opening response tells the client, so only later changes are sent.
+    pub(super) fn set_baseline(&mut self, initial_config: &SessionConfig, initial_commands: J) {
+        self.last_mode = current_mode(initial_config);
+        self.last_config = serde_json::to_value(&initial_config.options).unwrap_or(J::Null);
         self.last_commands = initial_commands;
     }
+}
+
+fn current_mode(config: &SessionConfig) -> Option<String> {
+    config.modes.as_ref().map(|modes| modes.current_mode_id.to_string())
 }
 
 impl ConfigWatcher for ConfigSync {
@@ -94,7 +103,14 @@ impl ConfigWatcher for ConfigSync {
             return Vec::new();
         };
         let mut updates = Vec::new();
-        let opts = config_options(&host).await;
+        let config = snapshot(&host).await;
+        if let Some(mode) = current_mode(&config)
+            && self.last_mode.as_ref() != Some(&mode)
+        {
+            updates.push(json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode }));
+            self.last_mode = Some(mode);
+        }
+        let opts = config.options;
         if let Ok(opts_json) = serde_json::to_value(&opts)
             && opts_json != self.last_config
         {

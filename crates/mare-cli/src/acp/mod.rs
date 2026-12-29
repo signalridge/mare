@@ -31,7 +31,7 @@ use agent_client_protocol::v1::schema::{
     ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse, McpServer, NewSessionRequest,
     NewSessionResponse, PromptRequest, PromptResponse, ResumeSessionRequest, ResumeSessionResponse,
     SessionConfigOption, SessionConfigOptionValue, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
-    StopReason,
+    SetSessionModeRequest, SetSessionModeResponse, StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, ByteStreams, Client, JsonRpcResponse};
@@ -49,7 +49,7 @@ use mare_shared::ui::Mode;
 
 use crate::rpc::call_service;
 use crate::session_addr::{SelectorError, resolve_session};
-use config::{config_options, set_config_option};
+use config::{MODE_OPTION, SessionConfig};
 use created::{NewSessionReply, register_new_host, reply_created, spawn_created_reply};
 use error::{AcpErr, session_lookup_error};
 use helpers::{
@@ -147,7 +147,7 @@ async fn execute_slash_command(
 }
 
 struct RestoredSession {
-    config_options: Vec<SessionConfigOption>,
+    config: SessionConfig,
     updates: Vec<J>,
     commands_update: J,
     projector: Option<WireProjector>,
@@ -270,7 +270,7 @@ fn handle_restore_request<T, F>(
 ) -> agent_client_protocol::Result<()>
 where
     T: serde::Serialize + serde::de::DeserializeOwned + JsonRpcResponse + Send + 'static,
-    F: FnOnce(Vec<SessionConfigOption>) -> T + Send + 'static,
+    F: FnOnce(SessionConfig) -> T + Send + 'static,
 {
     let (rtx, rrx) = oneshot::channel();
     let Some(responder) = try_enqueue_req(
@@ -293,7 +293,7 @@ where
     tokio::spawn(async move {
         let _ = match rrx.await {
             Ok(Ok(restored)) => {
-                let RestoredSession { config_options, updates, commands_update, projector, replay_done } = restored;
+                let RestoredSession { config, updates, commands_update, projector, replay_done } = restored;
                 let mut replay_err = None;
                 for u in updates {
                     if let Err(e) = send_update(&conn, &session_id, u, projector.as_slice()) {
@@ -304,7 +304,7 @@ where
                 let sent = match replay_err {
                     Some(e) => send_reply(responder, Err(AcpErr::Internal(e)), projector.as_slice()),
                     None => {
-                        let res = send_reply(responder, Ok(make_response(config_options)), projector.as_slice());
+                        let res = send_reply(responder, Ok(make_response(config)), projector.as_slice());
                         if res.is_ok() {
                             let _ = send_update(&conn, &session_id, commands_update, projector.as_slice());
                         }
@@ -340,6 +340,7 @@ async fn serve(
     let tx_close = tx.clone();
     let tx_delete = tx.clone();
     let tx_cfg = tx.clone();
+    let tx_mode = tx.clone();
     let tx_prompt = tx;
 
     Agent
@@ -372,8 +373,8 @@ async fn serve(
                 ) else {
                     return Ok(());
                 };
-                spawn_created_reply(rrx, responder, conn_reply, |id, opts| {
-                    NewSessionResponse::new(id).config_options(opts)
+                spawn_created_reply(rrx, responder, conn_reply, |id, config| {
+                    NewSessionResponse::new(id).modes(config.modes).config_options(config.options)
                 });
                 Ok(())
             },
@@ -397,8 +398,8 @@ async fn serve(
                 ) else {
                     return Ok(());
                 };
-                spawn_created_reply(rrx, responder, conn_reply, |id, opts| {
-                    ForkSessionResponse::new(id).config_options(opts)
+                spawn_created_reply(rrx, responder, conn_reply, |id, config| {
+                    ForkSessionResponse::new(id).modes(config.modes).config_options(config.options)
                 });
                 Ok(())
             },
@@ -415,7 +416,7 @@ async fn serve(
                     true,
                     conn,
                     responder,
-                    |opts| LoadSessionResponse::new().config_options(opts),
+                    |config| LoadSessionResponse::new().modes(config.modes).config_options(config.options),
                 )
             },
             agent_client_protocol::on_receive_request!(),
@@ -431,7 +432,7 @@ async fn serve(
                     false,
                     conn,
                     responder,
-                    |opts| ResumeSessionResponse::new().config_options(opts),
+                    |config| ResumeSessionResponse::new().modes(config.modes).config_options(config.options),
                 )
             },
             agent_client_protocol::on_receive_request!(),
@@ -503,6 +504,25 @@ async fn serve(
                 spawn_reply(rrx, responder, |(opts, projector)| {
                     (SetSessionConfigOptionResponse::new(opts), projector.into_iter().collect())
                 });
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: SetSessionModeRequest, responder, _conn| {
+                let (rtx, rrx) = oneshot::channel();
+                // a mode is the `mode` config option under another name: one path changes both
+                let set = Req::SetConfigOption {
+                    session: req.session_id.to_string(),
+                    config_id: MODE_OPTION.into(),
+                    value: SessionConfigOptionValue::value_id(req.mode_id.to_string()),
+                    reply: rtx,
+                };
+                if let Some(responder) = try_enqueue_req(&tx_mode, set, responder) {
+                    spawn_reply(rrx, responder, |(_, projector)| {
+                        (SetSessionModeResponse::new(), projector.into_iter().collect())
+                    });
+                }
                 Ok(())
             },
             agent_client_protocol::on_receive_request!(),
@@ -748,17 +768,16 @@ fn map_command_run_error(err: anyhow::Error) -> AcpErr {
     AcpErr::Internal(err.to_string())
 }
 
-async fn prepare_session_sync(host: &Arc<Host>, compaction_updates: bool) -> (Vec<SessionConfigOption>, J, ConfigSync) {
+async fn prepare_session_sync(host: &Arc<Host>, compaction_updates: bool) -> (SessionConfig, J, ConfigSync) {
     // Subscribe before reading the initial config/command snapshots so background catalog
     // refreshes finishing mid-open cannot slip between the snapshot and the watch subscription.
     let mut config_sync = ConfigSync::install(host, compaction_updates);
-    let cfg_opts = config_options(host).await;
-    let cfg_json = serde_json::to_value(&cfg_opts).unwrap_or(J::Null);
+    let config = config::snapshot(host).await;
     let cmds = available_commands(host).await;
     let cmds_json = serde_json::to_value(&cmds).unwrap_or(J::Null);
     let cmds_update = available_commands_update(&cmds);
-    config_sync.set_baseline(cfg_json, cmds_json);
-    (cfg_opts, cmds_update, config_sync)
+    config_sync.set_baseline(&config, cmds_json);
+    (config, cmds_update, config_sync)
 }
 
 async fn open_session_forwarder(
@@ -769,8 +788,8 @@ async fn open_session_forwarder(
     forwarders: &SessionForwarders,
     start_after: Option<oneshot::Receiver<()>>,
     compaction_updates: bool,
-) -> (Vec<SessionConfigOption>, J) {
-    let (cfg_opts, cmds_update, config_sync) = prepare_session_sync(host, compaction_updates).await;
+) -> (SessionConfig, J) {
+    let (config, cmds_update, config_sync) = prepare_session_sync(host, compaction_updates).await;
     let cursor = host.kernel.open_cursor(std::sync::Arc::new(|name| helpers::handles_event(name).then_some(true)));
     let projector = mare_shared::wire_projection::hook(host.lua());
     forwarders.open(
@@ -784,7 +803,7 @@ async fn open_session_forwarder(
             config: config_sync,
         },
     );
-    (cfg_opts, cmds_update)
+    (config, cmds_update)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -796,17 +815,17 @@ async fn finish_acp_session(
     forwarders: &SessionForwarders,
     start_after: Option<oneshot::Receiver<()>>,
     compaction_updates: bool,
-) -> std::result::Result<(Vec<SessionConfigOption>, J), AcpErr> {
+) -> std::result::Result<(SessionConfig, J), AcpErr> {
     if let Err(e) = approvals::install(&rt.host, &rt.session_id, conn, rt.cancel.clone()) {
         let err = AcpErr::Internal(e.to_string()).with_projector(&rt.host);
         let _ = manager.close_session(&rt.session_id).await;
         return Err(err);
     }
-    let (cfg_opts, cmds_update) =
+    let (config, cmds_update) =
         open_session_forwarder(&rt.host, &rt.session_id, conn, &rt.cancel, forwarders, start_after, compaction_updates)
             .await;
     cancels.open(&rt.session_id);
-    Ok((cfg_opts, cmds_update))
+    Ok((config, cmds_update))
 }
 
 struct AcpSessionExt {
@@ -1231,8 +1250,8 @@ pub async fn run(opts: HostOptions, strict_config: bool, startuptime: Option<std
                             compaction_updates,
                         )
                         .await
-                        .map(|(cfg_opts, cmds_update)| RestoredSession {
-                            config_options: cfg_opts,
+                        .map(|(config, cmds_update)| RestoredSession {
+                            config,
                             updates,
                             commands_update: cmds_update,
                             projector: mare_shared::wire_projection::hook(rt.host.lua()),
@@ -1308,7 +1327,7 @@ pub async fn run(opts: HostOptions, strict_config: bool, startuptime: Option<std
                 };
                 let projector = mare_shared::wire_projection::hook(entry.host.lua());
                 match entry.enqueue_config(move |host| async move {
-                    set_config_option(&host, &config_id, &value)
+                    config::set(&host, &config_id, &value)
                         .await
                         .map(|options| (options, mare_shared::wire_projection::hook(host.lua())))
                         .map_err(|e| AcpErr::InvalidParams(e).with_projector(&host))
@@ -1683,8 +1702,8 @@ mod tests {
                     .exec()
                     .unwrap();
 
-                let (cfg_opts, _cmds_update, mut config_sync) = prepare_session_sync(&host, false).await;
-                let initial_json = serde_json::to_string(&cfg_opts).unwrap();
+                let (config, _cmds_update, mut config_sync) = prepare_session_sync(&host, false).await;
+                let initial_json = serde_json::to_string(&config.options).unwrap();
                 assert!(
                     !initial_json.contains("mid-open/fresh"),
                     "initial configOptions snapshot must predate the mid-open provider registration: {initial_json}"

@@ -15,7 +15,7 @@
   "crates/mare-binding/src/ui/chrome.rs": 1165,
   "crates/mare-binding/src/winsandbox/enhanced_win.rs": 1067,
   "crates/mare-cli/src/acp/helpers.rs": 2159,
-  "crates/mare-cli/src/acp/mod.rs": 1786,
+  "crates/mare-cli/src/acp/mod.rs": 1725,
   "crates/mare-cli/src/acp/turns.rs": 2232,
   "crates/mare-cli/src/app/event_loop.rs": 1634,
   "crates/mare-cli/src/headless.rs": 1470,

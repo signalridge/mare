@@ -5,7 +5,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use agent_client_protocol::v1::schema::SessionConfigOption;
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, JsonRpcResponse};
 use mare_host::{Host, HostManager, SessionError, SessionRuntime};
@@ -13,13 +12,14 @@ use mare_shared::wire_projection::WireProjector;
 use serde_json::Value as J;
 use tokio::sync::oneshot;
 
+use super::config::SessionConfig;
 use super::turns::{AcpSessionAliases, SessionForwarders, TurnCancels};
 use super::wire::{send_reply, send_update};
 use super::{AcpErr, channel_closed, finish_acp_session};
 
 pub(super) struct CreatedSession {
     id: String,
-    config_options: Vec<SessionConfigOption>,
+    config: SessionConfig,
     commands_update: J,
     projector: Option<WireProjector>,
     ready: oneshot::Sender<()>,
@@ -38,13 +38,13 @@ pub(super) fn spawn_created_reply<T, F>(
     make_response: F,
 ) where
     T: serde::Serialize + serde::de::DeserializeOwned + JsonRpcResponse + Send + 'static,
-    F: FnOnce(String, Vec<SessionConfigOption>) -> T + Send + 'static,
+    F: FnOnce(String, SessionConfig) -> T + Send + 'static,
 {
     tokio::spawn(async move {
         let _ = match rrx.await {
             Ok(Ok(created)) => {
-                let CreatedSession { id, config_options, commands_update, projector, ready } = created;
-                let sent = send_reply(responder, Ok(make_response(id.clone(), config_options)), projector.as_slice());
+                let CreatedSession { id, config, commands_update, projector, ready } = created;
+                let sent = send_reply(responder, Ok(make_response(id.clone(), config)), projector.as_slice());
                 if sent.is_ok() {
                     let _ = send_update(&conn, &id, commands_update, projector.as_slice());
                 }
@@ -85,9 +85,9 @@ pub(super) async fn reply_created(
     let (ready_tx, start_after) = oneshot::channel();
     let res = finish_acp_session(manager, rt, conn, cancels, forwarders, Some(start_after), compaction_updates)
         .await
-        .map(|(cfg_opts, cmds_update)| CreatedSession {
+        .map(|(config, cmds_update)| CreatedSession {
             id: rt.session_id.clone(),
-            config_options: cfg_opts,
+            config,
             commands_update: cmds_update,
             projector: mare_shared::wire_projection::hook(rt.host.lua()),
             ready: ready_tx,
