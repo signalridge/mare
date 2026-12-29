@@ -477,9 +477,11 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             {
                 use std::os::unix::fs::PermissionsExt;
                 t.set("mode", m.permissions().mode() & 0o7777)?;
-                // hard links to this file (edits of a linked file write in place to keep them)
+                // hard links to this file (edits of a linked file write in place to keep them), Windows too
                 t.set("nlink", std::os::unix::fs::MetadataExt::nlink(&m))?;
             }
+            #[cfg(windows)]
+            t.set("nlink", mare_store::link_count(&target))?;
             Ok(MultiValue::from_vec(vec![Value::Table(t)]))
         })?,
     )?;
