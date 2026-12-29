@@ -414,7 +414,7 @@ function M:reset_session_effort(opts) end
 ---@return mare.Model|nil
 function M:reset_session_model() end
 
---- Resolve a model reference string (`provider/id` or alias) to a `mare.Model`, or nil.
+--- Resolve a model reference string (`provider/id` or alias) to a `mare.Model`, or nil. `primary` is the caller's current model. `auxiliary` is the `auxiliary_model` option, or the current model when that option is unset. `set_model` refuses both.
 ---@param ref string
 ---@return mare.Model|nil
 function M:resolve(ref) end

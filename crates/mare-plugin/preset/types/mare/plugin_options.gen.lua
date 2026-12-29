@@ -19,7 +19,7 @@
 --- Options for built-in plugin `approval-review-model` (`mare.plugin("approval-review-model", { ... })`).
 ---@class (exact) mare.PluginOpts.ApprovalReviewModel
 ---@field enabled? boolean Enable or disable this plugin.
----@field model? string Model ref used to review approvals.
+---@field model? string Model ref used to review approvals, or `auxiliary` (the `llm` option `auxiliary_model`). Unset: the conversation model.
 ---@field name? string Name the reviewer registers under.
 
 --- Options for built-in plugin `approvals` (`mare.plugin("approvals", { ... })`).
@@ -73,7 +73,7 @@
 ---@field retain_ratio? number Share of the message budget retained after a summary.
 ---@field stages? string[] Compaction stages, in order.
 ---@field summary_max_tokens? number Output cap of a summary request; default headroom.
----@field summary_model? string Model ref for local summaries, e.g. a cheaper one.
+---@field summary_model? string Model ref for local summaries, e.g. a cheaper one, or `auxiliary` (the `llm` option `auxiliary_model`).
 ---@field threshold_ratio? number Share of the context window that triggers compaction.
 ---@field threshold_tokens? number Explicit trigger as a token count.
 
@@ -131,6 +131,7 @@
 --- Options for built-in plugin `llm` (`mare.plugin("llm", { ... })`).
 ---@class (exact) mare.PluginOpts.Llm
 ---@field enabled? boolean Enable or disable this plugin.
+---@field auxiliary_model? string Model ref or alias for side tasks set to `auxiliary`: `compact.summary_model`, `approval-review-model.model`, `fallback_models`. Unset: the conversation model.
 ---@field catalog_open_refresh_ms? integer Opening /model refreshes the configured providers' lists older than this.
 ---@field catalog_refresh_ms? integer Age after which a provider's cached model list is refreshed in the background.
 ---@field models_dev? boolean Merge models.dev metadata (price, modalities, reasoning, limits) into listed models.

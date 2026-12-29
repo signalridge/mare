@@ -79,7 +79,7 @@
 
 | オプション | 型 | 既定値 | 説明 |
 |---|---|---|---|
-| `model` | string |  | Model ref used to review approvals. |
+| `model` | string |  | Model ref used to review approvals, or `auxiliary` (the `llm` option `auxiliary_model`). Unset: the conversation model. |
 | `name` | string | `"model"` | Name the reviewer registers under. |
 
 ### `approvals`
@@ -137,7 +137,7 @@
 | `retain_ratio` | number | `0.16` | Share of the message budget retained after a summary. |
 | `stages` | list | `{ "prune", "offload", "remote", "local" }` | Compaction stages, in order. |
 | `summary_max_tokens` | number |  | Output cap of a summary request; default headroom. |
-| `summary_model` | string |  | Model ref for local summaries, e.g. a cheaper one. |
+| `summary_model` | string |  | Model ref for local summaries, e.g. a cheaper one, or `auxiliary` (the `llm` option `auxiliary_model`). |
 | `threshold_ratio` | number | `0.9` | Share of the context window that triggers compaction. |
 | `threshold_tokens` | number |  | Explicit trigger as a token count. |
 
@@ -201,6 +201,7 @@
 
 | オプション | 型 | 既定値 | 説明 |
 |---|---|---|---|
+| `auxiliary_model` | string |  | Model ref or alias for side tasks set to `auxiliary`: `compact.summary_model`, `approval-review-model.model`, `fallback_models`. Unset: the conversation model. |
 | `catalog_open_refresh_ms` | integer | `600000` | Opening /model refreshes the configured providers' lists older than this. |
 | `catalog_refresh_ms` | integer | `86400000` | Age after which a provider's cached model list is refreshed in the background. |
 | `models_dev` | boolean | `true` | Merge models.dev metadata (price, modalities, reasoning, limits) into listed models. |

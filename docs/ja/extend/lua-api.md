@@ -338,7 +338,7 @@
 | `ctx.llm:request_ready(args)` | Run every registered readiness step's `ready` hook in order; returns the first non-allow vote or nil. |
 | `ctx.llm:reset_session_effort(opts)` | Fallback to the default effort when a session effort cannot be restored (optionally scoped to a specific model while keeping scoped effort overrides). |
 | `ctx.llm:reset_session_model()` | Fallback to the default model when a session model cannot be restored. |
-| `ctx.llm:resolve(ref)` | Resolve a model reference string (`provider/id` or alias) to a `mare.Model`, or nil. |
+| `ctx.llm:resolve(ref)` | Resolve a model reference string (`provider/id` or alias) to a `mare.Model`, or nil. `primary` is the caller's current model. `auxiliary` is the `auxiliary_model` option, or the current model when that option is unset. `set_model` refuses both. |
 | `ctx.llm:resolve_params(model, opts)` | Resolve every parameter's effective value, source layer, and notes for `model`. |
 | `ctx.llm:restore_selection(opts)` | Restore session model and/or effort from history without budget admission or persisting defaults; emits checked change events to preserve the poison barrier. |
 | `ctx.llm:route_of(model)` | Return `(route, source, wire_route, error, auth)` for `model` (default current). |

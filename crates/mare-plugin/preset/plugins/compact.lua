@@ -98,7 +98,10 @@ return {
 			default = true,
 			desc = "Run the provider-side compaction stage (can also be removed from `stages`).",
 		},
-		summary_model = { type = "string", desc = "Model ref for local summaries, e.g. a cheaper one." },
+		summary_model = {
+			type = "string",
+			desc = "Model ref for local summaries, e.g. a cheaper one, or `auxiliary` (the `llm` option `auxiliary_model`).",
+		},
 		summary_max_tokens = { type = "number", desc = "Output cap of a summary request; default headroom." },
 		failure_backoff_ms = { type = "integer", default = 30000, desc = "Initial backoff after a failed compaction." },
 		failure_backoff_max_ms = {

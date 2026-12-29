@@ -7,7 +7,10 @@ return {
 	tags = { "minimal" },
 	config_schema = {
 		name = { type = "string", default = "model", desc = "Name the reviewer registers under." },
-		model = { type = "string", desc = "Model ref used to review approvals." },
+		model = {
+			type = "string",
+			desc = "Model ref used to review approvals, or `auxiliary` (the `llm` option `auxiliary_model`). Unset: the conversation model.",
+		},
 	},
 	apply = function(ctx, cfg)
 		-- the optional llm service, read on each call; the reviewer follows approvals

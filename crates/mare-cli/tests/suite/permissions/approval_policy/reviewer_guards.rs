@@ -81,6 +81,43 @@ async fn selected_reviewer_never_uses_global_model_fallback_to_allow() {
     .await
 }
 
+/// `model = "auxiliary"` reviews on the auxiliary model, and on the session model while
+/// `auxiliary_model` is unset: the reviewer has no fallback of its own, so the resolver must supply
+/// it (dsh packages/llm/auxiliary-model/tests/selection.spec.ts:427, the primary model without the
+/// optional service).
+#[tokio::test]
+async fn auxiliary_reviewer_uses_the_session_model_until_one_is_configured() {
+    local(async {
+        for (llm, expected) in [(json!({}), "faux/echo"), (json!({"auxiliary_model":"faux/echo2"}), "faux/echo2")] {
+            let env = TestEnv::new().await;
+            let h = env
+                .host()
+                .faux(json!([{"text":"{\"decision\":\"allow\",\"reason\":\"asked for\"}"}]))
+                .config(json!({"model":"faux/echo","plugins":{
+                    "permissions":{"preset":"full-access"},"approvals":{"reviewer":"model","fallback":false},
+                    "approval-review-model":{"model":"auxiliary"},"llm":llm
+                }}))
+                .build()
+                .await;
+            expose(&h);
+            exec(&h, SETUP).await;
+            let (content, asked, model): (String, i64, String) = eval(
+                &h,
+                r#"
+                local model
+                C.cordis:on("llm/usage", function(ev) model = ev.model_ref end)
+                local result = RUN()
+                return tostring(result.content), answered, tostring(model)
+            "#,
+            )
+            .await;
+            assert_eq!((content.as_str(), asked, model.as_str()), ("ran", 0, expected));
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
 #[tokio::test]
 async fn reviewer_readiness_rejects_disabled_provider_before_primary_request() {
     local(async {
