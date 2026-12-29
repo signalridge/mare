@@ -293,6 +293,12 @@ pub fn run(cfg_text: &str) {
                                 { "type": "resource_link", "uri": "mem://a", "name": "a" },
                                 { "type": "audio", "data": "AAAA", "mimeType": "audio/wav" }],
                     "structuredContent": { "n": 1 } })),
+                // one text block plus structuredContent, both taken from the arguments
+                "dual" => {
+                    let a = &p["arguments"];
+                    Some(json!({ "content": [{ "type": "text", "text": a["text"] }],
+                                 "structuredContent": a["structured"], "isError": a["error"] == true }))
+                }
                 "image" => {
                     let args = p.get("arguments");
                     let data = args.and_then(|a| a.get("data")).and_then(Value::as_str).unwrap_or(

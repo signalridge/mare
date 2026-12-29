@@ -500,7 +500,7 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | `blocked_domains` | list |  | Search backend: never these domains (exclusive with allowed_domains; no built-in backend reads it). |
 | `context_size` | low\|medium\|high |  | Search context size passed to the search backend (no built-in backend reads it). |
 | `fetch` | boolean | `true` | Offer the web fetch tool. |
-| `fetch_max_output_chars` | integer | `200000` | Most characters a fetch returns. |
+| `fetch_max_output_chars` | integer | `50000` | Most characters one web_fetch call returns. |
 | `fetch_provider` | string |  | Fetch provider name (overridden by MARE_WEB_FETCH_PROVIDER). |
 | `fetch_timeout_ms` | integer | `30000` | Fetch timeout. |
 | `location` | map |  | Approximate user location passed to the search backend (no built-in backend reads it). |
@@ -519,7 +519,7 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `allow_private_hosts` | list | `{}` | User-scoped list of private or local host patterns web_fetch may reach. |
-| `max_output_bytes` | integer | `100000` | Maximum extracted text/markdown output size in bytes. |
+| `max_output_bytes` | integer | `1000000` | Maximum extracted text/markdown size in bytes kept for a fetched page (web_fetch returns it in slices). |
 | `max_redirects` | integer | `5` | Maximum number of HTTP redirects to follow. |
 | `max_response_bytes` | integer | `5000000` | Maximum raw HTTP response body size in bytes. |
 | `redirect` | string | `"same-origin"` | Redirect policy: same-origin, follow, or manual. |

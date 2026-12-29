@@ -398,7 +398,7 @@
 ---@field blocked_domains? string[] Search backend: never these domains (exclusive with allowed_domains; no built-in backend reads it).
 ---@field context_size? "low"|"medium"|"high" Search context size passed to the search backend (no built-in backend reads it).
 ---@field fetch? boolean Offer the web fetch tool.
----@field fetch_max_output_chars? integer Most characters a fetch returns.
+---@field fetch_max_output_chars? integer Most characters one web_fetch call returns.
 ---@field fetch_provider? string Fetch provider name (overridden by MARE_WEB_FETCH_PROVIDER).
 ---@field fetch_timeout_ms? integer Fetch timeout.
 ---@field location? table<string, any> Approximate user location passed to the search backend (no built-in backend reads it).
@@ -416,7 +416,7 @@
 ---@class (exact) mare.PluginOpts.WebFetchHttp
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field allow_private_hosts? string[] User-scoped list of private or local host patterns web_fetch may reach.
----@field max_output_bytes? integer Maximum extracted text/markdown output size in bytes.
+---@field max_output_bytes? integer Maximum extracted text/markdown size in bytes kept for a fetched page (web_fetch returns it in slices).
 ---@field max_redirects? integer Maximum number of HTTP redirects to follow.
 ---@field max_response_bytes? integer Maximum raw HTTP response body size in bytes.
 ---@field redirect? string Redirect policy: same-origin, follow, or manual.

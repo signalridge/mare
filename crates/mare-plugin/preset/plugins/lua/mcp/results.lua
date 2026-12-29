@@ -75,6 +75,23 @@ return function(D)
 			)
 	end
 
+	--- a successful result whose text block is the JSON form of its structuredContent (the
+	--- copy the MCP spec asks servers to send for older clients): the model needs it only once
+	local function has_structured_copy(result)
+		if result.isError == true then
+			return false
+		end
+		for _, c in ipairs(type(result.content) == "table" and result.content or {}) do
+			if c.type == "text" and type(c.text) == "string" then
+				local ok, decoded = pcall(mare.json.decode, c.text)
+				if ok and lib.equal_values(decoded, result.structuredContent) then
+					return true
+				end
+			end
+		end
+		return false
+	end
+
 	local function content_of(server, result)
 		local parts = mare.json.array()
 		local images = images_supported()
@@ -132,7 +149,7 @@ return function(D)
 					{ type = "text", text = ("[unsupported MCP content type %q]"):format(tostring(c.type)) }
 			end
 		end
-		if result.structuredContent ~= nil then
+		if result.structuredContent ~= nil and not has_structured_copy(result) then
 			local s = mare.json.encode(result.structuredContent)
 			parts[#parts + 1] = { type = "text", text = (#parts > 0 and "structuredContent: " or "") .. s }
 		end

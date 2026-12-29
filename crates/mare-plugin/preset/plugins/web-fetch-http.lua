@@ -17,8 +17,8 @@ return {
 		},
 		max_output_bytes = {
 			type = "integer",
-			default = 100000,
-			desc = "Maximum extracted text/markdown output size in bytes.",
+			default = 1000000,
+			desc = "Maximum extracted text/markdown size in bytes kept for a fetched page (web_fetch returns it in slices).",
 		},
 		timeout_ms = {
 			type = "integer",
