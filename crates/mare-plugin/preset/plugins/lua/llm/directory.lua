@@ -119,7 +119,7 @@ local function wire_provider_fields(wire_obj)
 end
 
 --- Whether a wire accepts `field`: its own `provider_fields` or the wire-independent common
---- provider fields declared once in `llm.validate`.
+--- provider fields declared once in `llm.provider_fields`.
 local function wire_accepts_provider_field(wire_obj, field)
 	local fields = wire_provider_fields(wire_obj)
 	return validate.DATA_PROVIDER_FIELDS[field] ~= nil or (fields ~= nil and fields[field] ~= nil)
