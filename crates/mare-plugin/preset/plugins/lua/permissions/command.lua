@@ -1,4 +1,4 @@
--- permissions.command: /permission (log, caps), /yolo and the `permissions` service;
+-- permissions.command: /permission (log, caps, rules), /yolo and the `permissions` service;
 -- part of the `permissions` plugin (plugins/permissions.lua), loaded at the start of its apply.
 return function(D)
 	local ctx = D.ctx
@@ -35,7 +35,15 @@ return function(D)
 		if is_partial() then
 			title = title .. "  ·  PARTIAL (some sandbox controls unavailable)"
 		end
-		local i = mare.ui.select({ title = title, items = items, selected = sel })
+		local i, _, key = mare.ui.select({
+			title = title,
+			items = items,
+			selected = sel,
+			keys = { { key = "ctrl+g", label = "rules", allow_empty = true } },
+		})
+		if key == "ctrl+g" then
+			return D.manage_ui.open()
+		end
 		if i and (PRESETS[i] ~= P.preset or not P.sandbox_ready) then
 			local ok, err = set_preset(PRESETS[i], { source = "user", confirm = true })
 			if not ok and err ~= "cancelled" then
@@ -78,6 +86,7 @@ return function(D)
 		"permission/result",
 		"permission/auto",
 		"permission/grant",
+		"permission/revoke",
 	}
 	local LOG_KIND_SET = {}
 	for _, k in ipairs(LOG_KINDS) do
@@ -209,6 +218,12 @@ return function(D)
 					ui.Span("  " .. lib.sanitize_label(d.scope or "call") .. detail):hl("MareSuccess"),
 					ui.Span(reason_part):hl("MareDim"),
 				})
+			elseif r.kind == "permission/revoke" then
+				lines[#lines + 1] = ui.Line({
+					ui.Span("revoke  "):hl("MareDim"),
+					ui.Span(D.manage.rule_label(d.rule)),
+					ui.Span("  (" .. D.manage.rule_lifetime(d.rule) .. ")"):hl("MareMuted"),
+				})
 			else
 				local dec = lib.sanitize_label(d.decision)
 				local src = (type(d.source) == "string" and d.source ~= "")
@@ -233,12 +248,15 @@ return function(D)
 	ctx:inject({ "commands" }, function(ctx)
 		ctx.commands:register("permission", {
 			acp_args = false,
-			description = "Permission preset (read-only / auto / full-access) · /permission log · /permission caps",
-			args = "[read-only|auto|full-access|log|caps]",
+			description = "Permission preset (read-only / auto / full-access) · /permission log · /permission caps · /permission rules",
+			args = "[read-only|auto|full-access|log|caps|rules]",
 			run = function(args)
 				args = args and args:match("^%s*(.-)%s*$") or ""
 				if args == "log" then
 					return show_log()
+				end
+				if args == "rules" then
+					return D.manage_ui.open()
 				end
 				if args == "caps" then
 					local lib = require("mare_lib")
@@ -435,6 +453,7 @@ return function(D)
 			-- Invalidate approvals before the rule table changes, including in child VMs.
 			D.bump_policy_revision()
 			plugin_rules[#plugin_rules + 1] = src
+			D.plugin_rule_owner[src] = require("mare_lib").caller_name(caller)
 			require("mare_lib").owned(caller, function()
 				D.bump_policy_revision()
 				for i, x in ipairs(plugin_rules) do

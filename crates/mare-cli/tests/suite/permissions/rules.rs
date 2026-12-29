@@ -4,4 +4,5 @@ use super::*;
 
 mod matching_and_hooks;
 mod path_access;
+mod revoke;
 mod shells_and_workdir;

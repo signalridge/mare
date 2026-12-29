@@ -274,6 +274,7 @@ return {
 		end
 		-- rule sources contributed by other plugins (service `add_rules`, removed on dispose)
 		local plugin_rules = {}
+		local plugin_rule_owner = setmetatable({}, { __mode = "k" }) -- source -> plugin name
 		local function all_rules()
 			local out = {}
 			local lists = { cfg.rules or {}, shared.list(), P.session_rules }
@@ -351,6 +352,7 @@ return {
 				return policy_revision
 			end,
 			plugin_rules = plugin_rules,
+			plugin_rule_owner = plugin_rule_owner,
 			all_rules = all_rules,
 			quiet = quiet,
 			record = record,
@@ -375,6 +377,13 @@ return {
 		end)
 		D.vote = cold(function()
 			return require("permissions.vote")(D)
+		end)
+		-- the `/permission rules` list loads the first time it opens
+		D.manage = cold(function()
+			return require("permissions.manage")(D)
+		end)
+		D.manage_ui = cold(function()
+			return require("permissions.manage_ui")(D)
 		end)
 		D.presets = require("permissions.presets")(D)
 		D.escalation = require("permissions.escalation")(D)
