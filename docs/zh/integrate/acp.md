@@ -44,7 +44,7 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 { "command": "mare", "args": ["acp", "--model", "openai/gpt-6.1-terra", "--set", "plugins.permissions.preset=read-only"] }
 ```
 
-会话标志（`-c`、`-r`、`--no-session`）和 `--permission` 不是 `mare acp` 的选项。请改用 `--set plugins.permissions.preset=...`；取值为 `read-only`、`auto` 和 `full-access`（见[权限](../use/permissions.md)）。
+会话标志（`-c`、`-r`、`--no-session`）和 `--permission` 不是 `mare acp` 的选项。`--set plugins.permissions.preset=...` 设置受信任文件夹的初始模式；会话中请用编辑器的模式选择器切换（见[权限模式](#权限模式)）。
 
 ## 已实现的内容
 
@@ -61,7 +61,8 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 | `session/list` | 请求 | 列出已保存且未活动的会话，可按 `cwd` 筛选。 |
 | `session/close` | 请求 | 关闭活动会话。 |
 | `session/delete` | 请求 | 永久删除 `session/list` 中列出的已保存且未活动的会话，连同其子代理会话。当前服务端中的活动会话会被当作忙碌而拒绝，需先关闭。 |
-| `session/set_config_option` | 请求 | 更改会话的模型或推理强度。 |
+| `session/set_config_option` | 请求 | 更改会话的模型、推理强度或权限模式。 |
+| `session/set_mode` | 请求 | 更改会话的权限模式；与 `session/set_config_option` 的 `mode` 是同一个操作。 |
 | `session/prompt` | 请求 | 运行一轮，结束时返回停止原因。会话正在压缩时发送的提示会等压缩结束后执行。 |
 | `session/cancel` | 通知 | 中止该会话正在运行的一轮。 |
 | `session/request_permission` | 服务器发出的请求 | 请客户端批准工具或网络操作。选项包括 `allow-once`、`reject-once`，以及仅在提供时可选的 `allow-always`。 |
@@ -69,6 +70,15 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 每个 `session/new` 都会为给定的 `cwd` 创建单独的 mare 宿主，所以不同文件夹中的多个会话可以并行运行。项目信任按各会话工作区判定：ACP 会优先尊重显式传入的 `--trust` 和 `--no-trust`，其次再读取 `trust.json` 中保存的决定或 `MARE_TRUST_DEFAULT`（见[权限](../use/permissions.md)）。ACP 从不交互式询问项目信任。在文件夹受信任之前，它的项目插件、技能和提示词都不会加载。可以在该文件夹运行一次 `mare trust` 记录决定，或显式传入 `--trust` / `--no-trust`。
 
 `session/new`、`session/load`、`session/resume` 或 `session/fork` 中提供的 `mcpServers` 接受 HTTP(S) 和 stdio 传输；stdio 命令必须使用绝对路径。不支持 SSE 传输。mare 自身的 MCP 配置见 [MCP](../use/mcp.md)。
+
+### 权限模式
+
+`session/new`、`session/load`、`session/resume` 和 `session/fork` 把[权限预设](../use/permissions.md)作为 ACP 会话模式（`modes`）返回，同时也作为 `configOptions` 中的 `mode` 项返回：先是 `read-only`、`auto`、`full-access`，然后是你自己添加的预设。编辑器会在模式选择器中显示它们。当前状态不是预设时也会列出，名称为 `custom` 或 `off`。
+
+- 在受信任的文件夹中，选择模式会立即切换。这次选择就是你的确认，`full-access` 也一样，mare 不会再问一次。
+- 在不受信任的文件夹中，只提供不超过 `untrusted_preset`（默认为 `read-only`）的预设，外加当前模式；其他模式会被拒绝。要解锁其余模式，请在该文件夹中运行 `mare trust`，然后打开新会话。
+
+与 TUI 中一样，切换会清除本会话中给出的批准；选择当前已生效的模式则不会改变任何东西。模式随会话保存。`/permission` 和 `/yolo` 在 ACP 中不可用。
 
 ### 提示词
 
@@ -99,14 +109,14 @@ provider 错误和持久化失败会作为 JSON-RPC 内部错误返回，绝不�
 | `tool_call` | 工具调用开始。`status` 为 `in_progress`，`title` 是工具名称加上它的 `path` 或 `command` 参数，`rawInput` 是参数。 |
 | `tool_call_update` | 工具调用结束。`status` 为 `completed` 或 `failed`，内容包含工具的文本和图片输出。 |
 | `usage_update` | 收到含 `last_context` 和正 `context_window` 的 `usage/changed` 时发送，包含 `used` 和 `size`。 |
-| `config_option_update` | 会话内模型或推理强度发生变化时发送，携带最新的 `configOptions`。 |
+| `current_mode_update` | 会话的权限模式发生变化时发送（无论由编辑器还是插件更改），携带 `currentModeId`。 |
+| `config_option_update` | 会话内模型、推理强度或权限模式发生变化时发送，携带最新的 `configOptions`。 |
 | `session_info_update` | 会话被重命名时发送（例如 `/name` 或标题插件），携带新的 `title`；名称为空时发送 `title: null`。 |
 
 工具调用的 `kind` 由内核工具元数据推导（声明 `command_tool` 时为 `execute`，按 `side_effect` 映射为 `read` / `edit`，其余情况及历史回放缺少元数据时为 `other`）。
 
 ## 局限
 
-- **没有会话模式。** 服务器不声明 ACP 会话模式，也不实现 `session/set_mode`。
 - **额外目录校验。** `session/new` 支持 `additionalDirectories`（`cwd` 之外实际存在的物理目录，在恢复会话时重新校验）；`session/load` 和 `session/resume` 接受已记录且通过重新校验的 `additionalDirectories`，对未记录或失效的目录返回 `Invalid params`。
 - **不支持音频和任意二进制提示词。** 音频块与非图片类嵌入二进制资源会被拒绝（`image/png`、`image/jpeg`、`image/gif`、`image/webp` 的 blob 会作为图片接受）。
 - **没有客户端的文件或终端方法。** mare 自己读写文件并运行命令。它不会调用编辑器的 `fs/*` 或 `terminal/*` 方法。

@@ -44,7 +44,7 @@ For example, a read-only server pinned to one model:
 { "command": "mare", "args": ["acp", "--model", "openai/gpt-6.1-terra", "--set", "plugins.permissions.preset=read-only"] }
 ```
 
-The session flags (`-c`, `-r`, `--no-session`) and `--permission` are not options of `mare acp`. Use `--set plugins.permissions.preset=...` instead; the values are `read-only`, `auto` and `full-access` (see [Permissions](../use/permissions.md)).
+The session flags (`-c`, `-r`, `--no-session`) and `--permission` are not options of `mare acp`. `--set plugins.permissions.preset=...` sets the initial mode of a trusted folder; in a session, switch with the editor's mode picker (see [Permission modes](#permission-modes)).
 
 ## What is implemented
 
@@ -61,7 +61,8 @@ The server implements these messages:
 | `session/list` | request | Lists saved, inactive sessions, optionally filtered by `cwd`. |
 | `session/close` | request | Closes an active session. |
 | `session/delete` | request | Permanently deletes a saved, inactive session listed by `session/list`, together with its child agent sessions. A session that is active in this server is refused as busy; close it first. |
-| `session/set_config_option` | request | Changes a session's model or reasoning effort. |
+| `session/set_config_option` | request | Changes a session's model, reasoning effort or permission mode. |
+| `session/set_mode` | request | Changes a session's permission mode; the same operation as `session/set_config_option` with `mode`. |
 | `session/prompt` | request | Runs one turn and returns the stop reason when it ends. A prompt sent while the session is compacting waits and runs after the compaction. |
 | `session/cancel` | notification | Aborts the running turn of that session. |
 | `session/request_permission` | server request | Asks the client to approve a tool or network operation. Options are `allow-once`, `reject-once`, and `allow-always` when offered. |
@@ -69,6 +70,15 @@ The server implements these messages:
 Each `session/new` creates a separate mare host for the given `cwd`, so several sessions in different folders can run side by side. Project trust is decided per session workspace: ACP honors explicit `--trust` and `--no-trust` flags first, then falls back to the saved decision in `trust.json` or `MARE_TRUST_DEFAULT` (see [Permissions](../use/permissions.md)). ACP never prompts interactively for project trust. Until a folder is trusted, its project plugins, skills and prompts do not load. Record a decision once with `mare trust` in that folder, or pass `--trust` / `--no-trust` explicitly.
 
 The `mcpServers` supplied with `session/new`, `session/load`, `session/resume`, or `session/fork` are accepted for HTTP(S) and stdio transports; stdio commands must be absolute paths. SSE transport is not supported. See [MCP](../use/mcp.md) for mare's own MCP configuration.
+
+### Permission modes
+
+`session/new`, `session/load`, `session/resume` and `session/fork` return the [permission presets](../use/permissions.md) as ACP session modes (`modes`) and as the `mode` entry of `configOptions`: `read-only`, `auto`, `full-access`, then the presets you added yourself. Editors show them in their mode picker. While the current state is not a preset, it is listed too, as `custom` or `off`.
+
+- In a trusted folder, picking a mode switches at once. The pick counts as your confirmation, also for `full-access`, so mare does not ask again.
+- In an untrusted folder, only presets up to `untrusted_preset` (default `read-only`) are offered, plus the current one, and any other mode is refused. To unlock the rest, run `mare trust` in that folder, then open a new session.
+
+Switching drops the approvals given for the session, as in the TUI; picking the mode that is already current changes nothing. The mode is saved with the session. `/permission` and `/yolo` are not available over ACP.
 
 ### Prompts
 
@@ -99,14 +109,14 @@ While a turn runs, mare sends `session/update` notifications:
 | `tool_call` | A tool call starting. `status` is `in_progress`, `title` is the tool name plus its `path` or `command` argument, `rawInput` is the arguments. |
 | `tool_call_update` | A tool call finishing. `status` is `completed` or `failed`, and the content carries the tool's text and image output. |
 | `usage_update` | Emitted when `usage/changed` reports `last_context` and a positive `context_window`, carrying `used` and `size`. |
-| `config_option_update` | Emitted when the session's model or reasoning effort changes in-session, carrying updated `configOptions`. |
+| `current_mode_update` | Emitted when the session's permission mode changes, whether the editor or a plugin changed it, carrying `currentModeId`. |
+| `config_option_update` | Emitted when the session's model, reasoning effort or permission mode changes in-session, carrying updated `configOptions`. |
 | `session_info_update` | Emitted when the session is renamed (for example with `/name` or by a title plugin), carrying the new `title`; an empty name sends `title: null`. |
 
 The `kind` of a tool call is derived from kernel tool metadata (`execute` when `command_tool` is set, `read` / `edit` from `side_effect`, and `other` otherwise or when metadata is unavailable during history replay).
 
 ## Limitations
 
-- **No session modes.** The server does not advertise ACP session modes and does not implement `session/set_mode`.
 - **Additional directories validation.** `session/new` accepts `additionalDirectories` (existing physical directories outside `cwd`, revalidated on resume). `session/load` and `session/resume` accept recorded `additionalDirectories` that pass revalidation and refuse unrecorded or invalid directories with `Invalid params`.
 - **No audio or arbitrary binary prompts.** Audio blocks and non-image embedded binary resources are refused (`image/png`, `image/jpeg`, `image/gif`, and `image/webp` blobs are accepted as images).
 - **No client file or terminal methods.** mare reads and writes files and runs commands itself. It does not call the editor's `fs/*` or `terminal/*` methods.
