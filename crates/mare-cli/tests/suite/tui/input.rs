@@ -1183,6 +1183,41 @@ async fn shell_mode_discards_output_if_session_changes_during_spill_save() {
     .await
 }
 
+/// A command typed after `/new` but before the switch has ended runs in the new session; the
+/// switch cancels only what ran in the old one.
+#[cfg(unix)]
+#[tokio::test]
+async fn shell_command_typed_during_a_session_switch_runs_after_it() {
+    local(async {
+        let mut t = Term::with_all_builtins(json!([]), json!({}), json!({}), 100, 30, |_| {}).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            OLD, GATE, WAIT = S:info().session_id, mare.task.channel()
+            -- after the new session is published, before the switch announces it
+            C.cordis:on("agent/messages-replaced", function() WAIT:recv() end)
+            "#,
+        )
+        .await;
+        t.vt.type_str("/new");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("the switch to begin", |t| {
+            futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return S:switching()")).unwrap_or(false)
+        })
+        .await;
+        // still running when the switch ends, if it started at once
+        t.vt.type_str("!!sleep 1; echo ran in $((40 + 2))");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("the command to leave the input box", |t| t.vt.editor_text().is_empty()).await;
+        exec(&t.vt.host, "GATE:send(true)").await;
+        t.until("the command's output", |screen| screen.contains("ran in 42")).await;
+        assert!(eval::<bool>(&t.vt.host, "return S:info().session_id ~= OLD").await, "/new must have switched");
+    })
+    .await
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn shell_mode_spill_ownership_survives_reload_and_session_change() {
