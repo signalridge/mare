@@ -137,7 +137,7 @@ The `statusline` plugin draws the bar under the input: permission capsule, model
 
 ```lua
 mare.plugin("statusline", {
-  hidden = { "pr", "cost" },     -- mode, model, effort, context, cwd, branch, pr, changes, cost, quota
+  hidden = { "pr", "cost" },     -- mode, model, effort, speed, context, cwd, branch, pr, changes, cost, quota
   cwd_width = 32,
   gauge_width = 8,
   changed_files = true,

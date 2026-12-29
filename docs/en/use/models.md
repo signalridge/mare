@@ -109,6 +109,29 @@ In a session, `/effort` lists the levels the current model supports. `/effort hi
 
 A model without an effort parameter reports that and lists the parameters it does have.
 
+## Speed
+
+Some models can answer faster for a higher price. On a ChatGPT login, the model list says which speeds a model offers and which one it uses by default; mare follows that default, so a model whose default is Fast runs Fast until you change it, and draws on the plan's usage faster.
+
+`/fast` switches the current model between Fast and the standard speed, `/fast on` and `/fast off` set one. The choice is remembered for the model like its effort, also for `mare -p`; `--session` changes only the current session. While a model runs at another speed than the standard one, the status line shows it after the effort (`· Fast`). A model that does not offer Fast reports that.
+
+A subagent runs at its parent's speed when its model offers it, and at the standard speed otherwise.
+
+With an API key, or for a speed your provider does not list, name the speeds in the model's entry; `id` is sent as `service_tier`. For unattended runs that may take longer, for example:
+
+```lua
+mare.setup {
+  models = {
+    ["openai/gpt-6.1-terra"] = {
+      service_tiers = { { id = "flex", name = "Flex" } },
+      params = { speed = "flex" },
+    },
+  },
+}
+```
+
+A speed the model does not offer is never sent: mare uses the standard speed and says so.
+
 ## Refreshing the model list
 
 Providers that can list their models cache the list in `~/.local/state/mare/models-cache/<provider>.json` and refresh it in the background after startup when it is older than a day. Metadata such as price, input types and limits is merged in from models.dev. To refresh now:
@@ -216,4 +239,4 @@ Services compatible with an existing wire can be configured directly with `mare.
 
 ## Runtime choices in `state.json`
 
-When you pick a model or an effort inside a session, mare saves it to `~/.local/state/mare/state.json` instead of editing `init.lua`. The file holds `model`, `recent_models` and `model_params` (the effort remembered for each model), plus other choices such as the status line segments. The next run starts from them, unless `init.lua`, an environment variable or a flag sets the same thing. Delete the key, or run with `--clean`, to ignore it. `/config` shows each option's value and where it came from.
+When you pick a model or an effort inside a session, mare saves it to `~/.local/state/mare/state.json` instead of editing `init.lua`. The file holds `model`, `recent_models` and `model_params` (the effort and speed remembered for each model), plus other choices such as the status line segments. The next run starts from them, unless `init.lua`, an environment variable or a flag sets the same thing. Delete the key, or run with `--clean`, to ignore it. `/config` shows each option's value and where it came from.

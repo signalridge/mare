@@ -74,7 +74,7 @@ mare.setup { editor = "nvim" }
 | グループ | コマンド |
 | --- | --- |
 | セッション | `/new` (`/clear`)、`/resume` (`/sessions`)、`/name`、`/undo`、`/rewind`、`/fork`、`/clone`、`/tree`、`/compact`、`/export`、`/copy`、`/delete`、`/archive` |
-| モデル | `/model`、`/effort`、`/login`、`/logout` |
+| モデル | `/model`、`/effort`、`/fast`、`/login`、`/logout` |
 | コンテキスト | `/init`、`/memory`、`/context`、`/add-dir` |
 | 安全性 | `/permission` (`/permissions`)、`/yolo`、`/approval` |
 | 確認 | `/status`、`/usage`、`/diff`、`/jobs`、`/mcp`、`/doctor`、`/config`、`/debug` |
@@ -182,7 +182,7 @@ mare.plugin("file-ref", { max_bytes = 200 * 1024 })
 
 ## ステータスライン
 
-入力の下のバーには、権限モード、モデルと effort、コンテキストのゲージ、作業ディレクトリ、git ブランチとそのプルリクエスト (`gh` 経由)、変更されたファイル、コスト、クォータが表示されます。`/statusline` はセグメントを切り替え、その選択を `state.json` に保存します。代わりに独自のコマンドを実行するには、標準入力で JSON オブジェクトを受け取り、その最初の出力行を表示するコマンドを指定します。
+入力の下のバーには、権限モード、モデルと effort、標準以外の場合のモデルの速度、コンテキストのゲージ、作業ディレクトリ、git ブランチとそのプルリクエスト (`gh` 経由)、変更されたファイル、コスト、クォータが表示されます。`/statusline` はセグメントを切り替え、その選択を `state.json` に保存します。代わりに独自のコマンドを実行するには、標準入力で JSON オブジェクトを受け取り、その最初の出力行を表示するコマンドを指定します。
 
 ```lua
 mare.plugin("statusline", { command = "~/bin/sl" })

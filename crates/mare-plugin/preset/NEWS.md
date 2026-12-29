@@ -3,6 +3,10 @@
 Shown once after an update (`mare.o.news = false` turns it off). Newest first; one section per
 version, `## <version>`.
 
+## 1.4.0
+
+- Fast on the ChatGPT plan: `/fast` switches a model that offers it between Fast and the standard speed, remembered per model, shown in the status line and followed by subagents. ChatGPT models whose list defaults to Fast now use it, which draws on the plan's usage faster; `/fast off` goes back to the standard speed and is remembered.
+
 ## 1.3.0
 
 - ChatGPT/OpenAI Responses WebSocket: a request that only appends to the previous one sends `previous_response_id` and just the new input, as Codex does (`mare.plugin("provider-openai", { incremental = false })` turns it off; other hosts opt in with `providers.openai.incremental = true`), and with a proxy set the WebSocket now tunnels through it instead of bypassing it or always switching to HTTP (`#1187`, `#1195`).

@@ -109,6 +109,29 @@ mare -e high "refactor this module"
 
 没有强度参数的模型会报告这一点，并列出它确实具有的参数。
 
+## 速度
+
+有些模型可以用更高的价格换取更快的回答。使用 ChatGPT 登录时，模型列表会说明模型提供哪些速度、默认使用哪一个；mare 遵循这个默认值，因此默认为 Fast 的模型会一直以 Fast 运行，直到你更改它，也会更快地消耗套餐用量。
+
+`/fast` 在 Fast 和标准速度之间切换当前模型，`/fast on` 和 `/fast off` 直接设置其中一个。这个选择和强度一样按模型记住，对 `mare -p` 也有效；`--session` 只改变当前会话。模型以非标准速度运行时，状态栏会在强度之后显示它（`· Fast`）。不提供 Fast 的模型会报告这一点。
+
+子代理的模型提供父代理当前的速度时，子代理以该速度运行，否则以标准速度运行。
+
+使用 API key，或要使用 provider 没有列出的速度时，在模型条目中写明这些速度；`id` 会作为 `service_tier` 发送。例如，用于可以慢一些的无人值守运行：
+
+```lua
+mare.setup {
+  models = {
+    ["openai/gpt-6.1-terra"] = {
+      service_tiers = { { id = "flex", name = "Flex" } },
+      params = { speed = "flex" },
+    },
+  },
+}
+```
+
+模型不提供的速度绝不会发送：mare 会使用标准速度并告诉你。
+
 ## 刷新模型列表
 
 能够列出自身模型的 provider 会把列表缓存在 `~/.local/state/mare/models-cache/<provider>.json` 中，并在列表超过一天时于启动后在后台刷新。价格、输入类型和限制等元数据会从 models.dev 合并进来。立即刷新：
@@ -216,4 +239,4 @@ mare.provider("anthropic", { base_url = "https://gateway.example.com", headers =
 
 ## `state.json` 中的运行时选择
 
-当你在会话内选择模型或强度时，mare 会把它保存到 `~/.local/state/mare/state.json`，而不是编辑 `init.lua`。该文件保存 `model`、`recent_models` 和 `model_params`（为每个模型记住的强度），以及状态栏片段等其他选择。下次运行会从这些值开始，除非 `init.lua`、环境变量或标志设置了同一内容。删除对应的键，或用 `--clean` 运行，即可忽略它。`/config` 显示每个选项的值及其来源。
+当你在会话内选择模型或强度时，mare 会把它保存到 `~/.local/state/mare/state.json`，而不是编辑 `init.lua`。该文件保存 `model`、`recent_models` 和 `model_params`（为每个模型记住的强度和速度），以及状态栏片段等其他选择。下次运行会从这些值开始，除非 `init.lua`、环境变量或标志设置了同一内容。删除对应的键，或用 `--clean` 运行，即可忽略它。`/config` 显示每个选项的值及其来源。
