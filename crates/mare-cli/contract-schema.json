@@ -11287,6 +11287,55 @@
             "cost_unknown": {
               "type": "boolean"
             },
+            "descendants": {
+              "additionalProperties": false,
+              "properties": {
+                "cache_read": {
+                  "type": "integer"
+                },
+                "cache_write": {
+                  "type": "integer"
+                },
+                "cache_write_1h": {
+                  "type": "integer"
+                },
+                "cost": {
+                  "type": "number"
+                },
+                "cost_unknown": {
+                  "type": "boolean"
+                },
+                "input": {
+                  "type": "integer"
+                },
+                "output": {
+                  "type": "integer"
+                },
+                "reasoning": {
+                  "type": "integer"
+                },
+                "requests": {
+                  "type": "integer"
+                },
+                "runs": {
+                  "type": "integer"
+                },
+                "subscription_requests": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "requests",
+                "subscription_requests",
+                "input",
+                "output",
+                "cache_read",
+                "cache_write",
+                "cost",
+                "cost_unknown"
+              ],
+              "type": "object"
+            },
             "input": {
               "type": "integer"
             },

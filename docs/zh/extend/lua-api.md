@@ -774,7 +774,8 @@
 | `ctx.usage:quota_lines()` | Subscription quota as display lines, one per window (/status, the statusline). |
 | `ctx.usage:rate_limits()` | Latest subscription quota per provider (the llm/rate-limits event). |
 | `ctx.usage:set_context(tokens, opts)` | Update the context token estimate and emit usage/changed; notify = false is silent. |
-| `ctx.usage:totals()` | The session's totals: reset by a new session, recounted on resume. |
+| `ctx.usage:spent()` | Usage added since this session was opened in this host: requests made here plus finished subagent runs, not what was recounted from the file. |
+| `ctx.usage:totals()` | The session's totals: reset by a new session, recounted on resume. `cost` includes finished subagent runs; `descendants` is that part. |
 
 ## ctx.web
 

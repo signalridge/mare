@@ -4,7 +4,7 @@ Every method, notification and callback of `mare --rpc`, taken from `mare rpc sc
 
 > This page is generated from the code by `scripts/gen_docs.py`. Do not edit it by hand.
 
-Protocol version: **3.2**
+Protocol version: **3.3**
 
 ## Methods (client → mare)
 

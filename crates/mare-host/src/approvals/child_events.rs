@@ -57,6 +57,8 @@ pub struct ChildEnd {
     pub error: Option<mare_protocol::events::EventError>,
     pub error_kind: Option<String>,
     pub usage: Option<serde_json::Value>,
+    /// What the run spent, as the child's `usage:spent()` reports it (opaque to the host).
+    pub spend: Option<serde_json::Value>,
     pub truncated: bool,
     pub stop_reason: Option<String>,
     pub final_status: Option<serde_json::Value>,

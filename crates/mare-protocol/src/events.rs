@@ -755,6 +755,7 @@ payload!(SubagentCompleted {
     error: Option<EventError>,
     error_kind: Option<String>,
     usage: Option<Value>,
+    spend: Option<Value>,
     output_truncated: Option<bool>,
     stop_reason: Option<String>
 });

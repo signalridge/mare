@@ -62,8 +62,9 @@
 --   dismissed (a declined request); nil = pass. Nobody answering, an error or any other answer is
 --   `unavailable` (denied). The agent-approvals plugin draws it; a higher priority replaces it),
 -- subagent/started / subagent/completed {subagent_id, agent_id, name?, label?, status?, run_id?,
---   seq?, task?, parent_session_id?, parent_session_epoch?, text?, error?, usage?, output_truncated?, stop_reason?}:
---   the host-generated child session identity and terminal outcome, where recorded;
+--   seq?, task?, parent_session_id?, parent_session_epoch?, text?, error?, usage?, spend?, output_truncated?, stop_reason?}:
+--   the host-generated child session identity and terminal outcome, where recorded; `usage` is the
+--   tokens of the run's kept conversation, `spend` everything the run spent (usage:spent() of the child);
 -- subagent/progress {subagent_id, parent_session_id?, parent_session_epoch?, progress}:
 --   the latest coalesced status snapshot for that child;
 -- agent/child-approval {origin, request_id, ...}, approval/requested|resolved {approval_id, ..., result: {child_approval_id, ...}}:

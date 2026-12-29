@@ -4,7 +4,7 @@
 
 > このページは `scripts/gen_docs.py` がコードから生成します。手で編集しないでください。説明文はコード由来のため英語のままです。
 
-プロトコルバージョン: **3.2**
+プロトコルバージョン: **3.3**
 
 ## turn
 
@@ -373,6 +373,7 @@ Subagent run completed.
 | `error` | `EventError \| null` |  |  |
 | `error_kind` | `string \| null` |  |  |
 | `usage` | `any` |  |  |
+| `spend` | `any` |  |  |
 | `output_truncated` | `boolean \| null` |  |  |
 | `stop_reason` | `string \| null` |  |  |
 | `truncated` | `boolean \| null` |  | True when the outbound event tap truncated strings or projected images to stay within `EVENT_MAX_BYTES`. |
@@ -949,7 +950,7 @@ Ephemeral UI print output outside the durable session log.
 
 ### `usage/changed`
 
-Session token usage and cost totals changed.
+Session token usage and cost totals changed. `cost` includes finished subagent runs; `descendants` is that part.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
@@ -962,6 +963,7 @@ Session token usage and cost totals changed.
 | `cache_write_1h` | `integer` |  |  |
 | `cost` | `number` | はい |  |
 | `cost_unknown` | `boolean` |  |  |
+| `descendants` | `object` |  |  |
 | `input` | `integer` | はい |  |
 | `last_cache_read` | `integer` | はい |  |
 | `last_context` | `integer` | はい |  |

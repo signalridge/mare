@@ -9,6 +9,7 @@ use crate::common::*;
 
 mod usage;
 mod usage_agent_attempts;
+mod usage_descendants;
 
 /// Capture notices and overlays (rendered to text) and make the UI look connected.
 async fn fake_ui(h: &mare_host::Host) {

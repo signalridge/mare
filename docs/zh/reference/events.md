@@ -4,7 +4,7 @@
 
 > 本页由 `scripts/gen_docs.py` 从代码生成，请勿手工修改。说明文字来自代码，保持英文。
 
-协议版本: **3.2**
+协议版本: **3.3**
 
 ## turn
 
@@ -373,6 +373,7 @@ Subagent run completed.
 | `error` | `EventError \| null` |  |  |
 | `error_kind` | `string \| null` |  |  |
 | `usage` | `any` |  |  |
+| `spend` | `any` |  |  |
 | `output_truncated` | `boolean \| null` |  |  |
 | `stop_reason` | `string \| null` |  |  |
 | `truncated` | `boolean \| null` |  | True when the outbound event tap truncated strings or projected images to stay within `EVENT_MAX_BYTES`. |
@@ -949,7 +950,7 @@ Ephemeral UI print output outside the durable session log.
 
 ### `usage/changed`
 
-Session token usage and cost totals changed.
+Session token usage and cost totals changed. `cost` includes finished subagent runs; `descendants` is that part.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
@@ -962,6 +963,7 @@ Session token usage and cost totals changed.
 | `cache_write_1h` | `integer` |  |  |
 | `cost` | `number` | 是 |  |
 | `cost_unknown` | `boolean` |  |  |
+| `descendants` | `object` |  |  |
 | `input` | `integer` | 是 |  |
 | `last_cache_read` | `integer` | 是 |  |
 | `last_context` | `integer` | 是 |  |

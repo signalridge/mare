@@ -119,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
         init = client.call(
             "initialize",
             {
-                "protocol_version": "3.2",
+                "protocol_version": "3.3",
                 "client": {"name": "mare-rpc-example", "version": "0.1"},
                 "capabilities": {"approvals": True},
             },

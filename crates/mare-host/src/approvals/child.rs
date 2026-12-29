@@ -186,6 +186,7 @@ impl Host {
                             error,
                             error_kind,
                             usage,
+                            spend,
                             truncated,
                             stop_reason,
                             final_status,
@@ -213,6 +214,9 @@ impl Host {
                         if let Some(obj) = completed.as_object_mut() {
                             obj.insert(mare_shared::STATUS_KEY.into(), serde_json::json!(status));
                             obj.insert(mare_shared::USAGE_KEY.into(), serde_json::json!(usage));
+                            if let Some(spend) = spend {
+                                obj.insert("spend".into(), spend);
+                            }
                             if truncated {
                                 obj.insert("output_truncated".into(), serde_json::json!(true));
                             }

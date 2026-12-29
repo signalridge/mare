@@ -247,7 +247,11 @@ return function(D)
 					entries[#entries + 1] = copy
 				end
 			end
-			if e.type == "custom" and e.kind == "usage/side-v1" and type(e.data) == "table" then
+			if
+				e.type == "custom"
+				and (e.kind == "usage/side-v1" or e.kind == "usage/descendant-v1")
+				and type(e.data) == "table"
+			then
 				local leaf_entry_id = e.data.leaf_entry_id
 				if leaf_entry_id == nil or leaf_entry_id == mare.json.null or on_path[leaf_entry_id] then
 					entries[#entries + 1] = table.copy(e)
