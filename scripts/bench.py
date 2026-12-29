@@ -415,51 +415,58 @@ def bench_many_empty(home, cwd):
     base_ms, many_ms = run_for(0), run_for(n_plugins)
     return base_ms, many_ms, max(0.0, (many_ms - base_ms) / n_plugins)
 def valid_numbers(values): return bool(values) and all(isinstance(v, (int, float)) and math.isfinite(v) and v >= 0 for v in values)
+ANIM_PROBES = {name: (probe, None) for name, probe in (
+    ("anim_tab_switch", bench_anim_tab_switch), ("anim_silent", bench_anim_silent),
+    ("anim_unfocused", bench_anim_unfocused), ("anim_heavy_output", bench_anim_heavy_output),
+    ("anim_session_fsync", bench_anim_session_fsync), ("anim_large_stream", bench_anim_large_stream))}
+PROBES = {
+    "startup": (bench_startup, ("input_median_ms", "plugins")), "many_empty": (bench_many_empty, ("n0_median_ms", "n50_median_ms", "marginal_ms_per_plugin")),
+    "idle": (bench_idle, ("rss_mb", "cpu_ms_10s")), "replay": (bench_replay, ("rss_mb", "peak_vmhwm_mb", "input_ready_ms")),
+    "frames": (bench_frames, ("p99_ms", "slow_callbacks", "frame_count")), "headless": (bench_headless, ("first_request_ms", "first_text_ms", "settled_ms", "turn_cpu_ms")),
+    "reload": (bench_reload, ("median_ms", "p95_ms", "samples_ms", "cpu_ms", "failures")),
+}
+PROBE_ERRORS = (OSError, RuntimeError, TypeError, ValueError, KeyError, subprocess.SubprocessError)
+def run_probe(name, home, cwd):
+    """One probe's labelled result; raises on an incomplete or invalid measurement."""
+    probe, labels = PROBES.get(name) or ANIM_PROBES[name]
+    result = probe(home, cwd)
+    if labels is None: return result
+    if name == "startup":
+        median, plugins = result
+        if median <= 0 or not valid_numbers([median, *[v for values in plugins.values() for v in values]]): raise RuntimeError("invalid startup timing")
+        result = (median, {p: {"median_ms": statistics.median(v), "p95_ms": percentile(v, .95), "samples_ms": v} for p, v in plugins.items()})
+    elif name == "reload":
+        times, cpus, failures = result
+        if failures or len(times) != RUNS or len(cpus) != RUNS or not valid_numbers(times) or min(times, default=0) <= 0 or not valid_numbers(cpus):
+            raise RuntimeError(f"{len(failures)} failed; {len(times)}/{RUNS} samples: {failures}")
+        result = (statistics.median(times), percentile(times, .95), times, cpus, 0)
+    elif not valid_numbers(result) or result[0] <= 0 or (name == "replay" and result[1] < result[0]) or (name == "frames" and result[2] < 100):
+        raise RuntimeError("invalid measurement")
+    if len(result) != len(labels): raise RuntimeError("missing measurement fields")
+    return dict(zip(labels, result))
 def main():
     global BIN
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?", default=BIN)
     for flag in ("check", "keep", "anim"): parser.add_argument("--" + flag, action="store_true")
     parser.add_argument("--only", action="append", default=[], help="run only named probe(s)")
+    parser.add_argument("--compare", metavar="REF_BIN", help="compare the binary with a reference build instead (scripts/bench_compare.py)")
     args = parser.parse_args(); BIN = os.path.abspath(args.binary)
-    if not os.path.isfile(BIN) or RUNS < 1: raise SystemExit("benchmark requires a built binary and BENCH_RUNS >= 1")
+    if not os.path.isfile(BIN) or (args.compare and not os.path.isfile(args.compare)) or RUNS < 1: raise SystemExit("benchmark requires a built binary and BENCH_RUNS >= 1")
     directory = Path(temp_root()).resolve()
     for parent in (directory, *directory.parents):
         if os.path.lexists(parent / ".git"): raise SystemExit(f"benchmark temp directory has a .git ancestor: {parent}/.git")
+    if args.compare:
+        from scripts import bench_compare
+        return bench_compare.run(os.path.abspath(args.compare), BIN, args.only)
     try: isolate_network()
     except (OSError, AttributeError) as exc: raise SystemExit(f"cannot isolate benchmark network: {exc}")
     results, errors = {}, []
-    probes = (
-        (("anim_tab_switch", bench_anim_tab_switch, None), ("anim_silent", bench_anim_silent, None),
-         ("anim_unfocused", bench_anim_unfocused, None), ("anim_heavy_output", bench_anim_heavy_output, None),
-         ("anim_session_fsync", bench_anim_session_fsync, None), ("anim_large_stream", bench_anim_large_stream, None))
-        if args.anim else
-        (("startup", bench_startup, ("input_median_ms", "plugins")), ("many_empty", bench_many_empty, ("n0_median_ms", "n50_median_ms", "marginal_ms_per_plugin")),
-         ("idle", bench_idle, ("rss_mb", "cpu_ms_10s")), ("replay", bench_replay, ("rss_mb", "peak_vmhwm_mb", "input_ready_ms")),
-         ("frames", bench_frames, ("p99_ms", "slow_callbacks", "frame_count")), ("headless", bench_headless, ("first_request_ms", "first_text_ms", "settled_ms", "turn_cpu_ms")),
-         ("reload", bench_reload, ("median_ms", "p95_ms", "samples_ms", "cpu_ms", "failures")))
-    )
-    for name, probe, labels in probes:
+    for name in ANIM_PROBES if args.anim else PROBES:
         if args.only and name not in args.only: continue
         home, cwd = make_home(), tempfile.mkdtemp(prefix="mare-bench-cwd-", dir=temp_root())
-        try:
-            result = probe(home, cwd)
-            if labels is None: results[name] = result
-            else:
-                if name == "startup":
-                    median, plugins = result
-                    if median <= 0 or not valid_numbers([median, *[v for values in plugins.values() for v in values]]): raise RuntimeError("invalid startup timing")
-                    result = (median, {p: {"median_ms": statistics.median(v), "p95_ms": percentile(v, .95), "samples_ms": v} for p, v in plugins.items()})
-                elif name == "reload":
-                    times, cpus, failures = result
-                    if failures or len(times) != RUNS or len(cpus) != RUNS or not valid_numbers(times) or min(times, default=0) <= 0 or not valid_numbers(cpus):
-                        raise RuntimeError(f"{len(failures)} failed; {len(times)}/{RUNS} samples: {failures}")
-                    result = (statistics.median(times), percentile(times, .95), times, cpus, 0)
-                elif not valid_numbers(result) or result[0] <= 0 or (name == "replay" and result[1] < result[0]) or (name == "frames" and result[2] < 100):
-                    raise RuntimeError("invalid measurement")
-                if len(result) != len(labels): raise RuntimeError("missing measurement fields")
-                results[name] = dict(zip(labels, result))
-        except (OSError, RuntimeError, TypeError, ValueError, KeyError, subprocess.SubprocessError) as exc: errors.append(f"{name}: {exc}")
+        try: results[name] = run_probe(name, home, cwd)
+        except PROBE_ERRORS as exc: errors.append(f"{name}: {exc}")
         finally:
             if args.keep: print(f"{name} artifacts: home={home} cwd={cwd}")
             else: shutil.rmtree(home, ignore_errors=True); shutil.rmtree(cwd, ignore_errors=True)

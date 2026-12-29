@@ -26,6 +26,8 @@ For documentation site previews:
 cd docs-site && npm ci && npm run build
 ```
 
+**Performance.** `just bench` prints reference values for startup, memory, frame time and latency. `just bench-compare [ref]` (Linux) builds `ref` (default: the newest `v*` tag before `HEAD`) and alternates it with this checkout on one machine. A metric is `SLOWER` only when it exceeds both an absolute and a relative margin in 3 of 4 pairs, and again on one retry. Exit status 1 means a possible slowdown (re-run on an idle machine), 2 means a measurement of this checkout is incomplete; an `incomparable` probe failed only on the reference and does not fail the run.
+
 ## Guidelines
 
 - Keep process sandboxing, trust checks, session persistence, and credential isolation in Rust; keep high-level agent, tool, provider, and UI behavior in built-in Lua plugins (`crates/mare-plugin/preset/`) using public `mare.*` and service APIs.
