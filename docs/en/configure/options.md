@@ -26,7 +26,7 @@ Plugin options are set with `mare.plugin("name", { ... })`; `/config` shows ever
 | `keys` | table |  | key -&gt; action shorthand |
 | `logo` | union |  | startup logo on a new session: true (pixel logo) \| false \| "compact" (one line) |
 | `lua_memory_mb` | integer | `512` | **Invocation only.** Lua VM memory limit in MiB (0 disables the limit). CLI/env only: --set lua_memory_mb=… or MARE_LUA_MEMORY_MB (the VM memory limit is applied before init.lua, so a value written in init.lua has no effect) |
-| `markdown` | table |  | Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false } |
+| `markdown` | table |  | Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false, math = true } |
 | `model` | string |  | model as provider/id |
 | `models` | table |  | per-model overrides |
 | `net` | table | `{ fake_ip = "off" }` | network authorization: { fake_ip = "off"\|"auto" } ("off" default; "auto" recognizes fake-IP 198.18.0.0/15 resolution shape and relaxes non-public checks for it) |

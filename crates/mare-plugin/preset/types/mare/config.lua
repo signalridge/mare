@@ -25,7 +25,7 @@
 ---@field keys? table<string, string|false> key -> action shorthand
 ---@field logo? boolean|"compact" startup logo on a new session: true (pixel logo) | false | "compact" (one line)
 ---@field lua_memory_mb? integer Lua VM memory limit in MiB (0 disables the limit). CLI/env only: --set lua_memory_mb=… or MARE_LUA_MEMORY_MB (the VM memory limit is applied before init.lua, so a value written in init.lua has no effect)
----@field markdown? table Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false }
+---@field markdown? table Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false, math = true }
 ---@field model? string model as provider/id
 ---@field models? table<string, table> per-model overrides
 ---@field net? table network authorization: { fake_ip = "off"|"auto" } ("off" default; "auto" recognizes fake-IP 198.18.0.0/15 resolution shape and relaxes non-public checks for it)

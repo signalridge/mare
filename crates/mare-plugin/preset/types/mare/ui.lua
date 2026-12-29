@@ -268,7 +268,7 @@ function ui.Logo:compact(info) end
 function ui.icon_set() end
 --- Update interface-shell theme & glyph data (omitted fields stay unchanged; `glyphs = false`
 --- restores the built-in spinner glyphs).
----@param opts? {border?: "rounded"|"single"|"double"|"thick"|"hidden", icons?: "nerd"|"unicode"|"ascii", glyphs?: false|string[]|{frames?: string[], still?: string}, markdown?: {glyphs?: table<string, string>, code_line_numbers?: boolean}}
+---@param opts? {border?: "rounded"|"single"|"double"|"thick"|"hidden", icons?: "nerd"|"unicode"|"ascii", glyphs?: false|string[]|{frames?: string[], still?: string}, markdown?: {glyphs?: table<string, string>, code_line_numbers?: boolean, math?: boolean}}
 function ui.set_theme_data(opts) end
 --- The working line: `render(info)` returns a node (usually a Row of Frames) or nil
 --- to engage the core's generic text fallback. info = { label, detail?, secs, hints = {…},

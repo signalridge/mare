@@ -124,6 +124,18 @@ pub(super) fn top_label_row(avail: usize, label: &str, st: &CodeCardStyle) -> Op
 }
 
 impl Renderer<'_> {
+    /// Inline code: no backticks, one plain space of padding on both sides.
+    pub(super) fn inline_code(&mut self, text: &str) {
+        if self.image.is_some() {
+            return;
+        }
+        let st = self.style().patch(self.st("md.code"));
+        if self.inline.is_empty() {
+            self.inline.push(Line::empty());
+        }
+        self.inline.last_mut().unwrap().push(Span::styled(format!(" {text} "), st));
+    }
+
     /// A code block as a card: `code_bg` rows between `▄` / `▀` edges, the language
     /// top right (`lang ⋯` while it streams) on its own row, optional line numbers; rows are
     /// wrapped only with [`CodeCardStyle::wrap`] (fullscreen), the terminal wraps them otherwise.
