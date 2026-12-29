@@ -53,7 +53,7 @@ mare 写入的运行时状态。可重建的会话索引在下表单独标明；
 | `crashes/<timestamp>/report.txt` | 脱敏的崩溃报告，在 panic 导致 mare 结束时写入。 |
 | `history.jsonl` | 编辑器的提示词历史。设置 `prompt_history = "memory"` 或在 `--no-session` 运行中不写入。 |
 | `lua-history` | Lua 控制台的历史。`--no-session` 运行中不写入；`lua-console` 的 `history_max = 0` 可关闭它。 |
-| `permissions.json` | 你从审批提示中保存的权限规则。`permissions.json.lock` 保护写入。 |
+| `permissions.json` | 你从审批提示中保存的权限规则；用 `/permission rules` 撤销。`permissions.json.lock` 保护写入。 |
 | `news.json` | 包动态状态。 |
 | `models-cache/<provider>.json` | 由 `mare model refresh` 获取的模型列表。 |
 | `skills-cache/*.json` | 技能发现缓存。 |

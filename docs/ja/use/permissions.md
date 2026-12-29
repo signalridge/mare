@@ -24,7 +24,7 @@ mare --yolo                          # same as --permission full-access
 mare.plugin("permissions", { preset = "auto" })
 ```
 
-セッション内では、`/permission` でピッカーが開き、`/permission read-only` (または `auto`、`full-access`) で直接切り替えられます。`Shift+Tab` は `read-only` → `auto` → `full-access` → `read-only` の順に循環します。`/yolo` は `full-access` に切り替えます。mare は確認を求めます。`/permission log` は何がどう決定されたかとその理由を表示し、`/permission caps` はこのマシンのサンドボックスバックエンドが強制できることを表示します。セッションはプリセットを記録するため、再開すると復元されます。
+セッション内では、`/permission` でピッカーが開き、`/permission read-only` (または `auto`、`full-access`) で直接切り替えられます。`Shift+Tab` は `read-only` → `auto` → `full-access` → `read-only` の順に循環します。`/yolo` は `full-access` に切り替えます。mare は確認を求めます。`/permission log` は何がどう決定されたかとその理由を表示し、`/permission caps` はこのマシンのサンドボックスバックエンドが強制できることを表示し、`/permission rules` は[保存したルールを一覧表示して取り消します](#ルールの確認と取り消し)。セッションはプリセットを記録するため、再開すると復元されます。
 
 信頼されていないプロジェクト (後述) では、明示的な CLI フラグプリセット (`--permission` または `--yolo`) が最優先されます。これらが指定されていない場合、通常の `preset` (`--set plugins.permissions.preset=...` による指定を含む) ではなく設定可能な `untrusted_preset` (既定は `read-only`) で起動し、プロジェクトの信頼が取り消された場合もその上限までダウングレードされます。未信頼ディレクトリでは、`Shift+Tab` で `read-only` へ下げる操作 (`full-access` からなど) はそのまま直接切り替わりますが、次の候補が `auto` または `full-access` になる場合は 1 回のキー押下で昇格させず、現在のプリセットを選択した状態で `/permission` と同じピッカーを開きます。`Esc` を押すと現在のプリセットのまま変わりません。明示的に `auto` を選ぶとそのセッションに適用され、`full-access` を選ぶと引き続き確認が求められます。いずれの切り替えもプロジェクトの信頼状態は変更しません。
 
@@ -63,6 +63,14 @@ Linux (bubblewrap) と macOS (Seatbelt) では、制限下のコマンドは標�
 `Esc` は呼び出しを拒否し、ターンは続行します。承認ダイアログを開いたまま `Ctrl+T` (`select.transcript`) を押すと、保留中の承認を破棄・回答せずにトランスクリプト全体を確認でき、`Esc`、`q`、または `Ctrl+T` で元の承認ダイアログに戻ります。追加のサンドボックス権限の要求では、選択肢は「このターンの間」か「このセッションの間」になります。一度に表示される承認は 1 つだけです。
 
 呼び出しがサブエージェントによるものである場合、ダイアログにその名前が表示されます。サブエージェントは起動時点で親の有効なプリセットとサンドボックスを継承します。親を厳しくすると実行中のサブエージェントにも即時に反映され、親を緩める変更 (例: `full-access` への切り替え) は未固定サブエージェントの続行 (`subagent_steer`) 時にプリセットとサンドボックス上限を再同期し、親側での承認判定にも現在のプリセットを反映します。明示的な読み取り専用サブエージェントは引き続き制限されます ([サブエージェントとサイドスレッド](subagents.md#権限の継承と親セッション変更時のルール) を参照)。
+
+### ルールの確認と取り消し
+
+`/permission rules` は、セッションが終わっても残る権限ルールを一覧表示します。"Allow and remember" で保存したルール、設定に書いたルール、プラグインが追加したルール (プラグイン名付き) です。`/permission` のピッカーで `Ctrl+G` を押しても同じ一覧が開きます。
+
+保存したルールの上で `Enter` または `Ctrl+D` を押すと取り消せます。mare は確認を求めます。すべての mare セッションは、再起動しなくても次のツール呼び出しからそのルールを使わなくなります。"Allow for this session" の承認は別に扱われ、ここには表示されず、有効なままです。ルールファイルを読み取れない場合は、一覧に理由が表示され、mare はファイルを変更しません。
+
+設定とプラグインのルールは、ここでは読み取り専用です。設定を編集するか、プラグインを無効にしてください。対話型 UI がない場合、このコマンドは一覧をテキストで出力します。この一覧がモデルに送られることはありません。
 
 ### 追加権限の申請
 
@@ -127,7 +135,7 @@ mare.plugin("permissions", {
 })
 ```
 
-`decision` は `allow`、`prompt` (常に確認)、`forbidden` (常に拒否) のいずれかで、各ルールには少なくとも 1 つの条件 (`argv`、`tool`、`path`、`op`) が必要です (`tool` と `argv` の併用、および `path`/`op` と `argv` の併用はできません)。複数のルールが一致した場合は、最も厳しいものが優先されます (`forbidden`、`prompt`、`allow` の順)。任意のフィールドは、`path` (パスグロブ)、`op` (`"read"`、`"write"`、`"create"`、`"delete"`)、`cwd` (`~/src/**` のようなグロブ)、`scope` (`"all"`、`"danger-full-access"`、`"network"`、`"workspace-write"`、`"network:<...>"`、`write:<path>`)、`deny_args`、`justification`、`name`、`description`、`expires` (`"session"` または `"never"`) です。"Allow and remember" で保存されたルールは `~/.local/state/mare/permissions.json` にあり、複数のセッションが安全に共有できます。このファイルを編集するか、`rules_file` を設定して場所を移動できます。
+`decision` は `allow`、`prompt` (常に確認)、`forbidden` (常に拒否) のいずれかで、各ルールには少なくとも 1 つの条件 (`argv`、`tool`、`path`、`op`) が必要です (`tool` と `argv` の併用、および `path`/`op` と `argv` の併用はできません)。複数のルールが一致した場合は、最も厳しいものが優先されます (`forbidden`、`prompt`、`allow` の順)。任意のフィールドは、`path` (パスグロブ)、`op` (`"read"`、`"write"`、`"create"`、`"delete"`)、`cwd` (`~/src/**` のようなグロブ)、`scope` (`"all"`、`"danger-full-access"`、`"network"`、`"workspace-write"`、`"network:<...>"`、`write:<path>`)、`deny_args`、`justification`、`name`、`description`、`expires` (`"session"` または `"never"`) です。"Allow and remember" で保存されたルールは `~/.local/state/mare/permissions.json` にあり、複数のセッションが安全に共有できます。`/permission rules` で確認または取り消しができ、`rules_file` を設定するとファイルの場所を移動できます。
 
 ## プロジェクトの信頼
 

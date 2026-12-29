@@ -53,7 +53,7 @@ Runtime state written by mare. Rebuildable session indexes are marked below. Kee
 | `crashes/<timestamp>/report.txt` | A redacted crash report, written when a panic ends mare. |
 | `history.jsonl` | Prompt history for the editor. Not written with `prompt_history = "memory"` or in a `--no-session` run. |
 | `lua-history` | History of the Lua console. Not written in a `--no-session` run; `lua-console`'s `history_max = 0` turns it off. |
-| `permissions.json` | Permission rules you saved from approval prompts. `permissions.json.lock` guards writes. |
+| `permissions.json` | Permission rules you saved from approval prompts; revoke them with `/permission rules`. `permissions.json.lock` guards writes. |
 | `news.json` | Package news state. |
 | `models-cache/<provider>.json` | Model lists fetched by `mare model refresh`. |
 | `skills-cache/*.json` | Cached skill discovery metadata. |
