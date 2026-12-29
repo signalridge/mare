@@ -1,9 +1,12 @@
-//! The interface language: when the `locale` option takes effect. No shipped string is pinned.
+//! The interface language: when the `locale` option takes effect, and that it never reaches the
+//! model. Translations themselves are data (`scripts/check_i18n.py`); no shipped string is pinned.
 
+use mare_tui::tty::{KeyCode, Modifiers};
 use mlua::LuaSerdeExt;
 use serde_json::{Value, json};
 
 use crate::common::*;
+use crate::suite::tui::Term;
 
 /// A user plugin with dictionaries for two languages, which writes what `app/ready` sees to the
 /// `prompt` option, ahead of every other listener.
@@ -149,6 +152,74 @@ async fn the_language_comes_from_the_option_then_the_first_locale_variable() {
         )
         .await;
         h.shutdown().await;
+    })
+    .await
+}
+
+fn sse(item: Value) -> Resp {
+    let done =
+        json!({ "type": "response.completed", "response": { "usage": { "input_tokens": 5, "output_tokens": 1 } } });
+    Resp::sse(format!("data: {}\n\ndata: {done}\n\n", json!({ "type": "response.output_item.done", "item": item })))
+}
+
+/// The request bodies of a turn whose tool call is denied in the approval prompt, and that prompt.
+async fn denied_turn(locale: &str) -> (Vec<String>, String) {
+    let server = MockServer::start().await;
+    server.route(
+        "/openai/responses",
+        vec![
+            sse(json!({ "type": "function_call", "call_id": "call_1", "name": "write",
+                "arguments": "{\"path\":\"a.txt\",\"content\":\"A\"}" })),
+            sse(json!({ "type": "message", "role": "assistant",
+                "content": [{ "type": "output_text", "text": "ANSWERED" }] })),
+        ],
+    );
+    let mut env = TestEnv::new().await;
+    env.set_var("OPENAI_API_KEY", "test-openai");
+    let (home, cwd) = (env.home.path().display().to_string(), env.cwd.display().to_string());
+    let config = json!({
+        "locale": locale,
+        "model": "openai/gpt-6.1-terra",
+        "plugins": {
+            "locale-default": { "enabled": true },
+            "provider-openai": { "base_url": format!("{}/openai", server.base), "transport": "http" },
+            "permissions": { "enabled": true, "preset": "read-only" },
+        }
+    });
+    let mut term = Term::in_env(env, json!([]), config, json!({ "no_session": true }), 100, 30).await;
+    term.submit("write a").await;
+    term.until("the approval prompt", |s| s.contains("(n)")).await;
+    let prompt = term.screen();
+    term.key(KeyCode::Char('n'), Modifiers::NONE);
+    term.until("the reason input", |s| !s.contains("(n)")).await;
+    term.key(KeyCode::Enter, Modifiers::NONE);
+    term.idle().await;
+    let bodies = server
+        .requests()
+        .iter()
+        .filter(|request| request.path == "/openai/responses")
+        .map(|request| {
+            let mut body = request.json();
+            body.as_object_mut().unwrap().remove("prompt_cache_key"); // the session id
+            body.to_string().replace(&home, "<home>").replace(&cwd, "<cwd>")
+        })
+        .collect();
+    (bodies, prompt)
+}
+
+/// Model-facing text stays English: system prompt, tools and a denied call's result are the same
+/// under another interface language.
+#[tokio::test]
+async fn the_locale_does_not_change_model_requests() {
+    crate::suite::tui::local(async {
+        let (english, prompt) = denied_turn("en").await;
+        let (chinese, translated) = denied_turn("zh-CN").await;
+        assert!(
+            prompt.contains("Deny") && !translated.contains("Deny"),
+            "the prompt follows the locale:\n{translated}"
+        );
+        assert_eq!(english.len(), 2, "{english:?}");
+        assert_eq!(english, chinese);
     })
     .await
 }

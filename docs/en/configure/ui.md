@@ -165,6 +165,18 @@ Background-probed segments: `changes` (`git status`), `pr` (`gh pr view`), and e
 
 To add a segment from your own plugin, use the `ui` service: `ctx.ui:status(id, { align = "right", order = 20, render = function() ... end })`. See [Writing a plugin](../extend/writing-a-plugin.md).
 
+## Language
+
+mare follows your system language: the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set. English, Simplified Chinese (`zh-CN`) and Japanese (`ja`) are built in; any other language shows English. To choose one yourself, set the `locale` option, in `/config` or in `init.lua`:
+
+```lua
+mare.o.locale = "ja"   -- "auto" (default), "en", "zh-CN", "ja"
+```
+
+`MARE_LOCALE=ja mare` does the same for one run. On Windows, and wherever those variables are not set, set `locale`.
+
+The project trust prompt, the approval prompts and the desktop notifications are translated so far; the rest of the interface is in English. The language never changes what the model sees, command and option names, logs, or `--json` and RPC output. The model answers in the language you write in.
+
 ## Other appearance options
 
 | Option | Values | Effect |

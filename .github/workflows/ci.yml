@@ -299,6 +299,11 @@ jobs:
         run: |
           python3 scripts/check_file_size.py --self-test
           python3 scripts/check_file_size.py
+      - if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true'
+        name: Interface translations
+        run: |
+          python3 scripts/check_i18n.py --self-test
+          python3 scripts/check_i18n.py
       - run: python3 scripts/ci_plan.py --self-test
       - run: python3 scripts/check_release_gate.py --self-test
       - run: python3 scripts/release_manifests.py --self-test
@@ -378,6 +383,10 @@ jobs:
         run: |
           python3 scripts/check_file_size.py --self-test
           python3 scripts/check_file_size.py
+      - name: Interface translations
+        run: |
+          python3 scripts/check_i18n.py --self-test
+          python3 scripts/check_i18n.py
 
   build-linux-tests:
     name: build tests (ubuntu-latest)

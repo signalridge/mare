@@ -94,6 +94,7 @@ With `transport = "auto"`, OpenAI requests use a WebSocket on the official endpo
 | `COLUMNS` | Width fallback in plain (`TERM=dumb`) mode. |
 | `MARE_NERD_FONT`, `NERD_FONT` | `1` selects the Nerd Font icon set. |
 | `LC_ALL`, `LC_CTYPE`, `LANG` | The first one set decides whether the locale is UTF-8. |
+| `LC_ALL`, `LC_MESSAGES`, `LANG` | The first one set chooses the interface language while the `locale` option is `auto` (see [Language](../configure/ui.md#language)). |
 | `MARE_WIDTH_METHOD` | Forces how character width is measured: `unicode` or `wcwidth`. |
 | `MARE_NO_TERM_PROBE` | When set, skips all startup terminal queries, including background color and capability probes. |
 | `MARE_NO_OSC11` | When set, skips only the OSC 11 background-color query; other capability probes still run. |

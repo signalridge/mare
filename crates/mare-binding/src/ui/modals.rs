@@ -1,5 +1,6 @@
 //! Modal prompts (`select`, `approve`, `input`, `editor`, `questions`) and cancellation helpers.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -8,6 +9,7 @@ use mlua::{Lua, LuaSerdeExt, Table, Value};
 use tokio::sync::oneshot;
 
 use mare_shared::cancel::cancel_or_pending;
+use mare_shared::i18n::{Bound, CORE_NS};
 use mare_shared::lua::reg;
 use mare_shared::style::Span;
 use mare_shared::ui::Dismissed;
@@ -272,13 +274,14 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             let amendment_desc = snapshot.amendment_description.clone();
             let is_subagent = snapshot.origin.is_some();
             let has_wider_session_scope = has_wider_session_scope(&snapshot);
-            let allow_session_label = allow_session_choice_label(&snapshot);
+            let tx = s.i18n.bind(CORE_NS);
+            let allow_session_label = allow_session_choice_label(&snapshot, tx);
             let theme = s.theme.read().unwrap().clone();
             let preview = match t.get::<Value>("preview")? {
                 Value::Nil => None,
                 v => node_from(&theme, v).ok(),
             };
-            let (title, body) = build_approval_presentation(&snapshot, &raw_choices, preview.is_some());
+            let (title, body) = build_approval_presentation(&snapshot, &raw_choices, preview.is_some(), tx);
             let arguments = snapshot.arguments;
             let mut choices = Vec::new();
             let mut items = Vec::new();
@@ -286,73 +289,61 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             let mut by_key: HashMap<char, String> = HashMap::new();
             for choice in raw_choices {
                 let (label, detail, key_char, key_label) = match choice.as_str() {
-                    "allow" => (
-                        if scoped { "Allow requested access for this turn (y)" } else { "Allow once (y)" }.to_string(),
-                        if scoped { Some("reused by later commands until this turn ends".to_string()) } else { None },
+                    "allow" if scoped => (
+                        tx.tr("Allow requested access for this turn (y)"),
+                        Some(tx.tr("reused by later commands until this turn ends")),
                         Some('y'),
-                        if scoped { "this turn" } else { "allow once" }.to_string(),
+                        tx.tr("this turn"),
                     ),
+                    "allow" => (tx.tr("Allow once (y)"), None, Some('y'), tx.tr("allow once")),
                     "allow_session" => (
-                        allow_session_label.to_string(),
-                        if scoped {
-                            Some("reused by later commands until session ends or permissions change".to_string())
-                        } else {
-                            None
-                        },
+                        allow_session_label.clone(),
+                        scoped.then(|| tx.tr("reused by later commands until session ends or permissions change")),
                         Some('a'),
-                        "this session".to_string(),
+                        tx.tr("this session"),
                     ),
-                    "allow_amend" => (
-                        format!(
-                            "Allow and remember (A): {}",
-                            amendment_desc
-                                .as_deref()
-                                .map(|d| mare_shared::ansi::display_label(d, true))
-                                .unwrap_or_else(|| "this rule".to_string())
-                        ),
-                        None,
-                        Some('A'),
-                        "remember".to_string(),
-                    ),
-                    "deny" => (
-                        if is_subagent {
-                            "Deny, and tell the model why (n) — affects only this subagent"
-                        } else {
-                            "Deny, and tell the model why (n)"
-                        }
-                        .to_string(),
+                    "allow_amend" => {
+                        let rule = amendment_desc
+                            .as_deref()
+                            .map(|d| mare_shared::ansi::display_label(d, true))
+                            .unwrap_or_else(|| tx.tr("this rule").into_owned());
+                        let label = tx.trf("Allow and remember (A): {rule}", &[("rule", &rule)]);
+                        (label.into(), None, Some('A'), tx.tr("remember"))
+                    }
+                    "deny" if is_subagent => (
+                        tx.tr("Deny, and tell the model why (n) — affects only this subagent"),
                         None,
                         Some('n'),
-                        "deny".to_string(),
+                        tx.tr("deny"),
                     ),
-                    "abort" => (
-                        if is_subagent {
-                            "Deny and stop this turn (ctrl+c) — stops only this subagent"
-                        } else {
-                            "Deny and stop this turn (ctrl+c)"
-                        }
-                        .to_string(),
-                        None,
-                        None,
-                        "deny and stop".to_string(),
-                    ),
+                    "deny" => (tx.tr("Deny, and tell the model why (n)"), None, Some('n'), tx.tr("deny")),
+                    // no key: Ctrl+C is the core's
+                    "abort" if is_subagent => {
+                        (tx.tr("Deny and stop this turn (ctrl+c) — stops only this subagent"), None, None, "".into())
+                    }
+                    "abort" => (tx.tr("Deny and stop this turn (ctrl+c)"), None, None, "".into()),
                     other => return Err(mlua::Error::runtime(format!("invalid approval choice: {other}"))),
                 };
                 choices.push(choice.clone());
-                items.push(SelectItem { label, detail, preview: preview.clone(), ..Default::default() });
+                items.push(SelectItem {
+                    label: label.into_owned(),
+                    detail: detail.map(Cow::into_owned),
+                    preview: preview.clone(),
+                    ..Default::default()
+                });
                 if let Some(key_char) = key_char {
                     keys.push(mare_shared::ui::SelectKey::new(key_char, key_label));
                     by_key.insert(key_char, choice);
                 }
             }
             // Ctrl+C is reserved by the core and interrupts the modal before key dispatch.
-            keys.push(mare_shared::ui::SelectKey::new('\u{3}', "interrupt"));
+            keys.push(mare_shared::ui::SelectKey::new('\u{3}', tx.tr("interrupt")));
             let cancel = crate::task::checked_token(&t)?;
             if !s.can_respond() || cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
                 return Ok((None::<String>, None::<String>));
             }
             let modal_id = s.next_id.fetch_add(1, Ordering::Relaxed);
-            let (tx, rx) = oneshot::channel();
+            let (reply_tx, rx) = oneshot::channel();
             let approval_subagent_id = snapshot
                 .origin
                 .as_ref()
@@ -370,7 +361,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 items,
                 selected: 0,
                 multi: false,
-                accept_label: Some("confirm".into()),
+                accept_label: Some(tx.tr("confirm").into_owned()),
                 allow_search: false,
                 filter: String::new(),
                 tabs: vec![],
@@ -380,7 +371,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 body,
                 vim: false,
                 highlight: None,
-                reply: tx,
+                reply: reply_tx,
                 token: 0,
                 modal_id,
                 approval: true,
@@ -584,7 +575,7 @@ pub fn non_empty_str<'a>(obj: &'a serde_json::Value, key: &str) -> Option<&'a st
 
 /// Format subagent origin into `(primary_name, requester_detail)` without repeating identical
 /// label/phase/task segments (e.g. when a subagent has only a description).
-fn format_origin(origin: &serde_json::Value) -> (String, String) {
+fn format_origin(origin: &serde_json::Value, tx: Bound<'_>) -> (String, String) {
     let clean = |s: &str| mare_shared::ansi::display_label(s, true);
     let primary = non_empty_str(origin, "label")
         .or_else(|| non_empty_str(origin, "name"))
@@ -592,7 +583,7 @@ fn format_origin(origin: &serde_json::Value) -> (String, String) {
         .or_else(|| non_empty_str(origin, "subagent_id"))
         .map(clean)
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "sub-agent".to_string());
+        .unwrap_or_else(|| tx.tr("sub-agent").into_owned());
     let mut parts = vec![primary.clone()];
     let mut push_unique = |part: String| {
         if !part.is_empty() && !parts.iter().any(|existing| existing == &part) {
@@ -600,7 +591,7 @@ fn format_origin(origin: &serde_json::Value) -> (String, String) {
         }
     };
     if let Some(run_id) = non_empty_str(origin, "run_id") {
-        push_unique(format!("run {}", clean(run_id)));
+        push_unique(tx.trf("run {id}", &[("id", &clean(run_id))]));
     }
     if let Some(phase) = non_empty_str(origin, "phase") {
         push_unique(clean(phase));
@@ -618,30 +609,34 @@ fn format_origin(origin: &serde_json::Value) -> (String, String) {
     (primary, detail)
 }
 
-fn format_approval_duration(snapshot: &crate::approval::Snapshot, raw_choices: &[String]) -> String {
+fn format_approval_duration(snapshot: &crate::approval::Snapshot, raw_choices: &[String], tx: Bound<'_>) -> String {
     let has = |name: &str| raw_choices.iter().any(|c| c == name);
-    let session_label = if snapshot.origin.is_some() {
-        "this subagent session (a, until subagent ends or until the permission preset changes)"
-    } else {
-        "this session (a, until session ends or until the permission preset changes)"
-    };
     let mut scopes = Vec::new();
     if has("allow") {
-        scopes.push(if snapshot.scoped { "this turn (y, expires on turn end)" } else { "once (y, this call)" });
+        scopes.push(if snapshot.scoped {
+            tx.tr("this turn (y, expires on turn end)")
+        } else {
+            tx.tr("once (y, this call)")
+        });
     }
     if has("allow_session") {
-        scopes.push(session_label);
+        scopes.push(if snapshot.origin.is_some() {
+            tx.tr("this subagent session (a, until subagent ends or until the permission preset changes)")
+        } else {
+            tx.tr("this session (a, until session ends or until the permission preset changes)")
+        });
     }
     if has("allow_amend") {
-        scopes.push("remember rule (A)");
+        scopes.push(tx.tr("remember rule (A)"));
     }
     if scopes.is_empty() {
-        return "none".to_string();
+        return tx.tr("none").into_owned();
     }
+    let scopes = scopes.join(" · ");
     if snapshot.protected_arguments {
-        return format!("{} (protected arguments: once only)", scopes.join(" · "));
+        return tx.trf("{scope} (protected arguments: once only)", &[("scope", &scopes)]);
     }
-    scopes.join(" · ")
+    scopes
 }
 
 /// A non-`all` `sandbox_permissions` escalation on a shell tool is merged into
@@ -656,11 +651,11 @@ fn has_additional_permissions(snapshot: &crate::approval::Snapshot) -> bool {
         || snapshot.arguments.get("additional_permissions").is_some_and(serde_json::Value::is_object)
 }
 
-fn snapshot_command(snapshot: &crate::approval::Snapshot) -> Option<std::borrow::Cow<'_, str>> {
+fn snapshot_command(snapshot: &crate::approval::Snapshot) -> Option<Cow<'_, str>> {
     if let Some(argv) = snapshot.command_argv.as_deref()
         && let Some(joined) = crate::approval::format_argv(argv)
     {
-        return Some(std::borrow::Cow::Owned(joined));
+        return Some(Cow::Owned(joined));
     }
     snapshot
         .command
@@ -668,7 +663,7 @@ fn snapshot_command(snapshot: &crate::approval::Snapshot) -> Option<std::borrow:
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or_else(|| non_empty_str(&snapshot.arguments, "command"))
-        .map(std::borrow::Cow::Borrowed)
+        .map(Cow::Borrowed)
 }
 
 fn snapshot_requested_access(snapshot: &crate::approval::Snapshot) -> Option<&str> {
@@ -687,34 +682,34 @@ fn has_wider_session_scope(snapshot: &crate::approval::Snapshot) -> bool {
     has_additional_permissions(snapshot) || reusable_sandbox_scope(&snapshot.arguments).is_some()
 }
 
-fn allow_session_choice_label(snapshot: &crate::approval::Snapshot) -> &'static str {
+fn allow_session_choice_label(snapshot: &crate::approval::Snapshot, tx: Bound<'_>) -> Cow<'static, str> {
     if let Some(kind) = snapshot.approval_scope.as_ref().and_then(|s| s.get("kind")).and_then(serde_json::Value::as_str)
     {
         return match kind {
-            "scoped_subagent" => "Allow requested access for this subagent session (a)",
-            "scoped" => "Allow requested access for this session (a)",
-            "additional_permissions" => "Allow call & requested access for this session (a)",
-            "sandbox_permissions" => "Allow command & requested access for this session (a)",
-            "exact_command" => "Allow this exact command for this session (a)",
-            _ => "Allow this exact call for this session (a)",
+            "scoped_subagent" => tx.tr("Allow requested access for this subagent session (a)"),
+            "scoped" => tx.tr("Allow requested access for this session (a)"),
+            "additional_permissions" => tx.tr("Allow call & requested access for this session (a)"),
+            "sandbox_permissions" => tx.tr("Allow command & requested access for this session (a)"),
+            "exact_command" => tx.tr("Allow this exact command for this session (a)"),
+            _ => tx.tr("Allow this exact call for this session (a)"),
         };
     }
     let is_subagent = snapshot.origin.is_some();
     let has_command = snapshot_command(snapshot).is_some();
     if snapshot.scoped {
         if is_subagent {
-            "Allow requested access for this subagent session (a)"
+            tx.tr("Allow requested access for this subagent session (a)")
         } else {
-            "Allow requested access for this session (a)"
+            tx.tr("Allow requested access for this session (a)")
         }
     } else if has_additional_permissions(snapshot) {
-        "Allow call & requested access for this session (a)"
+        tx.tr("Allow call & requested access for this session (a)")
     } else if reusable_sandbox_scope(&snapshot.arguments).is_some() {
-        "Allow command & requested access for this session (a)"
+        tx.tr("Allow command & requested access for this session (a)")
     } else if has_command {
-        "Allow this exact command for this session (a)"
+        tx.tr("Allow this exact command for this session (a)")
     } else {
-        "Allow this exact call for this session (a)"
+        tx.tr("Allow this exact call for this session (a)")
     }
 }
 
@@ -765,6 +760,7 @@ fn build_approval_presentation(
     snapshot: &crate::approval::Snapshot,
     raw_choices: &[String],
     has_preview: bool,
+    tx: Bound<'_>,
 ) -> (String, Vec<String>) {
     let clean_one = |s: &str| mare_shared::ansi::display_label(s, true);
     let clean_multi = |s: &str| mare_shared::ansi::display_label(s, false);
@@ -777,20 +773,20 @@ fn build_approval_presentation(
         None => tool_name.clone(),
     };
     let title = if let Some(origin) = snapshot.origin.as_ref() {
-        let (primary, requester_detail) = format_origin(origin);
-        body.push(format!("Requester: Subagent {requester_detail}"));
-        format!("Subagent · {primary} — Allow {title_subject}?")
+        let (primary, requester_detail) = format_origin(origin, tx);
+        body.push(tx.trf("Requester: Subagent {requester}", &[("requester", &requester_detail)]));
+        tx.trf("Subagent · {name} — Allow {subject}?", &[("name", &primary), ("subject", &title_subject)])
     } else {
-        body.push("Requester: Main session".to_string());
-        format!("Allow {title_subject}?")
+        body.push(tx.tr("Requester: Main session").into_owned());
+        tx.trf("Allow {subject}?", &[("subject", &title_subject)])
     };
 
     let clean_call_id = snapshot.call_id.as_deref().map(clean_one).filter(|s| !s.is_empty());
     let tool_line = match (snapshot.via_call_tool, clean_call_id.as_deref()) {
-        (true, Some(id)) => format!("Tool: {tool_name} (via call_tool, call {id})"),
-        (true, None) => format!("Tool: {tool_name} (via call_tool)"),
-        (false, Some(id)) => format!("Tool: {tool_name} (call {id})"),
-        (false, None) => format!("Tool: {tool_name}"),
+        (true, Some(id)) => tx.trf("Tool: {tool} (via call_tool, call {id})", &[("tool", &tool_name), ("id", id)]),
+        (true, None) => tx.trf("Tool: {tool} (via call_tool)", &[("tool", &tool_name)]),
+        (false, Some(id)) => tx.trf("Tool: {tool} (call {id})", &[("tool", &tool_name), ("id", id)]),
+        (false, None) => tx.trf("Tool: {tool}", &[("tool", &tool_name)]),
     };
     body.push(tool_line);
 
@@ -799,21 +795,21 @@ fn build_approval_presentation(
         non_empty_str(&snapshot.arguments, "path").or_else(|| non_empty_str(&snapshot.arguments, "file_path"));
     if let Some(path) = shown_path {
         showed_specific_args = true;
-        body.push(format!("Path: {}", clean_one(path)));
+        body.push(tx.trf("Path: {path}", &[("path", &clean_one(path))]));
     }
     let shown_cwd = snapshot.cwd.as_deref().filter(|s| !s.is_empty());
     let hide_cwd_for_preview = has_preview && snapshot.preview_shows_cwd;
     if let Some(cwd) = shown_cwd
         && !hide_cwd_for_preview
     {
-        body.push(format!("Directory: {}", clean_one(cwd)));
+        body.push(tx.trf("Directory: {path}", &[("path", &clean_one(cwd))]));
     }
     if let Some(cmd) = clean_cmd.as_deref() {
         showed_specific_args = true;
         if !has_preview {
             let mut lines = cmd.lines();
             if let Some(first) = lines.next() {
-                body.push(format!("Command: {first}"));
+                body.push(tx.trf("Command: {command}", &[("command", first)]));
                 for cont in lines {
                     body.push(format!("  {cont}"));
                 }
@@ -821,11 +817,11 @@ fn build_approval_presentation(
         }
     }
     if let Some(scope) = snapshot_requested_access(snapshot) {
-        body.push(format!("Requested access: {}", clean_one(scope)));
+        body.push(tx.trf("Requested access: {access}", &[("access", &clean_one(scope))]));
     }
     let shown_url = non_empty_str(&snapshot.arguments, "url");
     if let Some(url) = shown_url {
-        body.push(format!("URL: {}", clean_one(url)));
+        body.push(tx.trf("URL: {url}", &[("url", &clean_one(url))]));
     }
     let perms = snapshot
         .requested_permissions
@@ -833,11 +829,11 @@ fn build_approval_presentation(
         .and_then(serde_json::Value::as_object)
         .or_else(|| snapshot.arguments.get("additional_permissions").and_then(serde_json::Value::as_object));
     if let Some(additional) = perms {
-        for (field, heading) in [("read", "Read paths:"), ("write", "Write paths:")] {
+        for (field, heading) in [("read", tx.tr("Read paths:")), ("write", tx.tr("Write paths:"))] {
             if let Some(paths) = additional.get(field).and_then(serde_json::Value::as_array)
                 && !paths.is_empty()
             {
-                body.push(heading.to_string());
+                body.push(heading.into_owned());
                 for item in paths {
                     if let Some(p) = item.as_str().filter(|s| !s.is_empty()) {
                         body.push(format!("  - {}", clean_one(p)));
@@ -847,12 +843,12 @@ fn build_approval_presentation(
         }
         match additional.get("network") {
             Some(serde_json::Value::Bool(true)) => {
-                body.push("Network: all hosts".to_string());
+                body.push(tx.tr("Network: all hosts").into_owned());
             }
             Some(serde_json::Value::Array(hosts)) if !hosts.is_empty() => {
                 let list: Vec<String> = hosts.iter().filter_map(serde_json::Value::as_str).map(clean_one).collect();
                 if !list.is_empty() {
-                    body.push(format!("Network: {}", list.join(", ")));
+                    body.push(tx.trf("Network: {hosts}", &[("hosts", &list.join(", "))]));
                 }
             }
             _ => {}
@@ -867,13 +863,13 @@ fn build_approval_presentation(
             exclude.push("scope");
         }
         if let Some(arg_summary) = format_generic_arguments(&snapshot.arguments, &exclude) {
-            body.push(format!("Arguments: {}", clean_one(&arg_summary)));
+            body.push(tx.trf("Arguments: {arguments}", &[("arguments", &clean_one(&arg_summary))]));
         }
     }
 
     let justification = non_empty_str(&snapshot.arguments, "justification");
     if let Some(j) = justification {
-        body.push(format!("Purpose: {}", clean_one(j)));
+        body.push(tx.trf("Purpose: {purpose}", &[("purpose", &clean_one(j))]));
     }
     let reason_parts: Vec<String> = match snapshot.reason_details.as_deref() {
         Some(details) => {
@@ -884,15 +880,15 @@ fn build_approval_presentation(
         }
     };
     if !reason_parts.is_empty() {
-        body.push(format!("Reason: {}", reason_parts.join(" · ")));
+        body.push(tx.trf("Reason: {reason}", &[("reason", &reason_parts.join(" · "))]));
     }
     if snapshot.unconfined {
-        body.push("Sandbox: runs outside the local sandbox".to_string());
+        body.push(tx.tr("Sandbox: runs outside the local sandbox").into_owned());
     }
     if snapshot.protected_arguments {
-        body.push("Protected: hidden registered values restored at execution (approve once)".to_string());
+        body.push(tx.tr("Protected: hidden registered values restored at execution (approve once)").into_owned());
     }
-    body.push(format!("Scope: {}", format_approval_duration(snapshot, raw_choices)));
+    body.push(tx.trf("Scope: {scope}", &[("scope", &format_approval_duration(snapshot, raw_choices, tx))]));
 
     (title, body)
 }
