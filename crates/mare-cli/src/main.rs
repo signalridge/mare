@@ -22,6 +22,7 @@ mod commands;
 mod diagnostics;
 mod doctor;
 mod editor_cmd;
+mod exec_server_cmd;
 mod hardening;
 mod headless;
 mod headless_output;
@@ -112,7 +113,7 @@ pub fn main() -> Result<()> {
     }
     // before any thread exists: no core dumps / debugger attach / LD_* or DYLD_* injection
     hardening::apply();
-    if !matches!(first_arg, Some(a) if a == "askpass") {
+    if !matches!(first_arg, Some(a) if a == "askpass" || a == "exec-server") {
         maybe_relaunch_with_staged_update();
     }
     mare_shared::ui::install_hooks(mare_tui::hooks());

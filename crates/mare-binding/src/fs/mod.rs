@@ -19,7 +19,7 @@ mod write;
 
 #[cfg(all(test, unix))]
 pub(crate) use dir::list_dir_entries;
-pub(crate) use dir::walk_builder;
+pub(crate) use dir::{ListDirOpts, list_dir_entries_checked, walk_builder};
 pub use error::{FsErrorKind, FsFailure, FsResult};
 pub use lua_api::{install, resolve_policy_path};
 pub use no_follow::{normalize_lexical, open_dir_no_follow, open_no_follow, open_no_follow_beneath, opened_path};
@@ -27,8 +27,13 @@ pub use no_follow::{normalize_lexical, open_dir_no_follow, open_no_follow, open_
 pub(crate) use path_glob::register_userdata;
 #[cfg(any(test, debug_assertions))]
 pub use read::testing;
-pub(crate) use read::{check_read_with_symlink, resolve_policies_key};
+pub(crate) use read::{
+    MAX_SNIFF_BYTES, ReadWindowOpts, check_read_with_symlink, open_regular_nonblocking, read_window_file,
+    resolve_policies_key,
+};
 pub use read::{read_capped, read_file_capped};
+pub(crate) use stat::FileStat;
+pub(crate) use text_bom::sniff;
 pub use watch::{MAX_WATCHES_PER_CONN, active_watch_count, check_policy};
 #[cfg(target_os = "linux")]
 pub(crate) use write::open_beneath_fd;

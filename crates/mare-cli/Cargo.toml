@@ -109,6 +109,8 @@ mare-plugin-manager = { workspace = true, features = ["test-support"] }
 mare-tui = { workspace = true, features = ["test-support"] }
 mare-host = { workspace = true, features = ["test-support"] }
 dirs.workspace = true
+# the client that drives `mare exec-server` in the tests
+mare-exec.workspace = true
 mare-shared = { workspace = true, features = ["test-support"] }
 # read_header_calls / reset_read_header_calls instrumentation for zero-read ACP assertions
 mare-store = { workspace = true, features = ["test-support"] }
