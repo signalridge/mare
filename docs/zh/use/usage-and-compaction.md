@@ -68,6 +68,8 @@ mare.plugin("compact", {
 })
 ```
 
+要让摘要使用共用的[辅助模型](models.md#辅助模型)，设置 `summary_model = "auxiliary"`。
+
 输入 `/context`（或 `/context all`）可以按来源查看系统提示词、工具定义、技能、指令文件和对话各自占用的 token。
 
 ## 启动与运行性能分析（`/profile`）

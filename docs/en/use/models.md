@@ -97,6 +97,27 @@ mare.model { provider = "openai", id = "gpt-6-luna", alias = "main" }
 
 After that `-m main`, `/model main` and `fallback_models` accept `main`.
 
+## Auxiliary model
+
+A few plugins make model requests of their own beside the conversation. `auxiliary_model` names one model for such side tasks, usually a cheaper or faster one, and each task you want on it refers to it as `auxiliary`:
+
+```lua
+mare.plugin("llm", { auxiliary_model = "opencode-go/glm-5.3-flash" })
+mare.plugin("compact", { summary_model = "auxiliary" })             -- conversation summaries
+mare.plugin("approval-review-model", { model = "auxiliary" })       -- automatic approval reviews
+```
+
+Two reserved names work in these options and in `fallback_models`:
+
+- `auxiliary` is the model set with `auxiliary_model`, or the conversation model while that option is unset.
+- `primary` is the conversation model.
+
+Setting `auxiliary_model` alone changes nothing: summaries and approval reviews stay on the conversation model until you point them at `auxiliary`. Summaries on the conversation model also reuse its prompt cache. If `auxiliary_model` names a model mare does not know, each task treats it like any unknown model: summaries use the conversation model, an approval review fails, and a fallback entry is skipped. `mare doctor` warns about it.
+
+The names stand for side-task models only. `/model`, `model`, `--model` and a subagent's `model` refuse them, and `mare.model` does not accept them as an `alias`.
+
+A side task sends part of the conversation to its model. When the auxiliary model belongs to another provider, that content goes to that provider and is billed there.
+
 ## Reasoning effort
 
 Effort controls how much the model reasons before it answers. The levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`; each model offers only some of them.

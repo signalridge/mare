@@ -97,6 +97,27 @@ mare.model { provider = "openai", id = "gpt-6-luna", alias = "main" }
 
 之后 `-m main`、`/model main` 和 `fallback_models` 都接受 `main`。
 
+## 辅助模型
+
+有些插件会在对话之外自己发起模型请求。`auxiliary_model` 为这类附带任务指定一个模型，通常更便宜或更快；想用它的任务在自己的选项里写 `auxiliary`：
+
+```lua
+mare.plugin("llm", { auxiliary_model = "opencode-go/glm-5.3-flash" })
+mare.plugin("compact", { summary_model = "auxiliary" })             -- conversation summaries
+mare.plugin("approval-review-model", { model = "auxiliary" })       -- automatic approval reviews
+```
+
+这些选项和 `fallback_models` 接受两个保留名：
+
+- `auxiliary` 是 `auxiliary_model` 指定的模型；没有设置该选项时，就是对话模型。
+- `primary` 是对话模型。
+
+只设置 `auxiliary_model` 不会改变任何行为：摘要和审批复核仍用对话模型，直到你把它们指向 `auxiliary`。用对话模型写摘要还能复用它的提示词缓存。如果 `auxiliary_model` 写的是 mare 不认识的模型，各任务按未知模型处理：摘要改用对话模型，审批复核失败，fallback 条目被跳过。`mare doctor` 会对此给出警告。
+
+这两个名字只代表附带任务的模型。`/model`、`model`、`--model` 和子代理的 `model` 会拒绝它们，`mare.model` 也不接受它们作为 `alias`。
+
+附带任务会把一部分对话内容发给它的模型。如果辅助模型属于另一个 provider，这些内容会发到那个 provider，并在那里计费。
+
 ## 推理强度
 
 强度控制模型在回答之前推理的程度。级别有 `off`、`minimal`、`low`、`medium`、`high`、`xhigh` 和 `max`；每个模型只提供其中一部分。
