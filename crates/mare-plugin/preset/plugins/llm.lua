@@ -529,6 +529,9 @@ return {
 					provider = function(name)
 						return providers[name]
 					end,
+					providers = function()
+						return D.all_providers()
+					end,
 					provider_failure = provider_failure,
 					how_to_login = function(name)
 						return D.how_to_login(name)
@@ -538,7 +541,7 @@ return {
 		end
 		function llm.ready(_, _, model)
 			local refusal = readiness().ready({ model = model })
-			return refusal == nil, refusal and refusal.reason
+			return refusal == nil, refusal and refusal.reason, refusal and refusal.kind
 		end
 		-- The same provider preparation owner serves primary requests and side-model admission.
 		-- This method owns its callback scope; a provider ignoring cancel cannot outlive it.

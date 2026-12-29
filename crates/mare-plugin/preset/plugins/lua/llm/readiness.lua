@@ -12,6 +12,10 @@
 --   5. the provider's `prepare` (run in request/prepare: e.g. refreshing a ChatGPT token that is
 --      about to expire) didn't refuse; a temporary
 --      failure is retried a little first (llm.prepare).
+-- A refusal that logging in would fix carries `kind = "auth"`: missing credentials, a prepare
+-- that needs a new login, and no model while no provider with a login is configured. No model
+-- while such a provider is configured (its model list is down, say) is not "auth": logging in
+-- doesn't fix it.
 -- Only the active `llm` service judges: a replacement llm owns its own readiness.
 local M = {}
 
@@ -34,14 +38,32 @@ local function provider_cfg(name)
 	return require("llm.directory").effective_config(name)
 end
 
----@alias llm.ReadinessEnv { active: (fun(): boolean), current: (fun(): mare.Model?), selected_model?: (fun(): string?), unresolved_model?: (fun(): any), resolve?: (fun(ref: string): mare.Model?), ensure_loaded?: (fun(prov?: string): boolean), provider: (fun(name: string): table?), provider_failure?: (fun(name: string): string?), how_to_login: (fun(name: string): string), [string]: any }
+--- Whether some provider with a login reports being configured (the providers `llm.current`
+--- auto-selects from; a keyless local provider has no login and doesn't count).
+local function logged_in(providers)
+	for _, p in ipairs(providers) do
+		if p.login and not p.no_key then
+			if not p.is_configured then
+				return true
+			end
+			local ok, configured = pcall(p.is_configured)
+			if ok and configured then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+---@alias llm.ReadinessEnv { active: (fun(): boolean), current: (fun(): mare.Model?), selected_model?: (fun(): string?), unresolved_model?: (fun(): any), resolve?: (fun(ref: string): mare.Model?), ensure_loaded?: (fun(prov?: string): boolean), provider: (fun(name: string): table?), providers: (fun(): table[]), provider_failure?: (fun(name: string): string?), how_to_login: (fun(name: string): string), [string]: any }
 
 --- M.new(env) -> {prepare = fn(event), ready = fn(req) -> vote | nil}
 --- env: {active = fn() -> bool, current = fn() -> model | nil, provider = fn(name) -> p | nil,
----       provider_failure = fn(name) -> reason | nil, how_to_login = fn(name) -> string}
+---       providers = fn() -> {p}, provider_failure = fn(name) -> reason | nil,
+---       how_to_login = fn(name) -> string}
 ---@param env llm.ReadinessEnv
 function M.new(env)
-	-- per-model provider preparation failures: ref -> reason
+	-- per-model provider preparation failures: ref -> { reason, kind? }
 	local refused = {}
 	local R = {}
 
@@ -87,9 +109,10 @@ function M.new(env)
 		if not p or not p.prepare or M.missing_credentials(p, provider_cfg(m.provider), env.how_to_login) then
 			return
 		end
-		local why = require("llm.prepare").run(p, m, type(event) == "table" and event.cancel or nil, env.how_to_login)
+		local why, kind =
+			require("llm.prepare").run(p, m, type(event) == "table" and event.cancel or nil, env.how_to_login)
 		if why then
-			refused[m.ref] = why
+			refused[m.ref] = { reason = why, kind = kind }
 		end
 	end
 
@@ -100,17 +123,30 @@ function M.new(env)
 		local m = (type(req) == "table" and req.model) or env.current()
 		if not m then
 			local unresolved = env.unresolved_model and env.unresolved_model() or nil
-			return { decision = "deny", reason = unresolved or M.no_model() }
+			if unresolved then
+				return { decision = "deny", reason = unresolved }
+			end
+			return { decision = "deny", reason = M.no_model(), kind = not logged_in(env.providers()) and "auth" or nil }
 		end
 		local p = env.provider(m.provider)
 		local why = m.unavailable
 			or env.provider_failure(m.provider)
 			or (not p and ("provider %s is not available"):format(tostring(m.provider)))
-			or M.missing_credentials(p, provider_cfg(m.provider), env.how_to_login)
-			or (p.unavailable_for and p.unavailable_for(m))
-			or (m.ref and refused[m.ref])
+		local kind
+		if not why then
+			why = M.missing_credentials(p, provider_cfg(m.provider), env.how_to_login)
+			if why then
+				kind = "auth"
+			else
+				why = p.unavailable_for and p.unavailable_for(m) or nil
+				local prepared = not why and m.ref and refused[m.ref] or nil
+				if prepared then
+					why, kind = prepared.reason, prepared.kind
+				end
+			end
+		end
 		if why then
-			return { decision = "deny", reason = ("model %s: %s"):format(m.ref, why) }
+			return { decision = "deny", reason = ("model %s: %s"):format(m.ref, why), kind = kind }
 		end
 		return nil
 	end

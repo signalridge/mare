@@ -245,7 +245,7 @@ end)
 
 - 投票者は、`nil` (異議なし)、`"allow"`、`"deny"`、`"ask"`、またはテーブル `{ decision = "deny", reason = "..." }` を返します。未知のフィールドや判断は投票を無効にし、無効な投票は deny です。
 - 最初の `deny` でディスパッチが終了し、それが最終結果です。それ以外では、`ask` が `allow` に優先します。
-- deny には `kind` (空でない文字列) を付けられます。決定点の所有者が拒否の種類を区別するためのものです。`agent/step-ready` の deny では、これがそのまま実行の `error_kind` に書き込まれます。フロントエンドがコア自身の kind を読むのと同じフィールドです。`kind = "limit"` (費用やトークンの上限) の場合、ヘッドレス実行は `--max-turns` と同じく終了コード 4、`reason = "limit"` で終わります。コアの kind は元の意味を保ちます。`max_turns`、`save_failed`、`aborted`、`invalid_output`、`refusal` は、コアがその理由で実行を止めたものとして報告されるため、独自の拒否には別の名前を選んでください。どこにも対応付けられていない kind は、通常の deny と同じく実行を終えます (終了コード 1)。
+- deny には `kind` (空でない文字列) を付けられます。決定点の所有者が拒否の種類を区別するためのものです。`agent/step-ready` または `request/ready` の deny では、これがそのまま実行の `error_kind` に書き込まれます。フロントエンドがコア自身の kind を読むのと同じフィールドです。`kind = "limit"` (費用やトークンの上限) の場合、ヘッドレス実行は `--max-turns` と同じく終了コード 4、`reason = "limit"` で終わります。`kind = "auth"` は、モデルプロバイダーにログインすれば解決する拒否を表します。llm プラグイン自身の `request/ready` の deny は、認証情報がないときやログインが切れたとき、そしてどのプロバイダーにもログインしておらずモデルがないときにこれを使います (ターン中にプロバイダーが 401 を返したときと同じ kind です)。コアの kind は元の意味を保ちます。`max_turns`、`save_failed`、`aborted`、`invalid_output`、`refusal`、`auth` は、コアがその理由で実行を止めたものとして報告されるため、独自の拒否には別の名前を選んでください。どこにも対応付けられていない kind は、通常の deny と同じく実行を終えます (終了コード 1)。
 - エラーを発生させた投票者、またはタイムアウト内に答えない投票者は `deny` と数えられます。既定のタイムアウトは 30 秒です。変更するには投票者のオプションに `timeout_ms` を設定します。`0` は制限をなくし、人の応答を待つ投票者にはこれが必要です。
 - `slot = "name"` は、状態を持つチェックに 1 つの判断スロットを与えます。そのスロットで最初に登録された投票者だけが実行されます。
 - 投票が何かを書き換えることはありません。引数は投票の前に凍結されます。
@@ -294,7 +294,7 @@ end)
 | `agent/settled` | notify | `{ turn_id, busy }`。その実行の `turn/completed` リスナーがすべて戻った後に発行。別の実行や外側の `turn/completed` 配信が続いている間は `busy` が true。 |
 | `agent/turn-stopping` | bail | 文字列または `{ message, source? }` を返すと、ループが続行されます（`source` 指定時は続行メッセージに `source` と `notification = true` が付与されます）。 |
 | `request/prepare` | checked notify | `{ model, cancel }`。プロンプトの最初のリクエストの前。エラーはリクエストを止めます。 |
-| `request/ready` | policy | deny はリクエストを止めます。`not sent: <reason>` と表示されます。 |
+| `request/ready` | policy | deny はリクエストを止めます。`not sent: <reason>` と表示されます (その `kind` が実行の `error_kind` になる)。 |
 | `input/submit` | notify | ユーザーが入力を送信しました。 |
 | `input/transform` | waterfall | 送信前に入力を変更します。 |
 | `context/transform` | waterfall | リクエストの前にメッセージを変更します。 |
