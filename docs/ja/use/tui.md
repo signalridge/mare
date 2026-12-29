@@ -32,7 +32,7 @@ mare -c                    # continue the last session in this directory
 | `Up` の後の `Ctrl+R` | プロンプト履歴を検索します。 |
 | `Tab` | `@file` や `/command` を補完します。 |
 
-大きな貼り付けは、入力内でプレースホルダーに折りたたまれ、送信時に展開されます。プロンプト履歴は `~/.local/state/mare/history.jsonl` (または `$XDG_STATE_HOME/mare` の下) に保存されます。
+大きな貼り付けは、入力内でプレースホルダーに折りたたまれ、送信時に展開されます。プロンプト履歴は `~/.local/state/mare/history.jsonl` (または `$XDG_STATE_HOME/mare` の下) に保存されます。`prompt_history = "memory"` (または `MARE_PROMPT_HISTORY=memory`) を設定すると、現在の実行の間だけ保持します。`--no-session` の実行では書き込まれません。消去するにはファイルを削除します。
 
 すべてのターミナルが `Shift+Enter` と `Alt+Enter` を区別して送るわけではありません。`/terminal-setup` を実行すると、お使いのターミナルを確認でき、直し方も表示されます。
 

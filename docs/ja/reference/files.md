@@ -51,8 +51,8 @@ mare が書き込む実行時状態です。再構築できるセッションイ
 | `sessions/` | 保存されたセッション。後述。 |
 | `log/mare.log` | ログ (最初のログ行出力時に遅延作成)。10 MiB でローテーションし、古いファイルを `mare.log.1` から `mare.log.5` まで 5 つ保持します。レベルは `MARE_LOG` で設定します。 |
 | `crashes/<timestamp>/report.txt` | 秘匿処理済みのクラッシュレポート。パニックで mare が終了したときに書かれます。 |
-| `history.jsonl` | エディターのプロンプト履歴。 |
-| `lua-history` | Lua コンソールの履歴。 |
+| `history.jsonl` | エディターのプロンプト履歴。`prompt_history = "memory"` のときと `--no-session` の実行では書き込まれません。 |
+| `lua-history` | Lua コンソールの履歴。`--no-session` の実行では書き込まれません。`lua-console` の `history_max = 0` で無効にできます。 |
 | `permissions.json` | 承認の確認から保存した権限ルール。`permissions.json.lock` が書き込みを保護します。 |
 | `news.json` | パッケージのお知らせの状態。 |
 | `models-cache/<provider>.json` | `mare model refresh` が取得したモデル一覧。 |
