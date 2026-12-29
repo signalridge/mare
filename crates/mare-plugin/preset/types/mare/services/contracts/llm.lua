@@ -17,6 +17,7 @@ local usage_obj = object({
 	reasoning = integer,
 	cost = S.number,
 	cost_unknown = boolean,
+	service_tier = string,
 }, nil, true)
 return {
 	["llm"] = {
@@ -36,6 +37,8 @@ return {
 					hidden = "boolean",
 					listed = "boolean",
 					max_output_default = "boolean",
+					service_tiers = "{id: string, name?: string, description?: string}[]",
+					default_service_tier = "string",
 					effort_map = "table<string, any>",
 					max_request_body_bytes = "integer",
 					unavailable = "string|boolean",

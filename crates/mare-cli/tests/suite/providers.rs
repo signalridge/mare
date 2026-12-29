@@ -47,6 +47,7 @@ mod retry;
 mod routes;
 mod schema_sanitize;
 mod scripted_model;
+mod service_tier;
 mod signature_roundtrip;
 mod sm_codex_compact_retry;
 mod streaming;

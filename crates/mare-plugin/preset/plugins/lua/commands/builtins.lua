@@ -258,6 +258,15 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 			return require("commands.reasoning")(ctx, args)
 		end,
 	})
+
+	reg("fast", {
+		description = "Switch the model's Fast speed (/fast [on|off] [--session])",
+		args = "[on|off]",
+		auto_execute = true,
+		run = function(args)
+			return require("commands.speed")(ctx, args)
+		end,
+	})
 end
 
 local function register_ops(ctx, commands)

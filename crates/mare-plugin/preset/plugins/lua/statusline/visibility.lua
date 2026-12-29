@@ -6,6 +6,7 @@ local SEGMENTS = {
 	{ "mode", "permission mode capsule (READ / AUTO / FULL)" },
 	{ "model", "model name" },
 	{ "effort", "reasoning effort next to the model" },
+	{ "speed", "the model's speed when it is not the standard one (Fast)" },
 	{ "context", "context window gauge" },
 	{ "cwd", "working directory (wide terminals)" },
 	{ "branch", "git branch" },

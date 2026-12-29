@@ -154,6 +154,17 @@ function M.entry(m)
 	elseif m.supports_search_tool == false then
 		tool_update = false
 	end
+	local service_tiers
+	for _, tier in ipairs(type(m.service_tiers) == "table" and m.service_tiers or {}) do
+		if type(tier) == "table" and type(tier.id) == "string" and tier.id ~= "" then
+			service_tiers = service_tiers or {}
+			service_tiers[#service_tiers + 1] = {
+				id = tier.id,
+				name = type(tier.name) == "string" and tier.name or nil,
+				description = type(tier.description) == "string" and tier.description or nil,
+			}
+		end
+	end
 	local context_window = tonumber(m.context_window)
 	-- the most the backend takes for the model (`max_context_window`), kept only above the listed
 	-- window; with no listed window the maximum is the window (Codex `openai_models.rs`
@@ -176,6 +187,8 @@ function M.entry(m)
 		reasoning_summary = reasoning_summary,
 		verbosity = m.support_verbosity == true and type(m.default_verbosity) == "string" and m.default_verbosity
 			or nil,
+		service_tiers = service_tiers,
+		default_service_tier = type(m.default_service_tier) == "string" and m.default_service_tier or nil,
 		truncation = trunc,
 		efforts = efforts,
 		default_effort = default_effort,

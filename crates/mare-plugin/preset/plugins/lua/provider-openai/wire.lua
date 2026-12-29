@@ -7,20 +7,7 @@ local WIRE = "openai-responses"
 local lib = require("mare_lib")
 local native_of = require("mare_lib.native_of")
 
---- Convert provider usage to mare's uncached input and separate cache counts.
-function M.usage(u)
-	u = u or {}
-	local cached = u.input_tokens_details and u.input_tokens_details.cached_tokens or 0
-	local written = u.input_tokens_details and u.input_tokens_details.cache_write_tokens or 0
-	return {
-		input = math.max(0, (u.input_tokens or 0) - cached - written),
-		output = u.output_tokens or 0,
-		cache_read = cached,
-		cache_write = written,
-		reasoning = (u.output_tokens_details and tonumber(u.output_tokens_details.reasoning_tokens))
-			or tonumber(u.reasoning_tokens),
-	}
-end
+M.usage = require("provider-openai.usage")
 
 --- Before /responses/compact, rewrite the newest tool outputs to a fixed note while the
 --- estimate (instructions + items) exceeds the window; stops at the first item that isn't a tool
@@ -1442,7 +1429,7 @@ function M.new_parser(sink, on_error, opts)
 			end
 			P.completed = true
 			if type(r.usage) == "table" and next(r.usage) ~= nil then
-				P.usage = M.usage(r.usage)
+				P.usage = M.usage(r.usage, r.service_tier, opts.chatgpt_tier)
 			end
 			if t == "response.incomplete" or (t == "response.done" and status == "incomplete") then
 				-- max_output_tokens → a normal "length" stop (the agent fails the truncated tool

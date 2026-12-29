@@ -235,6 +235,11 @@ function mare.tools.disable(names) end
 ---@field route? "responses"|"anthropic"|"chat"|"google"|string
 ---@field tool_update? "addition_only"|false mid-conversation tool update capability (false clears a provider default)
 ---@field cache_retention? "none"|"short"|"long" prompt cache retention tier (default "short")
+--- `service_tiers` lists the speeds the model offers and `default_service_tier` names the one it
+--- uses until the user chooses (its `speed` parameter); a wire declares both in its `model_fields`,
+--- as `openai-responses` does.
+---@field service_tiers? {id: string, name?: string, description?: string}[]
+---@field default_service_tier? string
 --- Wire plugins may declare additional model fields via `WireSpec.model_fields`.
 --- this model's parameters: a definition (mare.ParamDef) adds or changes one, a plain value is
 --- its default (or, with `alias`, the value the alias pins)
@@ -267,6 +272,7 @@ function mare.model(def) end
 ---@field statusline? boolean
 ---@field visible? boolean
 ---@field on_unsupported? "clamp"|"error"|"as_is"
+---@field fallback? string the option an unsupported value is clamped to (default: the nearest one)
 --- the parameter's mapping per route, for values whose option has none (`"$value"` passes the
 --- value through; a bool parameter's is keyed by true / false)
 ---@field wire? table<"responses"|"anthropic"|"chat"|"google"|string, table|function>

@@ -189,6 +189,11 @@ return function(ctx, P, L, label_cache_box)
 			local t = L.effort == "reasoning" and ("thinking: " .. e) or e
 			full[#full + 1] = { (name and " " or "") .. t, L.model == "dim" and "MareDim" or "MareMuted" }
 		end
+		local speed = P.shown("speed") and P.speed() or nil
+		if speed then
+			local sep = #full == 0 and "" or (ui.icon_set and ui.icon_set() == "ascii") and " - " or " · "
+			full[#full + 1] = { sep .. speed, L.model == "dim" and "MareDim" or "MareMuted" }
+		end
 		if #full == 0 then
 			return nil
 		end

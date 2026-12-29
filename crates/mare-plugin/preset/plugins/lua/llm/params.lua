@@ -6,7 +6,8 @@
 --
 -- A rule: { provider =, route =, family =, match = "<provider/id glob>", when = fn(model),
 --   define = { <param> = { name, type = "enum"|"bool", tooltip, default, cycleable, statusline,
---     visible, on_unsupported, options = { "v" | { value, name, cost, tooltip, wire } },
+--     visible, on_unsupported, fallback = "<value>" (what a clamp lands on; default the nearest
+--     option), options = { "v" | { value, name, cost, tooltip, wire } },
 --     only = { values } (this model's options, in order), aliases = { from = to },
 --     wire = { <route> = { ["a.b"] = v | "$value" | false (remove) | { at_least = n } | { value = v }
 --       } | fn(req, ctx) } } },
@@ -22,7 +23,8 @@ return function(D)
 	end
 	local TYPES = { enum = true, bool = true }
 	local POLICIES = { clamp = true, error = true, as_is = true }
-	local SCALARS = { "name", "tooltip", "cycleable", "statusline", "visible", "on_unsupported", "affects_cache" }
+	local SCALARS =
+		{ "name", "tooltip", "cycleable", "statusline", "visible", "on_unsupported", "fallback", "affects_cache" }
 
 	local P = { LAYERS = LAYERS }
 	local plugin_rules = {} -- provider-layer rules registered by plugins (define_params)
@@ -211,56 +213,16 @@ return function(D)
 		return true
 	end
 
-	-- the model layer: what the catalogue says (reasoning, efforts, effort_map, verbosity), then
-	-- `mare.model{ params = }` (definitions, or plain values = that model's defaults)
-	local function model_rules(model)
-		local derived =
-			{ derived = true, layer = "model", where = "model " .. tostring(model.ref), spec = 4, seq = 0, define = {} }
-		if not model.reasoning then
-			derived.remove = { "effort" }
-		else
-			local effort_opts
-			if type(model.efforts) == "table" then
-				effort_opts = {}
-				for _, v in ipairs(model.efforts) do
-					effort_opts[#effort_opts + 1] = { value = v }
-				end
-			end
-			derived.define.effort = {
-				only = model.efforts,
-				options = effort_opts,
-				default = model.default_effort,
-				aliases = model.effort_map,
-			}
-		end
-		if model.verbosity then
-			derived.define.verbosity = {
-				name = "Verbosity",
-				type = "enum",
-				tooltip = "How long and detailed the answers are",
-				default = model.verbosity,
-				on_unsupported = "as_is",
-				options = { { value = "low" }, { value = "medium" }, { value = "high" } },
-			}
-		end
-		local out = { derived }
-		if type(model.params) == "table" then
-			local define = {}
-			for k, v in pairs(model.params) do
-				define[k] = type(v) == "table" and v or { default = v }
-			end
-			local r, err = normalize({ define = define }, "model", "mare.model " .. tostring(model.ref))
-			if r then
-				r.spec, r.seq = 4, 0.5
-				out[#out + 1] = r
-				local bad = unknown_route(r, known_routes())
-				problems["model:" .. tostring(model.ref)] = bad and ("mare.model %s: %s"):format(model.ref, bad) or nil
-			else
-				problems["model:" .. tostring(model.ref)] = ("mare.model %s: %s"):format(model.ref, err)
-			end
-		end
-		return out
-	end
+	-- the model layer: the parameters the model's own metadata defines (llm/params_model)
+	local model_rules = D.lib.lazy(function()
+		return require("llm.params_model")({
+			normalize = normalize,
+			unknown_route = function(r)
+				return unknown_route(r, known_routes())
+			end,
+			problems = problems,
+		})
+	end)
 
 	-- the user and trusted-project rules from init.lua (`mare.params{}`), normalized once per
 	-- config table
@@ -475,7 +437,7 @@ return function(D)
 				list[#list + 1] = r
 			end
 		end
-		for _, r in ipairs(model_rules(model)) do
+		for _, r in ipairs(model_rules()(model)) do
 			list[#list + 1] = r
 		end
 		for _, r in ipairs(cfg_rules) do
@@ -585,7 +547,8 @@ return function(D)
 		return r[v]
 	end
 
-	--- nearest offered option (effort ties round up, other enum ties down; non-off effort requests never clamp to off/none);
+	--- the definition's `fallback`, else the nearest offered option (effort ties round up, other
+	--- enum ties down; non-off effort requests never clamp to off/none);
 	--- an explicit alias (a model's effort_map) wins first, then an exact offered option.
 	--- For effort parameters, vendor words (`light`, `extra_high`, `none`) map to canonical ranks.
 	--- An option no layer defines ranks as the middle (`medium` / 4) so clamping always lands on an
@@ -600,6 +563,9 @@ return function(D)
 		end
 		if offers(d, want) then
 			return want
+		end
+		if d.fallback ~= nil then
+			return d.fallback
 		end
 		local mid = d.rank.medium or 4
 		local w = option_rank(d, want) or mid
@@ -951,27 +917,25 @@ return function(D)
 		end
 	end
 
-	--- Resolve the request's effort once, preserving the existing adjustment events.
+	--- Resolve the request's effort and speed once, reporting what the model doesn't offer.
 	function P.resolve_request(req, route, prepared)
-		local model = req.model
+		local model, params = req.model, table.copy(req.params or {})
 		if prepared then
 			req.effort = prepared.effort
-		elseif req.effort == nil then
-			local selected = P.select(model, { only = { effort = true }, route = route, request = req.params })
+		else
+			local only = { speed = true, effort = req.effort == nil }
+			local selected = P.select(model, { only = only, route = route, request = req.params })
 			for _, note in ipairs(selected.notes) do
 				P.note(model, note)
 			end
 			if selected.error then
 				return nil, selected.error
 			end
-			req.effort = selected.params.effort
+			params.speed = selected.params.speed
+			req.effort = req.effort or selected.params.effort
 		end
-		local request_params = {}
-		for key, value in pairs(req.params or {}) do
-			request_params[key] = value
-		end
-		request_params.effort = req.effort
-		req.params = request_params
+		params.effort = req.effort
+		req.params = params
 		return true
 	end
 	function P.log()

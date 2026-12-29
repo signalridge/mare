@@ -26,6 +26,7 @@
 | `/effort [level]` | Set reasoning effort (/effort [level] [--session]; lists the model's levels) |  |
 | `/exit` | Exit mare | `/q`, `/quit` |
 | `/export [path]` | Export the conversation as Markdown (/export [path]) | `/export-md` |
+| `/fast [on\|off]` | Switch the model's Fast speed (/fast [on\|off] [--session]) |  |
 | `/fork [pick]` | Fork into a new session from your latest message (/fork pick: choose one) |  |
 | `/help` | Show commands and keyboard shortcuts | `/?`, `/h` |
 | `/hotkeys` | Show key bindings |  |

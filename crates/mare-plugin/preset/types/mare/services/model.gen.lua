@@ -12,6 +12,7 @@
 ---@field context_window_measured? boolean
 ---@field cost? {cache_read?: number, cache_write?: number, input?: number, output?: number}
 ---@field default_effort? string
+---@field default_service_tier? string
 ---@field edit_tool? "apply_patch"|"replace"
 ---@field effort_map? table<string, any>
 ---@field efforts? string[]
@@ -31,6 +32,7 @@
 ---@field reasoning? boolean
 ---@field route? string
 ---@field route_error? string
+---@field service_tiers? {id: string, name?: string, description?: string}[]
 ---@field tool_update? "addition_only"
 ---@field truncation? {mode: "tokens"|"bytes", limit: integer}
 ---@field unavailable? string|boolean

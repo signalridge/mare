@@ -74,7 +74,7 @@ mare.setup { editor = "nvim" }
 | 分组 | 命令 |
 | --- | --- |
 | 会话 | `/new`（`/clear`）、`/resume`（`/sessions`）、`/name`、`/undo`、`/rewind`、`/fork`、`/clone`、`/tree`、`/compact`、`/export`、`/copy`、`/delete`、`/archive` |
-| 模型 | `/model`、`/effort`、`/login`、`/logout` |
+| 模型 | `/model`、`/effort`、`/fast`、`/login`、`/logout` |
 | 上下文 | `/init`、`/memory`、`/context`、`/add-dir` |
 | 安全 | `/permission`（`/permissions`）、`/yolo`、`/approval` |
 | 检查 | `/status`、`/usage`、`/diff`、`/jobs`、`/mcp`、`/doctor`、`/config`、`/debug` |
@@ -182,7 +182,7 @@ mare.plugin("file-ref", { max_bytes = 200 * 1024 })
 
 ## 状态栏
 
-输入框下方的栏显示权限模式、模型和强度、上下文仪表、工作目录、git 分支及其拉取请求（通过 `gh`）、已更改的文件、费用和配额。`/statusline` 切换各个片段，并把选择保存到 `state.json`。如果想改为运行你自己的命令，把一个 JSON 对象通过标准输入交给它，并显示它输出的第一行：
+输入框下方的栏显示权限模式、模型和强度、模型的非标准速度、上下文仪表、工作目录、git 分支及其拉取请求（通过 `gh`）、已更改的文件、费用和配额。`/statusline` 切换各个片段，并把选择保存到 `state.json`。如果想改为运行你自己的命令，把一个 JSON 对象通过标准输入交给它，并显示它输出的第一行：
 
 ```lua
 mare.plugin("statusline", { command = "~/bin/sl" })

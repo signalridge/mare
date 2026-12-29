@@ -74,7 +74,7 @@ Type `/` at the start of the input to open the command list, then pick with the 
 | Group | Commands |
 | --- | --- |
 | Session | `/new` (`/clear`), `/resume` (`/sessions`), `/name`, `/undo`, `/rewind`, `/fork`, `/clone`, `/tree`, `/compact`, `/export`, `/copy`, `/delete`, `/archive` |
-| Model | `/model`, `/effort`, `/login`, `/logout` |
+| Model | `/model`, `/effort`, `/fast`, `/login`, `/logout` |
 | Context | `/init`, `/memory`, `/context`, `/add-dir` |
 | Safety | `/permission` (`/permissions`), `/yolo`, `/approval` |
 | Inspect | `/status`, `/usage`, `/diff`, `/jobs`, `/mcp`, `/doctor`, `/config`, `/debug` |
@@ -182,7 +182,7 @@ Finished output goes to the terminal's scrollback, so you scroll, search and cop
 
 ## Status line
 
-The bar under the input shows the permission mode, model and effort, a context gauge, the working directory, the git branch and its pull request (through `gh`), changed files, cost and quota. `/statusline` toggles segments and saves the choice in `state.json`. To run your own command instead, give it a JSON object on stdin and show its first output line:
+The bar under the input shows the permission mode, model and effort, the model's speed when it is not the standard one, a context gauge, the working directory, the git branch and its pull request (through `gh`), changed files, cost and quota. `/statusline` toggles segments and saves the choice in `state.json`. To run your own command instead, give it a JSON object on stdin and show its first output line:
 
 ```lua
 mare.plugin("statusline", { command = "~/bin/sl" })

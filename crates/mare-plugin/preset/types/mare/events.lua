@@ -95,7 +95,7 @@
 -- model/changed {ref, provider_id, model_id}, llm/retry {attempt, max_attempts?, delay_ms, error, kind?, reset},
 -- usage/changed {input, output, cache_read, cache_write, cache_write_1h?, cost, cost_unknown?, requests, subscription_requests,
 --   side_requests, last_context, last_cache_read, rate_limits?},
--- llm/usage {usage = {input, output, cache_read, cache_write, cache_write_1h?, reasoning?, cost?, cost_unknown?}, model_ref, provider_id,
+-- llm/usage {usage = {input, output, cache_read, cache_write, cache_write_1h?, reasoning?, cost?, cost_unknown?, service_tier?}, model_ref, provider_id,
 --   subscription?, purpose, request_id?, session_id?, leaf_entry_id?, detached?} (after every provider request that reported
 --   usage, each retry and fallback attempt on its own; purpose "agent" = the conversation's requests, which also arrive
 --   on their assistant message unless `detached` (a retried attempt, or a failure with nothing in it) — usage plugins

@@ -345,6 +345,10 @@ return {
 				params_log = function()
 					return D.params.log()
 				end,
+				-- the status line asks on every render, from the first frame on
+				resolve_params = function(self, caller, model, opts)
+					return D.params.select(model or self:current(caller), opts)
+				end,
 			},
 		})
 		ctx:on("kernel/doctor", function(checks)

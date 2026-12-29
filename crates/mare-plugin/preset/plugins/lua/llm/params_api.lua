@@ -380,13 +380,19 @@ return function(D)
 
 	--- subagent_params(model_ref?) -> {param = value} | nil: what a sub-agent on `model_ref` starts
 	--- with in its agent layer (mare-host start asks; `start{params=}` goes on top) — this
-	--- session's resolved values when it is the current model, nothing for another model (that one
-	--- uses its remembered values or defaults:117`)
+	--- session's resolved values when it is the current model. Another model uses its own remembered
+	--- values or defaults, except the speed: it follows this session's when it offers that one, and
+	--- is the standard speed otherwise
 	function llm.subagent_params(self, caller, ref)
 		local cur = self:current(caller)
 		local m = type(ref) == "string" and self:resolve(caller, ref) or nil
-		if not (cur and m and m.ref == cur.ref) then
+		if not (cur and m) then
 			return nil
+		end
+		if m.ref ~= cur.ref then
+			local speed = P.select(cur, { only = { speed = true } }).params.speed
+			local d = P.defs(m).speed
+			return speed ~= nil and d and { speed = P.clamp(d, speed) } or nil
 		end
 		local out = {}
 		for k, v in pairs(P.select(cur).params) do

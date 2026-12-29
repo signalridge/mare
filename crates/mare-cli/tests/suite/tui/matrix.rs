@@ -57,6 +57,7 @@ const INFO_AND_PICKER_COMMANDS: &[&str] = &[
     "/skills",
     "/show-reasoning",
     "/effort",
+    "/fast",
     "/doctor",
     "/theme",
     "/terminal-setup",
@@ -423,6 +424,7 @@ fn command_settled(cmd: &str, state: SessionState, snap: &CommandSnapshot, t: &m
         }
         "/skills" => t.vt.has_modal() || has_notice_matching("Skills: nothing to show"),
         "/effort" => t.vt.has_modal() || has_notice_matching("Effort:") || has_notice_matching("effort"),
+        "/fast" => has_notice_matching("has no Fast speed"),
         "/memory" => t.vt.has_modal() || has_notice_matching("Memory") || has_notice_matching("instruction files"),
         "/logout" => t.vt.has_modal() || has_notice_matching("Not logged in"),
         "/context" => t.vt.has_modal() || has_notice_matching("Context"),

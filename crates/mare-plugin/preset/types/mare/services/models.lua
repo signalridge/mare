@@ -33,7 +33,7 @@
 ---@field display? boolean
 ---@field details? any
 ---@field timestamp? integer
----@field usage? {input?: integer, output?: integer, cache_read?: integer, cache_write?: integer, cache_write_1h?: integer, reasoning?: integer, cost?: number, cost_unknown?: boolean}
+---@field usage? {input?: integer, output?: integer, cache_read?: integer, cache_write?: integer, cache_write_1h?: integer, reasoning?: integer, cost?: number, cost_unknown?: boolean, service_tier?: string}
 ---@field stop_reason? "stop"|"tool_use"|"length"|"error"|"aborted"|"paused"|"filtered"|"other"
 ---@field raw_stop_reason? string
 ---@field error_kind? string
