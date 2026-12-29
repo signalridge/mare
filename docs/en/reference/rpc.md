@@ -1518,7 +1518,8 @@ Result:
 | `cursor` | `string` |  |  |
 | `direction` | `"asc" \| "desc"` |  |  |
 | `limit` | `integer` |  |  |
-| `types` | `"user_message" \| "assistant_message" \| "tool_call" \| "custom"[]` |  |  |
+| `record_kinds` | `string[]` |  |  |
+| `types` | `"user_message" \| "assistant_message" \| "tool_call" \| "custom" \| "compaction" \| "record"[]` |  |  |
 | `session_id` | `string` | yes |  |
 | `expected_epoch` | `string` |  |  |
 
