@@ -8,6 +8,11 @@
 -- or replaced by a fallback; `detached`) are added when the llm service reports them with
 -- `llm/usage` and are recorded as custom entries in the originating session, so a resume
 -- recounts them too.
+--
+-- Subagents: every request is counted once in the session file of the agent that made it. A
+-- parent also keeps a roll-up: when a child run ends, the host reads the child's `spent()` and
+-- `subagent/completed` carries it here. It is added to `descendants` and to `cost`, and saved
+-- as one `usage/descendant-v1` record, which a resume or a fork recounts.
 return {
 	name = "usage",
 	inject = { "llm", "bus" },
@@ -30,6 +35,8 @@ return {
 			side_requests = 0,
 			last_context = 0,
 			last_cache_read = 0, -- prompt-cache prefix of the last request (compaction prunes after it)
+			-- descendants: the finished subagent runs' spend (nil until there is one). `cost` and
+			-- `cost_unknown` include it; every other field is this session's own
 		}
 		local limits = {} -- provider -> latest rate-limit snapshot {primary, secondary, …, at}
 		local unassigned = {} -- late usage is kept in memory, never attributed to a different session
@@ -44,11 +51,28 @@ return {
 			end
 		end
 
+		local function new_spend()
+			return {
+				requests = 0,
+				subscription_requests = 0,
+				input = 0,
+				output = 0,
+				cache_read = 0,
+				cache_write = 0,
+				cache_write_1h = 0,
+				cost = 0,
+				cost_unknown = false,
+			}
+		end
+		-- what this host added since it opened the session: requests made here and finished
+		-- subagent runs, without what was recounted from the file (`spent()`)
+		local opened = new_spend()
+
 		local function zero()
 			for k in pairs(U) do
 				if k == "cost_unknown" then
 					U[k] = false
-				elseif k == "reasoning" then
+				elseif k == "reasoning" or k == "descendants" then
 					U[k] = nil
 				else
 					U[k] = 0
@@ -56,29 +80,81 @@ return {
 			end
 		end
 
-		--- add one request's usage; `ctx_too` = it occupies the conversation's window
-		local function add(u, model, subscription, side)
-			U.input = U.input + (u.input or 0)
-			U.output = U.output + (u.output or 0)
-			if type(u.reasoning) == "number" then
-				U.reasoning = (U.reasoning or 0) + u.reasoning
+		local TOKEN_FIELDS = { "input", "output", "cache_read", "cache_write", "cache_write_1h" }
+		--- add the tokens of `u` (one request's usage, or a run's spend) to the bucket `t`
+		local function add_tokens(t, u)
+			for _, field in ipairs(TOKEN_FIELDS) do
+				t[field] = t[field] + (u[field] or 0)
 			end
-			U.cache_read = U.cache_read + (u.cache_read or 0)
-			U.cache_write = U.cache_write + (u.cache_write or 0)
-			U.cache_write_1h = U.cache_write_1h + (u.cache_write_1h or 0)
-			U.requests = U.requests + 1
-			if subscription then
-				U.subscription_requests = U.subscription_requests + 1
-			else
-				local req_cost = usage_cost(model, u, false)
-				if req_cost ~= nil then
-					U.cost = U.cost + req_cost
-				else
-					U.cost_unknown = true
+			if type(u.reasoning) == "number" then
+				t.reasoning = (t.reasoning or 0) + u.reasoning
+			end
+		end
+		local function add_cost(t, cost, unknown)
+			t.cost = t.cost + cost
+			t.cost_unknown = t.cost_unknown or unknown
+		end
+
+		--- add one request's usage
+		local function add(u, model, subscription, side)
+			local cost, unknown = 0, false
+			if not subscription then
+				cost = usage_cost(model, u, false)
+				cost, unknown = cost or 0, cost == nil
+			end
+			for _, t in ipairs({ U, opened }) do
+				add_tokens(t, u)
+				add_cost(t, cost, unknown)
+				t.requests = t.requests + 1
+				if subscription then
+					t.subscription_requests = t.subscription_requests + 1
 				end
 			end
 			if side then
 				U.side_requests = U.side_requests + 1
+			end
+		end
+
+		--- add one finished subagent run's spend, priced when its requests were made
+		local function add_descendant(spend)
+			local d = U.descendants or new_spend()
+			U.descendants = d
+			for _, t in ipairs({ d, opened }) do
+				add_tokens(t, spend)
+				add_cost(t, spend.cost, spend.cost_unknown)
+				t.requests = t.requests + spend.requests
+				t.subscription_requests = t.subscription_requests + spend.subscription_requests
+			end
+			d.runs = (d.runs or 0) + 1
+			add_cost(U, spend.cost, spend.cost_unknown)
+		end
+
+		--- a detached copy of the totals
+		local function snapshot_totals()
+			local totals = table.copy(U)
+			totals.descendants = U.descendants and table.copy(U.descendants) or nil
+			return totals
+		end
+
+		--- append a usage record to the session, retried once
+		local function save_record(kind, data)
+			local function write()
+				local sess = session()
+				if not (sess and sess.add_record) then
+					return nil, "session recorder is unavailable"
+				end
+				local ok, saved = pcall(sess.add_record, sess, kind, data, { persist = true })
+				if not ok then
+					return nil, saved
+				end
+				return saved ~= nil, nil
+			end
+			local saved, err = write()
+			if not saved then
+				saved, err = write()
+			end
+			if not saved then
+				warn_unsaved(err)
 			end
 		end
 
@@ -102,7 +178,7 @@ return {
 		end
 
 		local function emit_changed()
-			local payload = table.copy(U)
+			local payload = snapshot_totals()
 			local rate = snapshot_limits()
 			if rate ~= nil then
 				payload.rate_limits = rate
@@ -113,12 +189,18 @@ return {
 		-- provider-only helpers stay local: the contract is the service's whole surface
 		local function reset()
 			zero()
+			opened = new_spend()
 			emit_changed()
 		end
 
 		local usage = {}
 		function usage.totals(_, _)
 			return U
+		end
+		--- usage added since this host opened the session: requests made here plus finished
+		--- subagent runs. A child host lives for one run, so there it is the run's whole spend.
+		function usage.spent(_, _)
+			return table.copy(opened)
 		end
 		--- tokens occupying the context window after the last request
 		function usage.context_tokens(_, _)
@@ -136,27 +218,18 @@ return {
 		end
 		--- get() -> {totals, context_tokens, rate_limits}: one detached snapshot
 		function usage.get(_, _)
-			return { totals = table.copy(U), context_tokens = U.last_context, rate_limits = snapshot_limits() or {} }
+			return { totals = snapshot_totals(), context_tokens = U.last_context, rate_limits = snapshot_limits() or {} }
 		end
-		--- cost_text() -> "$0.1234", "subscription, not billed", or both when mixed
+		--- cost_text() -> "$0.1234", "subscription, not billed", or both when mixed; subagent runs
+		--- included
 		function usage.cost_text(_, _, fmt)
-			fmt = fmt or "$%.4f"
-			local billed = U.requests - U.subscription_requests
-			if U.subscription_requests > 0 and billed == 0 then
-				return "subscription, not billed"
-			end
-			local s = (U.cost_unknown and U.cost == 0) and "unknown" or fmt:format(U.cost)
-			if U.cost_unknown and U.cost > 0 then
-				s = s .. " (incomplete)"
-			end
-			if U.subscription_requests > 0 then
-				s = s
-					.. (" (+%d subscription request%s, not billed)"):format(
-						U.subscription_requests,
-						U.subscription_requests == 1 and "" or "s"
-					)
-			end
-			return s
+			local d = U.descendants
+			return mare_lib.cost_text({
+				requests = U.requests + (d and d.requests or 0),
+				subscription_requests = U.subscription_requests + (d and d.subscription_requests or 0),
+				cost = U.cost,
+				cost_unknown = U.cost_unknown,
+			}, fmt)
 		end
 		ctx:on("item/completed", function(ev)
 			if ev and ev.status == "failed" and not (ev.item and ev.item.entry_id) then
@@ -203,24 +276,35 @@ return {
 					subscription = ev.subscription == true,
 					usage = ev.usage,
 				}
-				local function write()
-					local sess = session()
-					if not (sess and sess.add_record) then
-						return nil, "session recorder is unavailable"
-					end
-					local ok, saved = pcall(sess.add_record, sess, "usage/side-v1", data, { persist = true })
-					if not ok then
-						return nil, saved
-					end
-					return saved ~= nil, nil
-				end
-				local saved, err = write()
-				if not saved then
-					saved, err = write()
-				end
-				if not saved then
-					warn_unsaved(err)
-				end
+				save_record("usage/side-v1", data)
+			end
+			emit_changed()
+		end)
+		-- a finished subagent run: the host read its whole spend (its own subagents included) from
+		-- the child's `spent()`. A run whose host never started has none.
+		ctx:on("subagent/completed", function(ev)
+			if type(ev) ~= "table" or type(ev.spend) ~= "table" then
+				return
+			end
+			local info = session() and session().info and session():info() or nil
+			if not info or ev.parent_session_id ~= info.session_id then
+				unassigned[#unassigned + 1] = table.copy(ev)
+				warn_unsaved("the originating session is no longer active")
+				return
+			end
+			add_descendant(ev.spend)
+			-- a child agent reports its subagents' spend to its own parent through `spent()`
+			if mare.mode ~= "child" and not info.ephemeral and not info.readonly then
+				save_record("usage/descendant-v1", {
+					id = mare.crypto.uuid(),
+					subagent_id = ev.subagent_id,
+					type = ev.type,
+					run_id = ev.run_id,
+					status = ev.status,
+					-- where the user is when the spend lands: a fork keeps the record from here on
+					leaf_entry_id = info.leaf_entry_id or mare.json.null,
+					spend = ev.spend,
+				})
 			end
 			emit_changed()
 		end)
@@ -269,7 +353,13 @@ return {
 							add(side.usage, model_of(side), side.subscription, side.purpose ~= "agent")
 						end
 					end
+					for _, run in ipairs(mare_lib.all_records(session(), "usage/descendant-v1") or {}) do
+						if type(run) == "table" and type(run.spend) == "table" then
+							add_descendant(run.spend)
+						end
+					end
 				end
+				opened = new_spend()
 			end
 			-- the context from the last assistant usage in the restored history; when that usage
 			-- predates the latest compaction or projection in the session log, a local estimate of
@@ -408,6 +498,9 @@ return {
 						),
 						row("cost", usage.cost_text(usage, ctx)),
 					}
+					if U.descendants then
+						lines[#lines + 1] = row("  subagents", mare_lib.descendants_text(U.descendants))
+					end
 					local q = usage.quota_lines(usage, ctx)
 					lines[#lines + 1] = ui.Gap()
 					lines[#lines + 1] = ui.Line({ ui.Span("Quota"):hl("MareHeading") })

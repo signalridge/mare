@@ -6,6 +6,7 @@
 //! `handles` and `install` each own one part of the surface.
 
 mod approvals;
+mod capture;
 mod ceiling;
 mod fork;
 mod handles;
@@ -282,6 +283,13 @@ const SUBAGENT_TABLE_KEY: &str = "mare.subagent_table";
 
 pub(crate) fn subagent_table(lua: &Lua) -> mlua::Result<Table> {
     lua.named_registry_value(SUBAGENT_TABLE_KEY)
+}
+
+/// Cancel the current session's subagents, recording `reason` before a drain that would record its own.
+fn cancel_session_as(lua: &Lua, reason: &'static str) {
+    if let Some(shared) = lua.app_data_ref::<SessionScope>() {
+        shared.0.lock().unwrap().active.cancel_as(reason);
+    }
 }
 
 pub(crate) async fn drain_session_as(

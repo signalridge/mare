@@ -154,7 +154,7 @@ fn child_end_guard_finish_emits_once_and_disarms_drop() {
         usage: None,
         truncated: true,
         stop_reason: Some("length".into()),
-        final_status: None,
+        snapshot: EndSnapshot::default(),
     });
 
     let entries = registry.list();
@@ -315,7 +315,7 @@ async fn run_child_host_releases_kernel_and_lua_vm_on_all_exit_paths() {
                             "provider-faux": { "script_json": script.to_string() }
                         }
                     });
-                    let (res, _final_status) = run_child_host(ChildHostArgs {
+                    let (res, _snapshot) = run_child_host(ChildHostArgs {
                         prompt: "say hi".into(),
                         cwd: dir.clone(),
                         trust: super::super::ChildTrust {

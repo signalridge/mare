@@ -162,6 +162,37 @@ return function(M)
 			"estimated"
 	end
 
+	--- Cost of a totals table (`requests`, `subscription_requests`, `cost`, `cost_unknown`) as
+	--- text: "$0.1234", "subscription, not billed", or both when mixed.
+	function M.cost_text(t, fmt)
+		fmt = fmt or "$%.4f"
+		local subscription = t.subscription_requests
+		if subscription > 0 and t.requests == subscription then
+			return "subscription, not billed"
+		end
+		local s = (t.cost_unknown and t.cost == 0) and "unknown" or fmt:format(t.cost)
+		if t.cost_unknown and t.cost > 0 then
+			s = s .. " (incomplete)"
+		end
+		if subscription > 0 then
+			s = s .. (" (+%d subscription request%s, not billed)"):format(subscription, subscription == 1 and "" or "s")
+		end
+		return s
+	end
+
+	--- The `descendants` part of the usage totals on one line, for `/usage` and `/status`:
+	--- "3 runs · 41 requests · 120.3k tokens · $0.1830".
+	function M.descendants_text(d)
+		return ("%d run%s · %d request%s · %s tokens · %s"):format(
+			d.runs,
+			d.runs == 1 and "" or "s",
+			d.requests,
+			d.requests == 1 and "" or "s",
+			M.format_token_count(d.input + d.output + d.cache_read + d.cache_write),
+			M.cost_text(d)
+		)
+	end
+
 	--- Provider-reported billed cost from OpenRouter `usage` accounting.
 	--- Returns nil when accounting is absent or incomplete so callers fall back to catalog pricing.
 	function M.openrouter_cost(u)
