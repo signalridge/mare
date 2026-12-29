@@ -52,7 +52,7 @@
   "crates/mare-plugin/preset/plugins/lua/session/commands.lua": 847,
   "crates/mare-plugin/preset/plugins/lua/session/fork_snapshot.lua": 888,
   "crates/mare-plugin/preset/plugins/lua/session/lifecycle.lua": 1211,
-  "crates/mare-plugin/preset/plugins/lua/session/queries.lua": 976,
+  "crates/mare-plugin/preset/plugins/lua/session/queries.lua": 890,
   "crates/mare-plugin/preset/plugins/lua/session/store.lua": 1258,
   "crates/mare-plugin/preset/plugins/lua/session/store_switch.lua": 817,
   "crates/mare-plugin/preset/plugins/lua/tasks/dock.lua": 1082,
