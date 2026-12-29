@@ -350,6 +350,67 @@ async fn wire_bodies_for_kimi_code_and_lmstudio_presets() {
     .await
 }
 
+/// The shipped `xai` preset (pi `test/xai-responses.test.ts:157-209`): `<base>/responses` with
+/// `XAI_API_KEY` as the Bearer, stateless streaming with encrypted reasoning, the session id as
+/// the cache key, no long-retention field even when asked for, and tool schemas rewritten for the
+/// grok dialect.
+#[tokio::test]
+async fn wire_bodies_for_the_xai_preset() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("XAI_API_KEY", "test-xai");
+        let server = MockServer::start().await;
+        let base = &server.base;
+        server.route("/xai", vec![Resp::sse(responses_text("ok")), Resp::sse(responses_text("ok"))]);
+
+        let h = env
+            .host()
+            .config(json!({ "providers": { "xai": { "base_url": format!("{base}/xai"), "list_models": false } } }))
+            .no_session()
+            .build()
+            .await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+
+        let _: String = eval(
+            &h,
+            r#"
+            local m = assert(LLM:resolve("xai/grok-4.7"), "xai preset missing")
+            local msgs = { { role = "user", content = { { type = "text", text = "hello" } } } }
+            local tools = { { name = "grep", description = "Search", parameters = { type = "object",
+              properties = { pattern = { type = "string", pattern = "[^]+" } } } } }
+            LLM:stream({ model = m, system = "You are a careful coding assistant.", session_id = "sess-xai",
+              effort = "xhigh", cache_retention = "long", messages = msgs, tools = tools, no_fallback = true },
+              function() end)
+            LLM:stream({ model = m, messages = msgs, no_fallback = true }, function() end)
+            return "ok"
+            "#,
+        )
+        .await;
+
+        let reqs: Vec<_> = server.requests().into_iter().filter(|r| r.method == "POST").collect();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].path, "/xai/responses");
+        assert_eq!(reqs[0].header("authorization"), Some("Bearer test-xai"));
+        let body = reqs[0].json();
+        assert_eq!(body["model"], "grok-4.7");
+        assert_eq!(body["store"], false, "{body}");
+        assert_eq!(body["stream"], true, "{body}");
+        assert_eq!(body["prompt_cache_key"], "sess-xai", "{body}");
+        assert_eq!(body["reasoning"]["effort"], "xhigh", "{body}");
+        assert_eq!(body["include"], json!(["reasoning.encrypted_content"]), "{body}");
+        assert_eq!(body["instructions"], "You are a careful coding assistant.", "{body}");
+        assert!(body.get("prompt_cache_retention").is_none(), "{body}");
+        assert_eq!(body["tools"][0]["parameters"]["properties"]["pattern"]["pattern"], "[\\s\\S]+", "{body}");
+
+        let bare = reqs[1].json();
+        assert_eq!(bare["store"], false, "{bare}");
+        assert_eq!(bare["include"], json!(["reasoning.encrypted_content"]), "{bare}");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
 fn anthropic_text_sse(text: &str) -> String {
     format!(
         "event: message_start\n\
@@ -1166,7 +1227,7 @@ mare.provider("tuned-ant", {{
 }
 
 /// Issue #90: China-region and global presets (`kimi`, `kimi-cn`, `kimi-code`, `kimi-code-global`,
-/// `minimax`, `minimax-cn`, `zai`, `zhipu-cn`) register as independent built-in providers with
+/// `minimax`, `minimax-cn`, `zai`, `zhipu-cn`, and `xai`) register as independent built-in providers with
 /// distinct endpoints and `models_dev` IDs, preserving `kimi-code`'s existing `.com` endpoint and
 /// hydrating offline from the merged bundled `models_dev.json.gz` snapshot (retaining both
 /// regional providers and `reasoning_options` effort metadata).
@@ -1179,6 +1240,7 @@ async fn china_region_presets_register_independently_with_bundled_models_dev_hyd
         env.set_var("MINIMAX_API_KEY", "k-mm");
         env.set_var("ZAI_API_KEY", "");
         env.set_var("ZHIPU_API_KEY", "k-zhipu");
+        env.set_var("XAI_API_KEY", "k-xai");
         let h = env.host().user_config(false).no_session().build().await;
         global(&h, "LLM", h.service_table("llm").unwrap());
 
@@ -1186,7 +1248,7 @@ async fn china_region_presets_register_independently_with_bundled_models_dev_hyd
             &h,
             r#"
             local out = {}
-            local cases = { "kimi", "kimi-cn", "kimi-code", "kimi-code-global", "minimax", "minimax-cn", "zai", "zhipu-cn" }
+            local cases = { "kimi", "kimi-cn", "kimi-code", "kimi-code-global", "minimax", "minimax-cn", "zai", "zhipu-cn", "xai" }
             for _, pid in ipairs(cases) do
               local p = assert(LLM:provider(pid), "missing preset " .. pid)
               local ref = pid .. "/" .. tostring(p.default_model)
@@ -1251,6 +1313,8 @@ async fn china_region_presets_register_independently_with_bundled_models_dev_hyd
             ),
             ("zai", "zai", "https://api.z.ai/api/paas/v4", false, "glm-5.4", 1_000_000, 131_072),
             ("zhipu-cn", "zhipuai", "https://open.bigmodel.cn/api/paas/v4", true, "glm-5.4", 1_000_000, 131_072),
+            // models.dev lists xAI output == context, which is no output limit: the fallback applies
+            ("xai", "xai", "https://api.x.ai/v1", true, "grok-4.7", 500_000, 16_384),
         ];
         for (pid, mdev, base_url, configured, default_model, ctx, max_out) in expected {
             let row = &v[pid];

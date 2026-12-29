@@ -76,7 +76,7 @@ cd ~/src/my-project
 mare
 ```
 
-`mare init`、`mare login openai` (または `--with-api-key` で標準入力から API キーを渡す)、`mare doctor` で明示的に準備することもできます。
+`mare init`、`mare login openai` (または `--with-api-key` で標準入力から API キーを渡す。xAI なら `mare login xai --with-api-key`)、`mare doctor` で明示的に準備することもできます。
 
 **3. 設定 (`~/.config/mare/init.lua`)。** [mare-plugins](https://github.com/signalridge/mare-plugins) の拡張を導入したり、[cordis-lua](https://github.com/signalridge/cordis-lua) ベースで独自プラグインを書いたりできます。
 

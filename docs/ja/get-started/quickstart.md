@@ -15,6 +15,7 @@ mare にはモデルプロバイダーが 1 つ必要です。主な組み込み
 | `deepseek` | API キー | `DEEPSEEK_API_KEY` |
 | `kimi` | API キー | `MOONSHOT_API_KEY` |
 | `kimi-code` | API キー | `KIMI_API_KEY` |
+| `xai` | API キー | `XAI_API_KEY` |
 | `openrouter` | API キー | `OPENROUTER_API_KEY` |
 | `ollama` | ローカルサーバー (`http://localhost:11434/v1`)、既定でキー不要 | — |
 | `lmstudio` | ローカルサーバー (`http://localhost:1234/v1`)、既定でキー不要 | — |

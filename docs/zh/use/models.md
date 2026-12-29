@@ -21,6 +21,7 @@
 | `minimax-cn` | `provider-openai-compat` | MiniMax 中国区 API 密钥 | `MINIMAX_API_KEY` |
 | `zai` | `provider-openai-compat` | Z.ai API 密钥 | `ZAI_API_KEY` |
 | `zhipu-cn` | `provider-openai-compat` | 智谱 GLM 中国区 API 密钥 | `ZHIPU_API_KEY` |
+| `xai` | `provider-openai-compat` | xAI API 密钥 | `XAI_API_KEY` |
 | `openrouter` | `provider-openai-compat` | API 密钥 | `OPENROUTER_API_KEY` |
 | `ollama` | `provider-openai-compat` | 无（`http://localhost:11434/v1`） | |
 | `lmstudio` | `provider-openai-compat` | 无（`http://localhost:1234/v1`） | |
@@ -38,6 +39,7 @@ mare login openai --oauth               # 显式使用浏览器 OAuth 登录
 mare login openai --device-auth         # ChatGPT 设备码登录（SSH 或无浏览器环境）
 printenv ANTHROPIC_API_KEY | mare login anthropic --with-api-key
 printenv OPENAI_API_KEY | mare login openai --with-api-key
+printenv XAI_API_KEY | mare login xai --with-api-key
 mare login status                       # 查看全部 provider 及其凭据状态
 mare logout openai                      # 清理本地凭据（仅对 openai-codex 尽力吊销 OAuth 令牌）
 ```

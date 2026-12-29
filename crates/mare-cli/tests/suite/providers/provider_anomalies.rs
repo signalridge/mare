@@ -110,7 +110,7 @@ async fn openai_error_refusal_and_compat_tool_call_fixtures() {
             &server,
             json!({
                 "providers": {
-                    "xai": {
+                    "grokcompat": {
                         "base_url": format!("{}/xai", server.base),
                         "no_key": true,
                         "models": [{ "model_id": "grok-3-mini", "reasoning": true }]
@@ -135,7 +135,7 @@ async fn openai_error_refusal_and_compat_tool_call_fixtures() {
         assert_eq!(refusal["usage"]["input"], 55, "{refusal}");
         assert_eq!(refusal["usage"]["output"], 13, "{refusal}");
 
-        let compat = ask(&h, "xai/grok-3-mini").await;
+        let compat = ask(&h, "grokcompat/grok-3-mini").await;
         assert_eq!(compat["stop_reason"], "tool_use", "{compat}");
         let content = compat["content"].as_array().unwrap();
         let thinking = content.iter().find(|b| b["type"] == "reasoning").expect("reasoning");
