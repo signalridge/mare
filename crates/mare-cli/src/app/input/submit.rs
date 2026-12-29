@@ -10,10 +10,17 @@ fn is_command_or_shell(text: &str) -> bool {
 }
 
 impl App {
+    /// Whether recorded prompts also go to `history.jsonl`: never in a `--no-session` run, nor
+    /// with `prompt_history = "memory"` (read at write time, so `/config` applies to the next one).
+    pub(in crate::app) fn history_persists(&self) -> bool {
+        !self.no_session && self.host.kernel.config().get("prompt_history").and_then(|v| v.as_str()) != Some("memory")
+    }
+
     /// Record a non-blank submitted prompt in editor history and reset active history browsing.
     pub(in crate::app) fn record_submitted_history(&mut self, text: &str) {
         if !text.trim().is_empty() {
-            self.history.record(text);
+            let persist = self.history_persists();
+            self.history.record(text, persist);
         }
         self.history.reset();
     }

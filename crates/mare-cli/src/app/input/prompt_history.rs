@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(searched.first().map(String::as_str), Some("prompt-5000"));
 
         // 4. Appending compacts the oversized file atomically while retaining newest entries and 0600 perms.
-        h.record("prompt-5001");
+        h.record("prompt-5001", true);
         let after_content = std::fs::read_to_string(&path).unwrap();
         let after_lines: Vec<&str> = after_content.lines().collect();
         assert!(
@@ -497,7 +497,7 @@ mod tests {
         // 1. Same-instance compaction before browsing older history:
         let mut h = PromptHistory::load_from(path.clone());
         assert_eq!(h.entries.len(), STARTUP_PAGE_ENTRIES);
-        h.record("prompt-5001");
+        h.record("prompt-5001", true);
         let mut recalled = Vec::new();
         let mut draft_kept = false;
         for step in 0..2000 {
@@ -588,10 +588,10 @@ mod tests {
         assert_eq!(inst_a.entries.len(), STARTUP_PAGE_ENTRIES);
 
         // Interleaved submits: B appends before A triggers compaction (4002 > 4000 lines).
-        inst_b.record("B-new");
-        inst_a.record("A-new");
-        inst_b.record("B-after-compact");
-        inst_a.record("A-after-compact");
+        inst_b.record("B-new", true);
+        inst_a.record("A-new", true);
+        inst_b.record("B-after-compact", true);
+        inst_a.record("A-after-compact", true);
 
         let mut recalled = Vec::new();
         for _ in 0..3000 {
@@ -639,10 +639,10 @@ mod tests {
 
         // B submits B-new and re-submits Q and R; then A submits A-new triggering compaction:
         // compacted tail becomes ... -> P -> B-new -> Q -> R -> A-new.
-        inst_b.record("B-new");
-        inst_b.record(&q);
-        inst_b.record(&r);
-        inst_a.record("A-new");
+        inst_b.record("B-new", true);
+        inst_b.record(&q, true);
+        inst_b.record(&r, true);
+        inst_a.record("A-new", true);
 
         let mut recalled = Vec::new();
         for _ in 0..3000 {
@@ -812,11 +812,14 @@ impl PromptHistory {
         (added, page.bytes_scanned)
     }
 
-    /// `text` as the newest entry (and in the history file), unless it already is.
-    pub(super) fn record(&mut self, text: &str) {
+    /// `text` as the newest entry, unless it already is; also appended to the history file when
+    /// `persist` (see [`App::history_persists`]).
+    pub(super) fn record(&mut self, text: &str, persist: bool) {
         if self.entries.last().map(String::as_str) != Some(text) {
             self.entries.push(text.to_string());
-            append_history_at(&self.path, text);
+            if persist {
+                append_history_at(&self.path, text);
+            }
         }
     }
 
@@ -893,7 +896,8 @@ impl App {
         let text = self.ed().text();
         // a bare `!` / `!!` (shell mode, nothing typed) is no entry worth keeping
         if !matches!(text.trim(), "" | "!" | "!!") {
-            self.history.record(&text);
+            let persist = self.history_persists();
+            self.history.record(&text, persist);
         }
         self.history.reset();
         self.bump_draft_generation();

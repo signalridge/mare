@@ -193,6 +193,9 @@ struct App {
     completion: CompletionState,
     keymap: Keymap,
     history: PromptHistory,
+    /// `--no-session` (`HostOptions.args.no_session`, set by `run` / the testkit): prompts are
+    /// never written to `history.jsonl`
+    no_session: bool,
     renderer: Renderer,
     frame: usize,
     width: usize,

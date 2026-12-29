@@ -51,8 +51,8 @@ Runtime state written by mare. Rebuildable session indexes are marked below. Kee
 | `sessions/` | Saved sessions. See below. |
 | `log/mare.log` | The log (created lazily on first log line). Rotates at 10 MiB and keeps five old files, `mare.log.1` to `mare.log.5`. Set the level with `MARE_LOG`. |
 | `crashes/<timestamp>/report.txt` | A redacted crash report, written when a panic ends mare. |
-| `history.jsonl` | Prompt history for the editor. |
-| `lua-history` | History of the Lua console. |
+| `history.jsonl` | Prompt history for the editor. Not written with `prompt_history = "memory"` or in a `--no-session` run. |
+| `lua-history` | History of the Lua console. Not written in a `--no-session` run; `lua-console`'s `history_max = 0` turns it off. |
 | `permissions.json` | Permission rules you saved from approval prompts. `permissions.json.lock` guards writes. |
 | `news.json` | Package news state. |
 | `models-cache/<provider>.json` | Model lists fetched by `mare model refresh`. |
