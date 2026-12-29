@@ -134,7 +134,7 @@ proc.wait()
 
 ### 提示
 
-`agent.prompt` 接受 `{session_id, input, when_busy?, request_id?, output_schema?}`，返回 `{status, turn_id?, input_id?, duplicate?}`。`input` 是文本或内容块数组。忙时默认排队，设置 `when_busy: "reject"` 可拒绝。使用 `agent.wait {session_id, turn_id}` 获取结果，或通过 `event` 通知跟踪；`agent.steer` 向运行中的轮次提供输入，`agent.cancel` 取消轮次。`request_id` 支持会话内幂等重试。
+`agent.prompt` 接受 `{session_id, input, when_busy?, request_id?, output_schema?}`，返回 `{status, turn_id?, input_id?, duplicate?}`。`input` 是文本或内容块数组。忙时默认排队，设置 `when_busy: "reject"` 可拒绝。轮次之间运行压缩时同样如此：提示返回 `queued`，在压缩结束或被取消后执行；`when_busy: "reject"` 返回 `busy`；与其他排队提示一样，不支持 `output_schema`。`agent.continue` 仍返回 `busy`。使用 `agent.wait {session_id, turn_id}` 获取结果，或通过 `event` 通知跟踪；`agent.steer` 向运行中的轮次提供输入，`agent.cancel` 取消轮次。`request_id` 支持会话内幂等重试。
 
 #### 安全重发（`agent.prompt` 与 `agent.steer`）
 

@@ -4,6 +4,8 @@
 local outcome = require("agent.outcome")
 local receipts = require("agent.receipts")
 local poison_reason = mare.task.session_error
+local COMPACTING =
+	"Cannot send message while compaction in progress; please wait until compaction finishes and try again."
 
 return function(wakeup, turn_state)
 	local enqueue = receipts.enqueue
@@ -144,15 +146,12 @@ return function(wakeup, turn_state)
 			settle_ok(orig)
 			return replay_result_table(orig)
 		end
-		if s.A.busy or run_opts.queue_only == true then
-			if s.A.busy and when_busy == "reject" then
-				fail_settled("busy", "agent is busy")
-			end
-			if not s.A.busy and compacting(s) then
-				fail_settled(
-					"busy",
-					"Cannot send message while compaction in progress; please wait until compaction finishes and try again."
-				)
+		-- An idle compaction holds the input like a running turn does: it is queued and
+		-- `compact/idle` wakes it.
+		local held = compacting(s)
+		if s.A.busy or held or run_opts.queue_only == true then
+			if when_busy == "reject" and (s.A.busy or held) then
+				fail_settled("busy", s.A.busy and "agent is busy" or COMPACTING)
 			end
 			if opts.output_schema ~= nil then
 				fail_settled(
@@ -196,10 +195,7 @@ return function(wakeup, turn_state)
 			session_op = nil
 		end
 		if compacting(s) then
-			fail_settled(
-				"busy",
-				"Cannot send message while compaction in progress; please wait until compaction finishes and try again."
-			)
+			fail_settled("busy", COMPACTING)
 		end
 		if when_busy == "reject" then
 			local _, _, ready_err = writable_session_state(s, false, true)

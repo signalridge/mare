@@ -62,7 +62,7 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 | `session/close` | 请求 | 关闭活动会话。 |
 | `session/delete` | 请求 | 永久删除 `session/list` 中列出的已保存且未活动的会话，连同其子代理会话。当前服务端中的活动会话会被当作忙碌而拒绝，需先关闭。 |
 | `session/set_config_option` | 请求 | 更改会话的模型或推理强度。 |
-| `session/prompt` | 请求 | 运行一轮，结束时返回停止原因。 |
+| `session/prompt` | 请求 | 运行一轮，结束时返回停止原因。会话正在压缩时发送的提示会等压缩结束后执行。 |
 | `session/cancel` | 通知 | 中止该会话正在运行的一轮。 |
 | `session/request_permission` | 服务器发出的请求 | 请客户端批准工具或网络操作。选项包括 `allow-once`、`reject-once`，以及仅在提供时可选的 `allow-always`。 |
 

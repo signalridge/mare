@@ -32,6 +32,8 @@ Defaults are `threshold_ratio = 0.9` and `headroom_tokens = 32768` (when left at
 /compact preserve the database schema decisions and failing test names
 ```
 
+Messages sent while `/compact` or another compaction between turns is running are queued. They run when it finishes, or when you cancel it with `Esc`.
+
 Usage compared with the threshold is the larger of two counts: the provider-reported size of the last request plus an estimate of what was added since, and mare's own estimate of the whole context. Without valid provider usage (a new session, right after compaction, or after a model or tool change), only the estimate counts. The estimate prices reasoning by its visible text; encrypted payloads (OpenAI `encrypted_content`, in reasoning and in provider compaction items) count as nothing, so right after a provider compaction the compacted history counts only by its visible messages until the next provider usage.
 
 ### The four stages

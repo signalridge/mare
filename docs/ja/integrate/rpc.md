@@ -134,7 +134,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 ### プロンプト
 
-`agent.prompt` は `{session_id, input, when_busy?, request_id?, output_schema?}` を受け取り、`{status, turn_id?, input_id?, duplicate?}` を返します。`input` は文字列またはコンテンツ配列です。ビジー時は既定でキューに入り、`when_busy: "reject"` で拒否できます。`agent.wait {session_id, turn_id}` で結果を取得するか、`event` 通知で追跡します。実行中の入力には `agent.steer`、中断には `agent.cancel` を使います。`request_id` はセッション内の冪等な再試行に使えます。
+`agent.prompt` は `{session_id, input, when_busy?, request_id?, output_schema?}` を受け取り、`{status, turn_id?, input_id?, duplicate?}` を返します。`input` は文字列またはコンテンツ配列です。ビジー時は既定でキューに入り、`when_busy: "reject"` で拒否できます。ターンの合間にコンパクションが実行されている間も同じです。プロンプトは `queued` を返し、コンパクションの終了またはキャンセル後に実行されます。`when_busy: "reject"` は `busy` を返し、`output_schema` はキューに入る他のプロンプトと同じく指定できません。`agent.continue` は引き続き `busy` を返します。`agent.wait {session_id, turn_id}` で結果を取得するか、`event` 通知で追跡します。実行中の入力には `agent.steer`、中断には `agent.cancel` を使います。`request_id` はセッション内の冪等な再試行に使えます。
 
 #### 安全な再送（`agent.prompt` と `agent.steer`）
 

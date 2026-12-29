@@ -157,16 +157,21 @@ async fn cancel_during_compact_before_hook_skips_pruning_and_stages() {
     .await
 }
 
-/// Regression (必修 ③): `ui/input.lua` `input/submit` during compaction must notify the user and
-/// restore the draft instead of silently dropping the message.
+/// A message submitted while an idle compaction runs is queued (not refused, the draft is not
+/// restored) and starts one turn once the compaction releases, here by the Esc path
+/// (`compact.cancel`). Port of Codex `plan_mode.rs`
+/// `submit_user_message_queues_while_compaction_turn_is_running`.
 #[tokio::test]
-async fn ui_input_submit_during_compaction_notifies_and_restores_draft() {
+async fn ui_input_submit_during_compaction_queues_and_runs_after_cancel() {
     local(async {
         let env = TestEnv::new().await;
         let cfg = json!({ "plugins": { "compact": { "auto": false, "keep_recent_tokens": 1, "stages": ["local"] } } });
         let h = env
             .host().builtins(&["compact", "usage"])
-            .faux(json!([{ "text": "slow summary ".repeat(150), "delay_ms": 20 }]))
+            .faux(json!([
+                { "text": "slow summary ".repeat(1000), "delay_ms": 20 },
+                { "text": "queued turn answered" }
+            ]))
             .config(cfg)
             .no_session()
             .build()
@@ -196,9 +201,11 @@ async fn ui_input_submit_during_compaction_notifies_and_restores_draft() {
             r#"
             COMPACT_STARTED = false
             COMPACT_ENDS = {}
+            TURNS = {}
             C.cordis:on("compact/started", function() COMPACT_STARTED = true end)
             C.cordis:on("compact/completed", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
-            mare.task.spawn(function() K:run() end)
+            C.cordis:on("turn/completed", function(e) TURNS[#TURNS + 1] = e end)
+            mare.task.spawn(function() pcall(K.run, K) end)
         "#,
         )
         .await;
@@ -210,21 +217,25 @@ async fn ui_input_submit_during_compaction_notifies_and_restores_draft() {
         // only the notices the submit causes: a reloaded ui plugin may repeat its startup notices
         // (on the cordis tree the reload re-applies it, permissions-off warning included)
         exec(&h, r#"NOTIFIED = {}; C.cordis:get("bus"):emit("input/submit", { text = "do not drop me" })"#).await;
-        wait_until(10, "input rejection notified and draft restored", || {
+        wait_until(10, "input queued", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return #NOTIFIED >= 1 and #RESTORED >= 1").await }
+            async move { eval::<bool>(&h, "return #A:list_queue().data == 1").await }
         })
         .await;
-        let (notice, draft): (String, String) = eval(&h, "return NOTIFIED[1].text, RESTORED[1].text").await;
-        assert!(notice.contains("compaction in progress"), "expected compaction rejection notice, got: {notice}");
-        assert_eq!(draft, "do not drop me");
+        let (queued, notices, restored, turns): (String, i64, i64, i64) =
+            eval(&h, "return A:list_queue().data[1].text, #NOTIFIED, #RESTORED, #TURNS").await;
+        assert_eq!(queued, "do not drop me");
+        assert_eq!((notices, restored, turns), (0, 0, 0), "queued, not refused, and held until compaction ends");
 
-        exec(&h, "A:cancel()").await;
-        wait_until(10, "compaction cancelled", || {
+        exec(&h, "K:cancel()").await;
+        wait_until(10, "queued turn completed", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return #COMPACT_ENDS == 1 and not K:busy()").await }
+            async move { eval::<bool>(&h, "return #COMPACT_ENDS == 1 and #TURNS == 1 and #A:list_queue().data == 0").await }
         })
         .await;
+        let messages: String = eval(&h, "return mare.json.encode(A:list_messages().data)").await;
+        assert_eq!(messages.matches("do not drop me").count(), 1, "{messages}");
+        assert!(messages.contains("queued turn answered"), "{messages}");
         h.shutdown().await;
     })
     .await
