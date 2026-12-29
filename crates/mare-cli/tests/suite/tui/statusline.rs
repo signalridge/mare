@@ -3481,3 +3481,33 @@ async fn idle_terminal_title_is_the_project_leaf_name() {
     })
     .await
 }
+
+/// The status bar names a speed other than the standard one next to the model, for any provider's
+/// `speed` parameter, whether the catalog or `/fast` chose it. Codex shows the tier in its status line
+/// (`tui/src/chatwidget/status_surfaces.rs:952`).
+#[tokio::test]
+async fn the_model_segment_names_a_speed_other_than_standard() {
+    local(async {
+        let speed = json!({ "type": "enum", "default": "standard",
+            "options": [{ "value": "standard", "name": "Standard" }, { "value": "priority", "name": "Fast" }] });
+        let cfg = json!({ "models": { "faux/echo": { "params": { "speed": speed } } } });
+        let mut t = Term::with(json!([]), cfg, 140, 20).await;
+        t.until("the standard speed", |s| s.contains("Faux Echo") && !s.contains("· Fast")).await;
+        // a refreshed catalog that defaults to the faster tier
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"C.cordis:get("llm"):define_params({ match = "faux/echo", define = { speed = { default = "priority" } } }, "user")
+               C.cordis:get("bus"):emit("llm/providers-changed")"#,
+        )
+        .await;
+        t.until("the catalog's Fast", |s| s.contains("· Fast")).await;
+        t.vt.type_str("/fast");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("the standard speed again", |s| s.contains("speed → Standard") && !s.contains("· Fast")).await;
+        t.vt.type_str("/fast on");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("the Fast badge", |s| s.contains("· Fast") && s.contains("speed → Fast")).await;
+    })
+    .await
+}

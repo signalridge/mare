@@ -53,7 +53,7 @@ return {
 		git_timeout_ms = { type = "integer", default = 10000, desc = "Timeout of git queries." },
 		pr_timeout_ms = { type = "integer", default = 5000, desc = "Timeout of the pull request query." },
 		-- segments not shown (`/statusline` toggles them and saves the choice in state.json):
-		-- mode, model, effort, context, cwd, branch, pr, changes, cost, quota, tips
+		-- mode, model, effort, speed, context, cwd, branch, pr, changes, cost, quota, tips
 		hidden = { type = "list", items = { type = "string" }, default = {}, desc = "Segments not shown." },
 		-- the bar's layout (statusline.looks; `"combined"` is the default):
 		-- nil/"combined" | "classic" | "codex" | "kimi" | a name in `looks` | a look table.
@@ -219,6 +219,25 @@ return {
 				m and m.context_window or nil
 		end
 		local last_model, last_effort, last_ref, last_window = now_model()
+		local drawn_speed
+		-- the option name of the model's speed ("Fast"); nil at the standard speed or without one
+		local function speed_name()
+			local m = ctx.llm:current()
+			if not m then
+				return nil
+			end
+			local v = ctx.llm:resolve_params(m, { only = { speed = true } }).params.speed
+			if v == nil or v == "standard" then
+				return nil
+			end
+			for _, d in ipairs(ctx.llm:param_list(m)) do
+				for _, o in ipairs(d.id == "speed" and d.options or {}) do
+					if o.value == v then
+						return o.name or v
+					end
+				end
+			end
+		end
 
 		-- Lazy background probe runners (`statusline.git` and `statusline.external`).
 		-- Both are gated on `ui/ready` (stored in `mare.g` across `/reload`) so early startup
@@ -349,9 +368,19 @@ return {
 			end
 			last_model, last_effort, last_ref, last_window = m, e, ref, win
 		end)
+		ctx:on("llm/params-changed", function(ev)
+			if type(ev) ~= "table" or ev.param ~= "speed" then
+				return
+			end
+			redraw_both()
+			if not (cfg.command and cfg.command_replaces) then
+				show_flash("speed → " .. (speed_name() or "Standard"))
+			end
+		end)
 		ctx:on("llm/providers-changed", function()
 			local m, e, ref, win = now_model()
-			if m ~= last_model or e ~= last_effort or ref ~= last_ref or win ~= last_window then
+			local speed = mare.ui.connected() and speed_name() or nil
+			if m ~= last_model or e ~= last_effort or ref ~= last_ref or win ~= last_window or speed ~= drawn_speed then
 				last_model, last_effort, last_ref, last_window = m, e, ref, win
 				redraw_both()
 			end
@@ -479,6 +508,10 @@ return {
 					local helpers = require("statusline.bars").helpers(ctx, S)
 					local P = {
 						shown = S.shown,
+						speed = function()
+							drawn_speed = speed_name()
+							return drawn_speed
+						end,
 						external_width = S.external_width,
 						fmt_k = helpers.fmt_k,
 						MODE_TEXT = helpers.MODE_TEXT,
