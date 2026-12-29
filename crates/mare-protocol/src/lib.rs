@@ -71,8 +71,10 @@ pub mod content;
 
 pub use content::{AUDIO_EXTENSIONS, Attachment, AttachmentKind, ContentPart, MediaKind, VIDEO_EXTENSIONS};
 pub mod services;
+mod ui_editor;
 
 pub use fs_proc::FsChangedNotification;
+pub use ui_editor::UiEditorConfigParams;
 
 /// Structured agent run outcomes.
 pub mod outcome;
@@ -82,7 +84,7 @@ pub mod session_records;
 pub use outcome::{AgentTerminationReason, CancellationCause};
 
 /// Current protocol version (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "3.2";
+pub const PROTOCOL_VERSION: &str = "3.3";
 
 /// Default timeout for callbacks into the host.
 pub const DEFAULT_CALLBACK_TIMEOUT_MS: u64 = 30_000;
@@ -1052,20 +1054,6 @@ pub struct UiEditorHintParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub text: String,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-pub struct UiEditorConfigParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub placeholder: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub busy_placeholder: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub border: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]

@@ -34,6 +34,8 @@ Type a prompt and press Enter to send it.
 
 Large pastes are folded into a placeholder in the input and expanded when you send. Prompt history is stored in `~/.local/state/mare/history.jsonl` (or under `$XDG_STATE_HOME/mare`). Set `prompt_history = "memory"` (or `MARE_PROMPT_HISTORY=memory`) to keep it for the current run only. `--no-session` runs never write it. Delete the file to clear it.
 
+A plugin can show a suggestion in the empty input while the agent is idle. It is only a placeholder: it is never sent or kept in the input.
+
 Not every terminal sends `Shift+Enter` and `Alt+Enter` distinctly. Run `/terminal-setup` to check yours and see how to fix it.
 
 ### External editor

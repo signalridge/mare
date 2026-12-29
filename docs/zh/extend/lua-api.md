@@ -708,7 +708,7 @@
 | `ctx.ui:delete_keymap(context, key)` | Delete the topmost runtime keymap binding of a key sequence in a context. |
 | `ctx.ui:delete_markdown(document_id)` | Remove a caller-owned Markdown document and cancel its pending work. |
 | `ctx.ui:editor(opts)` | Open an interactive multi-line editor dialog and return the edited text or `nil, err`. |
-| `ctx.ui:editor_config(opts)` | Configure editor appearance options (`prompt`, `placeholder`, `busy_placeholder`, `border`, `shell`). |
+| `ctx.ui:editor_config(opts)` | Configure editor appearance options (`prompt`, `placeholder`, `busy_placeholder`, `border`, `shell`, `suggestion`). `suggestion` is a transient placeholder shown while the editor is empty and the agent idle; `false` removes it and the `placeholder` shows again. |
 | `ctx.ui:editor_cursor()` | Return the current 0-based editor cursor position `{row, col}` aligned to grapheme boundaries. |
 | `ctx.ui:editor_hint(text)` | Set the transient hint text displayed beneath the editor. |
 | `ctx.ui:editor_insert(text)` | Insert `text` at the current cursor (replacing any active selection) as an undoable edit. |

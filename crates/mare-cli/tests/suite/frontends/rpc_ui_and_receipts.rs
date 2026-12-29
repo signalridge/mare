@@ -45,6 +45,8 @@ fn rpc_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
         ctx.ui:set_editor("new", { keep_draft = true, prepend = true })
         ctx.ui:editor_hint("hint")
         ctx.ui:editor_config({ prompt = ">" })
+        ctx.ui:editor_config({ suggestion = "next step" })
+        ctx.ui:editor_config({ suggestion = false })
         ctx.ui:widget("w1", { slot = "above-editor", order = 2, render = function() return mare.ui.Line("wid") end })
         ctx.ui:status("s1", { align = "left", order = 1, render = function() return mare.ui.Line("stat") end })
         ctx.ui:invalidate("s1")
@@ -223,7 +225,10 @@ fn rpc_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
             && p["prepend"] == true)
     );
     assert!(seen_notes.iter().any(|(m, p)| m == "ui.editor_hint" && p["text"] == "hint"));
-    assert!(seen_notes.iter().any(|(m, p)| m == "ui.editor_config" && p["prompt"] == ">"));
+    let configs: Vec<_> = seen_notes.iter().filter(|(m, _)| m == "ui.editor_config").map(|(_, p)| p).collect();
+    assert!(configs.iter().any(|p| p["prompt"] == ">" && p.get("suggestion").is_none()), "{configs:?}");
+    assert!(configs.iter().any(|p| p["suggestion"] == "next step"), "{configs:?}");
+    assert!(configs.iter().any(|p| p.get("suggestion").is_some_and(|v| v.is_null())), "{configs:?}");
     assert!(
         seen_notes.iter().any(|(m, p)| m == "ui.widget"
             && p["widget_id"] == "w1"

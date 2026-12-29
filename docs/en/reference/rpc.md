@@ -4,7 +4,7 @@ Every method, notification and callback of `mare --rpc`, taken from `mare rpc sc
 
 > This page is generated from the code by `scripts/gen_docs.py`. Do not edit it by hand.
 
-Protocol version: **3.2**
+Protocol version: **3.3**
 
 ## Methods (client → mare)
 
@@ -3225,6 +3225,7 @@ An event stream is incomplete and this connection will close.
 | `placeholder` | `string \| null` |  |  |
 | `busy_placeholder` | `string \| null` |  |  |
 | `border` | `string \| null` |  |  |
+| `suggestion` | `string \| null` |  | Transient placeholder of the empty editor while idle; `null` removes it, absent leaves it unchanged. |
 
 ### `ui.editor_hint`
 

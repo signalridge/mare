@@ -1,6 +1,6 @@
 # 本地 WebSocket 与 HTTP 监听
 
-mare 内置了带鉴权的宿主 HTTP/WebSocket 监听服务（`--web` / `webserver`），用来暴露基于 WebSocket 的 mare RPC 协议 3.2（JSON-RPC 2.0 信封）、插件注册的 HTTP 路由，以及插件声明的静态资源（`web = { dir }`）。`mare` 二进制本身不内嵌前端界面；当以 `--web` 或 `--web-listen` 启动且未检测到已挂载 `/` 或 `/ui` 的 Web UI 插件时，会自动安装 `signalridge/mare-web`（`webserver.ui_package`），除非传入 `--no-web-ui`、设置 `webserver.auto_install = false`，或在尚未克隆时设置了 `MARE_OFFLINE=1`。当 `/` 和 `/ui` 均未挂载 Web UI 插件时，对 `/`、`/ui` 与 `/ui/` 的 `GET`/`HEAD` 请求会直接以 `200 OK` 返回内置恢复指引页面（仅当插件挂载了 `/ui` 而未挂载 `/` 时，`/` 才会返回 `303 See Other` 重定向到 `/ui/`）。
+mare 内置了带鉴权的宿主 HTTP/WebSocket 监听服务（`--web` / `webserver`），用来暴露基于 WebSocket 的 mare RPC 协议 3.3（JSON-RPC 2.0 信封）、插件注册的 HTTP 路由，以及插件声明的静态资源（`web = { dir }`）。`mare` 二进制本身不内嵌前端界面；当以 `--web` 或 `--web-listen` 启动且未检测到已挂载 `/` 或 `/ui` 的 Web UI 插件时，会自动安装 `signalridge/mare-web`（`webserver.ui_package`），除非传入 `--no-web-ui`、设置 `webserver.auto_install = false`，或在尚未克隆时设置了 `MARE_OFFLINE=1`。当 `/` 和 `/ui` 均未挂载 Web UI 插件时，对 `/`、`/ui` 与 `/ui/` 的 `GET`/`HEAD` 请求会直接以 `200 OK` 返回内置恢复指引页面（仅当插件挂载了 `/ui` 而未挂载 `/` 时，`/` 才会返回 `303 See Other` 重定向到 `/ui/`）。
 
 在浏览器中登录和使用，见 [Web 界面](web-ui.md)。
 
@@ -44,7 +44,7 @@ mare web url
 | 路径 | 需要鉴权 | 作用 |
 |---|---|---|
 | `/readyz`、`/healthz` | 否 | 健康检查：`GET` 返回 `{"status":"ready"}`，`HEAD` 返回 `200` 且响应体为空 |
-| `/rpc`、`/`（WebSocket 升级） | 是 | 双向 mare RPC 协议 3.2 流，使用 JSON-RPC 2.0 信封（每个文本帧一个 JSON 对象，单条消息上限 `64 MiB`；二进制帧以 `1003` 关闭）。连接关闭或断开时会自动取消未完成回调并释放该连接持有的订阅与注册项 |
+| `/rpc`、`/`（WebSocket 升级） | 是 | 双向 mare RPC 协议 3.3 流，使用 JSON-RPC 2.0 信封（每个文本帧一个 JSON 对象，单条消息上限 `64 MiB`；二进制帧以 `1003` 关闭）。连接关闭或断开时会自动取消未完成回调并释放该连接持有的订阅与注册项 |
 | 插件路由（`webserver.register_route`） | 是 | Lua 插件或 RPC 注册的动态 HTTP 路由（支持 `GET`、`POST`、`PUT`、`PATCH`、`DELETE`、`HEAD`、`ANY`，最多 256 条，默认请求体上限 `16 MiB`） |
 | 静态资源（`web = { dir }`） | 是 | 插件声明或 `webserver.register_assets` 挂载的静态目录（最多 64 个挂载，单文件上限 `32 MiB`） |
 | `/`、`/ui`、`/ui/` 恢复页面 | 是 | `/` 与 `/ui` 均未挂载前端插件时直接返回（`200 OK`）的内置安装/恢复指引页（当插件挂载了 `/ui` 而未挂载 `/` 时，`/` 返回 `303` 重定向到 `/ui/`） |
@@ -158,6 +158,6 @@ return {
 
 ## 相关页面
 
-- [mare RPC 协议 3.2](../integrate/rpc.md)：`/rpc` 端点使用的完整协议
+- [mare RPC 协议 3.3](../integrate/rpc.md)：`/rpc` 端点使用的完整协议
 - [选项](../configure/options.md)：`webserver` 全部字段与默认值
 - [插件](../extend/plugins.md)：插件生命周期与 `web` 声明字段

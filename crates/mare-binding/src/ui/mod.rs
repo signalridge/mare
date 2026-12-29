@@ -4,6 +4,7 @@
 
 mod chrome;
 pub mod completion;
+mod editor_config;
 mod modals;
 mod surface;
 #[cfg(test)]

@@ -4,7 +4,7 @@
 
 > このページは `scripts/gen_docs.py` がコードから生成します。手で編集しないでください。説明文はコード由来のため英語のままです。
 
-プロトコルバージョン: **3.2**
+プロトコルバージョン: **3.3**
 
 ## メソッド（クライアント → mare）
 
@@ -3225,6 +3225,7 @@ An event stream is incomplete and this connection will close.
 | `placeholder` | `string \| null` |  |  |
 | `busy_placeholder` | `string \| null` |  |  |
 | `border` | `string \| null` |  |  |
+| `suggestion` | `string \| null` |  | Transient placeholder of the empty editor while idle; `null` removes it, absent leaves it unchanged. |
 
 ### `ui.editor_hint`
 
