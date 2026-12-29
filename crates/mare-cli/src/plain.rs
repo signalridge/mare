@@ -371,6 +371,9 @@ impl<W: Write> Plain<'_, W> {
                 }
             }
             UiCmd::Exit | UiCmd::ExitForce => self.quit = true,
+            UiCmd::SetFullscreen { reply, .. } => {
+                let _ = reply.send(mare_shared::ui::FullscreenReply::NO_TUI);
+            }
             // Select updates/previews, editor chrome, widgets, status bar, flags, keymaps,
             // themes, OS notifications, titles, exit guard and layout apply to the TUI only.
             UiCmd::SelectUpdate { .. }

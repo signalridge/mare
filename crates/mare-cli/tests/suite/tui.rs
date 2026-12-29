@@ -31,6 +31,7 @@ pub(in crate::suite) mod invariants;
 mod keys;
 mod layout;
 mod matrix;
+mod mode_switch;
 #[path = "onboarding_extras.rs"]
 mod onboarding_extras;
 mod overlays;

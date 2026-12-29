@@ -6,6 +6,7 @@ mod chrome;
 pub mod completion;
 mod editor_config;
 mod modals;
+mod mode;
 mod surface;
 #[cfg(test)]
 mod tests;
@@ -69,6 +70,7 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
     crate::ui_image_resource::install(lua, &ui)?;
     surface::install(lua, &ui, &shared)?;
     modals::install(lua, &ui, &shared)?;
+    mode::install(lua, &ui, &shared)?;
     chrome::install(lua, &ui, &shared)?;
     completion::install(lua, &ui, &shared)?;
     mare.set("ui", ui)?;

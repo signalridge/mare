@@ -18,29 +18,8 @@ pub use editor::{ShellStyle, suggestion_arg};
 mod headless_editor;
 use headless_editor::*;
 
-/// How mare is running; plugins adapt (e.g. no UI in print mode).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    Tui,
-    Print,
-    Json,
-    Rpc,
-    Acp,
-    Child,
-}
-
-impl Mode {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Tui => "tui",
-            Self::Print => "print",
-            Self::Json => "json",
-            Self::Rpc => "rpc",
-            Self::Acp => "acp",
-            Self::Child => "child",
-        }
-    }
-}
+mod mode;
+pub use mode::{FullscreenOutcome, FullscreenReply, Mode};
 
 /// Renderable node, already converted from Lua.
 #[derive(Clone, Debug, PartialEq)]
@@ -393,6 +372,11 @@ pub enum UiCmd {
     BlockDisclosure {
         id: u64,
         value: Option<bool>,
+    },
+    /// Switch the running TUI between fullscreen (`true`) and inline.
+    SetFullscreen {
+        on: bool,
+        reply: oneshot::Sender<FullscreenReply>,
     },
     Widget {
         id: String,

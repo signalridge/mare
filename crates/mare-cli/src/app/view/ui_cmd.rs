@@ -52,6 +52,9 @@ impl App {
             | UiCmd::Print { .. }
             | UiCmd::Clear => self.handle_block_cmd(cmd),
             UiCmd::BlockDisclosure { id, value } => self.set_block_disclosure(id, value),
+            UiCmd::SetFullscreen { on, reply } => {
+                let _ = reply.send(self.set_fullscreen(on));
+            }
             UiCmd::Select { .. }
             | UiCmd::SelectUpdate { .. }
             | UiCmd::SelectPreview { .. }

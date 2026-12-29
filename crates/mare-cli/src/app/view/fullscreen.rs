@@ -42,6 +42,15 @@ struct FullscreenBlockCache {
     ranges: std::sync::Arc<Vec<(usize, usize, usize)>>,
 }
 
+/// What the main screen, hidden behind fullscreen, holds of this session: the finished blocks
+/// before `block`, and the first [`Block::partial`] rows of the blocks from there on, wrapped at
+/// `width`. The default is a main screen without any of it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct MainMark {
+    pub(super) block: usize,
+    pub(super) width: usize,
+}
+
 /// Per-app state owned while the TUI runs in fullscreen alternate-screen mode.
 pub(in crate::app) struct FullscreenState {
     pub(in crate::app) scroll: ScrollPos,
@@ -66,6 +75,7 @@ pub(in crate::app) struct FullscreenState {
     pub(in crate::app) cursor: Option<(u16, u16)>,
     /// Emit `ui/reflow` after the next fullscreen rewrap following a resize.
     pub(in crate::app) pending_reflow_emit: bool,
+    pub(super) main_mark: MainMark,
 }
 
 impl FullscreenState {
@@ -87,6 +97,7 @@ impl FullscreenState {
             frame_width: 0,
             cursor: None,
             pending_reflow_emit: false,
+            main_mark: MainMark::default(),
         }
     }
 
@@ -116,6 +127,7 @@ impl FullscreenState {
         self.last_rows = None;
         self.cache = None;
         self.external_lines.clear();
+        self.main_mark = MainMark::default();
         self.invalidate_frame();
     }
 
