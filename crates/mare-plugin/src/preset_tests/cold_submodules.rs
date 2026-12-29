@@ -29,7 +29,7 @@ fn review_and_plugins_apply_defer_cold_ui_submodules() {
                     end
                     return real_require(name)
                 end
-                mare = {{ keymap = {{ set = function() return {{ remove = function() end }} end }} }}
+                mare = {{ shared = function() return {{}} end, keymap = {{ set = function() return {{ remove = function() end }} end }} }}
                 local ctx = {{
                     ui = {{ action = function() end }},
                     on = function() end,
@@ -46,9 +46,16 @@ fn review_and_plugins_apply_defer_cold_ui_submodules() {
             ))
             .eval()
             .unwrap();
-    for cold in
-        ["review.viewer", "review.runner", "plugins.extras_list", "plugins.panel", "plugins.choose", "plugins.news"]
-    {
+    for cold in [
+        "review.viewer",
+        "review.runner",
+        "plugins.extras_list",
+        "plugins.panel",
+        "plugins.choose",
+        "plugins.news",
+        "plugins.agent_tool",
+        "plugins.pending_reload",
+    ] {
         assert!(
             !eager.iter().any(|m| m == cold),
             "cold UI submodule `{cold}` should be lazy-required on demand, not during apply(); loaded={eager:?}"

@@ -127,6 +127,12 @@ mare.setup {
 }
 ```
 
+### Asking the agent
+
+When you ask whether mare can do something it has no tool for, the agent can look in the catalog and suggest one plugin with its `plugins` tool. It never enables anything by itself: a dialog shows the plugin, the agent's reason, and what the plugin adds, and you choose `Enable` or `Not now`. The tool offers only entries that work with this mare and OS and do not conflict with an enabled entry, never fetches the catalog, and leaves entries declared in `init.lua` to you.
+
+After you choose `Enable`, mare saves the choice in `plugins.json`, installs what is missing, and does a full reload when the turn ends. The agent learns the result with your next message. If the download fails, the choice is kept: run `/reload` or restart mare later to install and load it. If other work, such as a background subagent, keeps the reload from starting, mare retries for about half a minute and then asks you to run `/reload`. With `--no-session` it does not reload by itself, because a reload ends an unsaved conversation. Without a UI (`mare -p`) nothing is enabled.
+
 ### Extras catalogs
 
 Discover lists the entries of the official catalog, `signalridge/mare-plugins`, then those of each repository named in `plugins.sources` (a repeated name is ignored). A catalog is a git repository resolved like a package (newest semver tag, else the default branch), but its address, and those of the packages its entries name, always use the default GitHub `url_format`, whatever `plugins.url_format` says.

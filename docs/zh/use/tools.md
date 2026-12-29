@@ -1,6 +1,6 @@
 # 工具与 Shell 模式
 
-mare 的全部内置工具都由 Lua 插件（`tools`、`tools-apply-patch`、`jobs`、`web`、`subagent`、`permissions`）注册，并经过同一条受保护管线执行：校验参数、检查策略、在操作系统沙箱内运行，并为内置文件工具（`write`、`edit`、`apply_patch`）在改写前保存文件快照（shell 子进程的文件副作用不纳入快照）。
+mare 的全部内置工具都由 Lua 插件（`tools`、`tools-apply-patch`、`jobs`、`web`、`subagent`、`permissions`、`plugins`）注册，并经过同一条受保护管线执行：校验参数、检查策略、在操作系统沙箱内运行，并为内置文件工具（`write`、`edit`、`apply_patch`）在改写前保存文件快照（shell 子进程的文件副作用不纳入快照）。
 
 ## 内置工具
 
@@ -19,6 +19,7 @@ mare 的全部内置工具都由 Lua 插件（`tools`、`tools-apply-patch`、`j
 | `call_tool` | `tools` | 在不支持原生会话中追加工具（`tool_update = "addition_only"`）的模型上按名称与参数代理调用延迟工具，保持 `tools[]` 不变以保全提示词缓存。 |
 | `subagent`、`subagent_*` | `subagent` | 创建与控制子代理（见[子代理与临时旁路对话](subagents.md)）。 |
 | `request_permissions` | `permissions` | 附带理由申请额外读写路径或网络主机，支持单轮或本会话作用域（见[权限与沙箱](permissions.md#申请额外权限)）。 |
+| `plugins` | `plugins` | 列出目录中的可选插件，或在你确认后启用其中一个（见[让 agent 来做](../configure/packages.md#让-agent-来做)）。子代理没有这个工具。 |
 
 ### 先读后改与编辑模式
 

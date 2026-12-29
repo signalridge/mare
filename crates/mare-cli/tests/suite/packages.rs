@@ -7,6 +7,7 @@ use std::path::Path;
 #[cfg(unix)]
 use std::process::Command;
 
+mod agent_tool;
 mod blocking;
 mod console;
 mod extras;
