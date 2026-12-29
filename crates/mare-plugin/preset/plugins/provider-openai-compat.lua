@@ -220,6 +220,16 @@ local PRESETS = {
 			{ model_id = "glm-5.2" },
 		},
 	},
+	xai = {
+		label = "xAI",
+		wire = "openai-responses",
+		dialect = "xai",
+		models_dev = "xai",
+		base_url = "https://api.x.ai/v1",
+		api_key_env = "XAI_API_KEY",
+		default_model = "grok-4.7",
+		models = { { model_id = "grok-4.7" } },
+	},
 	openrouter = {
 		label = "OpenRouter",
 		wire = "openai-chat",

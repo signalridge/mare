@@ -76,7 +76,7 @@ cd ~/src/my-project
 mare
 ```
 
-也可以手动执行 `mare init`、`mare login openai`（或通过 `--with-api-key` 从标准输入导入 API Key）与 `mare doctor`。
+也可以手动执行 `mare init`、`mare login openai`（或通过 `--with-api-key` 从标准输入导入 API Key，例如 xAI 用 `mare login xai --with-api-key`）与 `mare doctor`。
 
 **3. 配置（`~/.config/mare/init.lua`）。** 通过 [mare-plugins](https://github.com/signalridge/mare-plugins) 扩展功能，或基于 [cordis-lua](https://github.com/signalridge/cordis-lua) 编写自己的插件：
 

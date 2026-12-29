@@ -21,6 +21,7 @@
 | `minimax-cn` | `provider-openai-compat` | MiniMax 中国リージョン API キー | `MINIMAX_API_KEY` |
 | `zai` | `provider-openai-compat` | Z.ai API キー | `ZAI_API_KEY` |
 | `zhipu-cn` | `provider-openai-compat` | Zhipu GLM 中国リージョン API キー | `ZHIPU_API_KEY` |
+| `xai` | `provider-openai-compat` | xAI API キー | `XAI_API_KEY` |
 | `openrouter` | `provider-openai-compat` | API キー | `OPENROUTER_API_KEY` |
 | `ollama` | `provider-openai-compat` | なし (`http://localhost:11434/v1`) | |
 | `lmstudio` | `provider-openai-compat` | なし (`http://localhost:1234/v1`) | |
@@ -38,6 +39,7 @@ mare login openai --oauth               # ブラウザー OAuth を明示的に�
 mare login openai --device-auth         # SSH やブラウザーなし環境向けのデバイスコードログイン
 printenv ANTHROPIC_API_KEY | mare login anthropic --with-api-key
 printenv OPENAI_API_KEY | mare login openai --with-api-key
+printenv XAI_API_KEY | mare login xai --with-api-key
 mare login status                       # 各プロバイダーの認証状態を表示
 mare logout openai                      # ローカル認証情報を削除 (OAuth 失効は openai-codex のみベストエフォート)
 ```
