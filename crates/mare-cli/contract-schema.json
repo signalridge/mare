@@ -5411,13 +5411,20 @@
               "type": "boolean"
             },
             "arguments": {},
+            "at_entry_id": {
+              "type": "string"
+            },
             "availability": {
               "type": "string"
             },
+            "data": {},
             "entry_id": {
               "type": "string"
             },
             "item_id": {
+              "type": "string"
+            },
+            "kind": {
               "type": "string"
             },
             "matched_at_ms": {
@@ -5480,11 +5487,20 @@
             "snippet": {
               "type": "string"
             },
+            "summary": {
+              "type": "string"
+            },
             "surface": {
               "type": "string"
             },
             "title": {
               "type": "string"
+            },
+            "tokens_after": {
+              "type": "integer"
+            },
+            "tokens_before": {
+              "type": "integer"
             },
             "tool_call_id": {
               "type": "string"
@@ -5494,7 +5510,9 @@
                 "user_message",
                 "assistant_message",
                 "tool_call",
-                "custom"
+                "custom",
+                "compaction",
+                "record"
               ],
               "type": "string"
             },
@@ -5719,7 +5737,7 @@
     }
   },
   "session.list_items": {
-    "description": "List semantic items of the open session, optionally filtered by branch, item type, or order.",
+    "description": "List semantic items of the open session, optionally filtered by branch, item type, or order. Compaction items are included unless `types` excludes them. Custom records appear as `record` items only for the kinds in `record_kinds`, placed after the entry they were written at.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -5744,13 +5762,22 @@
           "minimum": 1,
           "type": "integer"
         },
+        "record_kinds": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
         "types": {
           "items": {
             "enum": [
               "user_message",
               "assistant_message",
               "tool_call",
-              "custom"
+              "custom",
+              "compaction",
+              "record"
             ],
             "type": "string"
           },
@@ -5779,13 +5806,20 @@
                 "type": "boolean"
               },
               "arguments": {},
+              "at_entry_id": {
+                "type": "string"
+              },
               "availability": {
                 "type": "string"
               },
+              "data": {},
               "entry_id": {
                 "type": "string"
               },
               "item_id": {
+                "type": "string"
+              },
+              "kind": {
                 "type": "string"
               },
               "matched_at_ms": {
@@ -5848,11 +5882,20 @@
               "snippet": {
                 "type": "string"
               },
+              "summary": {
+                "type": "string"
+              },
               "surface": {
                 "type": "string"
               },
               "title": {
                 "type": "string"
+              },
+              "tokens_after": {
+                "type": "integer"
+              },
+              "tokens_before": {
+                "type": "integer"
               },
               "tool_call_id": {
                 "type": "string"
@@ -5862,7 +5905,9 @@
                   "user_message",
                   "assistant_message",
                   "tool_call",
-                  "custom"
+                  "custom",
+                  "compaction",
+                  "record"
                 ],
                 "type": "string"
               },
@@ -6506,13 +6551,20 @@
                 "type": "boolean"
               },
               "arguments": {},
+              "at_entry_id": {
+                "type": "string"
+              },
               "availability": {
                 "type": "string"
               },
+              "data": {},
               "entry_id": {
                 "type": "string"
               },
               "item_id": {
+                "type": "string"
+              },
+              "kind": {
                 "type": "string"
               },
               "matched_at_ms": {
@@ -6575,11 +6627,20 @@
               "snippet": {
                 "type": "string"
               },
+              "summary": {
+                "type": "string"
+              },
               "surface": {
                 "type": "string"
               },
               "title": {
                 "type": "string"
+              },
+              "tokens_after": {
+                "type": "integer"
+              },
+              "tokens_before": {
+                "type": "integer"
               },
               "tool_call_id": {
                 "type": "string"
@@ -6589,7 +6650,9 @@
                   "user_message",
                   "assistant_message",
                   "tool_call",
-                  "custom"
+                  "custom",
+                  "compaction",
+                  "record"
                 ],
                 "type": "string"
               },

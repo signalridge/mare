@@ -366,7 +366,7 @@ return {
 			return require("session.recorder")(D)
 		end, {
 			extra_target = D,
-			extra_fields = { "set_name" },
+			extra_fields = { "set_name", "record_listed" },
 			fast_unloaded = {
 				list_records = function(self, caller, kind, opts)
 					if #S.list == 0 and type(kind) == "string" and kind ~= "" then
