@@ -7,7 +7,6 @@ version, `## <version>`.
 
 - Messages sent while `/compact` or another compaction between turns is running are queued and run when it ends, instead of being refused. For RPC, ACP and peer clients `agent.prompt` now returns `queued` there; `when_busy = "reject"` still returns `busy`.
 - Fast on the ChatGPT plan: `/fast` switches a model that offers it between Fast and the standard speed, remembered per model, shown in the status line and followed by subagents. ChatGPT models whose list defaults to Fast now use it, which draws on the plan's usage faster; `/fast off` goes back to the standard speed and is remembered.
-- The session cost now includes what subagents, `/review` and other child runs spent: in `/usage`, `/status`, the status line, ACP and `mare -p`. `/usage` and `/status` show that part in a `subagents` row, and resuming or forking a session keeps it.
 
 ## 1.3.0
 
