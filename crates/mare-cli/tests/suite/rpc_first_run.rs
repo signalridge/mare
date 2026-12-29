@@ -1,5 +1,5 @@
-//! A first run in an RPC UI (`mare --web`): the guided sign-in and advice the frontend can act
-//! on.
+//! A first run in an RPC UI (`mare --web`): the guided sign-in, advice the frontend can act on,
+//! and login codes that stay readable.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -108,4 +108,79 @@ fn rpc_no_model_advice_follows_whether_a_ui_can_run_slash_commands() {
         }
         client.shutdown_and_wait();
     }
+}
+
+/// access token whose claims carry the ChatGPT account id
+const ACCESS: &str =
+    "eyJhbGciOiAibm9uZSJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOiB7ImNoYXRncHRfYWNjb3VudF9pZCI6ICJhY2N0LTEifX0.sig";
+
+/// An OpenAI device-code login that is approved on the first poll.
+async fn device_login_server() -> MockServer {
+    let server = MockServer::start().await;
+    server.route(
+        "/auth/api/accounts/deviceauth/usercode",
+        vec![Resp::status(200, r#"{"device_auth_id":"dev-1","user_code":"ABCD-EFGH","interval":"1"}"#)],
+    );
+    server.route(
+        "/auth/api/accounts/deviceauth/token",
+        vec![Resp::status(200, r#"{"authorization_code":"auth-code","code_verifier":"ver"}"#)],
+    );
+    server.route(
+        "/auth/oauth/token",
+        vec![Resp::status(200, format!(r#"{{"access_token":"{ACCESS}","refresh_token":"r1","expires_in":3600}}"#))],
+    );
+    server
+}
+
+/// A UI client with a model (so no first-run guide) whose OpenAI login talks to `server`.
+fn rpc_device_login(root: &Path, server: &MockServer) -> RpcClient {
+    let script = root.join("faux.json");
+    std::fs::write(&script, "[]").unwrap();
+    let auth = format!("plugins.provider-openai.auth_base_url={}/auth", server.base);
+    let mut client = rpc(
+        &root.join("home"),
+        root,
+        &["--model", "faux/echo", "--set", &auth],
+        &[("MARE_FAUX_SCRIPT", script.display().to_string()), ("SSH_CONNECTION", "1 2 3 4".to_string())],
+    );
+    client.call("initialize", json!({ "protocol_version": "3.0", "capabilities": { "ui": true } }));
+    client
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_scoped_login_delivers_the_device_code_as_one_replaceable_notice() {
+    let server = device_login_server().await;
+    let root = tempfile::tempdir().unwrap();
+    let mut client = rpc_device_login(root.path(), &server);
+
+    client.call("llm.login", json!({ "provider": "openai", "method": "device" }));
+    assert!(
+        client.notices.iter().any(|n| n["id"] == "llm.login" && n["text"].to_string().contains("ABCD-EFGH")),
+        "{:?}",
+        client.notices
+    );
+    client.shutdown_and_wait();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slash_login_prints_the_device_code_into_the_session() {
+    let server = device_login_server().await;
+    let root = tempfile::tempdir().unwrap();
+    let mut client = rpc_device_login(root.path(), &server);
+    client.on_method = Some(Box::new(|client, msg| {
+        if msg["method"] == "ui.select" {
+            // the method picker: under SSH the device code comes first
+            client.send(json!({ "id": msg["id"], "result": { "index": 0 } }));
+            return true;
+        }
+        false
+    }));
+
+    client.call("events.subscribe", json!({ "session_id": client.session_id(), "include": ["ui/*"] }));
+    client.call("commands.run", json!({ "line": "/login openai", "session_id": client.session_id() }));
+    let printed = pump(&mut client, Duration::from_secs(30), |client| {
+        client.events.iter().any(|e| e["type"] == "ui/print" && e["data"]["text"].to_string().contains("ABCD-EFGH"))
+    });
+    assert!(printed, "{:?}", client.events);
+    client.shutdown_and_wait();
 }
