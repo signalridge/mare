@@ -96,6 +96,7 @@ dunce = "1.0"
 mare-binding = { path = "crates/mare-binding" }
 mare-config  = { path = "crates/mare-config" }
 mare-edit    = { path = "crates/mare-edit" }
+mare-exec    = { path = "crates/mare-exec" }
 mare-host    = { path = "crates/mare-host" }
 mare-kernel  = { path = "crates/mare-kernel" }
 mare-plugin-manager     = { path = "crates/mare-plugin-manager" }
