@@ -16,11 +16,16 @@ return {
 			default = true,
 			desc = "Offer the guided first-run login when no credentials exist.",
 		},
-		plugins = { type = "boolean", default = true, desc = "Offer optional plugins on first open." },
+		plugins = { type = "boolean", default = true, desc = "Offer optional plugins on first open (TUI)." },
 	},
 	apply = function(ctx, cfg)
+		--- A frontend that can show the guide: the TUI, or an RPC host with a UI (mare-web).
+		local function interactive()
+			return (mare.mode == "tui" or mare.mode == "rpc") and mare.ui.connected()
+		end
+
 		local function needed()
-			if not cfg.enabled or mare.mode ~= "tui" or not mare.ui.connected() then
+			if not cfg.enabled or not interactive() then
 				return false
 			end
 			-- an init.lua is no reason to skip it: a user without any key would only see an error
@@ -115,12 +120,16 @@ return {
 		end
 
 		ctx:on("ui/ready", function()
-			if mare.mode ~= "tui" or not mare.ui.connected() then
+			if not interactive() then
 				return
 			end
 			ctx:spawn(function()
 				if needed() then
 					run()
+				end
+				-- The plugin chooser is TUI-only: its last step is a full reload.
+				if mare.mode ~= "tui" then
+					return
 				end
 				local args = mare.args or {}
 				if cfg.plugins == false or args.continue or args.resume ~= nil then

@@ -19,9 +19,15 @@
 -- Only the active `llm` service judges: a replacement llm owns its own readiness.
 local M = {}
 
+--- Whether the frontend can run slash commands: the TUI, or an RPC host with a connected UI
+--- responder (mare-web). ACP and headless are not.
+function M.slash_frontend()
+	return mare.mode == "tui" or (mare.mode == "rpc" and mare.ui.connected())
+end
+
 --- The reason no model is selected, worded for this frontend (headless: `mare login`, not /login).
 function M.no_model()
-	return mare.mode == "tui" and "no model configured — use /login and /model"
+	return M.slash_frontend() and "no model configured — use /login and /model"
 		or "no model configured — run `mare login <provider>` (or set its API key variable) and pass --model"
 end
 

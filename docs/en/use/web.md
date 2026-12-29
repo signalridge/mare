@@ -2,6 +2,8 @@
 
 mare includes an authenticated host HTTP/WebSocket listener (`--web` / `webserver`) that exposes mare RPC protocol 3.2 (JSON-RPC 2.0 envelope) over WebSocket, plugin HTTP routes, and declarative static web assets (`web = { dir }`). The `mare` binary does not embed a frontend app itself; instead, when you launch `--web` or `--web-listen` and no web UI plugin mounting `/` or `/ui` is already configured or installed, mare automatically installs `signalridge/mare-web` (`webserver.ui_package`) unless you pass `--no-web-ui`, set `webserver.auto_install = false`, or set `MARE_OFFLINE=1` (when not already cloned). When no web UI plugin is mounted at `/` or `/ui`, `GET`/`HEAD` on `/`, `/ui`, and `/ui/` serve a built-in recovery page directly with `200 OK` (`/` only returns `303 See Other` to `/ui/` when a web UI plugin mounts `/ui` without mounting `/`).
 
+To sign in and work from the browser, see [Web UI](web-ui.md).
+
 ## Starting the listener
 
 The host listener runs only in RPC mode. Running plain `mare` opens the interactive TUI and does not start the web listener, even when `webserver.enabled = true` is set in `init.lua`. Start the listener with `--web` or `--web-listen` (which select RPC mode), or combine `webserver.enabled = true` with `mare --rpc`:

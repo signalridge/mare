@@ -49,7 +49,7 @@ mare login status
 
 用 `mare logout [provider]` 删除凭据。
 
-这一步也可以跳过。没有任何 provider 有凭据时，交互式 UI 会启动首次运行引导：选择 provider、登录并选择默认模型。在会话内用 `/login [provider]` 可以做同样的事。
+这一步也可以跳过。没有任何 provider 有凭据时，终端界面和 [Web 界面](../use/web-ui.md)（`mare --web`）会启动首次运行引导：选择 provider、登录并选择默认模型。在会话内用 `/login [provider]` 可以做同样的事。
 
 ## 在项目中启动
 
