@@ -443,3 +443,36 @@ async fn revoking_the_last_host_leaves_no_network_grant() {
     })
     .await
 }
+
+/// An approval for a scope that was already allowed adds no grant, so its own row is the only way
+/// to revoke it: it still gets past a rule that asks.
+#[tokio::test]
+async fn revoking_an_approval_that_added_no_grant_asks_again() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(
+            &env,
+            true,
+            json!({ "preset": "auto", "accept_partial": ["fs_protect"],
+                    "rules": [{ "argv": ["git", "push"], "decision": "prompt" }] }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        exec(&h, VOTE).await;
+        exec(&h, RULES).await;
+        exec(&h, ANSWER).await;
+        let (allowed, revoked): (String, String) = eval(
+            &h,
+            r#"
+            local function CALL() return BASH("git push origin x", "workspace-write", "push") end
+            ANSWER(CALL(), "allow_session")
+            local allowed = VOTE(CALL()).decision
+            RULES("git push origin x", true)
+            return allowed, VOTE(CALL()).decision"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!((allowed.as_str(), revoked.as_str()), ("allow", "ask"));
+    })
+    .await
+}

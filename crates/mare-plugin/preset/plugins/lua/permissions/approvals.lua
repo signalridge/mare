@@ -289,6 +289,8 @@ return function(D)
 				text = D.rules.command_text(v.call, v.info) or mare.json.encode(args),
 				cwd = v.call.cwd or mare.cwd,
 				scope = args and args.sandbox_permissions,
+				-- the same test as the grant store below
+				granted = v.request ~= nil and not v.request.all,
 			}
 		end
 		-- approved escalation scopes, per kind: the approval is

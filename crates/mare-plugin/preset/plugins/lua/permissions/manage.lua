@@ -61,13 +61,6 @@ return function(D)
 		return type(rule) == "table" and rule.cwd and "every session, this cwd only" or "every session, every project"
 	end
 
-	--- an approval that can allow a call by itself. One for a narrower escalation can't: it was
-	--- stored as a grant too, and without the grant the call asks again (vote.lua)
-	local function decides_alone(approval)
-		local scope = approval.scope
-		return scope == nil or scope == "all" or scope == "danger-full-access"
-	end
-
 	local function call_label(approval)
 		local text = line(("`%s` %s"):format(approval.tool, approval.text))
 		if approval.scope then
@@ -155,7 +148,9 @@ return function(D)
 		add_rules("session_rule", P.session_rules, "this session")
 		local calls = {}
 		for _, approval in pairs(P.session_cache) do
-			if decides_alone(approval) then
+			-- one that added a grant can't allow the call without it (vote.lua), so the
+			-- grant's row stands for it
+			if not approval.granted then
 				calls[#calls + 1] = { label = call_label(approval), approval = approval }
 			end
 		end
