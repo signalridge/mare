@@ -350,3 +350,29 @@ fn non_ascii_mime_does_not_panic_and_single_line_cap_marks_truncated() {
     let short = super::truncate::truncate("hello world", 2000, 50 * 1024, super::truncate::Keep::Head, 0);
     assert!(!short.truncated);
 }
+
+/// `background` sees through one `bash -c '…'` level (the persistent shell would keep that
+/// shell's `&` child too) and stays off for PowerShell and plain `&&` lists.
+#[test]
+fn shell_parse_reports_a_background_operator_in_the_command_or_its_bash_c_script() {
+    let dir = tempfile::tempdir().unwrap();
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    super::install(&lua, &mare, dir.path().to_path_buf()).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+    lua.load(
+        r#"
+            local function bg(cmd, shell)
+                return mare.text.shell_parse(cmd, { shell = shell or "bash" }).background
+            end
+            assert(bg("python -m http.server 8000 &") == true)
+            assert(bg("bash -c 'sleep 5 &'") == true)
+            assert(bg({ "bash", "-c", "sleep 5 & echo started" }) == true)
+            assert(bg("make && make test") == false)
+            assert(bg("bash -c 'make && make test'") == false)
+            assert(bg("Start-Job { sleep 5 } &", "powershell") == false)
+            "#,
+    )
+    .exec()
+    .unwrap();
+}

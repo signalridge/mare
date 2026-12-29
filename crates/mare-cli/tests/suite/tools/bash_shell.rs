@@ -339,6 +339,32 @@ async fn bash_runs_in_one_persistent_shell_that_resets_on_exit() {
     .await
 }
 
+/// `cmd &` in the persistent shell: the child used to inherit the long-lived shell's output pipe,
+/// so it was no job, its output landed inside the next command's result, and the next shell
+/// reset killed it. Now the call runs in a temporary shell and the leftover is a background job.
+/// Inputs follow dim `crates/dim-agent-capabilities/src/workspace_tools/exec.rs:2972` (`ALWAYS_REFUSED`).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_backgrounded_command_becomes_a_job_and_never_leaks_into_the_next_call() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build_exposed().await;
+        // still running when job_output reads it (a finished job's short output goes to its notice)
+        let r = call(&h, "bash", json!({ "command": "(sleep 2; echo LEAK-FROM-BG; sleep 30) &" })).await;
+        let id = r["details"]["job_id"].as_str().unwrap_or_default().to_string();
+        assert!(!id.is_empty() && text(&r).contains(&format!("background job {id}")), "{r}");
+        let r = call(&h, "bash", json!({ "command": "sleep 3; echo second" })).await;
+        let t = text(&r);
+        assert!(t.contains("second") && !t.contains("LEAK-FROM-BG"), "{t}");
+        let out =
+            text(&call(&h, "job_output", json!({ "job_id": id, "until": "LEAK-FROM-BG", "timeout_ms": 10000 })).await);
+        assert!(out.contains("LEAK-FROM-BG"), "{out}");
+        call(&h, "job_kill", json!({ "job_id": id })).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// An interrupted command in the persistent shell gets SIGINT first —
 /// the hard stop's SIGTERM comes only after a second — and the shell is reset (
 /// cancellation resets, never repairs): the next call starts in the last directory with a fresh

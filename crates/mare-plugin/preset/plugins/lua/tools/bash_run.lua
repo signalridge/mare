@@ -483,8 +483,15 @@ return function(D)
 		a2._cwd = (type(forced_cwd) == "string" and forced_cwd ~= "") and forced_cwd or resolve_workdir(a)
 		return a2
 	end
+	-- a `&` child would inherit the persistent shell's output pipe: untracked, its output lands in
+	-- later commands, and the next shell reset kills it; in a temporary shell what it leaves
+	-- running becomes a background job (`background_left`)
+	local function puts_in_background(command)
+		local ok, parsed = pcall(mare.text.shell_parse, command, { shell = "bash" })
+		return ok and type(parsed) == "table" and parsed.background == true
+	end
 	--- the bash tool: persistent shell, or a temporary one for `workdir`, background jobs,
-	--- escalated sandboxes and `shell_session = "fresh"`
+	--- `cmd &`, escalated sandboxes and `shell_session = "fresh"`
 	local function bash_with_cwd(a, t, runner)
 		local terr = validate_timeout(a)
 		if terr then
@@ -496,6 +503,7 @@ return function(D)
 			or a.stdin == true
 			or (a.workdir and a.workdir ~= "")
 			or a.sandbox_permissions ~= nil
+			or puts_in_background(a.command)
 		if temp then
 			return runner(with_workdir(a, t and t.cwd), t)
 		end

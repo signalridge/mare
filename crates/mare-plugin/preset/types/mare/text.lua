@@ -240,8 +240,12 @@ function mare.text.shell_split(cmd) end
 --- expose the unwrapped inner command for conservative denial/prompt matching and rule eligibility,
 --- never allow rules. `literal_paths` contains only statically identifiable argv words together
 --- with their tracked effective `cwd` (`nil` when unknown); it is not a complete inventory of the
---- paths a script can access.
----@return {analyzable: boolean, reason?: string, segments: {argv: string[], unwrapped: string[], command_index: integer, command_name?: string, wrapped: boolean, unwrap_uncertain: boolean, op?: "&&"|"||"|";"|"|"}[], script?: string, literal_paths: {path: string, cwd?: string}[]}
+--- paths a script can access. `background` (bash only) is true when the command, or the one
+--- `bash -c '…'` script it wraps, starts a background job with an `&` terminator anywhere,
+--- including inside `$(…)`, subshells, braces, control flow and unquoted heredoc bodies; `&&`,
+--- `|&`, `&>`, `>&`, `<&`, `;&`, arithmetic `&`, quoted text and comments do not count. It is
+--- false on a syntax error or an exhausted budget.
+---@return {analyzable: boolean, reason?: string, segments: {argv: string[], unwrapped: string[], command_index: integer, command_name?: string, wrapped: boolean, unwrap_uncertain: boolean, op?: "&&"|"||"|";"|"|"}[], script?: string, literal_paths: {path: string, cwd?: string}[], background: boolean}
 function mare.text.shell_parse(cmd, opts) end
 --- Built-in dangerous-command rules: the rule a
 --- command hits ("forced_rm": rm -f/--force or find -delete anywhere, through sudo/env/trap/

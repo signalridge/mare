@@ -89,7 +89,7 @@ pub fn parse_argv(argv: Vec<String>, shell: Shell, budget: Budget, sinks: &[Stri
     }
 }
 
-fn parse_bash_tree(src: &str, budget: Budget) -> Result<tree_sitter::Tree, &'static str> {
+pub(crate) fn parse_bash_tree(src: &str, budget: Budget) -> Result<tree_sitter::Tree, &'static str> {
     let mut parser = Parser::new();
     if parser.set_language(&tree_sitter_bash::LANGUAGE.into()).is_err() {
         return Err("bash grammar unavailable");

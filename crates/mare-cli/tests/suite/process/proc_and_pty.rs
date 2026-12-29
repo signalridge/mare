@@ -700,3 +700,61 @@ async fn persistent_shell_exiting_with_pipe_holding_descendant_is_tracked_immedi
     })
     .await
 }
+
+/// `&` the background scanner cannot see (here inside `eval`) still reaches the
+/// persistent shell, so its exit-with-leftovers path must keep tracking the job.
+#[cfg(unix)]
+#[tokio::test]
+async fn persistent_shell_tracks_an_unscanned_background_child_after_exit() {
+    local(async {
+        let env = TestEnv::new().await;
+        // Default shell_session = "persistent" (no override).
+        let h = env.host().builtins(&["tools", "jobs"]).no_session().build().await;
+        expose(&h);
+        let started = std::time::Instant::now();
+        let (t_out, job_id, job_status, after_out): (String, String, String, String) = eval(
+            &h,
+            r#"
+            local T = assert(C.cordis:get("tools"))
+            local J = assert(C.cordis:get("jobs"))
+            local res = T:execute({
+                id = "c-persist-eval-1",
+                name = "bash",
+                arguments = { command = "eval 'sleep 30 &'; echo persistent-hi; exit", timeout_ms = 8000 },
+            }, {})
+            local jid = res.details and res.details.job_id or ""
+            local j = jid ~= "" and J:get(jid) or nil
+            local jstatus = j and j.status or ""
+            if jid ~= "" then
+                pcall(J.cancel, J, jid, "test cleanup")
+            end
+            local after = T:execute({
+                id = "c-persist-eval-2",
+                name = "bash",
+                arguments = { command = "echo after-reset" },
+            }, {})
+            return tostring(res.content or ""), jid, jstatus, tostring(after.content or "")
+            "#,
+        )
+        .await;
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(4),
+            "persistent bash waited for stall/timeout ({elapsed:?}) instead of returning on background_left: {t_out}"
+        );
+        assert!(t_out.contains("persistent-hi"), "missing output before exit: {t_out}");
+        assert!(
+            t_out.contains(&format!("still running as background job {job_id}")),
+            "expected background_left notice naming the job, got: {t_out}"
+        );
+        assert!(
+            t_out.contains("persistent bash shell was reset"),
+            "the leftover must come from the persistent shell, which resets: {t_out}"
+        );
+        assert!(!job_id.is_empty(), "expected tracked background job_id in details: {t_out}");
+        assert_eq!(job_status, "running", "descendant holding pipes must remain tracked as running: {t_out}");
+        assert!(after_out.contains("after-reset"), "next command in fresh persistent shell failed: {after_out}");
+        h.shutdown().await;
+    })
+    .await
+}
