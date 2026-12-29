@@ -104,6 +104,8 @@ pub(in crate::app) struct TranscriptSelection {
     /// selecting along an edge row must not run the viewport away)
     press_row: u16,
     vertical: bool,
+    /// the block and its row under the press, until a drag or a scroll makes it no click
+    pressed: Option<(u64, usize)>,
 }
 
 impl TranscriptSelection {
@@ -121,6 +123,9 @@ impl TranscriptSelection {
         let top = self.top.saturating_add_signed(delta).min(max);
         let moved = top as isize - self.top as isize;
         self.top = top;
+        if moved != 0 {
+            self.pressed = None;
+        }
         moved
     }
 
@@ -176,12 +181,27 @@ impl SelectMode {
     }
 
     /// A press in the fullscreen transcript viewport: the screen freezes as for any press, and
-    /// the selection is kept in transcript rows (`rows` drawn with `top` on screen).
-    fn press_transcript(&mut self, m: tty::MouseEvent, rows: TranscriptRows, top: usize, vh: usize) {
+    /// the selection is kept in transcript rows (`rows` drawn with `top` on screen); `pressed` is
+    /// the block row under the pointer.
+    fn press_transcript(
+        &mut self,
+        m: tty::MouseEvent,
+        rows: TranscriptRows,
+        top: usize,
+        vh: usize,
+        pressed: Option<(u64, usize)>,
+    ) {
         let _ = self.on_mouse(m);
         let Some(sel) = self.sel.as_mut().filter(|s| s.anchor.is_some()) else { return };
-        let doc =
-            TranscriptSelection { rows, top, viewport_h: vh, width: self.width, press_row: m.row, vertical: false };
+        let doc = TranscriptSelection {
+            rows,
+            top,
+            viewport_h: vh,
+            width: self.width,
+            press_row: m.row,
+            vertical: false,
+            pressed,
+        };
         let pos = doc.pos(m.row, m.column);
         (sel.anchor, sel.head) = (Some(pos), Some(pos));
         self.transcript = Some(doc);
@@ -280,8 +300,11 @@ impl SelectMode {
                 if sel.anchor.is_none() {
                     return false;
                 }
-                if let Some(doc) = &self.transcript {
+                if let Some(doc) = &mut self.transcript {
                     sel.head = Some(doc.pos(m.row, m.column));
+                    if sel.head != sel.anchor {
+                        doc.pressed = None;
+                    }
                     return false;
                 }
                 let (live_len, top, width) = self
@@ -344,7 +367,8 @@ impl App {
     }
 
     /// A mouse event: route wheel scrolling to open modals, the transcript overlay, or the
-    /// fullscreen transcript viewport; handle jump-to-bottom pill clicks and drag-to-copy.
+    /// fullscreen transcript viewport; handle jump-to-bottom pill clicks, block clicks and
+    /// drag-to-copy.
     pub(in crate::app) fn handle_mouse(&mut self, m: tty::MouseEvent) {
         use tty::{MouseButton, MouseEventKind};
         if self.modal.is_some() {
@@ -419,6 +443,9 @@ impl App {
                         self.fullscreen_scroll_bottom();
                         return;
                     }
+                    if let Some(fs) = self.fullscreen.as_mut() {
+                        fs.clear_hold();
+                    }
                     if !self.select.active() {
                         self.select.enter();
                     }
@@ -427,7 +454,10 @@ impl App {
                         Some((rows, fs.last_top, fs.last_viewport_h))
                     });
                     match transcript {
-                        Some((rows, top, vh)) => self.select.press_transcript(m, rows, top, vh),
+                        Some((rows, top, vh)) => {
+                            let pressed = self.block_at(m.row);
+                            self.select.press_transcript(m, rows, top, vh, pressed);
+                        }
                         None => {
                             let _ = self.select.on_mouse(m);
                         }
@@ -444,7 +474,12 @@ impl App {
                     if self.select.is_multi_cell() {
                         self.copy_selection();
                     } else {
+                        // a click, unless what it pressed has moved from under the pointer
+                        let pressed = self.select.transcript.as_ref().and_then(|doc| doc.pressed);
                         self.leave_select_mode();
+                        if let Some((id, row)) = pressed.filter(|_| self.block_at(m.row) == pressed) {
+                            self.activate_block(id, row, "mouse");
+                        }
                     }
                 }
                 _ => {}

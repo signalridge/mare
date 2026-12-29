@@ -1372,6 +1372,7 @@ mod tests {
             | UiCmd::BlockUpdate { .. }
             | UiCmd::BlockFinish { .. }
             | UiCmd::BlockRemove { .. } => RpcUiBoundary::SessionProjection("item/*"),
+            UiCmd::BlockDisclosure { .. } => RpcUiBoundary::LocalTuiOnly,
             UiCmd::Widget { .. } => RpcUiBoundary::RpcNotification(methods::UI_WIDGET),
             UiCmd::Status { .. } => RpcUiBoundary::RpcNotification(methods::UI_STATUS),
             UiCmd::Working { .. } => RpcUiBoundary::SessionProjection("status/changed"),
@@ -1431,11 +1432,9 @@ mod tests {
             RpcUiBoundary::SessionProjection("ui/print")
         );
         assert_eq!(classify_ui_cmd(&UiCmd::ThemeChanged), RpcUiBoundary::LocalTuiOnly);
-        assert!(FORWARDED_UI_KEYS.contains(&"confirm"));
-        assert!(FORWARDED_UI_KEYS.contains(&"questions"));
-        assert!(FORWARDED_UI_KEYS.contains(&"select"));
-        assert!(FORWARDED_UI_KEYS.contains(&"input"));
-        assert!(FORWARDED_UI_KEYS.contains(&"editor"));
+        for key in ["confirm", "questions", "select", "input", "editor"] {
+            assert!(FORWARDED_UI_KEYS.contains(&key), "{key}");
+        }
         assert_eq!(dismiss_reason(Some("interrupted")), "interrupted");
         assert_eq!(dismiss_reason(Some("cancelled")), "cancelled");
         assert_eq!(dismiss_reason(None), "cancelled");

@@ -50,7 +50,7 @@ use mare_shared::ui::EditorBridge;
 use startup::gate::StartupGate;
 pub(crate) use startup::trust::settle_and_ask_trust;
 pub(crate) use term::term_guard::{hand_off_terminal, reclaim_terminal_for_exit, take_back_terminal};
-use view::block::Block;
+use view::block::{Block, Expand};
 use view::fullscreen::FullscreenState;
 use view::modal::Modal;
 use view::notices::Notices;

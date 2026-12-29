@@ -314,6 +314,7 @@ Public stream and protocol events are generated from the registry in [Event refe
 | `theme/palette` | waterfall | Adjust a flavor's palette before styles are built. |
 | `ui/caps` | waterfall | Add or override terminal capabilities. |
 | `ui/commit-before` | waterfall | `{ lines }` about to enter the scrollback. |
+| `ui/block-activate` | notify | `{ block_id, kind, row, source, expandable, expanded }`: a transcript block was clicked in fullscreen, on its 0-based `row`. The `ui` plugin toggles the block with `ui.set_expanded(id, value)` when `row` is 0; listen to it for your own block kinds or for other rows. |
 | `plugins/completed` | notify | `{ action, name?, status }` after a package operation. |
 | `reload/completed` | notify | `{ added, removed, replaced, reloaded, notices }` after `/reload`. |
 | `kernel/reloaded` | notify | Plugins were reloaded. |

@@ -84,6 +84,12 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         s.send(UiCmd::BlockRemove { id });
         Ok(())
     })?;
+    // set_expanded(id, value|nil): one block's own expanded state (fullscreen only)
+    let s = sh!();
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "set_expanded", move |_, (id, value): (u64, Option<bool>)| {
+        s.send(UiCmd::BlockDisclosure { id, value });
+        Ok(())
+    })?;
     // print(node): write directly into scrollback (above the active area)
     let s = sh!();
     mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "print", move |_, v: Value| {

@@ -21,6 +21,7 @@ use crate::common::*;
 mod agents;
 mod components;
 mod dialogs;
+mod disclosure;
 mod editor_api;
 mod fullscreen;
 mod images;

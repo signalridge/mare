@@ -1669,6 +1669,7 @@
 | `ui.editor_insert(text)` |  |
 | `ui.editor_replace(range, text)` |  |
 | `ui.flag(name, value)` | Frontend display switch: "show_reasoning" (full reasoning instead of "Thought for N s"), "expand_all" (the Ctrl+O compact/expanded view). |
+| `ui.set_expanded(id, value)` | Show one transcript block expanded (`true`) or compact (`false`) whatever Ctrl+O shows; `nil` follows Ctrl+O again. Fullscreen only: inline (or for an unknown id) it does nothing. Ctrl+O and `ui.flag("expand_all", …)` clear it for every block. |
 | `ui.set_queued(n)` | How many messages wait in the agent queue (with an empty input, ↑ emits `input/queue-select` and Enter emits `input/queue-menu`). |
 | `ui.set_queue_mode(mode)` | The queue editing state the key handler routes by: 0 nothing selected, 1 a queued message selected (↑/↓ emit `input/queue-move`, Enter `input/queue-edit`, Delete `input/queue-remove`, Esc `input/queue-cancel`), 2 one being edited (Esc emits `input/queue-cancel`). |
 | `ui.editor_hint(text)` |  |

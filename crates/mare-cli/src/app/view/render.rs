@@ -41,7 +41,7 @@ impl App {
             || (!self.reduce_motion
                 && (self.blocks[self.committed..]
                     .iter()
-                    .any(|b| b.has_animation(self.expand_all, self.show_reasoning))
+                    .any(|b| b.has_animation(Expand::View(self.expand_all), self.show_reasoning))
                     || self.widgets.iter().any(|((slot, _, _), w)| {
                         w.has_anim
                             && match slot.as_str() {

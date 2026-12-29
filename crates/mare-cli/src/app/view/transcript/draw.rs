@@ -79,12 +79,13 @@ impl App {
                 if start >= top + body_rows {
                     break;
                 }
-                let anim = self.blocks[block].has_animation(true, self.show_reasoning);
+                let anim = self.blocks[block].has_animation(Expand::All, self.show_reasoning);
                 visible_anim |= anim;
-                if self.blocks[block].has_images(true, self.show_reasoning) || (block < committed && anim) {
+                if self.blocks[block].has_images(Expand::All, self.show_reasoning) || (block < committed && anim) {
                     let _window =
                         mare_tui::image::window(top.saturating_sub(start), (top + body_rows).saturating_sub(start));
-                    let actual = self.blocks[block].render(width, &theme, frame, true, self.show_reasoning, None);
+                    let actual =
+                        self.blocks[block].render(width, &theme, frame, Expand::All, self.show_reasoning, None);
                     for (index, line) in actual.into_iter().enumerate() {
                         let at = start + index;
                         if at >= top && at < top + body_rows && body_start + (at - top) < screen.len() {

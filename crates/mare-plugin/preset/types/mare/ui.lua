@@ -613,6 +613,12 @@ function ui.completion.list() end
 ---@param name string
 ---@param value boolean
 function ui.flag(name, value) end
+--- Show one transcript block expanded (`true`) or compact (`false`) whatever Ctrl+O shows; `nil`
+--- follows Ctrl+O again. Fullscreen only: inline (or for an unknown id) it does nothing. Ctrl+O and
+--- `ui.flag("expand_all", …)` clear it for every block.
+---@param id integer the id `ui.push` returned
+---@param value? boolean
+function ui.set_expanded(id, value) end
 --- How many messages wait in the agent queue (with an empty input, ↑ emits `input/queue-select`
 --- and Enter emits `input/queue-menu`).
 ---@param n integer

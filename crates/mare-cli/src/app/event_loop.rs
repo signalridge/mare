@@ -544,8 +544,7 @@ fn finalize_shutdown_scrollback(app: &mut App) -> Vec<Line> {
         App::finish_block(b);
     }
     app.working = None;
-    let theme = app.theme();
-    let w = app.width;
+    let (theme, w) = (app.theme(), app.width);
     let mut commit: Vec<Line> =
         mare_tui::capture::take_all().iter().map(|t| mare_shared::ansi::sgr_line(t, theme.fg("dim"))).collect();
     commit.extend(app.drain_held());
@@ -555,7 +554,8 @@ fn finalize_shutdown_scrollback(app: &mut App) -> Vec<Line> {
         if partial == 0 && (app.committed > 0 || !commit.is_empty()) {
             commit.push(Line::empty());
         }
-        commit.extend(app.blocks[idx].render(w, &theme, 0, false, app.show_reasoning, None).into_iter().skip(partial));
+        let rows = app.blocks[idx].render(w, &theme, 0, Expand::View(false), app.show_reasoning, None);
+        commit.extend(rows.into_iter().skip(partial));
         app.committed += 1;
     }
     commit
@@ -1342,13 +1342,13 @@ mod tests {
                 // Before shutdown, streaming blocks hold unclosed inline backticks and incomplete table rows.
                 let theme = app.theme();
                 let live_1: String = app.blocks[0]
-                    .render(80, &theme, 0, false, false, None)
+                    .render(80, &theme, 0, Expand::View(false), false, None)
                     .iter()
                     .map(Line::plain)
                     .collect::<Vec<_>>()
                     .join("\n");
                 let live_2: String = app.blocks[1]
-                    .render(80, &theme, 0, false, false, None)
+                    .render(80, &theme, 0, Expand::View(false), false, None)
                     .iter()
                     .map(Line::plain)
                     .collect::<Vec<_>>()

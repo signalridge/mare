@@ -314,6 +314,7 @@ end)
 | `theme/palette` | waterfall | 在构建样式之前调整某个风格的调色板。 |
 | `ui/caps` | waterfall | 添加或覆盖终端能力。 |
 | `ui/commit-before` | waterfall | 即将进入回滚缓冲区的 `{ lines }`。 |
+| `ui/block-activate` | 通知 | `{ block_id, kind, row, source, expandable, expanded }`：在全屏模式下点击了一个对话块，`row` 是块内从 0 开始的行号。`row` 为 0 时，`ui` 插件用 `ui.set_expanded(id, value)` 切换该块；可以监听它来处理自己的块类型或其他行。 |
 | `plugins/completed` | 通知 | 包操作之后的 `{ action, name?, status }`。 |
 | `reload/completed` | 通知 | `/reload` 之后的 `{ added, removed, replaced, reloaded, notices }`。 |
 | `kernel/reloaded` | 通知 | 插件已重新加载。 |

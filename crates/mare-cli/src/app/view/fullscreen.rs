@@ -18,6 +18,10 @@ pub(in crate::app) enum ScrollPos {
     Pinned { block_idx: usize, row_in_block: usize, block_len: usize },
     /// Fallback absolute row offset when anchored before/between blocks (e.g. external output).
     PinnedTop { row: usize },
+    /// A block was just opened or closed in place: its first row stays on this screen row. Unlike
+    /// the pins above, reaching the bottom resumes following only with `follow` (the view was
+    /// following before), so closing a block never makes a parked view follow.
+    Held { block_idx: usize, screen_row: usize, follow: bool },
 }
 
 struct FullscreenBlockCache {
@@ -49,6 +53,9 @@ pub(in crate::app) struct FullscreenState {
     pub(in crate::app) last_total_rows: usize,
     pub(in crate::app) last_width: usize,
     last_ranges: Vec<(usize, usize, usize)>,
+    /// The activated block `(id, screen row of its first row)` that the next disclosure change
+    /// of it keeps in place.
+    hold: Option<(u64, usize)>,
     /// the transcript rows of the last frame (cached prefix, live suffix) a drag selects over
     pub(in crate::app) last_rows: Option<TranscriptRows>,
     cache: Option<FullscreenBlockCache>,
@@ -72,6 +79,7 @@ impl FullscreenState {
             last_total_rows: 0,
             last_width: 0,
             last_ranges: Vec::new(),
+            hold: None,
             last_rows: None,
             cache: None,
             external_lines: Vec::new(),
@@ -104,6 +112,7 @@ impl FullscreenState {
         self.last_top = 0;
         self.last_total_rows = 0;
         self.last_ranges.clear();
+        self.hold = None;
         self.last_rows = None;
         self.cache = None;
         self.external_lines.clear();
@@ -116,8 +125,45 @@ impl FullscreenState {
 
     pub(in crate::app) fn on_resize(&mut self) {
         self.cache = None;
+        self.hold = None;
         self.pending_reflow_emit = true;
         self.invalidate_frame();
+    }
+
+    /// The block drawn at a viewport row, as `(block_idx, row_in_block)`.
+    pub(super) fn block_at(&self, screen_row: usize) -> Option<(usize, usize)> {
+        if screen_row >= self.last_viewport_h {
+            return None;
+        }
+        let row = self.last_top + screen_row;
+        let &(idx, start, _) = self.last_ranges.iter().find(|&&(_, start, len)| row >= start && row < start + len)?;
+        Some((idx, row - start))
+    }
+
+    pub(super) fn is_below_viewport(&self, block_idx: usize) -> bool {
+        let end = self.last_top + self.last_viewport_h;
+        self.last_ranges.iter().any(|&(idx, start, _)| idx == block_idx && start >= end)
+    }
+
+    /// Remember where an activated block starts on screen (the top row when it starts above).
+    pub(super) fn arm_hold(&mut self, id: u64, block_idx: usize) {
+        let start = self.last_ranges.iter().find(|r| r.0 == block_idx).map(|r| r.1);
+        self.hold = start.map(|start| (id, start.saturating_sub(self.last_top)));
+    }
+
+    pub(super) fn clear_hold(&mut self) {
+        self.hold = None;
+    }
+
+    /// The held screen row of this block, once.
+    pub(super) fn take_hold(&mut self, id: u64) -> Option<usize> {
+        self.hold.take_if(|h| h.0 == id).map(|h| h.1)
+    }
+
+    /// Keep a block's first row on `screen_row` when the next frame lays it out anew.
+    pub(super) fn hold_block(&mut self, block_idx: usize, screen_row: usize) {
+        let follow = matches!(self.scroll, ScrollPos::FollowBottom | ScrollPos::Held { follow: true, .. });
+        self.scroll = ScrollPos::Held { block_idx, screen_row, follow };
     }
 
     fn anchor_for_top(&self, top: usize) -> ScrollPos {
@@ -166,15 +212,29 @@ impl FullscreenState {
                 raw.min(max_top)
             }
             ScrollPos::PinnedTop { row } => row.min(max_top),
+            ScrollPos::Held { block_idx, screen_row, follow } => {
+                match ranges.iter().find(|r| r.0 == block_idx) {
+                    Some(&(_, start, _)) => {
+                        let top = start.saturating_sub(screen_row).min(max_top);
+                        // where the row really landed, so later output below doesn't move it
+                        self.scroll = ScrollPos::Held { block_idx, screen_row: start - top, follow };
+                        top
+                    }
+                    None => self.last_top.min(max_top),
+                }
+            }
         };
         if top >= max_top {
-            self.scroll = ScrollPos::FollowBottom;
+            if !matches!(self.scroll, ScrollPos::Held { follow: false, .. }) {
+                self.scroll = ScrollPos::FollowBottom;
+            }
             self.unseen_output = false;
         }
         top
     }
 
     pub(in crate::app) fn scroll_by(&mut self, delta: isize) -> bool {
+        self.hold = None;
         let max_top = self.last_total_rows.saturating_sub(self.last_viewport_h);
         if max_top == 0 {
             let changed = self.is_scrolled_up();
@@ -202,6 +262,7 @@ impl FullscreenState {
     }
 
     pub(in crate::app) fn scroll_top(&mut self) -> bool {
+        self.hold = None;
         let max_top = self.last_total_rows.saturating_sub(self.last_viewport_h);
         if max_top == 0 {
             return false;
@@ -213,6 +274,7 @@ impl FullscreenState {
     }
 
     pub(in crate::app) fn scroll_bottom(&mut self) -> bool {
+        self.hold = None;
         let changed = self.is_scrolled_up() || self.unseen_output;
         self.scroll = ScrollPos::FollowBottom;
         self.unseen_output = false;
@@ -403,7 +465,7 @@ impl App {
         let image_gen = mare_tui::image::generation();
         let expand_key = self.editor_action_key("toggle-expand");
         let committed = self.committed.min(self.blocks.len());
-        let (prefix, suffix, total, top, unseen, scrolled_up) = {
+        let (prefix, suffix, total, top, unseen, rows_below) = {
             let _vp = mare_tui::image::viewport_rows(viewport_h.max(1));
             let fs = self.fullscreen.as_mut().expect("fullscreen active");
             // Drop last frame's share of the cached prefix so the `make_mut` calls below append in
@@ -463,7 +525,14 @@ impl App {
                     prefix.push(Line::empty());
                 }
                 let start = prefix.len();
-                prefix.extend(b.render(w, theme, frame, self.expand_all, self.show_reasoning, expand_key.as_deref()));
+                prefix.extend(b.render(
+                    w,
+                    theme,
+                    frame,
+                    Expand::View(self.expand_all),
+                    self.show_reasoning,
+                    expand_key.as_deref(),
+                ));
                 ranges.push((idx, start, prefix.len() - start));
                 if c.viewport_dep.is_none() && mare_tui::image::viewport_reads() != reads {
                     c.viewport_dep = Some(block_begin);
@@ -480,7 +549,14 @@ impl App {
                     suffix.push(Line::empty());
                 }
                 let start = prefix.len() + suffix.len();
-                suffix.extend(b.render(w, theme, frame, self.expand_all, self.show_reasoning, expand_key.as_deref()));
+                suffix.extend(b.render(
+                    w,
+                    theme,
+                    frame,
+                    Expand::View(self.expand_all),
+                    self.show_reasoning,
+                    expand_key.as_deref(),
+                ));
                 all_ranges.push((idx, start, (prefix.len() + suffix.len()) - start));
             }
             push_ext(&mut suffix, self.blocks.len(), true);
@@ -491,7 +567,8 @@ impl App {
             fs.last_total_rows = total;
             fs.last_width = w;
             fs.last_ranges = all_ranges;
-            (prefix, suffix, total, top, fs.unseen_output, fs.is_scrolled_up())
+            // a held view can sit at the very bottom, with nothing to jump to
+            (prefix, suffix, total, top, fs.unseen_output, fs.is_scrolled_up() && top + viewport_h < total)
         };
 
         let mut screen: Vec<Line> = Vec::with_capacity(screen_h);
@@ -530,7 +607,7 @@ impl App {
 
         // Jump-to-bottom pill on the bottom row of the transcript viewport when scrolled up.
         let mut pill_rect = None;
-        if scrolled_up && viewport_h >= 1 {
+        if rows_below && viewport_h >= 1 {
             let pill = self.jump_pill_line(unseen, w, theme);
             let pw = pill.width();
             let x = w.saturating_sub(pw) / 2;

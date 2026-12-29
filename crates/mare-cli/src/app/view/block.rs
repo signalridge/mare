@@ -10,6 +10,15 @@ pub(super) struct ReasoningPrefixCache {
     lines: Vec<Line>,
 }
 
+/// Which form of a block a view draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Expand {
+    /// A main view with this `expand_all`; a block's own [`Block::disclosure`] wins over it.
+    View(bool),
+    /// The Ctrl+T overlay: everything expanded.
+    All,
+}
+
 pub(in crate::app) struct Block {
     pub(super) id: u64,
     pub(in crate::app) kind: String,
@@ -19,6 +28,9 @@ pub(in crate::app) struct Block {
     pub(super) md: Option<StreamingMarkdown>,
     pub(super) expanded: Option<Node>,
     pub(super) expanded_has_anim: bool,
+    /// This block's own expanded (`true`) or compact (`false`) choice; `None` follows the view.
+    /// Set only in fullscreen, so inline commits and replays never see one.
+    pub(super) disclosure: Option<bool>,
     pub(in crate::app) finished: bool,
     /// for "Thought for N s" (thinking blocks)
     pub(super) started: Instant,
@@ -77,12 +89,20 @@ impl Block {
         self.md.as_ref().map(|md| md.text())
     }
 
-    pub(super) fn effective_expanded(&self, expanded: bool, show_reasoning: bool) -> bool {
-        expanded || (self.kind == "reasoning" && show_reasoning)
+    pub(super) fn effective_expanded(&self, expand: Expand, show_reasoning: bool) -> bool {
+        match expand {
+            Expand::All => true,
+            Expand::View(all) => self.disclosure.unwrap_or(all || (self.kind == "reasoning" && show_reasoning)),
+        }
     }
 
-    pub(super) fn has_images(&self, expanded: bool, show_reasoning: bool) -> bool {
-        let expanded = self.effective_expanded(expanded, show_reasoning);
+    /// Whether the block has an expanded form that differs from its compact one.
+    pub(super) fn expandable(&self) -> bool {
+        self.expanded.is_some() || (self.kind == "reasoning" && self.md.is_some())
+    }
+
+    pub(super) fn has_images(&self, expand: Expand, show_reasoning: bool) -> bool {
+        let expanded = self.effective_expanded(expand, show_reasoning);
         if expanded { self.expanded.as_ref().or(self.node.as_ref()) } else { self.node.as_ref() }
             .is_some_and(Node::contains_images)
             || self.md.as_ref().is_some_and(|md| mare_shared::markdown::has_images(md.text()))
@@ -96,20 +116,20 @@ impl Block {
         width: usize,
         theme: &Theme,
         frame: usize,
-        expanded: bool,
+        expand: Expand,
         show_reasoning: bool,
         height: usize,
         expand_key: Option<&str>,
     ) -> Vec<Line> {
-        if !self.has_images(expanded, show_reasoning) {
-            return self.render(width, theme, frame, expanded, show_reasoning, expand_key);
+        if !self.has_images(expand, show_reasoning) {
+            return self.render(width, theme, frame, expand, show_reasoning, expand_key);
         }
         let measured = {
             let _measure = mare_tui::image::measure_only();
-            self.render(width, theme, frame, expanded, show_reasoning, expand_key)
+            self.render(width, theme, frame, expand, show_reasoning, expand_key)
         };
         let _window = mare_tui::image::window(measured.len().saturating_sub(height), measured.len());
-        self.render(width, theme, frame, expanded, show_reasoning, expand_key)
+        self.render(width, theme, frame, expand, show_reasoning, expand_key)
     }
 
     pub(in crate::app) fn render(
@@ -117,12 +137,12 @@ impl Block {
         width: usize,
         theme: &Theme,
         frame: usize,
-        expanded: bool,
+        expand: Expand,
         show_reasoning: bool,
         expand_key: Option<&str>,
     ) -> Vec<Line> {
         // /show-reasoning: finished reasoning shows its expanded form instead of "Thought for N s"
-        let expanded = self.effective_expanded(expanded, show_reasoning);
+        let expanded = self.effective_expanded(expand, show_reasoning);
         if expanded && let Some(e) = &self.expanded {
             return mare_tui::render::render_node_for_block(e, width, theme, frame, expand_key, self.id);
         }
@@ -260,7 +280,7 @@ impl Block {
                 .collect();
         }
         if self.kind == "reasoning"
-            && self.effective_expanded(false, show_reasoning)
+            && self.effective_expanded(Expand::View(false), show_reasoning)
             && self.node.is_none()
             && self.expanded.is_none()
             && !self.finished
@@ -285,10 +305,10 @@ impl Block {
                 })
                 .collect();
         }
-        self.render(width, theme, frame, false, show_reasoning, None).into_iter().skip(skip).collect()
+        self.render(width, theme, frame, Expand::View(false), show_reasoning, None).into_iter().skip(skip).collect()
     }
-    pub(super) fn has_animation(&self, expanded: bool, show_reasoning: bool) -> bool {
-        if self.effective_expanded(expanded, show_reasoning) && self.expanded.is_some() {
+    pub(super) fn has_animation(&self, expand: Expand, show_reasoning: bool) -> bool {
+        if self.effective_expanded(expand, show_reasoning) && self.expanded.is_some() {
             self.expanded_has_anim
         } else {
             self.has_anim
@@ -332,6 +352,7 @@ mod tests {
                 max_cols: 20,
             }),
             expanded_has_anim: false,
+            disclosure: None,
             finished: true,
             started: Instant::now(),
             ended: Some(Instant::now()),
@@ -339,8 +360,11 @@ mod tests {
             sc: Default::default(),
             reasoning_cache: None,
         };
-        assert!(!blk.has_images(false, false));
-        assert!(blk.has_images(false, true), "show_reasoning must align has_images(false) with expanded render");
+        assert!(!blk.has_images(Expand::View(false), false));
+        assert!(
+            blk.has_images(Expand::View(false), true),
+            "show_reasoning must align has_images(false) with expanded render"
+        );
     }
 
     #[test]
@@ -357,6 +381,7 @@ mod tests {
             md: None,
             expanded: None,
             expanded_has_anim: false,
+            disclosure: None,
             finished: false,
             started: Instant::now(),
             ended: None,
@@ -388,7 +413,7 @@ mod tests {
             expanded: None,
             kind: None,
         });
-        let id_append = osc8_id(&blk.render(80, &theme, 0, false, false, None));
+        let id_append = osc8_id(&blk.render(80, &theme, 0, Expand::View(false), false, None));
 
         blk.apply(BlockPatch {
             node: None,
@@ -398,7 +423,7 @@ mod tests {
             expanded: None,
             kind: None,
         });
-        let id_markdown = osc8_id(&blk.render(80, &theme, 0, false, false, None));
+        let id_markdown = osc8_id(&blk.render(80, &theme, 0, Expand::View(false), false, None));
 
         blk.apply(BlockPatch {
             node: Some(Node::presented_markdown(
@@ -411,7 +436,7 @@ mod tests {
             expanded: None,
             kind: None,
         });
-        let id_presented = osc8_id(&blk.render(80, &theme, 0, false, false, None));
+        let id_presented = osc8_id(&blk.render(80, &theme, 0, Expand::View(false), false, None));
 
         assert_eq!(id_append, id_markdown, "append -> full markdown replace must keep OSC 8 id");
         assert_eq!(id_markdown, id_presented, "markdown -> PresentedMarkdown transition must keep OSC 8 id");
@@ -425,7 +450,7 @@ mod tests {
             expanded: None,
             kind: None,
         });
-        let id_other = osc8_id(&other.render(80, &theme, 0, false, false, None));
+        let id_other = osc8_id(&other.render(80, &theme, 0, Expand::View(false), false, None));
         assert_ne!(id_append, id_other, "distinct transcript blocks must get distinct OSC 8 ids");
     }
 
@@ -442,6 +467,7 @@ mod tests {
             md: None,
             expanded: None,
             expanded_has_anim: false,
+            disclosure: None,
             finished: false,
             started: Instant::now(),
             ended: None,
@@ -459,7 +485,7 @@ mod tests {
             expanded: None,
             kind: None,
         });
-        let initial = blk.render(80, &theme, 0, false, false, None);
+        let initial = blk.render(80, &theme, 0, Expand::View(false), false, None);
         assert!(initial[0].spans.iter().all(|s| s.style.link == 0), "unresolved ref must not link yet: {initial:?}");
         assert!(blk.md.as_ref().unwrap().stable_src() > 0, "initial render should populate prefix cache");
 
@@ -478,7 +504,7 @@ mod tests {
             0,
             "full markdown replacement must reconstruct StreamingMarkdown instead of retaining stale prefix cache"
         );
-        let updated = blk.render(80, &theme, 0, false, false, None);
+        let updated = blk.render(80, &theme, 0, Expand::View(false), false, None);
         let ansi = mare_shared::style::line_to_ansi(&updated[0], 80, mare_shared::style::ColorMode::TrueColor);
         assert!(
             ansi.contains(";https://example.com/doc\x1b\\") || ansi.contains(";https://example.com/doc\x07"),
@@ -498,6 +524,7 @@ mod tests {
             md: None,
             expanded: None,
             expanded_has_anim: false,
+            disclosure: None,
             finished: false,
             started: Instant::now(),
             ended: None,
@@ -515,9 +542,9 @@ mod tests {
                 expanded: None,
                 kind: None,
             });
-            let collapsed = blk.render(80, &theme, 0, false, false, None);
+            let collapsed = blk.render(80, &theme, 0, Expand::View(false), false, None);
             assert!(collapsed.len() <= 6, "collapsed reasoning preview capped at 6 lines");
-            let _expanded = blk.render(80, &theme, 0, true, false, None);
+            let _expanded = blk.render(80, &theme, 0, Expand::View(true), false, None);
         }
         let dt = t0.elapsed();
         let mut fresh = Block {
@@ -529,6 +556,7 @@ mod tests {
             md: None,
             expanded: None,
             expanded_has_anim: false,
+            disclosure: None,
             finished: false,
             started: Instant::now(),
             ended: None,
@@ -544,8 +572,14 @@ mod tests {
             expanded: None,
             kind: None,
         });
-        assert_eq!(blk.render(80, &theme, 0, false, false, None), fresh.render(80, &theme, 0, false, false, None));
-        assert_eq!(blk.render(80, &theme, 0, true, false, None), fresh.render(80, &theme, 0, true, false, None));
+        assert_eq!(
+            blk.render(80, &theme, 0, Expand::View(false), false, None),
+            fresh.render(80, &theme, 0, Expand::View(false), false, None)
+        );
+        assert_eq!(
+            blk.render(80, &theme, 0, Expand::View(true), false, None),
+            fresh.render(80, &theme, 0, Expand::View(true), false, None)
+        );
         eprintln!("[#720 reasoning perf] 160 chunks collapsed+expanded={dt:?}");
     }
 
@@ -561,6 +595,7 @@ mod tests {
             md: None,
             expanded: None,
             expanded_has_anim: false,
+            disclosure: None,
             finished: false,
             started: Instant::now(),
             ended: None,
@@ -577,7 +612,7 @@ mod tests {
                 expanded: None,
                 kind: None,
             });
-            let _ = blk.render(80, &theme, 0, true, false, None);
+            let _ = blk.render(80, &theme, 0, Expand::View(true), false, None);
         }
         assert!(blk.reasoning_cache.is_some(), "plain expanded reasoning populates prefix cache");
 
@@ -585,7 +620,7 @@ mod tests {
         let layout_rendered = {
             let _measure = mare_tui::image::measure_only();
             assert!(mare_tui::image::layout_pass_active());
-            blk.render(80, &theme, 0, true, false, None)
+            blk.render(80, &theme, 0, Expand::View(true), false, None)
         };
         let style = theme.fg("MareReasoning");
         let expected_plain = prefix_lines(
@@ -607,7 +642,7 @@ mod tests {
             expanded: None,
             kind: None,
         });
-        let rendered_tail = blk.render_tail(80, &theme, 0, true, false, 24, None);
+        let rendered_tail = blk.render_tail(80, &theme, 0, Expand::View(true), false, 24, None);
         assert!(blk.reasoning_cache.is_none(), "has_images must clear reasoning_cache");
         let expected_with_img = {
             let _measure = mare_tui::image::measure_only();
