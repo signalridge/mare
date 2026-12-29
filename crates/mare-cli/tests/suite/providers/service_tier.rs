@@ -131,8 +131,8 @@ async fn a_catalog_default_tier_applies_until_standard_is_chosen() {
     .await
 }
 
-/// A tier the model does not list is never sent, nor traded for another paid tier; a model
-/// without tiers has no speed at all and `/fast` says so. Port of Codex
+/// A tier the model does not list is never sent, nor traded for another paid tier, and the user is
+/// told once, also when the request names its effort; a model without tiers has no speed at all and `/fast` says so. Port of Codex
 /// `protocol/src/openai_models.rs:2661` `service_tier_for_request_filters_unsupported_tiers`.
 #[tokio::test]
 async fn unlisted_tiers_are_not_sent() {
@@ -142,13 +142,28 @@ async fn unlisted_tiers_are_not_sent() {
         let server = chatgpt(models, &[None]).await;
         let pinned = json!({ "models": { TERRA: { "params": { "speed": "flex" } } } });
         let h = chatgpt_host(env.host().no_session().config(pinned), &server).await;
+        exec(
+            &h,
+            r#"
+            NOTICES = {}
+            C.cordis:on("host/notice", function(n) NOTICES[#NOTICES + 1] = n.text end)
+            local request = { messages = { { role = "user", content = "hi" } }, effort = "high" }
+            assert(LLM:stream(request).stop_reason ~= "error")"#,
+        )
+        .await;
         prompt(&h).await;
+        let told: String = eval(&h, "return table.concat(NOTICES, ';')").await;
+        assert_eq!(
+            told.matches("openai/gpt-6.1-terra doesn't support speed flex — using standard").count(),
+            1,
+            "{told}"
+        );
         exec(&h, "assert(LLM:set_model('openai/gpt-plain', { save = false }))").await;
         assert_eq!(eval::<String>(&h, "return SPEED()").await, "none");
         let said: String = eval(&h, "return RUN('/fast on')").await;
         assert!(said.contains("openai/gpt-plain has no Fast speed") && said.contains("effort"), "{said}");
         prompt(&h).await;
-        assert_eq!(sent(&server), [Value::Null, Value::Null]);
+        assert_eq!(sent(&server), [Value::Null, Value::Null, Value::Null]);
         h.shutdown().await;
     })
     .await

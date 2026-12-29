@@ -917,27 +917,25 @@ return function(D)
 		end
 	end
 
-	--- Resolve the request's effort once, preserving the existing adjustment events.
+	--- Resolve the request's effort and speed once, reporting what the model doesn't offer.
 	function P.resolve_request(req, route, prepared)
-		local model = req.model
+		local model, params = req.model, table.copy(req.params or {})
 		if prepared then
 			req.effort = prepared.effort
-		elseif req.effort == nil then
-			local selected = P.select(model, { only = { effort = true }, route = route, request = req.params })
+		else
+			local only = { speed = true, effort = req.effort == nil }
+			local selected = P.select(model, { only = only, route = route, request = req.params })
 			for _, note in ipairs(selected.notes) do
 				P.note(model, note)
 			end
 			if selected.error then
 				return nil, selected.error
 			end
-			req.effort = selected.params.effort
+			params.speed = selected.params.speed
+			req.effort = req.effort or selected.params.effort
 		end
-		local request_params = {}
-		for key, value in pairs(req.params or {}) do
-			request_params[key] = value
-		end
-		request_params.effort = req.effort
-		req.params = request_params
+		params.effort = req.effort
+		req.params = params
 		return true
 	end
 	function P.log()

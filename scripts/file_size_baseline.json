@@ -39,7 +39,7 @@
   "crates/mare-plugin/preset/plugins/lua/llm/directory.lua": 831,
   "crates/mare-plugin/preset/plugins/lua/llm/errors.lua": 1488,
   "crates/mare-plugin/preset/plugins/lua/llm/models.lua": 1415,
-  "crates/mare-plugin/preset/plugins/lua/llm/params.lua": 948,
+  "crates/mare-plugin/preset/plugins/lua/llm/params.lua": 946,
   "crates/mare-plugin/preset/plugins/lua/llm/validate.lua": 842,
   "crates/mare-plugin/preset/plugins/lua/mcp/connection.lua": 893,
   "crates/mare-plugin/preset/plugins/lua/permissions/rules.lua": 1221,
