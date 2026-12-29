@@ -36,6 +36,7 @@ fn rpc_example_client_walks_initialize_subscribe_prompt_and_shutdown() {
         .env("MARE_HOME", &home)
         .env("MARE_FAUX_SCRIPT", &faux_script)
         .env("MARE_TEST_OFFLINE", "1")
+        .env("MARE_LOCALE", "en")
         .current_dir(&work)
         .output()
         .expect("spawn examples/rpc/minimal_client.py");
@@ -80,6 +81,7 @@ fn rpc_example_client_reuses_startup_session_without_creating_a_second_one() {
         .env("MARE_HOME", &home)
         .env("MARE_FAUX_SCRIPT", &faux_script)
         .env("MARE_TEST_OFFLINE", "1")
+        .env("MARE_LOCALE", "en")
         .current_dir(&work)
         .output()
         .expect("spawn examples/rpc/minimal_client.py");

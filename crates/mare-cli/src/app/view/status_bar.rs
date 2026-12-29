@@ -61,15 +61,19 @@ impl App {
                 line
             };
             // Drop complete hints, preserving dismissal and interruption before optional navigation.
+            // The approval prompt's own labels arrive translated.
+            let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
+            let (session, remember, interrupt) = (tx.tr("this session"), tx.tr("remember"), tx.tr("interrupt"));
             let rank = |desc: &str| match desc {
+                _ if desc == session || desc == remember => 5,
+                _ if desc == interrupt => 0,
                 "all keys" => 9,
                 "preview" | "toggle preview" | "scroll" => 8,
                 "search" | "switch tab" => 7,
                 "move" => 6,
-                "this session" | "remember" => 5,
                 "toggle" => 4,
                 "transcript" => 3,
-                "cancel" | "clear search" | "interrupt" => 0,
+                "cancel" | "clear search" => 0,
                 _ => 2,
             };
             let line = render_hints(&hints);

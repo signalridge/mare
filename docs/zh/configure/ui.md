@@ -166,6 +166,18 @@ mare.plugin("statusline", { command = "~/bin/statusline.sh", command_timeout_ms 
 
 要从你自己的插件添加片段，使用 `ui` 服务：`ctx.ui:status(id, { align = "right", order = 20, render = function() ... end })`。见[编写插件](../extend/writing-a-plugin.md)。
 
+## 语言
+
+mare 跟随系统语言：`LC_ALL`、`LC_MESSAGES`、`LANG` 中设置了的第一个。内置英语、简体中文（`zh-CN`）和日语（`ja`）；其他语言显示英语。要自行选择，请在 `/config` 或 `init.lua` 中设置 `locale` 选项：
+
+```lua
+mare.o.locale = "ja"   -- "auto"（默认）、"en"、"zh-CN"、"ja"
+```
+
+`MARE_LOCALE=ja mare` 只对这一次运行生效。在 Windows 上，以及没有设置这些变量的环境中，请设置 `locale`。
+
+目前已翻译的有项目信任提示、审批提示和桌面通知；界面的其余部分是英语。语言不会改变模型看到的内容、命令名和选项名、日志，以及 `--json` 和 RPC 输出。模型用你书写的语言回答。
+
 ## 其他外观选项
 
 | 选项 | 取值 | 效果 |

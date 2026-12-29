@@ -1,6 +1,15 @@
 use super::*;
 use crate::approval::Snapshot;
 
+/// The presentation in English (a store without translations).
+fn build_approval_presentation(snap: &Snapshot, choices: &[String], has_preview: bool) -> (String, Vec<String>) {
+    super::build_approval_presentation(snap, choices, has_preview, mare_shared::i18n::Store::default().bind(CORE_NS))
+}
+
+fn allow_session_choice_label(snap: &Snapshot) -> String {
+    super::allow_session_choice_label(snap, mare_shared::i18n::Store::default().bind(CORE_NS)).into_owned()
+}
+
 #[test]
 fn subagent_approval_deduplicates_origin_and_preserves_full_long_paths() {
     let long_path = format!("/workspace/{}/target_permission_selector.rs", "nested_segment/".repeat(12));

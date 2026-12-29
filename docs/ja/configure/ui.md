@@ -166,6 +166,18 @@ mare.plugin("statusline", { command = "~/bin/statusline.sh", command_timeout_ms 
 
 自分のプラグインからセグメントを追加するには、`ui` サービスを使います: `ctx.ui:status(id, { align = "right", order = 20, render = function() ... end })`。[プラグインを書く](../extend/writing-a-plugin.md) を参照してください。
 
+## 言語
+
+mare はシステムの言語に従います。`LC_ALL`、`LC_MESSAGES`、`LANG` のうち最初に設定されているものを使います。英語、簡体字中国語 (`zh-CN`)、日本語 (`ja`) を内蔵しており、それ以外の言語では英語で表示します。自分で選ぶには、`/config` または `init.lua` で `locale` オプションを設定します:
+
+```lua
+mare.o.locale = "ja"   -- "auto" (既定)、"en"、"zh-CN"、"ja"
+```
+
+`MARE_LOCALE=ja mare` はその実行にだけ適用されます。Windows や、これらの変数が設定されていない環境では、`locale` を設定してください。
+
+現在翻訳されているのは、プロジェクトの信頼確認、承認プロンプト、デスクトップ通知です。それ以外のインターフェースは英語です。言語を変えても、モデルが見る内容、コマンド名とオプション名、ログ、`--json` と RPC の出力は変わりません。モデルはあなたが書いた言語で答えます。
+
 ## その他の外観オプション
 
 | オプション | 値 | 効果 |

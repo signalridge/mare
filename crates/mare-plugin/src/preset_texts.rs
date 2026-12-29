@@ -1,5 +1,5 @@
 //! Built-in preset texts: preset sources and their loadable chunks (`ui_prelude`, `keymap`,
-//! `test`, ...), `NEWS.md`, read-only resources under `preset/resources/`, the LuaLS `types/`
+//! `i18n`, `test`, ...), `NEWS.md`, read-only resources under `preset/resources/`, the LuaLS `types/`
 //! table and the bundled `skills/`.
 
 #[cfg(not(debug_assertions))]
@@ -34,6 +34,9 @@ pub fn ui_shell() -> std::borrow::Cow<'static, str> {
 pub fn keymap_lua() -> std::borrow::Cow<'static, str> {
     preset_source("keymap.lua")
 }
+pub fn i18n_lua() -> std::borrow::Cow<'static, str> {
+    preset_source("i18n.lua")
+}
 pub fn test_lua() -> std::borrow::Cow<'static, str> {
     preset_source("test.lua")
 }
@@ -62,6 +65,7 @@ preset_chunk!(ui_prelude_chunk, "ui_prelude", ui_prelude);
 preset_chunk!(ui_components_chunk, "ui_components", ui_components);
 preset_chunk!(ui_shell_chunk, "ui_shell", ui_shell);
 preset_chunk!(keymap_chunk, "keymap", keymap_lua);
+preset_chunk!(i18n_chunk, "i18n", i18n_lua);
 preset_chunk!(test_chunk, "test", test_lua);
 pub fn news_text() -> std::borrow::Cow<'static, str> {
     #[cfg(debug_assertions)]
@@ -171,6 +175,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         "mare/flags.lua",
         "mare/fs.lua",
         "mare/host/prims.lua",
+        "mare/i18n.lua",
         "mare/keymap.lua",
         "mare/loader.lua",
         "mare/host/loader.lua",

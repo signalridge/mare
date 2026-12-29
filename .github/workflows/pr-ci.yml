@@ -157,6 +157,11 @@ jobs:
         run: |
           python3 scripts/check_file_size.py --self-test
           python3 scripts/check_file_size.py
+      - if: needs.plan.outputs.rust_lint == 'true' || needs.plan.outputs.scripts == 'true'
+        name: Interface translations
+        run: |
+          python3 scripts/check_i18n.py --self-test
+          python3 scripts/check_i18n.py
       - if: needs.plan.outputs.scripts == 'true' || needs.plan.outputs.workflows == 'true'
         run: |
           python3 scripts/ci_plan.py --self-test
@@ -237,6 +242,10 @@ jobs:
         run: |
           python3 scripts/check_file_size.py --self-test
           python3 scripts/check_file_size.py
+      - name: Interface translations
+        run: |
+          python3 scripts/check_i18n.py --self-test
+          python3 scripts/check_i18n.py
 
   test-linux:
     name: test (ubuntu-latest, shard ${{ matrix.shard }}/4)

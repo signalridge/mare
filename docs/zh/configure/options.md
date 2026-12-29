@@ -24,6 +24,7 @@
 | `images_protocol` | enum |  | terminal image protocol: kitty\|iterm2\|sixel\|none\|off\|false (default: detected) |
 | `key_conflicts` | table |  | extra known key conflicts { { key = "ctrl+tab", terminal = "ghostty"\|"any", by = "…", fix = "…" }, … } (appended to the built-in table) |
 | `keys` | table |  | key -&gt; action shorthand |
+| `locale` | string | `"auto"` | interface language: "auto" (the system language) or a tag such as "zh-CN", "ja", "en"; model-facing text stays English |
 | `logo` | union |  | startup logo on a new session: true (pixel logo) \| false \| "compact" (one line) |
 | `lua_memory_mb` | integer | `512` | **仅限单次调用.** Lua VM memory limit in MiB (0 disables the limit). CLI/env only: --set lua_memory_mb=… or MARE_LUA_MEMORY_MB (the VM memory limit is applied before init.lua, so a value written in init.lua has no effect) |
 | `markdown` | table |  | Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false, math = true } |

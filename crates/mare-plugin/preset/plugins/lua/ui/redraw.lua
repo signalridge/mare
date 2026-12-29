@@ -11,6 +11,7 @@ return function(D, widgets)
 	end
 	ctx:on("ui/resize", redraw_all)
 	ctx:on("theme/changed", redraw_all)
+	ctx:on("locale/changed", redraw_all)
 
 	return redraw_all
 end

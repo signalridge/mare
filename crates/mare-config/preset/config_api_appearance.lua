@@ -1,7 +1,13 @@
--- Appearance core options (borders, icons, spinner and markdown glyphs, theme flavor), merged into
+-- Appearance core options (language, borders, icons, spinner and markdown glyphs, theme flavor), merged into
 -- the `mare.options` registry by config_api.lua when it builds the registry.
+
 return function()
 	return {
+		locale = {
+			type = "string",
+			default = "auto",
+			desc = 'interface language: "auto" (the system language) or a tag such as "zh-CN", "ja", "en"; model-facing text stays English',
+		},
 		border = {
 			type = "enum",
 			choices = { "rounded", "single", "plain", "double", "thick", "hidden", "none" },

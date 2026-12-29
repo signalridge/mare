@@ -884,7 +884,7 @@ return {
                     HostOptions {
                         cwd: project.path().to_path_buf(),
                         mode: Mode::Tui,
-                        config: serde_json::json!({}),
+                        config: serde_json::json!({ "locale": "en" }),
                         load_init: true,
                         project_trusted: false,
                         args: serde_json::json!({

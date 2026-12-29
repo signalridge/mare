@@ -11,7 +11,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 mod editor;
 
-pub use crate::clipboard::ClipboardBackend;
+pub use crate::clipboard::{ClipboardBackend, Osc52Status};
 use crate::style::{Line, Span, Theme};
 pub use editor::{ShellStyle, suggestion_arg};
 
@@ -693,6 +693,8 @@ pub struct UiShared {
     pub caps: RwLock<serde_json::Value>,
     /// validated stacked region layout (`ui.layout`)
     pub layout: RwLock<crate::layout::LayoutConfig>,
+    /// translations of the interface text (`mare.i18n`); empty means English
+    pub i18n: crate::i18n::Store,
     /// clipboard backend preference (`terminal.clipboard`): 0 = auto, 1 = terminal
     clipboard_backend: std::sync::atomic::AtomicU8,
 }
@@ -705,17 +707,6 @@ static HOOKS: std::sync::OnceLock<UiHooks> = std::sync::OnceLock::new();
 /// names are only lower-cased.
 pub fn install_hooks(hooks: UiHooks) {
     let _ = HOOKS.set(hooks);
-}
-
-/// Outcome of writing an OSC 52 clipboard sequence through the TUI write exit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Osc52Status {
-    /// Sequence queued to the terminal write exit.
-    Written,
-    /// Payload exceeded the OSC 52 byte cap.
-    TooLarge,
-    /// Terminal is currently handed off to an external program; no bytes were written.
-    HandedOff,
 }
 
 /// Functions provided by the TUI layer.
@@ -750,6 +741,7 @@ impl UiShared {
             transcript_view_id: RwLock::new(None),
             caps: RwLock::new(serde_json::Value::Object(Default::default())),
             layout: RwLock::new(crate::layout::LayoutConfig::default()),
+            i18n: crate::i18n::Store::default(),
             clipboard_backend: std::sync::atomic::AtomicU8::new(ClipboardBackend::Auto as u8),
         })
     }

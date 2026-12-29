@@ -160,7 +160,7 @@ pub(super) fn write_mare_wrapper(
 
     let wrapper = dir.join(name);
     let mut script = format!(
-        "#!/bin/sh\nexport PATH=\"{bin_dir}:$PATH\"\nexport MARE_HOME=\"{}\"\nexport MARE_TEST_ALLOW_LIVE=1\nOPENCODE_API_KEY=\"$(cat \"{}\")\"; export OPENCODE_API_KEY\nrm -f \"{}\"\n",
+        "#!/bin/sh\nexport PATH=\"{bin_dir}:$PATH\"\nexport MARE_HOME=\"{}\"\nexport MARE_TEST_ALLOW_LIVE=1\nexport MARE_LOCALE=en\nOPENCODE_API_KEY=\"$(cat \"{}\")\"; export OPENCODE_API_KEY\nrm -f \"{}\"\n",
         mare_home.display(),
         keyfile.display(),
         keyfile.display()

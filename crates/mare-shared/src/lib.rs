@@ -16,6 +16,7 @@ pub mod errors;
 pub mod exec_ctx;
 pub mod flags;
 pub mod git;
+pub mod i18n;
 pub mod keymap_contexts;
 pub mod logfile;
 pub mod lua;

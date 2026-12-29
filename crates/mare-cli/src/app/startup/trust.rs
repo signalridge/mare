@@ -1,5 +1,9 @@
 //! The trust prompt overlay.
 
+use std::borrow::Cow;
+
+use mare_shared::i18n::{Bound, CORE_NS};
+
 use crate::app::*;
 
 const MAX_GROUP_ITEMS: usize = 6;
@@ -7,7 +11,7 @@ const MAX_MCP_JSON_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ResourceGroup {
-    label: &'static str,
+    label: Cow<'static, str>,
     items: Vec<String>,
 }
 
@@ -99,7 +103,7 @@ fn sanitize_mcp_target(server: &serde_json::Value) -> Option<String> {
     None
 }
 
-fn collect_resources(rr: &mare_shared::project::ResourceRoot, cwd: &std::path::Path) -> TrustResources {
+fn collect_resources(rr: &mare_shared::project::ResourceRoot, cwd: &std::path::Path, tx: Bound<'_>) -> TrustResources {
     let root = mare_shared::project::trust_subject(rr);
     let mut init_items = Vec::new();
     let mut plugin_items = Vec::new();
@@ -167,14 +171,16 @@ fn collect_resources(rr: &mare_shared::project::ResourceRoot, cwd: &std::path::P
         }
     }
 
+    let has_init_lua = !init_items.is_empty();
+    let has_mcp = !mcp_items.is_empty();
     let mut groups = Vec::new();
     for (label, mut items) in [
-        ("Project config", init_items),
-        ("Plugins", plugin_items),
-        ("Skills", skill_items),
-        ("Prompt templates", prompt_items),
-        ("System prompt files", system_items),
-        ("MCP servers", mcp_items),
+        (tx.tr("Project config"), init_items),
+        (tx.tr("Plugins"), plugin_items),
+        (tx.tr("Skills"), skill_items),
+        (tx.tr("Prompt templates"), prompt_items),
+        (tx.tr("System prompt files"), system_items),
+        (tx.tr("MCP servers"), mcp_items),
     ] {
         items.sort();
         items.dedup();
@@ -183,8 +189,6 @@ fn collect_resources(rr: &mare_shared::project::ResourceRoot, cwd: &std::path::P
         }
     }
 
-    let has_init_lua = groups.iter().any(|g| g.label == "Project config");
-    let has_mcp = groups.iter().any(|g| g.label == "MCP servers");
     TrustResources { groups, has_init_lua, has_mcp }
 }
 
@@ -193,6 +197,7 @@ fn build_trust_body(
     cwd: &std::path::Path,
     home: &str,
     expanded: bool,
+    tx: Bound<'_>,
 ) -> (Vec<String>, bool, bool) {
     let subject = mare_shared::project::trust_subject(rr);
     // the same `~` + middle-elision rule as the welcome line and the status bar
@@ -200,30 +205,30 @@ fn build_trust_body(
     let mut body = vec![shown];
     if subject != rr.start.as_path() {
         let start_shown = mare_shared::style::display_path(&rr.start.display().to_string(), home, 56);
-        body.push(format!("started in {start_shown}"));
+        body.push(tx.trf("started in {path}", &[("path", &start_shown)]));
     }
     body.push(String::new());
-    let resources = collect_resources(rr, cwd);
+    let resources = collect_resources(rr, cwd, tx);
     let has_resources = !resources.groups.is_empty();
     let has_more = resources.groups.iter().any(|g| g.items.len() > MAX_GROUP_ITEMS);
     if !has_resources {
         // a git repository without project resources: the question is about
         // the permission preset sessions here start with
         body.push(
-            "Untrusted folders start each session read-only: edits and commands ask first. \
-             Trusting applies from the next session (/permission changes this session)."
-                .to_string(),
+            tx.tr("Untrusted folders start each session read-only: edits and commands ask first. \
+                 Trusting applies from the next session (/permission changes this session).")
+                .into_owned(),
         );
     } else {
         if resources.has_init_lua {
             body.push(
-                "Warning: .mare/init.lua runs with the full Mare API and can register plugins, \
-                 packages, MCP servers, and hooks at runtime."
-                    .to_string(),
+                tx.tr("Warning: .mare/init.lua runs with the full Mare API and can register plugins, \
+                     packages, MCP servers, and hooks at runtime.")
+                    .into_owned(),
             );
             body.push(String::new());
         }
-        body.push("This folder contains project resources:".to_string());
+        body.push(tx.tr("This folder contains project resources:").into_owned());
         for group in &resources.groups {
             body.push(format!("  {}:", group.label));
             let limit = if expanded { group.items.len() } else { MAX_GROUP_ITEMS };
@@ -231,21 +236,27 @@ fn build_trust_body(
                 body.push(format!("    • {}", mare_shared::style::truncate_str(item, 64, "…")));
             }
             if !expanded && group.items.len() > MAX_GROUP_ITEMS {
-                body.push(format!("    • +{} more", group.items.len() - MAX_GROUP_ITEMS));
+                body.push(format!(
+                    "    • {}",
+                    tx.trf("+{count} more", &[("count", &(group.items.len() - MAX_GROUP_ITEMS).to_string())])
+                ));
             }
         }
         if has_more {
-            body.push(if expanded {
-                "Press e to collapse resource list.".to_string()
+            let hint = if expanded {
+                tx.tr("Press e to collapse resource list.")
             } else {
-                "Press e to expand full resource list.".to_string()
-            });
+                tx.tr("Press e to expand full resource list.")
+            };
+            body.push(hint.into_owned());
         }
         if resources.has_mcp {
-            body.push("Note: each MCP server still prompts individually after project trust.".to_string());
+            body.push(tx.tr("Note: each MCP server still prompts individually after project trust.").into_owned());
         }
         body.push(String::new());
-        body.push("Untrusted folders start in read-only permission mode; these resources don't load.".to_string());
+        body.push(
+            tx.tr("Untrusted folders start in read-only permission mode; these resources don't load.").into_owned(),
+        );
     }
     (body, has_more, has_resources)
 }
@@ -267,39 +278,41 @@ async fn ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
     use mare_host::TrustChoice;
     let rr = mare_shared::project::resource_root(&host.cwd);
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
-    let item = |label: &str, detail: &str| SelectItem {
-        label: label.into(),
-        detail: Some(detail.into()),
+    let tx = host.ui.i18n.bind(CORE_NS);
+    let item = |label: Cow<'_, str>, detail: Cow<'_, str>| SelectItem {
+        label: label.into_owned(),
+        detail: Some(detail.into_owned()),
         ..Default::default()
     };
     let mut expanded = false;
     let mut selected: Option<usize> = None;
     let choice = loop {
-        let (body, has_more, has_resources) = build_trust_body(&rr, &host.cwd, &home, expanded);
+        let (body, has_more, has_resources) = build_trust_body(&rr, &host.cwd, &home, expanded, tx);
         let items = if has_resources {
             vec![
-                item("Trust and load", "remember for this folder"),
-                item("Trust this session only", "load for this session only; don't save"),
-                item("Don't trust", "remember; never load them"),
-                item("Not now", "don't load them this time; ask again next time"),
+                item(tx.tr("Trust and load"), tx.tr("remember for this folder")),
+                item(tx.tr("Trust this session only"), tx.tr("load for this session only; don't save")),
+                item(tx.tr("Don't trust"), tx.tr("remember; never load them")),
+                item(tx.tr("Not now"), tx.tr("don't load them this time; ask again next time")),
             ]
         } else {
             vec![
-                item("Trust this folder", "remember for future sessions"),
-                item("Don't trust", "remember; start read-only by default"),
-                item("Not now", "stay read-only this time; ask again next time"),
+                item(tx.tr("Trust this folder"), tx.tr("remember for future sessions")),
+                item(tx.tr("Don't trust"), tx.tr("remember; start read-only by default")),
+                item(tx.tr("Not now"), tx.tr("stay read-only this time; ask again next time")),
             ]
         };
         let default_selected = items.len().saturating_sub(1);
         let cur_selected = selected.unwrap_or(default_selected).min(default_selected);
         let keys = if has_more {
-            vec![mare_shared::ui::SelectKey::new('e', if expanded { "collapse" } else { "expand list" })]
+            let label = if expanded { tx.tr("collapse") } else { tx.tr("expand list") };
+            vec![mare_shared::ui::SelectKey::new('e', label)]
         } else {
             vec![]
         };
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (reply_tx, rx) = tokio::sync::oneshot::channel();
         let sent = host.ui.send(mare_shared::ui::UiCmd::Select {
-            title: "Trust this folder?".into(),
+            title: tx.tr("Trust this folder?").into_owned(),
             title_right: vec![],
             split: Default::default(),
             items,
@@ -315,7 +328,7 @@ async fn ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
             body,
             vim: false,
             highlight: None,
-            reply: tx,
+            reply: reply_tx,
             token: 0,
             modal_id: 0,
             approval: false,
@@ -354,6 +367,11 @@ async fn ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
 mod tests {
     use super::*;
 
+    fn english() -> Bound<'static> {
+        static STORE: std::sync::LazyLock<mare_shared::i18n::Store> = std::sync::LazyLock::new(Default::default);
+        STORE.bind(CORE_NS)
+    }
+
     #[test]
     fn trust_body_shows_init_disclaimer_sanitized_mcp_and_six_item_group_truncation() {
         let dir = tempfile::tempdir().unwrap();
@@ -383,7 +401,7 @@ mod tests {
         .unwrap();
 
         let rr = mare_shared::project::resource_root(root);
-        let (collapsed, has_more, has_resources) = build_trust_body(&rr, root, "", false);
+        let (collapsed, has_more, has_resources) = build_trust_body(&rr, root, "", false, english());
         assert!(has_more);
         assert!(has_resources);
         let text = collapsed.join("\n");
@@ -401,7 +419,7 @@ mod tests {
         assert!(text.contains("Press e to expand full resource list"), "{text}");
         assert!(!text.contains("p7.lua") && !text.contains("p8.lua"), "{text}");
 
-        let (expanded, has_more_exp, _) = build_trust_body(&rr, root, "", true);
+        let (expanded, has_more_exp, _) = build_trust_body(&rr, root, "", true, english());
         assert!(has_more_exp);
         let exp_text = expanded.join("\n");
         assert!(exp_text.contains("p7.lua") && exp_text.contains("p8.lua"), "{exp_text}");
@@ -410,7 +428,8 @@ mod tests {
 
         let empty = tempfile::tempdir().unwrap();
         let rr_empty = mare_shared::project::resource_root(empty.path());
-        let (empty_body, empty_more, empty_has_resources) = build_trust_body(&rr_empty, empty.path(), "", false);
+        let (empty_body, empty_more, empty_has_resources) =
+            build_trust_body(&rr_empty, empty.path(), "", false, english());
         assert!(!empty_more);
         assert!(!empty_has_resources);
         let empty_text = empty_body.join("\n");
@@ -433,7 +452,7 @@ mod tests {
         )
         .unwrap();
         let rr = mare_shared::project::resource_root(root);
-        let resources = collect_resources(&rr, root);
+        let resources = collect_resources(&rr, root, english());
         let mcp = resources.groups.iter().find(|g| g.label == "MCP servers").expect("single-BOM .mcp.json");
         assert_eq!(mcp.items, vec!["bom_srv (bom-runner)"], "single-BOM .mcp.json must appear in trust preview");
 
@@ -450,7 +469,7 @@ mod tests {
         )
         .unwrap();
         let rr = mare_shared::project::resource_root(root);
-        let resources = collect_resources(&rr, root);
+        let resources = collect_resources(&rr, root, english());
         let mcp = resources.groups.iter().find(|g| g.label == "MCP servers").expect("single-BOM .mare/mcp.json");
         assert_eq!(mcp.items, vec!["mare_srv (mcp.example.com)"]);
 
@@ -464,7 +483,7 @@ mod tests {
         )
         .unwrap();
         let rr = mare_shared::project::resource_root(root);
-        let resources = collect_resources(&rr, root);
+        let resources = collect_resources(&rr, root, english());
         assert!(
             !resources.groups.iter().any(|g| g.label == "MCP servers"),
             "double-BOM .mcp.json must stay invalid JSON"
@@ -505,7 +524,7 @@ mod tests {
         }
 
         let rr = mare_shared::project::resource_root(root);
-        let resources = collect_resources(&rr, root);
+        let resources = collect_resources(&rr, root, english());
         let mcp = resources.groups.iter().find(|g| g.label == "MCP servers").expect("mcp group");
         assert_eq!(mcp.items, vec!["bad-url", "inline-arr", "inline-str"]);
         let joined = mcp.items.join("\n");

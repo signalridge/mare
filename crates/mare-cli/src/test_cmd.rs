@@ -80,7 +80,8 @@ pub(crate) async fn run(
     let opts = HostOptions {
         cwd: cwd.to_path_buf(),
         mode: Mode::Print,
-        config: serde_json::json!({}),
+        // specs read the same on every system; a spec that needs a language sets `mare.o.locale`
+        config: serde_json::json!({ "locale": "en" }),
         load_init: !no_plugins,
         project_trusted: trusted,
         args: serde_json::json!({ "no_session": true }),

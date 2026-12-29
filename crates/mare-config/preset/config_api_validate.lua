@@ -1,3 +1,16 @@
+-- `locale`: "auto" or a tag, a language of 2-3 letters then subtags of 2-8 letters or digits ("ja",
+-- "zh-Hant-TW"). Which languages are installed is the locale plugin's business.
+local function validate_locale(v, path, say)
+	local language, rest = v:match("^(%a+)(.*)$")
+	rest = rest and rest:gsub("%-(%w+)", function(subtag)
+		return #subtag >= 2 and #subtag <= 8 and "" or nil
+	end)
+	if v == "auto" or rest == "" and (#language == 2 or #language == 3) then
+		return true
+	end
+	return say(('option `%s`: `%s` is not "auto" or a tag such as "zh-CN"'):format(path, v))
+end
+
 return function(mare, deps)
 	local cfg = deps.cfg
 	local state = deps.state
@@ -28,6 +41,9 @@ return function(mare, deps)
 		end
 		if not plugin and path == "update_check" and type(validate_update_check) == "function" then
 			return validate_update_check(v, path, say)
+		end
+		if not plugin and path == "locale" then
+			return validate_locale(v, path, say)
 		end
 		if not plugin and path == "keys" and type(validate_keys) == "function" then
 			return validate_keys(v, path, say)

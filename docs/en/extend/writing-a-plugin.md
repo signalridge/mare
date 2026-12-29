@@ -171,6 +171,28 @@ Add `ctx.ui:invalidate("tally")` after each change to `calls`. `ctx.ui:widget(id
 
 The snippets above all go inside `apply`, in order, with `local calls = 0` at the top. Keep `inject` and `config_schema` beside `apply` in the returned table. The result is one file of about 55 lines.
 
+### Translate your plugin's text
+
+Write the interface text in English and pass it through `mare.i18n`. The English text is the key, so a text without a translation shows as written:
+
+```lua
+-- lua/tally/lang/ja.lua
+return {
+  ["{count} calls"] = "{count} 回の呼び出し",
+}
+```
+
+```lua
+apply = function(ctx)
+  mare.i18n.register("tally", "ja", function() return require("tally.lang.ja") end)
+  local T = mare.i18n.bind("tally")
+  -- where the text is drawn
+  ui.notify(T("{count} calls", { count = calls }))
+end
+```
+
+The first argument is the namespace: use your plugin's name. The function runs only when that language is active. Call `T` where the text is drawn, not once at load, so that it follows a language switch; mare redraws after one. Keep `{placeholders}`, `/commands` and key names as they are in a translation, and never translate text that the model also reads, such as tool descriptions and results.
+
 ### Subagent child VMs (`mare.mode == "child"`)
 
 Subagents running in the same trusted workspace inherit the project's trust state, so project plugins execute `apply(ctx)` again inside each child VM (a different workspace still evaluates its own trust). Register tools and permission hooks before checking `mare.mode`, and guard startup actions that should run only in the parent session:

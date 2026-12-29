@@ -202,7 +202,7 @@ The built-in plugins, by area:
 | Core | `agent`, `cells`, `compact`, `context`, `conversations`, `fs`, `jobs`, `llm`, `mcp`, `message`, `proc`, `query`, `query-disk`, `session`, `spill`, `subagent`, `tasks`, `terminal`, `tools`, `tools-apply-patch`, `web`, `web-fetch-http`, `webserver` |
 | Providers | `provider-anthropic`, `provider-google`, `provider-openai`, `provider-openai-compat`, `provider-opencode-go`, `provider-faux` (debug builds or release builds compiled with the `faux` feature only) |
 | Safety | `permissions`, `approvals`, `approval-review-model`, `agent-approvals`, `repeat-guard` |
-| Interface | `ui`, `statusline`, `theme-default`, `keymap-default`, `commands`, `copy`, `images`, `file-ref` (also provides the `file_ref` service, the workspace file search behind `@`), `shell-mode`, `agents`, `review`, `changes`, `notify`, `usage`, `status` |
+| Interface | `ui`, `statusline`, `theme-default`, `locale-default`, `keymap-default`, `commands`, `copy`, `images`, `file-ref` (also provides the `file_ref` service, the workspace file search behind `@`), `shell-mode`, `agents`, `review`, `changes`, `notify`, `usage`, `status` |
 | Housekeeping | `plugins`, `profile`, `lua-console`, `update-check`, `onboarding`, `user-config` |
 
 ## Inspect and reload

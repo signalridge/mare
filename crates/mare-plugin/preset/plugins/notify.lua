@@ -42,6 +42,8 @@ return {
 		cmd_timeout_ms = { type = "integer", default = 10000, desc = "Timeout of `cmd` in milliseconds." },
 	},
 	apply = function(ctx, cfg)
+		-- the desktop notification is translated; the `cmd` payload stays English
+		local T = mare.i18n.bind("notify")
 		local tui = mare.mode == "tui" and mare.ui.notify_os ~= nil
 
 		-- ---- notify.cmd ------------------------------------------------------------------------
@@ -126,13 +128,13 @@ return {
 				if mare.task.clock() - started < (cfg.min_turn_ms or 0) and not err_text then
 					return
 				end
-				send(err_text and ("error — " .. err_text) or "done")
+				send(err_text and T("error — {message}", { message = err_text }) or T("done"))
 			end)
 		end
 
 		local function waiting(text)
-			send(text)
-			run_cmd({ type = "input-required", message = text })
+			send(text or T("waiting for input"))
+			run_cmd({ type = "input-required", message = text or "waiting for input" })
 		end
 
 		if cfg.on_input then
@@ -143,12 +145,12 @@ return {
 				local blocked = false
 				sub:on("status/changed", function(s)
 					if s.state == "blocked" then
-						local text = (s.message ~= "" and s.message) or "waiting for input"
-						send(text)
+						local text = s.message ~= "" and s.message or nil
+						send(text or T("waiting for input"))
 						-- the external program runs once per wait (status/changed repeats while it lasts)
 						if not blocked then
 							blocked = true
-							run_cmd({ type = "input-required", message = text })
+							run_cmd({ type = "input-required", message = text or "waiting for input" })
 						end
 					else
 						blocked = false
@@ -167,7 +169,7 @@ return {
 					local orig = mare.ui[name]
 					local function w(t, ...)
 						if not status_active then
-							waiting((type(t) == "table" and t.title) or "waiting for input")
+							waiting(type(t) == "table" and t.title or nil)
 						end
 						return orig(t, ...)
 					end

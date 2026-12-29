@@ -76,7 +76,7 @@ fn ensure_test_offline() {
 pub fn mare_cmd() -> std::process::Command {
     ensure_test_offline();
     let mut cmd = std::process::Command::new(mare_bin());
-    cmd.env("BROWSER", "true");
+    cmd.env("BROWSER", "true").env("MARE_LOCALE", "en");
     if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() != Ok("1") {
         cmd.env("MARE_TEST_OFFLINE", "1");
     }
@@ -95,6 +95,9 @@ impl TestEnv {
         let h = env.home.path().to_path_buf();
         env.set_var("MARE_HOME", h);
         env.set_var("BROWSER", "true");
+        // the interface language must not follow the developer's system (`MARE_*` applies to hosts
+        // that load the user config; `host()` sets the option for the others)
+        env.set_var("MARE_LOCALE", "en");
         env
     }
 
@@ -129,6 +132,7 @@ impl TestEnv {
                 mode: Mode::Print,
                 // Tests opt in to non-minimal plugins; permissions remains off unless explicitly enabled.
                 config: json!({
+                    "locale": "en",
                     "model": "faux/echo",
                     "plugins": { "preset": "minimal", "permissions": { "enabled": false } }
                 }),

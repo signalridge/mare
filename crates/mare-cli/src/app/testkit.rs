@@ -32,7 +32,11 @@ impl Vt {
     // the guard serializes tests that share the process-global write exit; each
     // #[tokio::test] has its own runtime thread, so waiting on it blocks nothing else
     #[allow(clippy::await_holding_lock)]
-    pub async fn new(opts: HostOptions, w: u16, h: u16) -> Result<Self> {
+    pub async fn new(mut opts: HostOptions, w: u16, h: u16) -> Result<Self> {
+        // the screen must not follow the developer's system language
+        if let Some(config) = opts.config.as_object_mut() {
+            config.entry("locale").or_insert_with(|| "en".into());
+        }
         mare_tui::render::set_clock(super::event_loop::loop_now);
         // the write exit and render state are process-global
         let lock = mare_tui::out::test_lock();

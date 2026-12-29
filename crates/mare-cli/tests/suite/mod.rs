@@ -28,6 +28,7 @@ mod headless_tool_results;
 mod image_resources;
 mod kernel;
 mod live;
+mod locale;
 mod login;
 mod lua_regressions;
 mod lua_runtime_transitions;

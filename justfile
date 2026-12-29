@@ -18,6 +18,8 @@ lint:
     python3 scripts/check_lua_public_api.py
     python3 scripts/check_file_size.py --self-test
     python3 scripts/check_file_size.py
+    python3 scripts/check_i18n.py --self-test
+    python3 scripts/check_i18n.py
     python3 scripts/check_release_gate.py --self-test
     python3 scripts/release_manifests.py --self-test
     python3 scripts/check_release_policy.py --self-test

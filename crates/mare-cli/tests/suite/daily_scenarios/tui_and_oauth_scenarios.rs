@@ -211,6 +211,7 @@ mare.plugin("provider-openai", {{
     // 1. From-zero subscription device login via real `mare login openai --device-auth` CLI binary.
     let login = Command::new(mare_bin())
         .env("MARE_TEST_ALLOW_LIVE", "1")
+        .env("MARE_LOCALE", "en")
         .env("MARE_HOME", home.path())
         .current_dir(work.path())
         .args(["login", "openai", "--device-auth"])
@@ -223,6 +224,7 @@ mare.plugin("provider-openai", {{
 
     let status = Command::new(mare_bin())
         .env("MARE_TEST_ALLOW_LIVE", "1")
+        .env("MARE_LOCALE", "en")
         .env("MARE_HOME", home.path())
         .current_dir(work.path())
         .args(["login", "status"])
@@ -243,6 +245,7 @@ mare.plugin("provider-openai", {{
 
     let refreshed_run = Command::new(mare_bin())
         .env("MARE_TEST_ALLOW_LIVE", "1")
+        .env("MARE_LOCALE", "en")
         .env("MARE_HOME", home.path())
         .current_dir(work.path())
         .args(["-p", "--json", "--model", "openai/gpt-6.1-terra", "--set", "plugins.onboarding.plugins=false", "hi"])

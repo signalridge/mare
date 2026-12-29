@@ -311,6 +311,7 @@ end)
 | `option/changed` | 通知 | 在 `mare.o.<name> = value` 或重新加载之后的 `{ name, value?, redacted? }`；`redacted = true` 表示敏感值已被替换，普通更新会省略该标志。 |
 | `option/apply` | checked | 运行时写入插件选项时、宣布之前的 `{ name = "plugins.<p>.<path>", value }`：所属插件在此应用，出错则写入失败并全部恢复。 |
 | `theme/changed` | 通知 | 主题快照。 |
+| `locale/changed` | 通知 | 界面语言变化时的 `{ locale, chain, label }`：语言代码、该代码及其回退语言，以及语言自身的名称。 |
 | `theme/palette` | waterfall | 在构建样式之前调整某个风格的调色板。 |
 | `ui/caps` | waterfall | 添加或覆盖终端能力。 |
 | `ui/commit-before` | waterfall | 即将进入回滚缓冲区的 `{ lines }`。 |

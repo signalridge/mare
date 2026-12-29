@@ -12,7 +12,7 @@ use crate::loader::BUILTIN_NAMES;
 #[cfg(debug_assertions)]
 use crate::loader::{builtin_module_texts, builtin_text};
 #[cfg(debug_assertions)]
-use crate::{keymap_lua, skill_texts, types_texts, ui_components, ui_prelude, ui_shell};
+use crate::{i18n_lua, keymap_lua, skill_texts, types_texts, ui_components, ui_prelude, ui_shell};
 
 const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 const LOCK_POLL: Duration = Duration::from_millis(10);
@@ -148,7 +148,7 @@ fn extract_all_files(dir: &Path) -> Result<()> {
                 write_ro(&dir.join("plugins/lua").join(rel), code)?;
             }
         }
-        for file in ["ui_components.lua", "ui_shell.lua", "keymap.lua", "ui_prelude.lua"] {
+        for file in ["ui_components.lua", "ui_shell.lua", "keymap.lua", "i18n.lua", "ui_prelude.lua"] {
             if let Some(code) = archive.get(file) {
                 write_ro(&dir.join("lua").join(file), code)?;
             }
@@ -175,6 +175,7 @@ fn extract_all_files(dir: &Path) -> Result<()> {
         write_ro(&dir.join("lua/ui_components.lua"), &ui_components())?;
         write_ro(&dir.join("lua/ui_shell.lua"), &ui_shell())?;
         write_ro(&dir.join("lua/keymap.lua"), &keymap_lua())?;
+        write_ro(&dir.join("lua/i18n.lua"), &i18n_lua())?;
         write_ro(&dir.join("lua/ui_prelude.lua"), &ui_prelude())?;
         let types = types_texts();
         for (rel, text) in &types {
