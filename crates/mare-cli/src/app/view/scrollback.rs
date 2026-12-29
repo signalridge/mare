@@ -243,14 +243,8 @@ impl App {
             self.held.iter().map(|h| h.committed_before).min().unwrap_or(self.committed).min(self.committed);
         if self.committed < self.blocks.len() && replay_committed == self.committed {
             let b = &mut self.blocks[self.committed];
-            if b.partial > 0
-                && let Some(md) = b.md.as_mut()
-            {
-                let src = b.sc.drained_src.min(md.text().len());
-                let n = md.rows_for(src, w.saturating_sub(2), &theme);
-                md.drop_cache();
-                b.sc.rewidth(n);
-                b.partial = n;
+            if b.partial > 0 {
+                b.rewidth_partial(w, &theme);
             }
         }
         let (expand, show_reasoning) = (Expand::View(self.expand_all), self.show_reasoning);

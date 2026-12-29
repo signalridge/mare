@@ -190,23 +190,7 @@ impl App {
                 if matches!(kind.as_str(), "user" | "assistant" | "turn_end") {
                     self.notices.remove_by_id("last-turn-interrupted");
                 }
-                let mut b = Block {
-                    id,
-                    kind,
-                    node: None,
-                    has_anim: false,
-                    title: None,
-                    md: None,
-                    expanded: None,
-                    expanded_has_anim: false,
-                    disclosure: None,
-                    finished: false,
-                    started: Instant::now(),
-                    ended: None,
-                    partial: 0,
-                    sc: Default::default(),
-                    reasoning_cache: None,
-                };
+                let mut b = Block::new(id, kind);
                 b.apply(patch);
                 self.blocks.push(b);
                 if let Some(fs) = self.fullscreen.as_mut()
@@ -284,24 +268,7 @@ impl App {
             UiCmd::Print { node } => {
                 self.bump_ui_feedback();
                 let id = self.ui.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let has_anim = node.has_animation();
-                self.blocks.push(Block {
-                    id,
-                    kind: "print".into(),
-                    node: Some(node),
-                    has_anim,
-                    title: None,
-                    md: None,
-                    expanded: None,
-                    expanded_has_anim: false,
-                    disclosure: None,
-                    finished: true,
-                    started: Instant::now(),
-                    ended: None,
-                    partial: 0,
-                    sc: Default::default(),
-                    reasoning_cache: None,
-                });
+                self.blocks.push(Block::print(id, node));
                 if let Some(fs) = self.fullscreen.as_mut()
                     && fs.is_scrolled_up()
                 {
