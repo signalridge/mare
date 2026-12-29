@@ -184,7 +184,7 @@ Finished output goes to the terminal's scrollback, so you scroll, search and cop
 
 ## Math
 
-`$…$` and `$$…$$` in an answer are drawn as Unicode: `$\alpha^2 + \frac{a}{b}$` shows as α² + a/b, and `$$…$$` gets an indented row of its own. Greek letters, operators, arrows, superscripts and subscripts, `\frac`, `\sqrt`, `\mathbb`, `\mathcal`, `\mathbf`, `\text` and `\left`/`\right` are supported. An expression with anything else, or longer than 4096 bytes, shows its source as code. Dollar signs that are not math, such as `$5$`, `$PATH$` or `$x$y`, stay as written.
+TeX between `$…$` or `\(…\)` in an answer is drawn as Unicode: `$\alpha^2 + \frac{a}{b}$` shows as α² + a/b. Display math, `$$…$$` or `\[…\]`, gets an indented row of its own; it must stand alone on its lines and hold no blank line. Greek letters, operators, arrows, superscripts and subscripts, `\frac`, `\sqrt`, `\mathbb`, `\mathcal`, `\mathbf`, `\text` and `\left`/`\right` are supported. An expression with anything else, or longer than 4096 bytes, shows its source as code. Dollar signs that are not math, such as `$5$`, `$PATH$`, `$x$y` or a `$$` inside a sentence, stay as written.
 
 `/copy` and `y` in the transcript view copy the TeX source; a mouse selection copies what is on screen. Turn this off with `markdown = { math = false }` in [`mare.setup`](../configure/ui.md#other-appearance-options).
 
