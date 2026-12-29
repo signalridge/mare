@@ -2457,3 +2457,60 @@ async fn steer_during_a_tool_call_still_runs_the_remaining_calls_of_the_response
     })
     .await
 }
+
+/// `agent:last_request()` is what the provider received, not what `request/build` saw.
+#[tokio::test]
+async fn last_request_is_the_request_the_provider_received() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(
+            &h,
+            r#"
+            L:register_provider({ provider = "seen", is_configured = function() return true end,
+                models = { { model_id = "m", context_window = 100000, max_output = 4096 } },
+                stream = function(req)
+                    SEEN = req
+                    return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } }
+                end })
+            L:set_model("seen/m", { save = false })
+            NIL_BEFORE = A:last_request() == nil
+            C.cordis:on("request/build", function(req, next)
+                req.system = req.system .. "\nBUILD-MARK"
+                return next()
+            end)
+            L:constrain_tools(function() return { "read" } end)
+            A:wait(A:prompt("hi").turn_id)
+            "#,
+        )
+        .await;
+        let checked: String = eval(
+            &h,
+            r#"
+            local function names(tools)
+                local out = {}
+                for _, tool in ipairs(tools) do out[#out + 1] = tool.name end
+                return table.concat(out, ",")
+            end
+            local last = A:last_request()
+            assert(NIL_BEFORE, "not nil before the first request")
+            assert(SEEN.system:find("BUILD-MARK", 1, true), SEEN.system)
+            assert(last.system == SEEN.system, last.system)
+            assert(names(last.tools) == names(SEEN.tools) and names(last.tools) == "read", names(last.tools))
+            assert(last.model.ref == "seen/m", tostring(last.model.ref))
+            assert(last.cancel == nil)
+            last.tools[1].name = "changed"
+            assert(names(A:last_request().tools) == "read", "not a copy")
+            A:set_messages({})
+            assert(A:last_request() == nil, "kept after the conversation was replaced")
+            return "ok"
+            "#,
+        )
+        .await;
+        assert_eq!(checked, "ok");
+        h.shutdown().await;
+    })
+    .await;
+}

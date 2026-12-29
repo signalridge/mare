@@ -38,6 +38,7 @@ Defined in `types/mare/services/agent.gen.lua`.
 | `ctx.agent:get()` | Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `wake_pending`, `model`, `effort`, `activity`). |
 | `ctx.agent:input_turn(input_id)` | Return the `turn_id` that claimed a queued `input_id` in the current session, independent of model context compaction. |
 | `ctx.agent:interrupted()` | True when the conversation context ends mid-turn and the loop can resume via `continue()`. |
+| `ctx.agent:last_request()` | Deep copy of the request the agent loop last sent to the model (after `request/build`, `llm:constrain_request`, tool binding and the system-prompt refresh; a fallback model's request replaces it), without its `cancel` token; nil before the first request and after the conversation is replaced. |
 | `ctx.agent:list_messages(opts)` | Current conversation messages visible to the model (optionally paginated by cursor and limit). |
 | `ctx.agent:list_queue()` | Queued inputs in delivery order (steer items first, then follow-ups; image metadata only). |
 | `ctx.agent:messages()` | Raw lossless conversation messages array for bounded in-process host inspection. |
