@@ -115,9 +115,9 @@ Some models can answer faster for a higher price. On a ChatGPT login, the model 
 
 `/fast` switches the current model between Fast and the standard speed, `/fast on` and `/fast off` set one. The choice is remembered for the model like its effort, also for `mare -p`; `--session` changes only the current session. While a model runs at another speed than the standard one, the status line shows it after the effort (`· Fast`). A model that does not offer Fast reports that.
 
-A subagent runs at its parent's speed when its model offers it, and at the standard speed otherwise.
+A subagent runs at its parent's speed when its model offers it, and at the standard speed otherwise. When the parent's model has no speeds to choose from, the subagent uses its own model's default.
 
-With an API key, or for a speed your provider does not list, name the speeds in the model's entry; `id` is sent as `service_tier`. For unattended runs that may take longer, for example:
+With an API key, or for a speed your provider does not list, name the speeds in the model's entry; `id` is sent as `service_tier`. The entry replaces the speeds from the provider's model list, so include every speed you want to keep, Fast (`priority`) too. For unattended runs that may take longer, for example:
 
 ```lua
 mare.setup {
