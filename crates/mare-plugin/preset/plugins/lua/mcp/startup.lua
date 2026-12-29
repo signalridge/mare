@@ -93,6 +93,7 @@ return function(D)
 				file = m.file,
 				overlays = m.overlays,
 				rejected = m.rejected,
+				package = m.package,
 				tools = {},
 				names = {},
 				registered = {},

@@ -6,6 +6,7 @@ local mcp_server_status = object({
 	name = string,
 	state = string,
 	source = string,
+	package = string,
 	tier = string,
 	transport = string,
 	target = string,

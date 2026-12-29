@@ -490,6 +490,7 @@ return function(D)
 			name = e.name,
 			state = st,
 			source = e.source,
+			package = e.package and e.package.name or nil,
 			tier = e.tier,
 			transport = kind,
 			target = where,

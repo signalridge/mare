@@ -892,6 +892,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `error` | `string` |  |  |
 | `missing` | `string[]` |  |  |
 | `name` | `string` | 是 |  |
+| `package` | `string` |  |  |
 | `source` | `string` |  |  |
 | `state` | `string` | 是 |  |
 | `target` | `string` |  |  |
@@ -991,6 +992,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `error` | `string` |  |  |
 | `missing` | `string[]` |  |  |
 | `name` | `string` | 是 |  |
+| `package` | `string` |  |  |
 | `source` | `string` |  |  |
 | `state` | `string` | 是 |  |
 | `target` | `string` |  |  |
