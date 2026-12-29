@@ -602,7 +602,8 @@ mod tests {
             let _ = eof_tx.send(());
         });
 
-        ready_rx.recv_timeout(Duration::from_secs(10)).expect("grandchild did not become ready");
+        // starting cmd and PowerShell can take over 10 s on a loaded machine; the kill limits below stay
+        ready_rx.recv_timeout(Duration::from_secs(60)).expect("grandchild did not become ready");
         let pre_err = std::fs::OpenOptions::new()
             .read(true)
             .write(true)

@@ -159,30 +159,30 @@ async fn stalled_non_ws_peer_overflow_disconnects_without_ws_drain_wait() {
             let server_task = tokio::task::spawn_local(serve_peer_manager(rpc.clone(), sr, sw, None));
             let (mut cr, mut cw) = tokio::io::split(client);
 
-            let t0 = std::time::Instant::now();
             let request = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"status.get\",\"params\":{}}\n";
-            // Write enough requests to overflow OUT_QUEUE (4096) without consuming responses;
-            // server must process them fast enough and close within WRITER_DRAIN_WAIT (500ms),
-            // never stalling for WRITER_OVERLOAD_DRAIN_WAIT (8s).
-            let write_fut = async {
-                for _ in 0..(OUT_QUEUE * 2) {
-                    if cw.write_all(request).await.is_err() {
-                        break;
-                    }
+            // Write enough requests to overflow OUT_QUEUE (4096) without consuming responses. The
+            // server stops reading on overflow and must close within WRITER_DRAIN_WAIT (500ms), never
+            // waiting WRITER_OVERLOAD_DRAIN_WAIT (8s). How long it takes to handle the requests before
+            // that depends on the machine, so the limits count from the last request it accepted.
+            let mut last_accepted = std::time::Instant::now();
+            for _ in 0..(OUT_QUEUE * 2) {
+                let write = tokio::time::timeout(Duration::from_secs(4), cw.write_all(request))
+                    .await
+                    .expect("server stopped reading but did not disconnect the stalled peer");
+                if write.is_err() {
+                    break;
                 }
-            };
-            tokio::time::timeout(Duration::from_secs(4), write_fut)
-                .await
-                .expect("stalled peer write loop timed out before server disconnected");
+                last_accepted = std::time::Instant::now();
+            }
 
             tokio::time::timeout(Duration::from_secs(3), server_task)
                 .await
                 .expect("stalled non-WS peer server task must finish within WRITER_DRAIN_WAIT, not 8s WS wait")
                 .unwrap();
             assert!(
-                t0.elapsed() < WRITER_OVERLOAD_DRAIN_WAIT,
+                last_accepted.elapsed() < WRITER_OVERLOAD_DRAIN_WAIT,
                 "stalled non-WS peer took {:?}, exceeding WS overload drain wait",
-                t0.elapsed()
+                last_accepted.elapsed()
             );
 
             // Drain any buffered prefix and confirm EOF on the client read half.

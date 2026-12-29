@@ -123,10 +123,8 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
             "slow-dns.test".to_string(),
             vec!["127.0.0.1".parse().unwrap()],
         )])));
-        let mut b = env
-            .host().builtins(&["web", "web-fetch-http"])
-            .no_session()
-            .config(json!({
+        let config = |timeout_ms: u64| {
+            json!({
                 "plugins": {
                     "permissions": {
                         "enabled": true,
@@ -134,37 +132,28 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
                         "network": { "default": "deny", "allow": ["127.0.0.1", "slow-dns.test"], "allow_local": true }
                     },
                     "approvals": { "policy": "never" },
-                    "web-fetch-http": { "max_response_bytes": 500, "max_output_bytes": 500, "timeout_ms": 150 }
+                    "web-fetch-http": { "max_response_bytes": 500, "max_output_bytes": 500, "timeout_ms": timeout_ms }
                 }
-            }));
-        b.opts.project_trusted = true;
-        let h = b.build().await;
-        expose(&h);
-        global(&h, "U_CL", format!("http://127.0.0.1:{port_cl}/"));
-        global(&h, "U_CHUNK", format!("http://127.0.0.1:{port_chunk}/"));
-        global(&h, "U_HDR", format!("http://127.0.0.1:{port_hdr}/"));
-        global(&h, "U_BODY", format!("http://127.0.0.1:{port_body}/"));
+            })
+        };
 
-        let (ok_cl, err_cl, ch_len, ch_trunc, ok_hdr, err_hdr, ok_body, err_body): (
-            bool,
-            String,
-            usize,
-            bool,
-            bool,
-            String,
-            bool,
-            String,
-        ) = eval(
-            &h,
+        // The size bounds get a long timeout: with a short one, a slow machine times out first.
+        let mut b_size =
+            env.host().builtins(&["web", "web-fetch-http"]).no_session().config(config(WAIT_SECS * 1000));
+        b_size.opts.project_trusted = true;
+        let h_size = b_size.build().await;
+        expose(&h_size);
+        global(&h_size, "U_CL", format!("http://127.0.0.1:{port_cl}/"));
+        global(&h_size, "U_CHUNK", format!("http://127.0.0.1:{port_chunk}/"));
+        let (ok_cl, err_cl, ch_len, ch_trunc): (bool, String, usize, bool) = eval(
+            &h_size,
             r#"
             local tok = mare.task.token()
             local opts = { cancel = function() return tok end }
             return mare.exec.run({ tool = "web_fetch" }, function()
                 local ok_cl, err_cl = pcall(function() return C.cordis:get('web'):fetch(U_CL, opts) end)
                 local ch = C.cordis:get('web'):fetch(U_CHUNK, opts)
-                local ok_hdr, err_hdr = pcall(function() return C.cordis:get('web'):fetch(U_HDR, opts) end)
-                local ok_body, err_body = pcall(function() return C.cordis:get('web'):fetch(U_BODY, opts) end)
-                return ok_cl, tostring(err_cl), #ch.content, ch.truncated, ok_hdr, tostring(err_hdr), ok_body, tostring(err_body)
+                return ok_cl, tostring(err_cl), #ch.content, ch.truncated
             end)
             "#,
         )
@@ -174,6 +163,31 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         assert!(ch_trunc && ch_len == 500, "len={ch_len} trunc={ch_trunc}");
         chunk_closed_rx.await.unwrap().expect("chunked connection did not close cleanly");
         assert!(chunk_sent.load(std::sync::atomic::Ordering::SeqCst) < 4000, "server kept sending after cap");
+        h_size.shutdown().await;
+
+        // The stalled servers never answer, so any timeout fires. It must leave time to build the
+        // HTTP client and connect, or the server never sees the connection it waits to be closed, and
+        // stay under the 2s the server waits for that.
+        let mut b = env.host().builtins(&["web", "web-fetch-http"]).no_session().config(config(1000));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "U_HDR", format!("http://127.0.0.1:{port_hdr}/"));
+        global(&h, "U_BODY", format!("http://127.0.0.1:{port_body}/"));
+
+        let (ok_hdr, err_hdr, ok_body, err_body): (bool, String, bool, String) = eval(
+            &h,
+            r#"
+            local tok = mare.task.token()
+            local opts = { cancel = function() return tok end }
+            return mare.exec.run({ tool = "web_fetch" }, function()
+                local ok_hdr, err_hdr = pcall(function() return C.cordis:get('web'):fetch(U_HDR, opts) end)
+                local ok_body, err_body = pcall(function() return C.cordis:get('web'):fetch(U_BODY, opts) end)
+                return ok_hdr, tostring(err_hdr), ok_body, tostring(err_body)
+            end)
+            "#,
+        )
+        .await;
 
         assert!(!ok_hdr && err_hdr.contains("WEB_FETCH_TIMEOUT"), "{err_hdr}");
         hdr_closed_rx.await.unwrap().expect("stalled-header connection did not close cleanly");
@@ -181,7 +195,7 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         assert!(!ok_body && err_body.contains("WEB_FETCH_TIMEOUT"), "{err_body}");
         body_closed_rx.await.unwrap().expect("stalled-body connection did not close cleanly");
 
-        // 6. Hanging DNS lookup must be interrupted by timeout_ms = 150ms (well under 5s delay).
+        // 6. Hanging DNS lookup must be interrupted by timeout_ms = 1s (well under 5s delay).
         mare_binding::netauth::set_resolver_delay(Some(std::time::Duration::from_secs(5)));
         let start = std::time::Instant::now();
         let lua = h.lua();
