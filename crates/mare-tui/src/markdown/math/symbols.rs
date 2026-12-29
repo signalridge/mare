@@ -1,4 +1,7 @@
 //! Unicode forms of TeX symbol commands, alphabets and script characters.
+//!
+//! The symbol, delimiter and script tables extend those of OpenAI Codex
+//! (`codex-rs/tui/src/markdown_render/math/render.rs`, Apache-2.0, Copyright 2025 OpenAI).
 
 use super::parse::Kind::{self, *};
 

@@ -32,6 +32,8 @@ The following files include code derived from **OpenAI Codex** (`https://github.
 - `crates/mare-tui/src/stream.rs` (stream chunking policy)
 - `crates/mare-tui/src/winprobe.rs` (Windows terminal probing)
 - `crates/mare-tui/src/paste.rs` (paste-burst handling)
+- `crates/mare-tui/src/markdown/math/symbols.rs` (TeX symbol tables)
+- `crates/mare-tui/src/markdown/math/tests.rs` (math rendering test cases)
 - `crates/mare-shared/src/style/wrap.rs` (word/URL wrapping)
 - `crates/mare-binding/src/winsandbox/default_win.rs` (default Windows sandbox runner)
 - `crates/mare-binding/src/winsandbox/desktop_win.rs` (private Windows desktop setup)

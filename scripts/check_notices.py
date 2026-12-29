@@ -29,6 +29,7 @@ CODEX_FILES: tuple[str, ...] = (
     "crates/mare-tui/src/stream.rs",
     "crates/mare-tui/src/winprobe.rs",
     "crates/mare-tui/src/paste.rs",
+    "crates/mare-tui/src/markdown/math/symbols.rs",
     "crates/mare-shared/src/style/wrap.rs",
     "crates/mare-binding/src/winsandbox/default_win.rs",
     "crates/mare-binding/src/winsandbox/desktop_win.rs",
