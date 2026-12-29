@@ -506,8 +506,10 @@ async fn a_revoked_grant_stays_revoked_when_a_wider_one_follows() {
             return allowed, revoked, VOTE(PUSH()).decision"#,
         )
         .await;
+        // without network control read-only asks before every shell command, approved or not
+        let approved = if net_controlled(&h).await { "allow" } else { "ask" };
         h.shutdown().await;
-        assert_eq!((allowed.as_str(), revoked.as_str(), wider.as_str()), ("allow", "ask", "ask"));
+        assert_eq!((allowed.as_str(), revoked.as_str(), wider.as_str()), (approved, "ask", "ask"));
     })
     .await
 }
