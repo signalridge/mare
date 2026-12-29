@@ -306,10 +306,10 @@ fn render_inner(
             if mare_shared::markdown::has_images(text) {
                 markdown::render_markdown_with_doc_id(text, width, theme, eff_doc_id)
             } else {
-                cache::MARKDOWN
-                    .get_or_insert(cache::key(&(text, eff_doc_id, super::image::generation()), width), || {
-                        markdown::render_markdown_with_doc_id(text, width, theme, eff_doc_id)
-                    })
+                cache::MARKDOWN.get_or_insert(
+                    cache::key(&(text, eff_doc_id, super::image::generation(), theme.md.wrap_code), width),
+                    || markdown::render_markdown_with_doc_id(text, width, theme, eff_doc_id),
+                )
             }
         }
         Node::PresentedMarkdown { text, blocks, doc_id } => {
@@ -463,7 +463,7 @@ fn render_inner(
         Node::Clip { max, tail, omitted, child } => {
             // a tool-output preview: the few rows cut from a possibly long output, cached by
             // content and structural position (an animated spinner inside can't be cached)
-            let key = cache::node_preview_key(node, width, expand_key, &theme.icons, ctx.block_id, ctx.path_hash);
+            let key = cache::node_preview_key(node, width, expand_key, theme, ctx.block_id, ctx.path_hash);
             let clip = || {
                 if *tail {
                     let groups = render_tail_groups(child, width, theme, frame, expand_key, ctx);
@@ -513,7 +513,7 @@ fn render_inner(
             }
         }
         Node::DiffFold { max, child } => {
-            let key = cache::node_preview_key(node, width, expand_key, &theme.icons, ctx.block_id, ctx.path_hash);
+            let key = cache::node_preview_key(node, width, expand_key, theme, ctx.block_id, ctx.path_hash);
             let fold = || {
                 if let Node::Lines(items) = unwrap_shared(child)
                     && items.len() > 1
@@ -689,14 +689,14 @@ pub mod cache {
     }
 
     pub fn node_key_with_expand_key(node: &Node, width: usize, expand_key: Option<&str>) -> Option<u64> {
-        node_preview_key(node, width, expand_key, "", None, 0)
+        node_preview_key(node, width, expand_key, &Theme::default(), None, 0)
     }
 
     pub(super) fn node_preview_key(
         node: &Node,
         width: usize,
         expand_key: Option<&str>,
-        icons: &str,
+        theme: &Theme,
         block_id: Option<u64>,
         path_hash: u64,
     ) -> Option<u64> {
@@ -708,7 +708,8 @@ pub mod cache {
         theme_gen().hash(&mut h);
         crate::image::generation().hash(&mut h);
         expand_key.hash(&mut h);
-        (icons == "ascii").hash(&mut h);
+        (theme.icons == "ascii").hash(&mut h);
+        theme.md.wrap_code.hash(&mut h);
         Some(h.finish())
     }
 

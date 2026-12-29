@@ -56,6 +56,7 @@ const INFO_AND_PICKER_COMMANDS: &[&str] = &[
     "/commands",
     "/skills",
     "/show-reasoning",
+    "/tui",
     "/effort",
     "/fast",
     "/doctor",
@@ -315,6 +316,7 @@ fn command_settled(cmd: &str, state: SessionState, snap: &CommandSnapshot, t: &m
 
     match cmd {
         "/show-reasoning" => has_notice_matching("Reasoning: "),
+        "/tui" => has_notice_matching(" mode for this session"),
         "/lua 6 * 7" => t.history().matches("42").count() > snap.forty_twos && notices.is_empty(),
         "/web" => !t.vt.dispatch_pending() && t.vt.editor_text().is_empty(),
         "/reload" => {

@@ -146,7 +146,9 @@ impl App {
             }
             mare_tui::image::set_cell_px(w as u32, h as u32);
         }
-        if let Some(b) = caps.get("hyperlinks").and_then(|v| v.as_bool()) {
+        if let Some(b) = caps.get("hyperlinks").and_then(|v| v.as_bool())
+            && self.ui.theme.read().unwrap().md.osc8 != b
+        {
             self.ui.theme.write().unwrap().md.osc8 = b;
             mare_shared::style::theme_changed();
         }

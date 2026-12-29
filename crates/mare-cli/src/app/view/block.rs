@@ -44,6 +44,43 @@ pub(in crate::app) struct Block {
 }
 
 impl Block {
+    /// An empty live block.
+    pub(super) fn new(id: u64, kind: String) -> Self {
+        Self {
+            id,
+            kind,
+            node: None,
+            has_anim: false,
+            title: None,
+            md: None,
+            expanded: None,
+            expanded_has_anim: false,
+            disclosure: None,
+            finished: false,
+            started: Instant::now(),
+            ended: None,
+            partial: 0,
+            sc: Default::default(),
+            reasoning_cache: None,
+        }
+    }
+
+    /// A finished block that shows `node` (`ui.print`).
+    pub(super) fn print(id: u64, node: Node) -> Self {
+        Self { has_anim: node.has_animation(), node: Some(node), finished: true, ..Self::new(id, "print".into()) }
+    }
+
+    /// After a width change: recount the rows already in scrollback from the committed *source
+    /// position*, and forget rows queued at the old width.
+    pub(super) fn rewidth_partial(&mut self, w: usize, theme: &Theme) {
+        let Some(md) = self.md.as_mut() else { return };
+        let src = self.sc.drained_src.min(md.text().len());
+        let n = md.rows_for(src, w.saturating_sub(2), theme);
+        md.drop_cache();
+        self.sc.rewidth(n);
+        self.partial = n;
+    }
+
     pub(super) fn apply(&mut self, p: BlockPatch) {
         if let Some(k) = p.kind {
             self.kind = k;

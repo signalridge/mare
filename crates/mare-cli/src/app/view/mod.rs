@@ -7,6 +7,7 @@ pub(in crate::app) mod fullscreen;
 mod live;
 pub(in crate::app) mod lua_components;
 pub(in crate::app) mod modal;
+mod mode_switch;
 pub(in crate::app) mod notices;
 mod overlay;
 mod popups;

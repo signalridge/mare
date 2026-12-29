@@ -61,6 +61,7 @@ Slash commands registered by the built-in plugins. Packages and your own plugins
 | `/terminal-setup` | Check this terminal's keys (Shift+Enter, Alt+Enter) and show how to fix them |  |
 | `/theme [flavor]` | Pick the theme flavor (auto / dark / light / installed flavors) |  |
 | `/tree` | Navigate the session tree (branch from any earlier point) |  |
+| `/tui [fullscreen\|inline]` | Switch between the fullscreen and the inline TUI for this session |  |
 | `/undo [N]` | Rewind the conversation to before a prompt (/undo picks one; /undo N: the Nth-last); files stay — /rewind restores them |  |
 | `/usage` | Token usage, cost and subscription quota for this session | `/cost` |
 | `/web [mode\|search\|fetch <value>]` | List or switch search and fetch backends (/web [mode\|search\|fetch &lt;val&gt;]) |  |

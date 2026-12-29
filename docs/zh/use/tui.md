@@ -139,6 +139,8 @@ mare.plugin("file-ref", { max_bytes = 200 * 1024 })
 
 `mare --no-alt-screen` 让本次会话以内联方式运行；要长期生效，在 `init.lua` 中设置 `mare.o.terminal.alternate_screen = "never"`。
 
+`/tui fullscreen` 和 `/tui inline` 切换正在运行的 TUI，一轮进行到一半时也可以；单独的 `/tui` 切到另一种模式。这个选择只对本次会话有效，不会保存。无论 `terminal.reflow.mode` 如何，`/tui inline` 都把对话写在终端已有内容的下方，不清除任何内容；最多写入最新的 `terminal.reflow.max_rows` 行。切换前请先关闭对话记录视图（`Ctrl+T`）。
+
 ### 全屏
 
 | 键 | 操作 |
@@ -150,7 +152,7 @@ mare.plugin("file-ref", { max_bytes = 200 * 1024 })
 
 点击工具调用或思考块的第一行，只展开这一个块；再点一次收起，点击的那一行在屏幕上的位置不变。你的选择会一直保留，直到下一次 `Ctrl+O` 重新设置所有块。块的其他行不响应点击，因此选择文本不会展开或收起任何块。内联模式没有单个块的选择。
 
-退出时终端会恢复到 mare 启动前的样子，对话不会留在回滚缓冲区中；mare 只打印恢复该会话的命令（`mare -r <id>`）。用这条命令或 `mare -c` 重新打开会话，或在退出前运行 `/export` 保存一份 Markdown 副本。
+退出时终端会恢复到 mare 启动前的样子，对话不会留在回滚缓冲区中；mare 只打印恢复该会话的命令（`mare -r <id>`）。用这条命令或 `mare -c` 重新打开会话，或在退出前运行 `/export` 保存一份 Markdown 副本。要把对话留在终端里，请在退出前运行 `/tui inline`。
 
 ### 内联
 

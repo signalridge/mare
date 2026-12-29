@@ -619,6 +619,17 @@ function ui.flag(name, value) end
 ---@param id integer the id `ui.push` returned
 ---@param value? boolean
 function ui.set_expanded(id, value) end
+--- Switch the running TUI between fullscreen (`true`) and inline (`false`), for this process only
+--- (`terminal.alternate_screen` picks the mode it starts in). Going inline writes the conversation
+--- the terminal's scrollback does not hold yet below what is there, up to
+--- `terminal.reflow.max_rows` rows, and clears nothing. `fullscreen` is the mode afterwards.
+--- `"blocked"` changed nothing: the transcript overlay is open (`"transcript-open"`), another
+--- program such as the external editor has the terminal (`"handed-off"`), or there is no TUI
+--- (`"no-tui"`). `ui.caps().alternate_screen` is the current mode.
+---@async
+---@param on boolean
+---@return {status: "switched"|"unchanged"|"blocked", fullscreen: boolean, reason?: "transcript-open"|"handed-off"|"no-tui"}
+function ui.set_fullscreen(on) end
 --- How many messages wait in the agent queue (with an empty input, ↑ emits `input/queue-select`
 --- and Enter emits `input/queue-menu`).
 ---@param n integer
@@ -975,8 +986,8 @@ function ui.focused() end
 --- keyboard, cursor position) + the `terminal_caps` option + `ui/caps` listeners. `width_method`
 --- is the width rule ("unicode" = grapheme clusters, "wcwidth" = code point by code point; set it
 --- through `terminal_caps` or `MARE_WIDTH_METHOD`); `emoji_wide = false` switches `icons = "auto"`
---- to the ASCII set.
----@return {sync: boolean, scroll_region: boolean, position_known: boolean, truecolor: boolean, grapheme: boolean, kitty_keyboard: boolean, probed: boolean, term: string, term_program: string, multiplexer: ""|"tmux"|"zellij"|"screen", images: "kitty"|"iterm2"|"sixel"|"none", hyperlinks: boolean, xtversion: string, da1: integer[], cell_px?: integer[], emoji_wide: boolean, terminal: string, width_method: "unicode"|"wcwidth", line_oriented?: boolean}
+--- to the ASCII set. `alternate_screen` is true while the TUI runs fullscreen.
+---@return {alternate_screen: boolean, sync: boolean, scroll_region: boolean, position_known: boolean, truecolor: boolean, grapheme: boolean, kitty_keyboard: boolean, probed: boolean, term: string, term_program: string, multiplexer: ""|"tmux"|"zellij"|"screen", images: "kitty"|"iterm2"|"sixel"|"none", hyperlinks: boolean, xtversion: string, da1: integer[], cell_px?: integer[], emoji_wide: boolean, terminal: string, width_method: "unicode"|"wcwidth", line_oriented?: boolean}
 function ui.caps() end
 --- Frames that took longer than 16ms, newest last (128 kept): {at_ms, ms, what}.
 ---@return {at_ms: integer, ms: number, what: string}[]

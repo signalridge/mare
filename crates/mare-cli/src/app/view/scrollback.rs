@@ -177,7 +177,27 @@ impl App {
         self.held.drain(..).flat_map(|h| h.ready.unwrap_or(h.lines)).collect()
     }
 
-    fn reflow_policy(&self) -> (mare_tui::reflow::ReflowMode, usize) {
+    /// Take back every commit still held: none of it was written, so its blocks count as
+    /// uncommitted again. Returns the held external output, which no block backs, anchored at the
+    /// block it stood above.
+    pub(super) fn uncommit_held(&mut self) -> Vec<(usize, Line)> {
+        let mut external = Vec::new();
+        for h in std::mem::take(&mut self.held).into_iter().rev() {
+            if let Some((idx, before, _)) = h.partial_slice
+                && let Some(b) = self.blocks.get_mut(idx)
+                && b.partial > before
+            {
+                b.partial = before;
+                b.sc = Default::default();
+                b.sc.rewidth(before);
+            }
+            self.committed = h.committed_before;
+            external.splice(0..0, h.lines.into_iter().take(h.ext_count).map(|l| (h.committed_before, l)));
+        }
+        external
+    }
+
+    pub(super) fn reflow_policy(&self) -> (mare_tui::reflow::ReflowMode, usize) {
         let cfg = self.host.kernel.config();
         let mode = cfg
             .pointer("/terminal/reflow/mode")
@@ -243,14 +263,8 @@ impl App {
             self.held.iter().map(|h| h.committed_before).min().unwrap_or(self.committed).min(self.committed);
         if self.committed < self.blocks.len() && replay_committed == self.committed {
             let b = &mut self.blocks[self.committed];
-            if b.partial > 0
-                && let Some(md) = b.md.as_mut()
-            {
-                let src = b.sc.drained_src.min(md.text().len());
-                let n = md.rows_for(src, w.saturating_sub(2), &theme);
-                md.drop_cache();
-                b.sc.rewidth(n);
-                b.partial = n;
+            if b.partial > 0 {
+                b.rewidth_partial(w, &theme);
             }
         }
         let (expand, show_reasoning) = (Expand::View(self.expand_all), self.show_reasoning);

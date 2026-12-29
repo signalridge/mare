@@ -278,11 +278,15 @@ return function(D, service)
 			supports_images = U.connected() and image_capability ~= nil and image_capability ~= "none"
 		end
 		local supports_artifacts = supports_artifact_images(doc)
+		-- how the screen is driven changes no rendering; an update for it would make an inline TUI
+		-- clear and replay the scrollback
+		local render_caps = mare.json.clone(capabilities)
+		render_caps.alternate_screen, render_caps.position_known = nil, nil
 		local profile = mare.json.encode({
 			width,
 			height,
 			theme_info,
-			capabilities,
+			render_caps,
 			layout_revision,
 			supports_images,
 			supports_artifacts,
@@ -339,7 +343,7 @@ return function(D, service)
 					doc.environment,
 					supports_images,
 					theme_info,
-					capabilities,
+					render_caps,
 					layout_revision,
 					doc.session.id,
 					doc.session.generation,

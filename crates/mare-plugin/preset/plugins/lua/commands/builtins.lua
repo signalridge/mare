@@ -240,6 +240,26 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 		end,
 	})
 
+	reg("tui", {
+		args = "[fullscreen|inline]",
+		auto_execute = true,
+		description = "Switch between the fullscreen and the inline TUI for this session",
+		availability = "tui",
+		acp_args = false,
+		complete = function(prefix)
+			local out = {}
+			for _, mode in ipairs({ "fullscreen", "inline" }) do
+				if string.find(mode, prefix, 1, true) == 1 then
+					out[#out + 1] = { label = mode, insert = mode }
+				end
+			end
+			return out
+		end,
+		run = function(args)
+			return require("commands.tui")(args)
+		end,
+	})
+
 	reg("effort", {
 		description = "Set reasoning effort (/effort [level] [--session]; lists the model's levels)",
 		args = "[level]",

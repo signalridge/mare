@@ -1372,7 +1372,7 @@ mod tests {
             | UiCmd::BlockUpdate { .. }
             | UiCmd::BlockFinish { .. }
             | UiCmd::BlockRemove { .. } => RpcUiBoundary::SessionProjection("item/*"),
-            UiCmd::BlockDisclosure { .. } => RpcUiBoundary::LocalTuiOnly,
+            UiCmd::BlockDisclosure { .. } | UiCmd::SetFullscreen { .. } => RpcUiBoundary::LocalTuiOnly,
             UiCmd::Widget { .. } => RpcUiBoundary::RpcNotification(methods::UI_WIDGET),
             UiCmd::Status { .. } => RpcUiBoundary::RpcNotification(methods::UI_STATUS),
             UiCmd::Working { .. } => RpcUiBoundary::SessionProjection("status/changed"),
