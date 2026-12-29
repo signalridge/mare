@@ -146,6 +146,8 @@ You can keep typing while the agent works.
 
 Code lines wider than the window wrap onto the next row instead of being cut. The mouse wheel scrolls the conversation. Drag with the left button to select text; releasing copies it to the clipboard (through OSC 52 over SSH). A line the screen wraps is copied as one line. Dragging onto the conversation's top or bottom row scrolls it, and the wheel scrolls it while you hold the button, so a selection can span more than one screen. While you are scrolled up, new output does not move the view, and a pill on the bottom row (`↓ Back to bottom`, or `↓ New output` once something new arrived) shows that you are not following it; click it or press `Ctrl+End` to jump back to the bottom.
 
+Click the first row of a tool call or a thinking block to open just that block, and click it again to close it; the row you clicked stays where it is. A block keeps your choice until the next `Ctrl+O`, which sets every block again. The other rows of a block do not react to clicks, so selecting text never opens or closes one. Inline mode has no per-block choice.
+
 Quitting restores the terminal as it was before mare started, so the conversation is not left in its scrollback; mare prints only the command to resume the session (`mare -r <id>`). Reopen it with that command or `mare -c`, or run `/export` before quitting to keep a Markdown copy.
 
 ### Inline
@@ -174,7 +176,7 @@ Finished output goes to the terminal's scrollback, so you scroll, search and cop
 | `q`, `Ctrl+T` | Close. |
 | `Esc`, `Ctrl+C` | Clear the search, then close. |
 
-`Ctrl+O` toggles compact and expanded tool output and thinking in place across both committed scrollback and live blocks.
+`Ctrl+O` toggles compact and expanded tool output and thinking in place across both committed scrollback and live blocks. In fullscreen it also drops the choices you made for single blocks by clicking them.
 
 ## Images
 

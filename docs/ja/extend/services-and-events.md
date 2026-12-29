@@ -314,6 +314,7 @@ end)
 | `theme/palette` | waterfall | スタイルが組み立てられる前に、フレーバーのパレットを調整します。 |
 | `ui/caps` | waterfall | ターミナルの機能を追加または上書きします。 |
 | `ui/commit-before` | waterfall | スクロールバックに入ろうとしている `{ lines }`。 |
+| `ui/block-activate` | notify | `{ block_id, kind, row, source, expandable, expanded }`: フルスクリーンでトランスクリプトのブロックがクリックされました。`row` はブロック内の 0 始まりの行です。`row` が 0 のとき、`ui` プラグインが `ui.set_expanded(id, value)` でブロックを切り替えます。独自のブロック種別やほかの行を扱うには、このイベントを購読します。 |
 | `plugins/completed` | notify | パッケージ操作の後の `{ action, name?, status }`。 |
 | `reload/completed` | notify | `/reload` の後の `{ added, removed, replaced, reloaded, notices }`。 |
 | `kernel/reloaded` | notify | プラグインが再読み込みされました。 |
