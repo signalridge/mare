@@ -126,7 +126,7 @@ function mare.fs.git_branch(p) end
 ---@overload fun(p: string): mare.FsStat|nil, string|nil, mare.FsErrorKind|nil
 ---@param p string
 ---@param opts? {policies?: any[], cwd?: string, strict?: boolean}
----@return mare.FsStat|nil info, string|nil err, mare.FsErrorKind|nil kind `mode`: Unix permission bits (absent on Windows); `nlink`: hard-link count (Unix)
+---@return mare.FsStat|nil info, string|nil err, mare.FsErrorKind|nil kind `mode`: Unix permission bits (absent on Windows); `nlink`: hard-link count
 function mare.fs.stat(p, opts) end
 --- Stable cross-platform file identity (`dev:ino` on Unix; volume/index on Windows) when `p` exists.
 ---@param p string

@@ -92,6 +92,25 @@ BROAD_PLATFORM_SUITES = (
     "test(/^suite::terminal::/)",
 )
 
+# The edit/apply_patch commit path behaves differently per OS (hard links kept by in-place
+# writes, atomic rename, file identity): a change to it or to its suites runs them on Windows too.
+FILE_TOOL_PATHS = (
+    "crates/mare-plugin/preset/plugins/tools-apply-patch.lua",
+    "crates/mare-plugin/preset/plugins/lua/tools/file_guard.lua",
+    "crates/mare-plugin/preset/plugins/lua/tools/file_tools.lua",
+    "crates/mare-store/src/lock.rs",
+    "crates/mare-binding/src/fs/",
+    "crates/mare-binding/src/text/edit.rs",
+    "crates/mare-edit/src/apply_patch.rs",
+    "crates/mare-cli/tests/suite/tools/apply_patch.rs",
+    "crates/mare-cli/tests/suite/tools/edit.rs",
+)
+
+FILE_TOOL_CLI_PREDICATES = (
+    "test(/^suite::tools::apply_patch::/)",
+    "test(/^suite::tools::edit::/)",
+)
+
 # Files in crates/mare-cli/tests/suite/ that map to a differently named module.
 SUITE_FILE_ALIASES = {
     "kernel_contracts": "suite::kernel::",
@@ -367,6 +386,13 @@ def _add_shared_sandbox_scopes(state: _PlanState) -> None:
     state.scopes.add("sandbox_shared")
     state.cli_common_preds.update(SANDBOX_SHARED_PREDICATES)
     state.cli_linux_preds.add("test(/^suite::net_proxy_linux::/)")
+
+
+def _add_file_tool_scopes(state: _PlanState) -> None:
+    state.platforms.update(("linux", "windows"))
+    state.scopes.add("file_tools")
+    state.cli_common_preds.update(FILE_TOOL_CLI_PREDICATES)
+    state.windows_sandbox_only = False
 
 
 def _classify_mare_binding(path: str, state: _PlanState) -> bool:
@@ -656,6 +682,10 @@ def _classify_mare_cli(path: str, state: _PlanState) -> bool:
 
 
 def _classify_crate_file(path: str, state: _PlanState, graph: WorkspaceGraph) -> bool:
+    if path.startswith(FILE_TOOL_PATHS):
+        # in addition to the owning crate's own classification below
+        _add_file_tool_scopes(state)
+
     if path.endswith("/Cargo.toml") or path.endswith("/build.rs"):
         pkg = graph.package_for_path(path)
         if pkg:
@@ -1501,8 +1531,37 @@ class CiPlanSelfTests(unittest.TestCase):
         self.assertEqual(spec_plan["cargo_packages"], ["mare-cli"])
         self.assertIn("suite::lua_specs::", spec_plan["linux"]["filter"])
 
-        store_plan = compute_plan(files=["crates/mare-store/src/lock.rs"], graph=self.graph)
+        store_plan = compute_plan(files=["crates/mare-store/src/files.rs"], graph=self.graph)
         self.assertEqual(store_plan["platforms"], ["linux"])
+
+    def test_file_tool_commit_path_runs_edit_suites_on_windows(self):
+        for path in (
+            "crates/mare-plugin/preset/plugins/tools-apply-patch.lua",
+            "crates/mare-plugin/preset/plugins/lua/tools/file_guard.lua",
+            "crates/mare-plugin/preset/plugins/lua/tools/file_tools.lua",
+            "crates/mare-store/src/lock.rs",
+            "crates/mare-binding/src/fs/write.rs",
+            "crates/mare-binding/src/text/edit.rs",
+            "crates/mare-edit/src/apply_patch.rs",
+            "crates/mare-cli/tests/suite/tools/apply_patch.rs",
+            "crates/mare-cli/tests/suite/tools/edit.rs",
+        ):
+            plan = compute_plan(files=[path], graph=self.graph)
+            self.assertFalse(plan["fail_wide"], path)
+            self.assertTrue(plan["run_windows"], path)
+            self.assertIn("mare-cli", plan["windows"]["packages"], path)
+            self.assertIn("file_tools", plan["scopes"], path)
+            for plat in ("linux", "windows"):
+                for needle in ("suite::tools::apply_patch::", "suite::tools::edit::"):
+                    self.assertIn(needle, plan[plat]["filter"], f"{path} {plat}")
+        # a neighbouring tools suite or plugin file keeps its own plan
+        for path in (
+            "crates/mare-cli/tests/suite/tools/read_write_ls.rs",
+            "crates/mare-plugin/preset/plugins/lua/tools/search.lua",
+        ):
+            plan = compute_plan(files=[path], graph=self.graph)
+            self.assertFalse(plan["run_windows"], path)
+            self.assertNotIn("file_tools", plan["scopes"], path)
 
     def test_dependabot_cargo_lock_and_workflow_pins_trigger_trivy(self):
         lock_plan = compute_plan(files=["Cargo.lock"], graph=self.graph)
