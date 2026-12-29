@@ -1,4 +1,4 @@
-//! Switching a running TUI between fullscreen and inline: `ui.set_fullscreen`.
+//! Switching a running TUI between fullscreen and inline: `ui.set_fullscreen` and `/tui`.
 
 use super::*;
 
@@ -312,6 +312,29 @@ async fn a_switch_under_the_transcript_overlay_is_refused() {
         t.ctrl('t');
         t.step().await;
         assert!(t.vt.is_fullscreen() && t.parser.screen().alternate_screen(), "{}", t.screen());
+    })
+    .await;
+}
+
+/// `/tui` switches right away and says what it did; without an argument it goes to the other
+/// mode. Ported from Kimi apps/kimi-code/test/tui/controllers/tui-mode-prompt.test.ts:272
+/// "switches to fullscreen right away"; the choice is not saved here.
+#[tokio::test]
+async fn the_tui_command_switches_right_away() {
+    local(async {
+        let mut t = term(json!([]), json!({}), false, 100, 20).await;
+        t.submit("/tui fullscreen").await;
+        t.until("the notice in fullscreen", |s| s.contains("Fullscreen mode for this session")).await;
+        assert!(t.parser.screen().alternate_screen(), "{}", t.screen());
+        t.vt.dismiss_notices();
+        t.submit("/tui").await;
+        t.until("the notice inline", |s| s.contains("Inline mode for this session")).await;
+        assert!(!t.parser.screen().alternate_screen(), "{}", t.screen());
+        t.submit("/tui inline").await;
+        t.until("nothing to do", |s| s.contains("Already in inline mode")).await;
+        t.submit("/tui sideways").await;
+        t.until("the usage", |s| s.contains("usage: /tui")).await;
+        assert!(!t.vt.is_fullscreen());
     })
     .await;
 }

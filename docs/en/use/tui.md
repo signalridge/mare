@@ -139,6 +139,8 @@ You can keep typing while the agent works.
 
 `mare --no-alt-screen` runs inline for one session; to make it permanent, set `mare.o.terminal.alternate_screen = "never"` in `init.lua`.
 
+`/tui fullscreen` and `/tui inline` switch the running TUI, also in the middle of a turn; `/tui` alone goes to the other mode. The choice is for this session and is not saved. `/tui inline` writes the conversation below what your terminal already shows and clears nothing, whatever `terminal.reflow.mode` says; it writes at most `terminal.reflow.max_rows` rows, the latest ones. Close the transcript view (`Ctrl+T`) before you switch.
+
 ### Fullscreen
 
 | Key | Action |
@@ -150,7 +152,7 @@ Code lines wider than the window wrap onto the next row instead of being cut. Th
 
 Click the first row of a tool call or a thinking block to open just that block, and click it again to close it; the row you clicked stays where it is. A block keeps your choice until the next `Ctrl+O`, which sets every block again. The other rows of a block do not react to clicks, so selecting text never opens or closes one. Inline mode has no per-block choice.
 
-Quitting restores the terminal as it was before mare started, so the conversation is not left in its scrollback; mare prints only the command to resume the session (`mare -r <id>`). Reopen it with that command or `mare -c`, or run `/export` before quitting to keep a Markdown copy.
+Quitting restores the terminal as it was before mare started, so the conversation is not left in its scrollback; mare prints only the command to resume the session (`mare -r <id>`). Reopen it with that command or `mare -c`, or run `/export` before quitting to keep a Markdown copy. To leave the conversation in the terminal, run `/tui inline` before you quit.
 
 ### Inline
 
