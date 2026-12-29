@@ -15,6 +15,14 @@ Run `/usage` (alias `/cost`) inside a session to see:
 
 Totals belong to the session. Starting a new session resets counters to zero, and resuming or forking a session recounts usage from the saved JSONL entries.
 
+### Subagent spend
+
+When a subagent finishes, fails, or is cancelled, everything its run spent is added to the parent session's cost, whether it was started by the model, by `/review`, or by a plugin. The cost in `/usage`, `/status`, the status line, ACP, and `mare -p` includes it. In `/usage` and `/status`, a `subagents` row under `cost` shows that part: runs, requests, tokens, and cost. The other rows count only the session's own requests.
+
+- A subagent's spend includes its own subagents. Those still running in the background when their parent subagent ends are stopped, and what they spent up to then is counted.
+- The spend is saved in the parent session once per run, so a resumed session shows the same totals. If mare crashes while a subagent runs, that run is missing from the parent's totals; the messages already saved in the subagent's own session file keep their usage.
+- A fork keeps the subagent spend that was reported at or before the point it forks from. A background subagent's spend belongs to the branch you are on when it ends, not the one it was started from.
+
 ## Staged compaction (`/compact`)
 
 The `compact` plugin keeps conversations inside the model's context window while leaving the original history intact in the session JSONL file.

@@ -21,6 +21,8 @@ By default, `subagent` starts the child in the background. When it finishes, mar
 
 A background subagent belongs to the mare process that started it. If that process exits or crashes before the subagent finishes, resuming the session marks it `interrupted`: `subagent_list` and `subagent_wait` report that status, and the model gets one notice naming the subagent and its transcript so it can start the work again.
 
+What a subagent spends is added to the parent session's cost when it ends; see [Subagent spend](usage-and-compaction.md#subagent-spend).
+
 ### Built-in subagent types
 
 | Type | Purpose | Tool scope |
