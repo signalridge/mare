@@ -24,8 +24,8 @@ const QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long `mare bg stop` waits for the worker's graceful shutdown to send `exit`.
 const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The size of this process's terminal, or a usual one when the terminal does not say.
-pub(super) fn terminal_size() -> Size {
+/// The size of this process's terminal, or `fallback_cols`x`fallback_rows` when it does not say.
+pub(super) fn terminal_size_or(fallback_cols: u16, fallback_rows: u16) -> Size {
     match tty::open().and_then(|()| tty::window_size()) {
         Ok(ws) => Size {
             cols: ws.cols,
@@ -33,8 +33,13 @@ pub(super) fn terminal_size() -> Size {
             xpixel: ws.pixel_width.unwrap_or(0),
             ypixel: ws.pixel_height.unwrap_or(0),
         },
-        Err(_) => Size { cols: 100, rows: 40, ..Size::default() },
+        Err(_) => Size { cols: fallback_cols, rows: fallback_rows, ..Size::default() },
     }
+}
+
+/// The size of this process's terminal, or a usual one when the terminal does not say.
+pub(super) fn terminal_size() -> Size {
+    terminal_size_or(100, 40)
 }
 
 /// `mare bg attach PID`.

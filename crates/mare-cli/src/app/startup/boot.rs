@@ -25,7 +25,8 @@ pub(in crate::app) async fn boot_host(
 ) -> Result<BootOutcome> {
     let (w, h, margin) = (term.width, term.height, term.margin);
     if crate::detach::is_worker() {
-        *ui.detach_name.write().unwrap() = crate::detach::init_session(&opts.cwd);
+        let configured = opts.config.pointer("/peer/name").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+        *ui.detach_name.write().unwrap() = crate::detach::init_session(&opts.cwd, configured);
     }
     // project trust still undecided: the overlay comes after the first frame
     let (waiting_tx, mut waiting_rx) = oneshot::channel();

@@ -63,6 +63,11 @@ fn socket_path(pid: u32) -> std::path::PathBuf {
     mare_shared::paths::attach_dir().join(format!("{pid}.sock"))
 }
 
+#[cfg(unix)]
+fn bg_out_path(pid: u32) -> std::path::PathBuf {
+    serve::bg_out_path_in(&mare_shared::paths::log_dir(), pid)
+}
+
 /// In a worker, take the terminal and wait for the relay that started it; `false` in every other
 /// process. Must run before any other thread exists.
 pub(crate) fn start_worker() -> bool {
@@ -95,11 +100,15 @@ fn wanted(cli: &Cli) -> bool {
     }
 }
 
-/// `mare bg …`, and an interactive session with `detachable` on: run it as a relay and return the
-/// exit code. `None`: go on with this process as usual.
+/// `mare bg …`, `mare --bg …`, and an interactive session with `detachable` on: run it as a
+/// relay (or launch and exit for `--bg`) and return the exit code. `None`: go on with this
+/// process as usual.
 pub(crate) fn launch(cli: &Cli) -> Option<i32> {
     if let Some(Cmd::Bg { action }) = &cli.command {
         return Some(bg(action.as_ref()));
+    }
+    if cli.bg {
+        return Some(launch_bg(cli));
     }
     if is_worker()
         || cli.command.is_some()
@@ -122,6 +131,71 @@ pub(crate) fn launch(cli: &Cli) -> Option<i32> {
 fn start() -> Result<i32, String> {
     mare_binding::ossandbox::protected::producer_gate(false)?;
     launch::run().map_err(|e| e.to_string())
+}
+
+#[cfg(unix)]
+fn launch_bg(cli: &Cli) -> i32 {
+    if cli.command.is_some() {
+        eprintln!("mare: --bg cannot be used with a subcommand");
+        return 2;
+    }
+    if cli.resume.as_deref() == Some("") {
+        eprintln!("mare: --bg cannot open the session picker; pass a session to --resume or use -c");
+        return 2;
+    }
+    let cwd = match &cli.cwd {
+        Some(c) => match dunce::canonicalize(c) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("mare: cannot access directory {}: {e}", c.display());
+                return 2;
+            }
+        },
+        None => match std::env::current_dir() {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("mare: cannot determine current working directory: {e} (use --cwd to specify one)");
+                return 2;
+            }
+        },
+    };
+    if !cli.clean {
+        let cli_trust = if cli.trust {
+            Some(true)
+        } else if cli.no_trust {
+            Some(false)
+        } else {
+            None
+        };
+        let mut cfg = mare_config::Config::default();
+        crate::commands::apply_set_overrides(&mut cfg, &cli.set);
+        let trust_default = match mare_config::trust::DefaultTrust::before_config(&cfg.value) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("mare: {e}");
+                return 2;
+            }
+        };
+        let trust = mare_config::trust::resolve_with_default(&cwd, true, cli_trust, trust_default);
+        if trust.source == mare_config::trust::Source::Pending {
+            eprintln!(
+                "mare: trust for {} is undecided; decide with `mare trust`, run `mare` there once, or pass --trust or --no-trust",
+                cwd.display()
+            );
+            return 2;
+        }
+    }
+    if let Err(reason) = mare_binding::ossandbox::protected::producer_gate(false) {
+        eprintln!("mare: cannot start a background session: {reason}");
+        return 1;
+    }
+    match launch::run_bg() {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("mare: cannot start a background session: {e}");
+            1
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -162,12 +236,17 @@ pub(crate) fn force_finish(code: i32) {
 
 #[cfg(not(unix))]
 mod unsupported {
-    use super::{BgCmd, TerminalEvent};
+    use super::{BgCmd, Cli, TerminalEvent};
 
     const REASON: &str = "detachable sessions are not available on Windows yet";
 
     pub(super) fn start() -> Result<i32, String> {
         Err(REASON.into())
+    }
+
+    pub(super) fn launch_bg(_: &Cli) -> i32 {
+        eprintln!("mare: {REASON}");
+        2
     }
 
     pub(super) fn bg(_: Option<&BgCmd>) -> i32 {
@@ -179,7 +258,7 @@ mod unsupported {
         false
     }
 
-    pub(crate) fn init_session(_: &std::path::Path) -> Option<String> {
+    pub(crate) fn init_session(_: &std::path::Path, _: Option<&str>) -> Option<String> {
         None
     }
 
@@ -196,6 +275,6 @@ mod unsupported {
     pub(crate) fn detach() {}
 }
 #[cfg(not(unix))]
-use unsupported::{bg, start};
+use unsupported::{bg, launch_bg, start};
 #[cfg(not(unix))]
 pub(crate) use unsupported::{detach, init_session, is_worker, name, observe_host, set_name, watch};

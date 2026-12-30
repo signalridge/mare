@@ -147,6 +147,25 @@ pub(crate) struct Cli {
     /// Disable the alternate screen buffer and run the TUI in inline scrollback mode
     #[arg(long, global = true)]
     pub(crate) no_alt_screen: bool,
+    /// Start a detachable session in the background and print its name and attach command
+    /// (Linux and macOS)
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "print",
+            "json",
+            "mode",
+            "rpc",
+            "stream_deltas",
+            "output_schema",
+            "timeout",
+            "web",
+            "web_listen",
+            "no_web_ui",
+            "profile_startup",
+        ]
+    )]
+    pub(crate) bg: bool,
     /// Working directory
     #[arg(short = 'C', long, global = true)]
     pub(crate) cwd: Option<PathBuf>,
@@ -514,6 +533,8 @@ const LONG_VERSION: &str = concat!(
 #[path = "cli_prescan.rs"]
 mod prescan;
 pub(crate) use prescan::pre_scan_args;
+#[cfg(any(unix, test))]
+pub(crate) use prescan::strip_bg_flag;
 
 pub(crate) struct ParsedCli {
     pub cli: Cli,
