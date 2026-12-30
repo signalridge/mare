@@ -2277,6 +2277,7 @@ dependencies = [
  "libc",
  "mare-config",
  "mare-edit",
+ "mare-exec",
  "mare-protocol",
  "mare-shared",
  "mare-store",
@@ -2349,6 +2350,7 @@ dependencies = [
  "mare-binding",
  "mare-cli",
  "mare-config",
+ "mare-exec",
  "mare-host",
  "mare-kernel",
  "mare-plugin",
@@ -2406,6 +2408,21 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "mare-exec"
+version = "1.3.0"
+dependencies = [
+ "base64 0.23.1",
+ "hex",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

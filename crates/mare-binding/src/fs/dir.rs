@@ -86,7 +86,7 @@ pub(crate) enum EntryKind {
 }
 
 impl EntryKind {
-    pub(super) fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Dir => "dir",
             Self::File => "file",
@@ -96,18 +96,18 @@ impl EntryKind {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct ListDirOpts {
-    pub(super) strict: bool,
-    pub(super) no_follow: bool,
-    pub(super) filter_denied: bool,
-    pub(super) max_entries: Option<usize>,
+pub(crate) struct ListDirOpts {
+    pub(crate) strict: bool,
+    pub(crate) no_follow: bool,
+    pub(crate) filter_denied: bool,
+    pub(crate) max_entries: Option<usize>,
 }
 
 fn handle_entry_allowed_err(err: FsFailure, strict: bool, filter_denied: bool) -> FsResult<()> {
     if strict && (!filter_denied || err.kind != FsErrorKind::Denied) { Err(err) } else { Ok(()) }
 }
 
-pub(super) fn list_dir_entries_checked(
+pub(crate) fn list_dir_entries_checked(
     dir: &Path,
     resolved_dir: Option<&Path>,
     policies: &[crate::ossandbox::Policy],

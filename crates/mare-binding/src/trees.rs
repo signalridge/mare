@@ -373,6 +373,31 @@ impl Owner {
         }
     }
 
+    /// Gracefully stop every tree of this owner using the `proc/mod.rs` sequence
+    /// (`STOP_GRACE` SIGTERM -> `SIGKILL` -> `REAP_TIMEOUT` confirm), returning PIDs whose
+    /// exit could not be confirmed (`stop_unconfirmed`). Confirmed-dead trees are immediately
+    /// unregistered from the owner, global live set, and macOS crash-recovery registry so
+    /// `Host::shutdown` leaves no stale `pgroups/<pid>` file behind while lingering tasks wake.
+    pub async fn end_all_graceful(&self) -> Vec<u32> {
+        let entries: Vec<TreeIdentity> = self.0.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+        let results = futures_util::future::join_all(entries.into_iter().map(|id| async move {
+            let still_alive = stop_registered_tree(&id).await;
+            (id, still_alive)
+        }))
+        .await;
+        let mut unconfirmed = Vec::new();
+        for (id, still_alive) in results {
+            if let Some(pid) = still_alive {
+                unconfirmed.push(pid);
+            } else {
+                track_identity(&id, false);
+                self.register(&id, false);
+                super::pgroups::set_identity(&id, false);
+            }
+        }
+        unconfirmed
+    }
+
     #[cfg(all(test, unix))]
     fn set(&self, pid: u32, live: bool) {
         if live {
@@ -532,32 +557,12 @@ async fn stop_registered_tree(id: &TreeIdentity) -> Option<u32> {
     if id.tree_has_live_member() { Some(id.pid()) } else { None }
 }
 
-/// Gracefully stop every process tree `lua` started using the `proc/mod.rs` sequence
-/// (`STOP_GRACE` SIGTERM -> `SIGKILL` -> `REAP_TIMEOUT` confirm), returning PIDs whose
-/// exit could not be confirmed (`stop_unconfirmed`). Confirmed-dead trees are immediately
-/// unregistered from the owner, global live set, and macOS crash-recovery registry so
-/// `Host::shutdown` leaves no stale `pgroups/<pid>` file behind while lingering tasks wake.
+/// Gracefully stop every process tree `lua` started: [`Owner::end_all_graceful`].
 pub async fn end_all_graceful(lua: &Lua) -> Vec<u32> {
     let Some(owner) = lua.app_data_ref::<Owner>().map(|o| o.clone()) else {
         return Vec::new();
     };
-    let entries: Vec<TreeIdentity> = owner.0.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
-    let results = futures_util::future::join_all(entries.into_iter().map(|id| async move {
-        let still_alive = stop_registered_tree(&id).await;
-        (id, still_alive)
-    }))
-    .await;
-    let mut unconfirmed = Vec::new();
-    for (id, still_alive) in results {
-        if let Some(pid) = still_alive {
-            unconfirmed.push(pid);
-        } else {
-            track_identity(&id, false);
-            owner.register(&id, false);
-            super::pgroups::set_identity(&id, false);
-        }
-    }
-    unconfirmed
+    owner.end_all_graceful().await
 }
 
 // ---- trees still running, ended when mare exits -------------------------------------------

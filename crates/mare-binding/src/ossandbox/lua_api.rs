@@ -3,17 +3,16 @@
 use std::path::{Path, PathBuf};
 
 use mare_shared::lua::{reg, rt_err};
-use mlua::{Lua, Table, Value};
+use mlua::serde::SerializeOptions;
+use mlua::{Lua, LuaSerdeExt, Table, Value};
 
-use super::backend::backend;
-use super::caps::{Cap, caps_override};
+use super::capabilities::Capabilities;
 use super::level::Level;
 use super::msys::{STATUS_DLL_INIT_FAILED, is_msys_program, msys_failure};
-use super::report::{capability_summary, temp_isolation_note};
 use super::roots::root_missing;
 use super::session::{PolicyState, current, generation, set_current};
 use super::spec::PolicyUd;
-use super::{Backend, Policy, SANDBOX_INSUFFICIENT, SANDBOX_UNAVAILABLE};
+use super::{Policy, SANDBOX_INSUFFICIENT, SANDBOX_UNAVAILABLE};
 use crate::realpath::{expand, resolve};
 
 /// `mare.proc.sandbox`: `check`, `policy`, `current`, `set_current`, `marker`,
@@ -238,14 +237,18 @@ fn handle_preflight_protection(lua: &Lua, spec: &Value, cwd: &Path) -> mlua::Res
     };
     let Some(p) = p else { return Ok((true, None)) };
     #[cfg(target_os = "linux")]
-    if super::backend::backend() == Backend::Bwrap
-        && Backend::Bwrap.caps().contains(&Cap::FsProtect)
-        && p.required().contains(&Cap::FsProtect)
     {
-        return Ok(match super::bwrap_guard::prepare(&p) {
-            Ok(_) => (true, None),
-            Err(e) => (false, Some(e)),
-        });
+        use super::Backend;
+        use super::caps::Cap;
+        if super::backend::backend() == Backend::Bwrap
+            && Backend::Bwrap.caps().contains(&Cap::FsProtect)
+            && p.required().contains(&Cap::FsProtect)
+        {
+            return Ok(match super::bwrap_guard::prepare(&p) {
+                Ok(_) => (true, None),
+                Err(e) => (false, Some(e)),
+            });
+        }
     }
     let _ = p;
     Ok((true, None))
@@ -341,43 +344,7 @@ fn handle_msys_failure(o: &Table) -> mlua::Result<Option<String>> {
     Ok(msys_failure(&mechanism, code, msys, &output))
 }
 
-fn handle_capabilities(lua: &Lua, cwd: Option<String>) -> mlua::Result<Table> {
-    let b = backend();
-    let c = lua.create_table()?;
-    c.set("platform", std::env::consts::OS)?;
-    c.set("mechanism", b.name())?;
-    c.set(
-        "enforcement",
-        match b {
-            Backend::None => "none",
-            Backend::Landlock { partial: true } | Backend::WinAcl => "partial",
-            _ => "full",
-        },
-    )?;
-    let levels = if b == Backend::None {
-        vec!["danger-full-access"]
-    } else {
-        vec!["read-only", "workspace-write", "danger-full-access"]
-    };
-    c.set("levels", levels)?;
-    // probed per dimension; the booleans below derive from them
-    let caps = b.caps();
-    c.set("caps", caps.iter().map(|x| x.name()).collect::<Vec<_>>())?;
-    c.set("missing", Cap::ALL.iter().filter(|x| !caps.contains(x)).map(|x| x.name()).collect::<Vec<_>>())?;
-    c.set("summary", capability_summary().1)?;
-    c.set("network_scope", crate::netauth::GUARANTEE)?;
-    // MARE_SANDBOX_CAPS narrowed the probed set (tests simulating another platform's tier)
-    c.set("simulated", caps_override().is_some())?;
-    c.set("network_filter", caps.contains(&Cap::NetProxy))?;
-    c.set("network_block", caps.contains(&Cap::NetBlock))?;
-    c.set("restrict_read", caps.contains(&Cap::FsRead))?;
-    // an approved escalation under restricted reads: kept sandboxed, or refused here
-    c.set("escalation_reads", crate::deny_read::capability_line(b, &caps).1)?;
-    c.set("explicit_deny_read", crate::deny_read::explicit_capability_line(b, &caps).1)?;
-    // a workspace at `cwd` that contains %TEMP% shares its write access with
-    // the private temp directory (Windows)
-    if let Some(note) = cwd.and_then(|d| resolve(Path::new(&d)).ok()).and_then(|d| temp_isolation_note(&[d])) {
-        c.set("temp", note)?;
-    }
-    Ok(c)
+fn handle_capabilities(lua: &Lua, cwd: Option<String>) -> mlua::Result<Value> {
+    let plain = SerializeOptions::new().set_array_metatable(false);
+    lua.to_value_with(&Capabilities::probe(cwd.as_deref().map(Path::new)), plain)
 }
