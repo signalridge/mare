@@ -500,7 +500,8 @@ run_sdk() {
 			MARE_BIN="$mare_bin" npm ci --prefer-offline --ignore-scripts --no-audit --no-fund &&
 			npm run build &&
 			MARE_BIN="$mare_bin" npm test
-	)
+	) || return 1
+	MARE_BIN="$mare_bin" PYTHONPATH=sdk/python/src python3 -m unittest discover -s sdk/python/tests
 }
 if should_run "sdk"; then
 	if [ -n "$mare_bin" ] && [ -x "$mare_bin" ]; then
