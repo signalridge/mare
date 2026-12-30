@@ -123,6 +123,7 @@ windows-sys = { workspace = true, features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock.workspace = true
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
 
 [target.'cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple"), not(target_arch = "wasm32")))'.dependencies]
 rustls-native-certs.workspace = true
