@@ -2,9 +2,9 @@
 
 use std::time::Duration;
 
-use mare_exec::protocol::{ClosedNote, ExitedNote, OutputNote};
 use serde_json::json;
 use tokio::io::{DuplexStream, ReadHalf, WriteHalf, split};
+#[cfg(unix)]
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -15,6 +15,7 @@ const WAIT: Duration = Duration::from_secs(60);
 struct Client {
     reader: MessageReader<ReadHalf<DuplexStream>>,
     writer: WriteHalf<DuplexStream>,
+    #[cfg(unix)]
     stop: oneshot::Sender<()>,
     served: JoinHandle<Result<(), CodecError>>,
 }
@@ -24,14 +25,25 @@ impl Client {
     fn connect() -> Self {
         let (ours, theirs) = tokio::io::duplex(64 * 1024);
         let (input, output) = split(theirs);
+        #[cfg(unix)]
         let (stop, stopped) = oneshot::channel::<()>();
-        let served = tokio::spawn(serve(input, output, async {
+        #[cfg(unix)]
+        let done = async {
             if stopped.await.is_err() {
                 std::future::pending::<()>().await;
             }
-        }));
+        };
+        #[cfg(not(unix))]
+        let done = std::future::pending::<()>();
+        let served = tokio::spawn(serve(input, output, done));
         let (reader, writer) = split(ours);
-        Self { reader: MessageReader::new(reader), writer, stop, served }
+        Self {
+            reader: MessageReader::new(reader),
+            writer,
+            #[cfg(unix)]
+            stop,
+            served,
+        }
     }
 
     async fn initialized() -> Self {
@@ -97,6 +109,7 @@ async fn nothing_is_served_before_the_handshake() {
 #[cfg(unix)]
 #[tokio::test]
 async fn output_nobody_reads_holds_the_command_back() {
+    use mare_exec::protocol::{ClosedNote, ExitedNote, OutputNote};
     const BLOCK: usize = 64 * 1024;
     const BLOCKS: usize = 128;
     // The server's queue, its writer, the connection and the command's pipe hold about 20.
@@ -144,6 +157,7 @@ async fn output_nobody_reads_holds_the_command_back() {
 #[cfg(unix)]
 #[tokio::test]
 async fn stopping_the_server_ends_its_processes_first() {
+    use mare_exec::protocol::ExitedNote;
     let mut client = Client::initialized().await;
     client.send(1, "process/start", json!({ "id": "p", "argv": ["sleep", "300"], "cwd": "/" })).await;
     client.answer(1).await.unwrap();

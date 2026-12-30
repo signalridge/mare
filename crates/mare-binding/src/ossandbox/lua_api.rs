@@ -7,13 +7,12 @@ use mlua::serde::SerializeOptions;
 use mlua::{Lua, LuaSerdeExt, Table, Value};
 
 use super::capabilities::Capabilities;
-use super::caps::Cap;
 use super::level::Level;
 use super::msys::{STATUS_DLL_INIT_FAILED, is_msys_program, msys_failure};
 use super::roots::root_missing;
 use super::session::{PolicyState, current, generation, set_current};
 use super::spec::PolicyUd;
-use super::{Backend, Policy, SANDBOX_INSUFFICIENT, SANDBOX_UNAVAILABLE};
+use super::{Policy, SANDBOX_INSUFFICIENT, SANDBOX_UNAVAILABLE};
 use crate::realpath::{expand, resolve};
 
 /// `mare.proc.sandbox`: `check`, `policy`, `current`, `set_current`, `marker`,
@@ -238,14 +237,18 @@ fn handle_preflight_protection(lua: &Lua, spec: &Value, cwd: &Path) -> mlua::Res
     };
     let Some(p) = p else { return Ok((true, None)) };
     #[cfg(target_os = "linux")]
-    if super::backend::backend() == Backend::Bwrap
-        && Backend::Bwrap.caps().contains(&Cap::FsProtect)
-        && p.required().contains(&Cap::FsProtect)
     {
-        return Ok(match super::bwrap_guard::prepare(&p) {
-            Ok(_) => (true, None),
-            Err(e) => (false, Some(e)),
-        });
+        use super::Backend;
+        use super::caps::Cap;
+        if super::backend::backend() == Backend::Bwrap
+            && Backend::Bwrap.caps().contains(&Cap::FsProtect)
+            && p.required().contains(&Cap::FsProtect)
+        {
+            return Ok(match super::bwrap_guard::prepare(&p) {
+                Ok(_) => (true, None),
+                Err(e) => (false, Some(e)),
+            });
+        }
     }
     let _ = p;
     Ok((true, None))
