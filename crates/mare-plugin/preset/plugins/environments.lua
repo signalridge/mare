@@ -58,7 +58,12 @@ return {
 			bound = nil, -- nil (local) | { id, cwd, generation, missing?, changed?, target?, kind?, bin? }
 			has_turn = false,
 			env_error = nil,
-			startup_done = false,
+			startup_done = (mare.app and mare.app.ready and mare.app.ready()) == true,
+			startup_resume_pending = ((mare.app and mare.app.ready and mare.app.ready()) ~= true)
+				and mare.args ~= nil
+				and (mare.args["continue"] == true or mare.args.resume ~= nil),
+			startup_session_id = nil,
+			startup_refused = false,
 			pending_flag_id = nil,
 			pending_flag_cwd = nil,
 			pending_flag_persist = false,
@@ -297,7 +302,7 @@ return {
 			})
 		end)
 
-		-- Status bar segment: hidden when unbound (local).
+		-- Status bar segment: hidden when unbound (local); refresh immediately on binding/status changes.
 		ctx:inject({ "ui" }, function(sub)
 			sub.ui:status("environments", {
 				align = "right",
@@ -312,6 +317,11 @@ return {
 					return ui.Line({ ui.Span(b.id):hl(hl) })
 				end,
 			})
+			local function refresh_status()
+				pcall(sub.ui.invalidate, sub.ui, "environments")
+			end
+			sub:on("environments/bound", refresh_status)
+			sub:on("environments/changed", refresh_status)
 		end)
 	end,
 }

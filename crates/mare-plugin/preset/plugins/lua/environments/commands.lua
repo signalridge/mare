@@ -7,7 +7,27 @@ local function pad_right(s, width)
 	return s .. string.rep(" ", width - w)
 end
 
-local function format_table(rows, current_id)
+local function trunc_left(s, max_w)
+	if mare.text.width(s) <= max_w then
+		return s
+	end
+	if max_w <= 1 then
+		return "…"
+	end
+	local starts = {}
+	for pos in utf8.codes(s) do
+		starts[#starts + 1] = pos
+	end
+	for i = 2, #starts do
+		local cand = "…" .. s:sub(starts[i])
+		if mare.text.width(cand) <= max_w then
+			return cand
+		end
+	end
+	return "…"
+end
+
+local function format_table(rows, current_id, max_width)
 	if #rows == 0 then
 		return "No remote environments configured.\nLocal surfaces: web, MCP, @path, /add-dir, instructions, skills."
 	end
@@ -29,6 +49,17 @@ local function format_table(rows, current_id)
 			local w = mare.text.width(cols[i])
 			if w > widths[i] then
 				widths[i] = w
+			end
+		end
+	end
+	if max_width then
+		local sep_w = (#headers - 1) * 2
+		local other_w = widths[1] + widths[2] + widths[3] + widths[5] + widths[6] + sep_w
+		local cwd_cap = math.max(8, max_width - other_w)
+		if widths[4] > cwd_cap then
+			widths[4] = cwd_cap
+			for i = 2, #data do
+				data[i][4] = trunc_left(data[i][4], cwd_cap)
 			end
 		end
 	end
@@ -90,7 +121,8 @@ return function(_state, _ensure_declare, ensure_binding, ensure_context)
 			local cur = binding.current()
 			local current_id = (cur and cur.env_id ~= "local") and cur.env_id or nil
 			local rows = binding.list()
-			local text = format_table(rows, current_id)
+			local is_overlay = mare.ui and mare.ui.connected and mare.ui.connected() and mare.ui.overlay
+			local text = format_table(rows, current_id, is_overlay and 72 or nil)
 			if cmd == "status" and current_id then
 				local snap = ensure_context().snapshot()
 				if snap.error then

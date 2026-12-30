@@ -1516,6 +1516,9 @@ async fn remote_image_size_bin_text_not_denied_single_event_group_label_and_over
         assert_eq!(r["overlay_title"], "Environments", "/env must open Environments overlay in TUI: {r}");
         let ov = r["overlay_text"].as_str().unwrap_or("");
         assert!(ov.contains("dev-box"), "overlay must show dev-box row: {ov}");
+        assert!(ov.contains("STATUS"), "overlay must keep STATUS column visible at 80 cols: {ov}");
+        assert!(ov.contains("VERSION"), "overlay must keep VERSION column visible at 80 cols: {ov}");
+        assert!(ov.contains("…"), "overlay must shorten long CWD from the left with ellipsis: {ov}");
         assert!(ov.contains("Still local today"), "overlay must show local-surfaces note: {ov}");
         assert!(ov.contains("!cmd is disabled"), "overlay must not truncate '!cmd is disabled' at 80 cols: {ov}");
         assert_eq!(r["bad_code"], "ENV_EXECUTOR_MISSING", "exit 127 must map to ENV_EXECUTOR_MISSING: {r}");
@@ -1525,6 +1528,246 @@ async fn remote_image_size_bin_text_not_denied_single_event_group_label_and_over
         );
         assert_eq!(r["off_not_denied"], true, "ENV_EXECUTOR_MISSING/OFFLINE must set _mare_not_denied = true: {r}");
 
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn env_flag_only_applies_to_startup_and_resume_switches_cleanly() {
+    local(async {
+        let env = TestEnv::new().await;
+        let remote_dir = tempfile::tempdir().unwrap();
+        let pid_marker = tempfile::tempdir().unwrap().path().join("exec.pids");
+        std::fs::write(env.cwd.join("f.txt"), "LOCAL_RESUME_FILE").unwrap();
+        std::fs::write(remote_dir.path().join("f.txt"), "REMOTE_RESUME_FILE").unwrap();
+
+        let cfg = json!({
+            "model": "faux/echo",
+            "plugins": {
+                "environments": {
+                    "list": {
+                        "dev": {
+                            "command": exec_server_cmd(Some(&pid_marker)),
+                            "cwd": remote_dir.path().to_string_lossy(),
+                        }
+                    }
+                },
+                "permissions": { "preset": "full-access" }
+            }
+        });
+
+        // 1. Create and persist a local session (with one message, no remote binding record).
+        let h_local = new_host(&env, Mode::Tui, cfg.clone(), json!({}), false).await;
+        let local_info = eval_json(
+            &h_local,
+            r#"
+            local S = C.cordis:get("session")
+            S:persist_message({ message = { role = "user", content = { { type = "text", text = "hi local" } } }, durable = true })
+            mare.task.sleep(100)
+            return S:info()
+            "#,
+        )
+        .await;
+        let local_path = local_info["path"].as_str().unwrap().to_string();
+        h_local.shutdown().await;
+
+        // 2. Create and persist a remote `dev` session.
+        let h_dev = new_host(&env, Mode::Tui, cfg.clone(), json!({ "flags": { "env": "dev" } }), false).await;
+        let dev_info = eval_json(
+            &h_dev,
+            r#"
+            local S = C.cordis:get("session")
+            local E = C.cordis:get("environments")
+            assert(E:current().env_id == "dev")
+            S:persist_message({ message = { role = "user", content = { { type = "text", text = "hi dev" } } }, durable = true })
+            mare.task.sleep(100)
+            return S:info()
+            "#,
+        )
+        .await;
+        let dev_path = dev_info["path"].as_str().unwrap().to_string();
+        h_dev.shutdown().await;
+
+        // 3. Start with `--env dev`, then resume the local session -> must switch cleanly to local,
+        //    emit environments/bound("local"), allow prompts, and read LOCAL file; then resume dev
+        //    session -> back to remote.
+        let h = new_host(&env, Mode::Tui, cfg.clone(), json!({ "flags": { "env": "dev" } }), false).await;
+        let res = eval_json(
+            &h,
+            &format!(
+                r#"
+                local S = C.cordis:get("session")
+                local E = C.cordis:get("environments")
+                local T = C.cordis:get("tools")
+                local P = C.cordis:get("policy")
+                local bound_events = {{}}
+                C.cordis:on("environments/bound", function(ev)
+                    bound_events[#bound_events + 1] = ev.env_id
+                end)
+                local start_id = E:current().env_id
+                local approve_all = {{
+                    approve = function() return {{ decision = "allow" }} end,
+                    on_state = function(call, st, info)
+                        S:record_tool_state({{
+                            tool_call_id = call.id,
+                            name = call.name,
+                            state = st,
+                            side_effect = info and info.side_effect or "read",
+                            idempotent = true,
+                            durable = st == "started",
+                        }})
+                        return true
+                    end,
+                }}
+
+                -- Resume local session after startup.
+                S:switch({{ kind = "load", path = {local_path:?} }})
+                mare.task.sleep(100)
+                local after_local_id = E:current().env_id
+                local local_ready = P:decide("request/ready", {{ {{}} }})
+                local local_read = T:execute({{ id = "rl1", name = "read", arguments = {{ path = "f.txt" }} }}, approve_all)
+                local local_env_out = C.cordis:get("commands"):run("/env").result
+
+                -- Resume dev session again.
+                S:switch({{ kind = "load", path = {dev_path:?} }})
+                mare.task.sleep(100)
+                local after_dev_id = E:current().env_id
+                local dev_ready = P:decide("request/ready", {{ {{}} }})
+                local dev_read = T:execute({{ id = "rd1", name = "read", arguments = {{ path = "f.txt" }} }}, approve_all)
+                local dev_env_out = C.cordis:get("commands"):run("/env").result
+
+                return {{
+                    start_id = start_id,
+                    after_local_id = after_local_id,
+                    local_ready = local_ready.decision,
+                    local_text = local_read.content,
+                    local_env_out = local_env_out,
+                    after_dev_id = after_dev_id,
+                    dev_ready = dev_ready.decision,
+                    dev_text = dev_read.content,
+                    dev_env_out = dev_env_out,
+                    bound_events = bound_events,
+                }}
+                "#,
+                local_path = local_path,
+                dev_path = dev_path,
+            ),
+        )
+        .await;
+        assert_eq!(res["start_id"], "dev", "startup session must bind to dev: {res}");
+        assert_eq!(res["after_local_id"], "local", "resuming local session must switch to local: {res}");
+        assert_eq!(res["local_ready"], "allow", "prompts in resumed local session must be allowed: {res}");
+        assert!(
+            res["local_text"].as_str().unwrap_or("").contains("LOCAL_RESUME_FILE"),
+            "resumed local session must read local file: {res}"
+        );
+        assert!(
+            !res["local_env_out"].as_str().unwrap_or("").contains("*  dev"),
+            "/env must not mark dev current on local session: {res}"
+        );
+        assert_eq!(res["after_dev_id"], "dev", "resuming dev session must rebind to dev: {res}");
+        assert_eq!(res["dev_ready"], "allow", "prompts in resumed dev session must be allowed: {res}");
+        assert!(
+            res["dev_text"].as_str().unwrap_or("").contains("REMOTE_RESUME_FILE"),
+            "resumed dev session must read remote file: {res}"
+        );
+        assert!(
+            res["dev_env_out"].as_str().unwrap_or("").contains("*  dev"),
+            "/env must mark dev current on dev session: {res}"
+        );
+        let evs: Vec<&str> =
+            res["bound_events"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(evs.first().copied(), Some("local"), "clear_binding must emit environments/bound('local'): {evs:?}");
+        assert_eq!(evs.last().copied(), Some("dev"), "resuming dev must emit environments/bound('dev'): {evs:?}");
+        h.shutdown().await;
+
+        // 4. Startup `-r <local> --env dev` in TUI refuses with guidance, and `/new` opens a session bound to `dev`.
+        let h_ref = new_host(&env, Mode::Tui, cfg, json!({ "flags": { "env": "dev" }, "resume": local_path }), false).await;
+        let ref_res = eval_json(
+            &h_ref,
+            &format!(
+                r#"
+                local P = C.cordis:get("policy")
+                local S = C.cordis:get("session")
+                local E = C.cordis:get("environments")
+                -- Drive the startup resume (Host::new in tests does not auto-run session/startup).
+                S:switch({{ kind = "load", path = {local_path:?} }})
+                mare.task.sleep(100)
+                local before = P:decide("request/ready", {{ {{}} }})
+                S:create()
+                mare.task.sleep(100)
+                local after_new = P:decide("request/ready", {{ {{}} }})
+                return {{
+                    before_decision = before.decision,
+                    before_reason = before.reason,
+                    after_decision = after_new.decision,
+                    after_env_id = E:current().env_id,
+                }}
+                "#,
+                local_path = local_path,
+            ),
+        )
+        .await;
+        assert_eq!(ref_res["before_decision"], "deny", "startup -r local --env dev must refuse: {ref_res}");
+        assert!(
+            ref_res["before_reason"].as_str().unwrap_or("").contains("start without --env, or /new"),
+            "refusal must explain how to proceed: {ref_res}"
+        );
+        assert_eq!(ref_res["after_decision"], "allow", "/new after refusal must clear error: {ref_res}");
+        assert_eq!(ref_res["after_env_id"], "dev", "/new after refused startup must bind to dev: {ref_res}");
+        h_ref.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn new_after_env_use_local_stays_local() {
+    local(async {
+        let env = TestEnv::new().await;
+        let remote_dir = tempfile::tempdir().unwrap();
+        let h = new_host(
+            &env,
+            Mode::Tui,
+            json!({
+                "model": "faux/echo",
+                "plugins": {
+                    "environments": {
+                        "default": "dev",
+                        "list": {
+                            "dev": {
+                                "command": exec_server_cmd(None),
+                                "cwd": remote_dir.path().to_string_lossy(),
+                            }
+                        }
+                    }
+                }
+            }),
+            json!({ "flags": { "env": "dev" } }),
+            false,
+        )
+        .await;
+        let res = eval_json(
+            &h,
+            r#"
+            local E = C.cordis:get("environments")
+            local S = C.cordis:get("session")
+            local start_id = E:current().env_id
+            assert(E:use("local"))
+            local after_use = E:current().env_id
+            S:create()
+            mare.task.sleep(100)
+            local after_new = E:current().env_id
+            return { start_id = start_id, after_use = after_use, after_new = after_new }
+            "#,
+        )
+        .await;
+        assert_eq!(res["start_id"], "dev", "{res}");
+        assert_eq!(res["after_use"], "local", "{res}");
+        assert_eq!(
+            res["after_new"], "local",
+            "/new after /env use local must stay local, not jump back to --env/default: {res}"
+        );
         h.shutdown().await;
     })
     .await;
