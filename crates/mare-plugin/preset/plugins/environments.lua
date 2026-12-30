@@ -66,7 +66,8 @@ return {
 			decls = nil, -- populated lazily by environments.declare
 			plugin_decls = {}, -- id -> decl from ctx.environments:declare
 			handles = {}, -- "id:generation" -> mare.Target
-			bound = nil, -- nil (local) | { id, cwd, generation, missing?, changed?, target?, kind?, bin? }
+			---@type { id: string, cwd: string, generation: string, missing?: boolean, changed?: boolean, notified_missing?: boolean, target?: mare.Target, kind?: string, bin?: string }?
+			bound = nil, -- nil (local) when unbound
 			has_turn = false,
 			-- Single startup-flag rule: open until settled by (a) startup binding matching the flag,
 			-- (b) a later user /resume, switch, or fork, or (c) /env use <id|local>.
