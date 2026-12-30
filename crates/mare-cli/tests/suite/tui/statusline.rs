@@ -3511,3 +3511,232 @@ async fn the_model_segment_names_a_speed_other_than_standard() {
     })
     .await
 }
+
+/// An external statusline command that times out or fails on its first run must show a visible
+/// failure message instead of an empty bar (with both `command_replaces = true` and `false`),
+/// retry a slow first run once it fails, deduplicate warnings, and stop retrying after the
+/// bounded retry budget.
+#[tokio::test]
+async fn external_statusline_shows_failure_retries_slow_first_run_and_kills_hung_command() {
+    local(async {
+        // 1. Slow first run times out once with `command_replaces = true`, shows the timeout error,
+        //    then automatically retries and recovers to `RECOVERED_BAR`.
+        let env = TestEnv::new().await;
+        let marker = env.cwd.join("once.marker");
+        let cmd = if cfg!(windows) {
+            json!(["cmd.exe", "/d", "/c", "echo not-used"])
+        } else {
+            json!([
+                "sh",
+                "-c",
+                format!(
+                    "if [ ! -e '{}' ]; then echo 1 > '{}'; sleep 5; fi; printf 'RECOVERED_BAR'",
+                    marker.display(),
+                    marker.display()
+                )
+            ])
+        };
+        if !cfg!(windows) {
+            std::fs::create_dir_all(env.config_dir()).unwrap();
+            std::fs::write(
+                env.config_dir().join("init.lua"),
+                format!(
+                    r#"
+                    mare.setup {{
+                        model = "faux/echo",
+                        logo = false,
+                        plugins = {{
+                            onboarding = {{ plugins = false }},
+                            statusline = {{
+                                command = {},
+                                command_timeout_ms = 200,
+                                command_replaces = true,
+                            }},
+                        }},
+                    }}
+                    "#,
+                    lua_json_expr(&cmd)
+                ),
+            )
+            .unwrap();
+            let mut b = env.host().user_config(true).no_session();
+            b.opts.mode = Mode::Tui;
+            let vt = OwnedVt::new(env, b.opts, 100, 16).await;
+            let mut t = Term::from_vt(vt, vt100::Parser::new(nz(16), nz(100), 2000));
+            t.until_vt("startup", |t| !t.vt.starting()).await;
+            t.until("timeout error shown before recovery", |s| {
+                let bar = s.lines().rfind(|l| !l.trim().is_empty()).unwrap_or_default();
+                bar.contains("statusline: timed out") || bar.contains("RECOVERED_BAR")
+            })
+            .await;
+            t.until("auto-retry recovers slow first run", |s| {
+                let bar = s.lines().rfind(|l| !l.trim().is_empty()).unwrap_or_default();
+                bar.contains("RECOVERED_BAR")
+            })
+            .await;
+            drop(t);
+        }
+
+        // 2. Always-hanging command (with `command_replaces = true` and `false`) is terminated,
+        //    leaves no background process behind, shows the timeout error instead of a blank bar,
+        //    and stops auto-retrying after 3 total attempts (1 initial + 2 retries).
+        #[cfg(unix)]
+        for replaces in [true, false] {
+            let env = TestEnv::new().await;
+            let pid_file = env.cwd.join("hung.pid");
+            let count_file = env.cwd.join("runs.count");
+            let script =
+                format!("echo x >> '{}'; sleep 30 & echo $! >> '{}'; wait", count_file.display(), pid_file.display());
+            std::fs::create_dir_all(env.config_dir()).unwrap();
+            std::fs::write(
+                env.config_dir().join("init.lua"),
+                format!(
+                    r#"
+                    mare.setup {{
+                        model = "faux/echo",
+                        logo = false,
+                        plugins = {{
+                            onboarding = {{ plugins = false }},
+                            statusline = {{
+                                command = {{ "sh", "-c", {:?} }},
+                                command_timeout_ms = 200,
+                                command_replaces = {replaces},
+                            }},
+                        }},
+                    }}
+                    "#,
+                    script
+                ),
+            )
+            .unwrap();
+            let mut b = env.host().user_config(true).no_session();
+            b.opts.mode = Mode::Tui;
+            let vt = OwnedVt::new(env, b.opts, 120, 16).await;
+            let mut t = Term::from_vt(vt, vt100::Parser::new(nz(16), nz(120), 2000));
+            t.until_vt("startup", |t| !t.vt.starting()).await;
+            t.until("visible timeout message", |s| {
+                let bar = s.lines().rfind(|l| !l.trim().is_empty()).unwrap_or_default();
+                bar.contains("statusline: timed out (200ms)") && (replaces || bar.contains("Faux Echo"))
+            })
+            .await;
+            // Wait until the bounded retry budget (1 initial + 2 retries = 3 runs) completes.
+            let deadline = Instant::now() + WAIT;
+            let hung_pids: Vec<u32> = loop {
+                let runs = std::fs::read_to_string(&count_file).unwrap_or_default().lines().count();
+                let pids: Vec<u32> = std::fs::read_to_string(&pid_file)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter_map(|l| l.trim().parse::<u32>().ok())
+                    .collect();
+                if runs >= 3 && pids.len() >= 3 {
+                    break pids;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "expected 3 bounded attempts with pids (replaces={replaces}), saw {runs} runs / {} pids",
+                    pids.len()
+                );
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            };
+            // Verify every hung sleep process was killed and no process was left behind.
+            for hung_pid in hung_pids {
+                let kill_deadline = Instant::now() + Duration::from_secs(5);
+                while pid_alive(hung_pid) {
+                    assert!(
+                        Instant::now() < kill_deadline,
+                        "hung statusline child pid {hung_pid} must be terminated on timeout (replaces={replaces})"
+                    );
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            }
+            // Wait long enough for any unexpected extra retry (> 250ms + 500ms + 200ms).
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            let final_runs = std::fs::read_to_string(&count_file).unwrap_or_default().lines().count();
+            assert_eq!(final_runs, 3, "must stop auto-retrying after 1 initial + 2 retries (replaces={replaces})");
+        }
+
+        // 3. Non-zero exit shows error when no prior output exists, and keeps last good output
+        //    when a later run fails. Also deduplicates repeated warnings.
+        let env = TestEnv::new().await;
+        let mut b = env.host().faux(json!([])).no_session().config(json!({
+            "logo": false,
+            "plugins": { "permissions": { "enabled": true }, "onboarding": { "plugins": false } }
+        }));
+        b.opts.mode = Mode::Tui;
+        let mut vt = OwnedVt::new(env, b.opts, 100, 16).await;
+        vt.frame().await;
+        expose(&vt.host);
+        let (first_err, kept_text, kept_err, warn_count, timed_out_warns): (String, String, Option<String>, i64, i64) =
+            eval(
+                &vt.host,
+                r#"
+                local orig_run = mare.proc.run
+                local orig_sleep = mare.task.sleep
+                local _restore <close> = setmetatable({}, {
+                    __close = function()
+                        mare.proc.run = orig_run
+                        mare.task.sleep = orig_sleep
+                    end,
+                })
+                mare.task.sleep = function() return false end
+                local ext = require("statusline.external")
+                local S = {}
+                local warns = 0
+                local done_tx, done_rx = mare.task.channel()
+                local ctx = {
+                    llm = C.cordis:get("llm"),
+                    get = function(_, name) return C.cordis:get(name) end,
+                    spawn = function(_, fn)
+                        return mare.task.spawn(function()
+                            local ok, err = pcall(fn)
+                            done_tx:send(true)
+                            if not ok then error(err) end
+                        end)
+                    end,
+                    ui = { invalidate = function() end },
+                    logger = { warn = function() warns = warns + 1 end },
+                }
+                local function wait_run()
+                    assert(mare.task.timeout(5000, function() return done_rx:recv() end), "external run timed out")
+                end
+                local run = ext.create(ctx, { command = { "fake" }, command_timeout_ms = 500 }, S)
+
+                -- Failure with no prior output sets S.external_error and warns once.
+                mare.proc.run = function() return { code = 7, stdout = "", timed_out = false } end
+                run(); wait_run()
+                local first_err = S.external_error or ""
+                run(); wait_run()
+                local warn_after_exit = warns
+
+                -- Success clears S.external_error and sets S.external_text.
+                mare.proc.run = function() return { code = 0, stdout = "GOOD_BAR\n", timed_out = false } end
+                run(); wait_run()
+
+                -- Subsequent timeout keeps GOOD_BAR and logs one warning.
+                mare.proc.run = function() return { code = nil, stdout = "", timed_out = true } end
+                run(); wait_run()
+                run(); wait_run()
+                return first_err, S.external_text or "", S.external_error, warn_after_exit, warns
+                "#,
+            )
+            .await;
+        vt.shutdown().await;
+        assert_eq!(first_err, "statusline: exit 7");
+        assert_eq!(warn_count, 1, "repeated exit 7 warnings must be deduplicated");
+        assert_eq!(kept_text, "GOOD_BAR", "subsequent timeout must keep last good output");
+        assert_eq!(kept_err, None, "must not overwrite good output with error");
+        assert_eq!(timed_out_warns, 2, "timeout after recovery must warn once");
+    })
+    .await
+}
+
+fn lua_json_expr(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Array(items) => {
+            let inner: Vec<String> = items.iter().map(lua_json_expr).collect();
+            format!("{{ {} }}", inner.join(", "))
+        }
+        serde_json::Value::String(s) => format!("{s:?}"),
+        other => other.to_string(),
+    }
+}

@@ -118,6 +118,7 @@ return {
 			pr = nil,
 			pr_branch = nil,
 			external_text = nil,
+			external_error = nil,
 		}
 		if ctx.effect then
 			ctx:effect(function()
@@ -137,7 +138,8 @@ return {
 			end, "statusline carry")
 		end
 		S.external_width = function()
-			return S.external_text and S.external_text ~= "" and (mare.text.width(S.external_text) + 3) or 0
+			local shown_text = (S.external_text and S.external_text ~= "") and S.external_text or S.external_error
+			return shown_text and shown_text ~= "" and (mare.text.width(shown_text) + 3) or 0
 		end
 
 		local pair_box = { active = false, right = nil }
@@ -484,10 +486,13 @@ return {
 				align = "left",
 				order = 100,
 				render = function()
-					if not S.external_text or S.external_text == "" then
-						return nil
+					if S.external_text and S.external_text ~= "" then
+						return ui.Line({ ui.Span(S.external_text):hl("MareStatus") })
 					end
-					return ui.Line({ ui.Span(S.external_text):hl("MareStatus") })
+					if S.external_error and S.external_error ~= "" then
+						return ui.Line({ ui.Span(S.external_error):hl("MareWarning") })
+					end
+					return nil
 				end,
 			})
 			if cfg.command_replaces then
