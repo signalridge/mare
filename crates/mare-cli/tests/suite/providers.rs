@@ -26,6 +26,7 @@ mod kimi_loop;
 mod markup_healing;
 mod media_errors;
 mod media_input;
+mod media_recovery;
 mod model_resolve;
 mod models;
 mod native_metadata;
