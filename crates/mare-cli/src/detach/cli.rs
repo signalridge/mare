@@ -3,6 +3,8 @@
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
+use mare_shared::style::str_width;
+
 use super::frame::Info;
 use super::relay;
 
@@ -12,6 +14,13 @@ const USAGE_OR_NOT_FOUND: i32 = 2;
 pub(super) enum ResolveError<'a> {
     NotFound,
     Ambiguous(Vec<&'a Info>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum NoTargetError {
+    Empty,
+    NoneInCwd,
+    MultipleInCwd,
 }
 
 /// Resolve `TARGET` against live sessions: exact pid, then exact name, then exact session id,
@@ -41,7 +50,10 @@ pub(super) fn resolve_target<'a>(sessions: &'a [Info], target: &str) -> Result<&
 }
 
 /// With no TARGET: pick the only detached session in `cwd`.
-pub(super) fn resolve_no_target<'a>(sessions: &'a [Info], cwd: &Path) -> Option<&'a Info> {
+pub(super) fn resolve_no_target<'a>(sessions: &'a [Info], cwd: &Path) -> Result<&'a Info, NoTargetError> {
+    if sessions.is_empty() {
+        return Err(NoTargetError::Empty);
+    }
     let want = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let matches: Vec<_> = sessions
         .iter()
@@ -52,7 +64,24 @@ pub(super) fn resolve_no_target<'a>(sessions: &'a [Info], cwd: &Path) -> Option<
             have == want
         })
         .collect();
-    (matches.len() == 1).then(|| matches[0])
+    match matches.len() {
+        1 => Ok(matches[0]),
+        0 => Err(NoTargetError::NoneInCwd),
+        _ => Err(NoTargetError::MultipleInCwd),
+    }
+}
+
+fn report_no_target(sessions: &[Info], reason: NoTargetError, out: &mut impl Write) -> io::Result<()> {
+    match reason {
+        NoTargetError::Empty => {}
+        NoTargetError::NoneInCwd => {
+            writeln!(out, "mare: no detached session in this directory; pass a TARGET to attach:")?;
+        }
+        NoTargetError::MultipleInCwd => {
+            writeln!(out, "mare: multiple detached sessions in this directory; pass a TARGET to attach:")?;
+        }
+    }
+    print_table(sessions, out)
 }
 
 /// Query every socket in `dir`, pruning stale sockets whose process is gone.
@@ -79,28 +108,43 @@ pub(super) fn list_in(dir: &Path) -> Vec<Info> {
     sessions
 }
 
+fn pad(text: &str, width: usize) -> String {
+    let extra = width.saturating_sub(str_width(text));
+    format!("{text}{}", " ".repeat(extra))
+}
+
 pub(super) fn print_table(sessions: &[Info], out: &mut impl Write) -> io::Result<()> {
     if sessions.is_empty() {
         return writeln!(out, "No detachable sessions.");
     }
-    let name_w = sessions.iter().map(|s| s.name.as_deref().unwrap_or("-").len()).max().unwrap_or(0).max(4);
+    let name_w = sessions.iter().map(|s| str_width(s.name.as_deref().unwrap_or("-"))).max().unwrap_or(0).max(4);
     let pid_w = sessions.iter().map(|s| s.pid.to_string().len()).max().unwrap_or(0).max(3);
-    let status_w = sessions.iter().map(|s| s.status.len()).max().unwrap_or(0).max(6);
+    let status_w = sessions.iter().map(|s| str_width(&s.status)).max().unwrap_or(0).max(6);
     let att_w = 8;
-    let cwd_w = sessions.iter().map(|s| s.cwd.len()).max().unwrap_or(0).max(3);
+    let cwd_w = sessions.iter().map(|s| str_width(&s.cwd)).max().unwrap_or(0).max(3);
     writeln!(
         out,
-        "{:<name_w$}  {:<pid_w$}  {:<status_w$}  {:<att_w$}  {:<cwd_w$}  SESSION",
-        "NAME", "PID", "STATUS", "ATTACHED", "CWD"
+        "{}  {}  {}  {}  {}  SESSION",
+        pad("NAME", name_w),
+        pad("PID", pid_w),
+        pad("STATUS", status_w),
+        pad("ATTACHED", att_w),
+        pad("CWD", cwd_w),
     )?;
     for s in sessions {
         let name = s.name.as_deref().unwrap_or("-");
+        let pid = s.pid.to_string();
         let attached = if s.attached { "yes" } else { "no" };
         let session = s.session_id.as_deref().unwrap_or("-");
         writeln!(
             out,
-            "{:<name_w$}  {:<pid_w$}  {:<status_w$}  {:<att_w$}  {:<cwd_w$}  {}",
-            name, s.pid, s.status, attached, s.cwd, session
+            "{}  {}  {}  {}  {}  {}",
+            pad(name, name_w),
+            pad(&pid, pid_w),
+            pad(&s.status, status_w),
+            pad(attached, att_w),
+            pad(&s.cwd, cwd_w),
+            session
         )?;
     }
     Ok(())
@@ -126,9 +170,12 @@ pub(super) fn attach(target: Option<&str>) -> i32 {
     let Some(raw) = target else {
         let cwd = std::env::current_dir().unwrap_or_default();
         let sessions = list_in(&mare_shared::paths::attach_dir());
-        let Some(chosen) = resolve_no_target(&sessions, &cwd) else {
-            let _ = print_table(&sessions, &mut io::stderr());
-            return USAGE_OR_NOT_FOUND;
+        let chosen = match resolve_no_target(&sessions, &cwd) {
+            Ok(chosen) => chosen,
+            Err(reason) => {
+                let _ = report_no_target(&sessions, reason, &mut io::stderr());
+                return USAGE_OR_NOT_FOUND;
+            }
         };
         return relay::attach(chosen.pid);
     };
@@ -258,21 +305,61 @@ mod tests {
     }
 
     #[test]
+    fn table_aligns_columns_by_display_width_for_wide_names() {
+        let sessions = vec![
+            info(101, Some("中文会话"), "/work/目录", Some("sess-1"), false),
+            info(202, Some("ascii"), "/work/a", Some("sess-2"), true),
+        ];
+        let mut buf = Vec::new();
+        print_table(&sessions, &mut buf).unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{text}");
+        let col = |line: &str, needle: &str| {
+            let idx = line.find(needle).unwrap_or_else(|| panic!("{needle:?} missing in {line:?}"));
+            str_width(&line[..idx])
+        };
+        assert_eq!(col(lines[0], "PID"), col(lines[1], "101"), "{text}");
+        assert_eq!(col(lines[0], "PID"), col(lines[2], "202"), "{text}");
+        assert_eq!(col(lines[0], "SESSION"), col(lines[1], "sess-1"), "{text}");
+        assert_eq!(col(lines[0], "SESSION"), col(lines[2], "sess-2"), "{text}");
+    }
+
+    #[test]
     fn no_target_selects_the_only_detached_session_in_cwd() {
         let dir_a = tempfile::tempdir().unwrap();
         let dir_b = tempfile::tempdir().unwrap();
         let a = dir_a.path().to_string_lossy().into_owned();
         let b = dir_b.path().to_string_lossy().into_owned();
 
+        let render = |sessions: &[Info], reason: NoTargetError| {
+            let mut buf = Vec::new();
+            report_no_target(sessions, reason, &mut buf).unwrap();
+            String::from_utf8(buf).unwrap()
+        };
+
+        assert_eq!(resolve_no_target(&[], dir_a.path()), Err(NoTargetError::Empty));
+        assert_eq!(render(&[], NoTargetError::Empty), "No detachable sessions.\n");
+
         let one = vec![info(10, Some("a"), &a, None, false), info(20, Some("b"), &a, None, true)];
-        assert_eq!(resolve_no_target(&one, dir_a.path()).map(|s| s.pid), Some(10));
-        assert_eq!(resolve_no_target(&one, dir_b.path()), None);
+        assert_eq!(resolve_no_target(&one, dir_a.path()).map(|s| s.pid), Ok(10));
+        assert_eq!(resolve_no_target(&one, dir_b.path()), Err(NoTargetError::NoneInCwd));
+        let none_out = render(&one, NoTargetError::NoneInCwd);
+        assert!(
+            none_out.starts_with("mare: no detached session in this directory; pass a TARGET to attach:\nNAME"),
+            "{none_out}"
+        );
 
         let two = vec![info(10, Some("a"), &a, None, false), info(20, Some("b"), &a, None, false)];
-        assert_eq!(resolve_no_target(&two, dir_a.path()), None);
+        assert_eq!(resolve_no_target(&two, dir_a.path()), Err(NoTargetError::MultipleInCwd));
+        let many_out = render(&two, NoTargetError::MultipleInCwd);
+        assert!(
+            many_out.starts_with("mare: multiple detached sessions in this directory; pass a TARGET to attach:\nNAME"),
+            "{many_out}"
+        );
 
         let other = vec![info(30, Some("c"), &b, None, false)];
-        assert_eq!(resolve_no_target(&other, dir_a.path()), None);
+        assert_eq!(resolve_no_target(&other, dir_a.path()), Err(NoTargetError::NoneInCwd));
     }
 
     #[test]
