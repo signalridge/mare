@@ -2,7 +2,7 @@
 
 官方 TypeScript SDK 位于本仓库的 [`sdk/typescript`](../../../sdk/typescript/README.md) 目录中，直接基于 `mare rpc schema` 生成的线缆类型（`scripts/gen_sdk.py`）封装 [mare RPC 3.3](rpc.md)。它**零运行时依赖**，要求 **Node.js >= 22**。
 
-> **状态（v2）：** 该包目前在仓库内保持私有（`"private": true`），尚未发布到 npm。当前覆盖通过 stdio 启动 mare、自定义传输、带类型和无类型 `call()`、SDK 托管的事件订阅、`startSession`/`resumeSession`/`forkSession`、会话操作（`list`/`archive`/`unarchive`/`delete`/`close`/`setOptions`/`setPermission`）、`Session.run`、流式 `TurnHandle`（`stream`/`turn`/`events`/`steer`/`cancel`/`wait`）以及动态 `approval`/`elicitation`/`ui.*` 回调。宿主工具、钩子、WebSocket 连接和 Python SDK 将在后续阶段提供。
+> **状态（v3）：** 该包目前在仓库内保持私有（`"private": true`），尚未发布到 npm。当前覆盖通过 stdio 启动 mare、通过 WebSocket 连接 `mare --web`、自定义传输、带类型和无类型 `call()`、SDK 托管的事件订阅、`startSession`/`resumeSession`/`forkSession`、会话操作（`list`/`archive`/`unarchive`/`delete`/`close`/`setOptions`/`setPermission`）、`Session.run`、流式 `TurnHandle`（`stream`/`turn`/`events`/`steer`/`cancel`/`wait`）、动态 `approval`/`elicitation`/`ui.*` 回调、宿主工具（`tool()`）以及按运行时 `mode` 处理的钩子（`hook()`）。Python SDK 将在后续阶段提供。
 
 ## 本地构建与测试
 
@@ -43,6 +43,32 @@ console.log(result.text ?? "");
 二进制查找顺序为 `mareBin`、`$MARE_BIN`、`PATH` 中的 `mare`。启动选项一一映射到现有 CLI 参数（`cwd` → `-C`、`model` → `--model`、`permission` → `--permission`、`approvalPolicy` → `--approval-policy`、`trust` → `--trust` / `--no-trust`、`persist: false` → `--no-session`、`set` → `--set k=v`，以及额外 `args`）。`home` 用于设置 `MARE_HOME`。传入 `env` 时会**替换**子进程环境，而不是继承父进程环境。
 
 使用 `Mare.fromTransport(transport, options)` 可以在实现 `{ send, onMessage, onClose, close }` 的任意自定义传输上运行相同的握手和 JSON-RPC 对端逻辑。
+
+## 通过 WebSocket 连接 `mare --web`
+
+使用 `Mare.connect()` 连接到正在运行的 `mare --web` 监听地址（以 `/rpc` 结尾的 `ws://` 或 `wss://`）：
+
+```ts
+import { Mare } from "@signalridge/mare-sdk";
+
+await using mare = await Mare.connect({
+  url: "ws://127.0.0.1:7432/rpc",
+  tokenFile: process.env.MARE_TOKEN_FILE,
+});
+
+const session = await mare.startSession();
+const result = await session.run("Summarize this repository.");
+console.log(result.text ?? "");
+```
+
+- **运行时要求：** 在 **Node.js >= 22** 上无需自定义 `socketFactory`（全局 `WebSocket` 在 Node.js 22.0.0 默认启用、22.4.0 标记为稳定，并通过 Undici 支持 `headers` 选项）。
+- **令牌处理：** 传入 `token` 或 `tokenFile`（不可同时传入）。`tokenFile` 在连接时读取；读取失败时仅报文件路径，绝不泄露文件内容。错误消息、关闭原因和 `toString()` 均会脱敏令牌。
+- **Header 与 Query 鉴权：** 默认（`authTransport: "auto"`）在运行时或 `socketFactory` 支持握手请求头时（Node.js >= 22、Bun 或自定义 `socketFactory`）使用 `Authorization: Bearer <token>`，否则才回退到 `?token=`。指定 `authTransport: "header"` 且运行时不支持请求头时会抛出 `UsageError`。**警告：** `?token=` 查询参数可能被代理和服务器访问日志记录，请尽量使用请求头鉴权。
+- **鉴权失败与不自动重连：** 关闭码 `4001`（例如执行 `mare token rotate` 后）会立即以 `AuthError` 失败或关闭。连接被拒、路径错误（HTTP 404）、TLS 错误以及服务器无响应均会在 `connectTimeoutMs`（默认 `10000` ms）内以有界错误拒绝。注意 Node 全局 `WebSocket` 会将 HTTP 握手拒绝（包括 401/404）报告为通用关闭码 `1006`，不暴露 HTTP 状态码。SDK **不会自动重连**：套接字关闭时所有待处理请求与活跃迭代器均会结束，与 stdio 一致。
+- **限制：** 与 stdio 及服务端 `MAX_LINE` 一致：最大收发 UTF-8 消息 `64 MiB`（`maxMessageBytes`，关闭码 `1009`），二进制帧以 `1003` 拒绝，发送缓冲上限 `64 MiB`（`maxBufferedBytes`，关闭码 `1013`）。
+- **关闭：** `mare.close()` 仅断开该 WebSocket 客户端，不会停止 `mare --web` 服务端或其他客户端的会话。
+
+完整示例见 [`examples/websocket-connect.ts`](../../../sdk/typescript/examples/websocket-connect.ts)。
 
 ## 会话与 `run()`
 
@@ -97,6 +123,25 @@ const result = await turn.wait();
 - 若回调处理器抛出异常或 reject，SDK 会返回不含堆栈或环境变量的有界 JSON-RPC 错误；mare 会将错误、超时和断开视为拒绝/取消，而不会挂起。
 - 收到针对待处理回调的 `$/cancel_request` 时，SDK 会中止 `ctx.signal` 并丢弃之后到达的返回值。
 
+## 宿主工具与钩子
+
+通过 `mare.tool(def)`（`scope: "all"`）或 `session.tool(def)`（`scope: "session"`）注册宿主工具，通过 `mare.hook(event, handler, opts?)` 或 `session.hook(event, handler, opts?)` 订阅钩子。两者都返回包含幂等 `release()`（同时实现 `[Symbol.asyncDispose]`）的 `Registration`。存在活跃注册时，SDK 会动态开启 `capabilities.callbacks`，并在最后一个注册释放后撤回。
+
+> **安全警告：** 宿主工具运行在**你的**进程中，拥有该进程的全部权限，完全位于 **mare 沙箱之外**。无论 `sideEffect` 为何值，所有通过 RPC 注册的宿主工具都会被强制设为 `unconfined = true`。在 `read-only` 和 `auto` 权限预设下，mare 仍会在执行前请求审批（`approval.request` 携带 `unconfined: true`），除非已有匹配的会话/持久规则放行（“允许并记住”会保存永久全局工具级放行规则）或使用 `full-access` 预设。
+
+- **返回值与错误：** `execute(args, ctx)` 可返回字符串、内容块数组（`text`/`image`）、`{ content, is_error?, terminate?, details? }`、`undefined`（按 `{ content: "" }` 发送）或任意可 JSON 序列化值（编码为 `content`）。抛出或 reject 时返回不含堆栈的有界 `{ content, is_error: true }`。每次调用严格只结束一次。
+- **进度更新：** `ctx.progress(partial)` 发送 `callback.update`。调用结束或中止后的更新会被忽略；单次调用最多转发 `maxProgressUpdates` 条（默认 `1024`，与服务端更新通道容量一致）。
+- **中止与超时：** `ctx.signal` 会在 `$/cancel_request`、`reg.release()`、`session.close()`、连接断开或 `timeoutMs` 到期时触发。中止或超时后的迟到返回或拒绝会被静默忽略，不产生未处理 rejection。注意：`turn.cancel()` 会立即向执行中的宿主工具发送 `$/cancel_request`；`turn.cancel({ halt: true })` 目前观察到会等待 `callback_timeout_ms` 到期后才中止调用。
+- **作用域与会话重开：** `mare.tool()` / `mare.hook()`（`scope: "all"`）保留在连接上，并自动重新注入到同一连接上新建或恢复的会话中。`session.tool()` / `session.hook()`（`scope: "session"`）在会话关闭时被移除，**不会**在 `resumeSession()` 后恢复，需要重新注册。连接断开时该连接拥有的所有注册都会释放。未传 `replace: true` 的重名工具、非法名称（需匹配 `^[A-Za-z0-9_-]+$`，1–64 字符）及非法 schema 均返回服务端 `MareRpcError`。
+- **钩子按运行时 `mode` 组装回答：** mare 会在每次 `callback.call` 中携带该事件的 `mode`（`{ event, mode, args }`）。SDK 严格依据该运行时 `mode` 组装返回值（`BuiltinHookModes` 仅作为编译期类型提示）：
+  - `emit`：忽略返回值（发送 `null`）。生产者会等待回调返回或 `timeout_ms` 到期。
+  - `serial` / `parallel` / `policy`：`{ value }`（返回 `undefined` 发送 `{}`，在 `policy` 中表示弃权，其他表示 `nil`）。
+  - `waterfall`：返回 `undefined` 发送 `{ next: true }`，普通值发送 `{ next: true, value }`，`stop(value)` 发送 `{ value }` 短路后续监听器（`stop()` 要求非空值，在非 `waterfall` 模式下抛出 `UsageError`）。
+  - 未知模式：SDK 不做猜测，直接返回包含该模式名的 JSON-RPC 错误。
+- **失败语义：** `policy` 钩子**默认失败拒绝（fail-closed）**（错误、超时、断开或非法响应均视为 `deny`）。`serial`、`parallel`、`waterfall` 会将错误、超时和断开传播到分发调用方。进程内事件（如 `agent/queue`）会被服务端以 `-32602`（`invalid_arguments`）拒绝。只要插件声明允许远端参与，不在 `--clean` 目录内的插件事件也能同样工作。
+
+完整示例见 [`examples/tools-and-hooks.ts`](../../../sdk/typescript/examples/tools-and-hooks.ts)。
+
 ## 事件订阅
 
 在 mare 中，`events.subscribe` 是连接级状态：任何一次显式的单会话 `events.subscribe` 都会将整条连接收窄到显式订阅的会话集合，并丢弃其他会话的 `scope: "all"` 订阅。
@@ -128,6 +173,7 @@ const result = await turn.wait();
 - `UnsupportedError`：当 `supports(method)` 为 `false` 时，由带类型包装方法在本地抛出。
 - `UsageError`：SDK 用法错误，例如调用被保留的 `events.subscribe`，或在排队提示尚未开始时调用 `turn.steer()`。
 - `AbortError`：调用方通过 `AbortSignal` 取消操作，或排队提示在开始前被取消/移除。
+- `AuthError`：WebSocket 鉴权失败（关闭码 `4001`，或 `tokenFile` 缺失/为空）。携带可选 `closeCode` 与 `reason`，绝不包含令牌。
 
 SDK 绝不自动重试。`agent.prompt`、`agent.steer`、`session.create` 和 `session.fork` 始终携带 `request_id`（调用方传入或自动生成的 UUID）。不在提交前拒绝列表中的错误（见 `isRejectedBeforeCommit(code)`）以及 `TransportClosedError` 会附带 `requestId`。在同一宿主上重发时，请使用相同的 `requestId` 以便 mare 去重；如果重新启动了新的 stdio 进程（回执仅存在于进程内存中），重发前请先检查 `agent.list_messages` 或 `session.list`。
 
