@@ -29,6 +29,7 @@ version, `## <version>`.
 - A `COMPACT.md` in the config directory, or `plugins.compact.summary_prompt`, replaces the format of the compaction summary. RPC clients and plugins can queue a compaction with `when_busy = "queue"`.
 - ACP: editors that support it can open a terminal to log in (`mare acp --login`).
 - For integrators: `sdk/typescript/src/protocol.gen.ts` holds TypeScript types for the RPC protocol, generated from `mare rpc schema`.
+- A session can work on another machine or in a container: declare it under `plugins.environments.list` (SSH, Docker or a command) and start with `mare --env <id>`, or choose it with `/env` before the first message. mare must be installed there. So far the agent reads and lists files there; tools that only work on this machine are not offered in such a session.
 
 ## 1.3.0
 
