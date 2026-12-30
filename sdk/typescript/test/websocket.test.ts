@@ -428,6 +428,8 @@ describe("WebSocketTransport", () => {
       (err: unknown) => {
         assert.ok(err instanceof TransportClosedError);
         assert.match(err.message, /timed out/i);
+        assert.ok(err.message.includes("ws://127.0.0.1:9999/rpc"));
+        assert.ok(!err.message.includes("WebSocketTransport("));
         assert.ok(!err.message.includes(secret));
         return true;
       },

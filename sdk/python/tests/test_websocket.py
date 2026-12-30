@@ -389,6 +389,8 @@ class WebSocketUnitTests(unittest.IsolatedAsyncioTestCase):
             )
         elapsed = asyncio.get_running_loop().time() - started
         self.assertIn("timed out", str(cm_init.exception).lower())
+        self.assertIn("ws://127.0.0.1:9999/rpc", str(cm_init.exception))
+        self.assertNotIn("WebSocketTransport(", str(cm_init.exception))
         self.assertNotIn(secret, str(cm_init.exception))
         self.assertLess(elapsed, 2.0)
         self.assertTrue(silent_ws_list[0].close_calls)

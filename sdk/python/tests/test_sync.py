@@ -18,7 +18,7 @@ from typing import Any
 
 from fake_server import FakeServer
 from helpers import resolve_test_mare_bin, temp_base
-from mare_sdk import UsageError, sync
+from mare_sdk import AbortError, TransportClosedError, UsageError, sync
 
 EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "examples"
 
@@ -626,7 +626,7 @@ class SyncFacadeIntegrationTests(unittest.TestCase):
                 self.assertIn("RECOVERED", lines, f"lines={lines}, stderr={stderr_out}")
                 interrupted = next(ln for ln in lines if ln.startswith("INTERRUPTED:"))
                 elapsed = float(interrupted.split(":", 1)[1])
-                self.assertLess(elapsed, 4.0, f"Ctrl+C took too long: {elapsed:.3f}s")
+                self.assertLess(elapsed, 1.0, f"Ctrl+C took too long: {elapsed:.3f}s")
             finally:
                 if proc.poll() is None:
                     proc.kill()
@@ -634,6 +634,324 @@ class SyncFacadeIntegrationTests(unittest.TestCase):
                 for stream in (proc.stdout, proc.stderr):
                     if stream is not None and not stream.closed:
                         stream.close()
+
+    def test_task_cancelled_from_inside_returns_abort_error_bounded(self) -> None:
+        async def self_cancel() -> None:
+            task = asyncio.current_task()
+            assert task is not None
+            task.cancel()
+            await asyncio.sleep(1.0)
+
+        with sync.from_transport(_make_fake_server) as mare:
+            outcome: dict[str, Any] = {}
+
+            def worker() -> None:
+                t0 = time.monotonic()
+                try:
+                    mare._loop.run(self_cancel())
+                except BaseException as exc:
+                    outcome["exc"] = exc
+                outcome["elapsed"] = time.monotonic() - t0
+
+            t = threading.Thread(target=worker, daemon=True)
+            t.start()
+            t.join(timeout=2.0)
+            self.assertFalse(t.is_alive(), "LoopThread.run hung on self-cancelled task")
+            self.assertIsInstance(outcome.get("exc"), AbortError)
+            self.assertLess(outcome["elapsed"], 1.0)
+
+    def test_close_from_another_thread_unblocks_run_iteration_and_call(self) -> None:
+        def make_slow_server(entered: threading.Event) -> FakeServer:
+            async def handler(req: dict[str, Any], srv: FakeServer) -> Any:
+                if req.get("method") == "status.get":
+                    entered.set()
+                    await asyncio.sleep(10.0)
+                    return {"ok": True}
+                if req.get("method") == "agent.prompt":
+                    entered.set()
+                    return {
+                        "turn_id": "turn-slow",
+                        "input_id": "in-slow",
+                        "status": "running",
+                    }
+                if req.get("method") == "agent.wait":
+                    await asyncio.sleep(10.0)
+                    return {"turn_id": "turn-slow", "status": "completed"}
+                return srv.default_handle(req)
+
+            return FakeServer(handler)
+
+        # 1. Close during plain call()
+        entered_call = threading.Event()
+        mare_call = sync.from_transport(lambda: make_slow_server(entered_call))
+        call_err: list[BaseException] = []
+
+        def do_call() -> None:
+            try:
+                mare_call.call("status.get", {})
+            except BaseException as exc:
+                call_err.append(exc)
+
+        tc = threading.Thread(target=do_call, daemon=True)
+        tc.start()
+        self.assertTrue(entered_call.wait(timeout=3.0))
+        t0 = time.monotonic()
+        mare_call.close()
+        tc.join(timeout=2.0)
+        self.assertFalse(tc.is_alive(), "call() hung after close() from another thread")
+        self.assertLess(time.monotonic() - t0, 2.0)
+        self.assertEqual(len(call_err), 1)
+        self.assertIsInstance(call_err[0], TransportClosedError)
+
+        # 2. Close during run()
+        entered_run = threading.Event()
+        mare_run = sync.from_transport(lambda: make_slow_server(entered_run))
+        session_run = mare_run.start_session()
+        run_err: list[BaseException] = []
+
+        def do_run() -> None:
+            try:
+                session_run.run("hang")
+            except BaseException as exc:
+                run_err.append(exc)
+
+        tr = threading.Thread(target=do_run, daemon=True)
+        tr.start()
+        self.assertTrue(entered_run.wait(timeout=3.0))
+        time.sleep(0.05)
+        t0 = time.monotonic()
+        mare_run.close()
+        tr.join(timeout=2.0)
+        self.assertFalse(tr.is_alive(), "run() hung after close() from another thread")
+        self.assertLess(time.monotonic() - t0, 2.0)
+        self.assertEqual(len(run_err), 1)
+        self.assertIsInstance(run_err[0], TransportClosedError)
+
+        # 3. Close during turn iteration
+        entered_iter = threading.Event()
+        mare_iter = sync.from_transport(lambda: make_slow_server(entered_iter))
+        session_iter = mare_iter.start_session()
+        turn = session_iter.stream("hang")
+        self.assertTrue(entered_iter.wait(timeout=3.0))
+        iter_err: list[BaseException] = []
+
+        def do_iter() -> None:
+            try:
+                with iter(turn) as it:
+                    for _ in it:
+                        pass
+            except BaseException as exc:
+                iter_err.append(exc)
+
+        ti = threading.Thread(target=do_iter, daemon=True)
+        ti.start()
+        time.sleep(0.05)
+        t0 = time.monotonic()
+        mare_iter.close()
+        ti.join(timeout=2.0)
+        self.assertFalse(ti.is_alive(), "iteration hung after close() from another thread")
+        self.assertLess(time.monotonic() - t0, 2.0)
+        self.assertEqual(len(iter_err), 1)
+        self.assertIsInstance(iter_err[0], TransportClosedError)
+
+    def test_base_exception_in_tools_and_handlers_ends_only_that_call(self) -> None:
+        srv_box: list[FakeServer] = []
+
+        def factory() -> FakeServer:
+            next_reg = 1
+
+            def handler(req: dict[str, Any], srv: FakeServer) -> Any:
+                nonlocal next_reg
+                method = req.get("method")
+                if method == "initialize":
+                    srv.methods = [
+                        *srv.methods,
+                        "tools.register",
+                        "hooks.subscribe",
+                        "registrations.release",
+                    ]
+                    return srv.default_handle(req)
+                if method in ("tools.register", "hooks.subscribe"):
+                    reg_id = f"reg-{next_reg}"
+                    next_reg += 1
+                    return {"registration_id": reg_id}
+                if method == "registrations.release":
+                    return {}
+                if method == "status.get":
+                    return {"ok": True, "echo": req.get("params")}
+                return srv.default_handle(req)
+
+            srv = FakeServer(handler)
+            srv_box.append(srv)
+            return srv
+
+        def sync_exit_approval(_req: Any, _ctx: Any) -> Any:
+            sys.exit(3)
+
+        def sync_exit_tool(_args: dict[str, Any], _ctx: Any) -> str:
+            sys.exit(3)
+
+        async def async_exit_tool(_args: dict[str, Any], _ctx: Any) -> str:
+            sys.exit(3)
+
+        def sync_exit_hook(_args: list[Any], _ctx: Any) -> Any:
+            sys.exit(3)
+
+        async def async_exit_hook(_args: list[Any], _ctx: Any) -> Any:
+            sys.exit(3)
+
+        with sync.from_transport(factory, on_approval=sync_exit_approval) as mare:
+            srv = srv_box[0]
+
+            # Sync approval handler calling sys.exit(3)
+            _, fut_ap_sync = mare._loop.run(
+                self._send_cb_async(srv, "approval.request", {"session_id": "sess-1"})
+            )
+            res_ap_sync = mare._loop.run(self._await_fut(fut_ap_sync))
+            self.assertIn("error", res_ap_sync)
+            self.assertIn("SystemExit: 3", res_ap_sync["error"]["message"])
+
+            # Sync tool calling sys.exit(3)
+            reg_sync_tool = mare.tool(
+                name="exit_sync",
+                description="sync exit",
+                side_effect="read",
+                parameters={"type": "object"},
+                execute=sync_exit_tool,
+            )
+            _, fut_t_sync = mare._loop.run(
+                self._send_cb_async(
+                    srv,
+                    "callback.call",
+                    {
+                        "registration_id": reg_sync_tool.id,
+                        "callback": "execute",
+                        "arguments": {"args": {}},
+                    },
+                )
+            )
+            res_t_sync = mare._loop.run(self._await_fut(fut_t_sync))
+            self.assertTrue(res_t_sync["result"]["is_error"], res_t_sync)
+            self.assertIn("SystemExit: 3", res_t_sync["result"]["content"])
+
+            # Async tool calling sys.exit(3)
+            reg_async_tool = mare.tool(
+                name="exit_async",
+                description="async exit",
+                side_effect="read",
+                parameters={"type": "object"},
+                execute=async_exit_tool,
+            )
+            _, fut_t_async = mare._loop.run(
+                self._send_cb_async(
+                    srv,
+                    "callback.call",
+                    {
+                        "registration_id": reg_async_tool.id,
+                        "callback": "execute",
+                        "arguments": {"args": {}},
+                    },
+                )
+            )
+            res_t_async = mare._loop.run(self._await_fut(fut_t_async))
+            self.assertTrue(res_t_async["result"]["is_error"], res_t_async)
+            self.assertIn("SystemExit: 3", res_t_async["result"]["content"])
+
+            # Sync hook calling sys.exit(3)
+            reg_sync_hook = mare.hook("tool/before", sync_exit_hook)
+            _, fut_h_sync = mare._loop.run(
+                self._send_cb_async(
+                    srv,
+                    "callback.call",
+                    {
+                        "registration_id": reg_sync_hook.id,
+                        "callback": "handle",
+                        "arguments": {"event": "tool/before", "mode": "policy", "args": []},
+                    },
+                )
+            )
+            res_h_sync = mare._loop.run(self._await_fut(fut_h_sync))
+            self.assertIn("error", res_h_sync)
+            self.assertIn("SystemExit: 3", res_h_sync["error"]["message"])
+
+            # Async hook calling sys.exit(3)
+            reg_async_hook = mare.hook("tool/before", async_exit_hook)
+            _, fut_h_async = mare._loop.run(
+                self._send_cb_async(
+                    srv,
+                    "callback.call",
+                    {
+                        "registration_id": reg_async_hook.id,
+                        "callback": "handle",
+                        "arguments": {"event": "tool/before", "mode": "policy", "args": []},
+                    },
+                )
+            )
+            res_h_async = mare._loop.run(self._await_fut(fut_h_async))
+            self.assertIn("error", res_h_async)
+            self.assertIn("SystemExit: 3", res_h_async["error"]["message"])
+
+            # Client and event loop remain healthy.
+            self.assertEqual(mare.call("status.get", {"x": 1})["ok"], True)
+
+        # Async approval handler calling sys.exit(3)
+        srv_box2: list[FakeServer] = []
+
+        def factory2() -> FakeServer:
+            srv = _make_fake_server()
+            srv_box2.append(srv)
+            return srv
+
+        async def async_exit_approval(_req: Any, _ctx: Any) -> Any:
+            sys.exit(3)
+
+        with sync.from_transport(factory2, on_approval=async_exit_approval) as mare2:
+            srv2 = srv_box2[0]
+            _, fut_ap_async = mare2._loop.run(
+                self._send_cb_async(srv2, "approval.request", {"session_id": "sess-1"})
+            )
+            res_ap_async = mare2._loop.run(self._await_fut(fut_ap_async))
+            self.assertIn("error", res_ap_async)
+            self.assertIn("SystemExit: 3", res_ap_async["error"]["message"])
+            self.assertEqual(mare2.call("status.get", {"x": 2})["ok"], True)
+
+    def test_unexpected_loop_thread_death_wakes_waiting_callers(self) -> None:
+        mare = sync.from_transport(_make_fake_server)
+        try:
+            started = threading.Event()
+            err_box: list[BaseException] = []
+
+            async def hang() -> None:
+                started.set()
+                await asyncio.sleep(10.0)
+
+            def waiter() -> None:
+                try:
+                    mare._loop.run(hang())
+                except BaseException as exc:
+                    err_box.append(exc)
+
+            t = threading.Thread(target=waiter, daemon=True)
+            t.start()
+            self.assertTrue(started.wait(timeout=2.0))
+            assert mare._loop._loop is not None
+            mare._loop._loop.call_soon_threadsafe(mare._loop._loop.stop)
+            t.join(timeout=2.0)
+            self.assertFalse(t.is_alive(), "caller hung after loop thread died")
+            self.assertEqual(len(err_box), 1)
+            self.assertIsInstance(err_box[0], TransportClosedError)
+        finally:
+            mare.close()
+
+    @staticmethod
+    async def _send_cb_async(
+        srv: FakeServer, method: str, params: dict[str, Any]
+    ) -> tuple[str | int, asyncio.Future[dict[str, Any]]]:
+        return srv.send_callback(method, params)
+
+    @staticmethod
+    async def _await_fut(fut: asyncio.Future[dict[str, Any]]) -> dict[str, Any]:
+        return await asyncio.wait_for(fut, timeout=3.0)
 
 
 if __name__ == "__main__":
