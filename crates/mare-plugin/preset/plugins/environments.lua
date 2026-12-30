@@ -57,7 +57,11 @@ return {
 			handles = {}, -- "id:generation" -> mare.Target
 			bound = nil, -- nil (local) | { id, cwd, generation, missing?, changed?, target?, kind?, bin? }
 			has_turn = false,
-			acp_env_error = nil,
+			env_error = nil,
+			startup_done = false,
+			pending_flag_id = nil,
+			pending_flag_cwd = nil,
+			pending_flag_persist = false,
 			reported_errors = {}, -- "id:generation:epoch:msg" -> true
 			config_loaded = false,
 			warnings = {},
@@ -201,14 +205,14 @@ return {
 			return ensure_binding().use(id, cwd)
 		end
 
-		function service.resolve(_, _, id)
+		function service.resolve(_, _, id, cancel)
 			if (id == nil or id == "local") and not state.bound then
 				return mare.target.localhost()
 			end
 			if id == "local" then
 				return mare.target.localhost()
 			end
-			return ensure_context().resolve(id)
+			return ensure_context().resolve(id, cancel)
 		end
 
 		function service.child_binding(_, _)
@@ -245,10 +249,10 @@ return {
 			state.has_turn = true
 		end)
 
-		-- On ACP, refuse `--env` / `--env-cwd` in request/ready too (in addition to ACP session/new).
+		-- Refuse requests whenever a requested --env / --env-cwd flag could not be honoured.
 		ctx.policy:voter("request/ready", function()
-			if state.acp_env_error then
-				return { decision = "deny", reason = state.acp_env_error }
+			if state.env_error then
+				return { decision = "deny", reason = state.env_error }
 			end
 			return { decision = "allow" }
 		end)
@@ -259,6 +263,11 @@ return {
 			if state.cfg.bound or has_any_env_config() or has_binding_records() then
 				ensure_binding().init()
 			end
+		end)
+
+		-- Finalize any deferred plugin-declared environment check once startup completes.
+		ctx:on_ready(function()
+			ensure_binding().on_startup_ready()
 		end)
 
 		-- Context section (order 10000, runtime = true): hidden when unbound (local).

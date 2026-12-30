@@ -26,6 +26,20 @@ return function(state, ensure_declare)
 		end
 	end
 
+	local function set_env_error(msg, emit_notice)
+		state.env_error = msg
+		if emit_notice ~= false then
+			notify(msg, "error")
+		end
+	end
+
+	local function clear_env_error()
+		state.env_error = nil
+		state.pending_flag_id = nil
+		state.pending_flag_cwd = nil
+		state.pending_flag_persist = false
+	end
+
 	local function handle_key(id, generation)
 		return id .. ":" .. generation
 	end
@@ -101,12 +115,13 @@ return function(state, ensure_declare)
 				error = ("Environment %q is no longer configured."):format(id),
 				error_code = "ENV_NOT_DECLARED",
 			}
-			if opts.persist then
+			if opts.persist and not opts.defer_missing then
 				persist_binding(b)
 			end
 			invalidate_tools_and_context()
 			emit_bound(b)
-			if opts.notice ~= false then
+			if opts.notice ~= false and not opts.defer_missing then
+				b.notified_missing = true
 				notify(
 					("This session is bound to %s, which is no longer configured. Target-aware tools will refuse to run until it is restored."):format(
 						id
@@ -195,24 +210,23 @@ return function(state, ensure_declare)
 		local cwd_flag = mare.flags and mare.flags.get("env-cwd") or nil
 
 		if cwd_flag ~= nil and env_flag == nil then
-			notify("--env-cwd requires --env", "error")
-			state.acp_env_error = origin == "acp" and ACP_REFUSAL or nil
+			set_env_error(origin == "acp" and ACP_REFUSAL or "--env-cwd requires --env")
 			clear_binding()
 			return
 		end
 		if env_flag ~= nil then
 			if origin == "acp" then
-				state.acp_env_error = ACP_REFUSAL
-				notify(ACP_REFUSAL, "error")
+				set_env_error(ACP_REFUSAL)
 				clear_binding()
 				return
 			end
 			if origin ~= nil and not origin_allows_binding(origin) then
-				notify(("--env cannot be used with %s sessions: staying local"):format(origin), "warning")
+				set_env_error(("--env cannot be used with %s sessions"):format(origin))
 				clear_binding()
 				return
 			end
 			if env_flag == "local" then
+				clear_env_error()
 				clear_binding()
 				if persist then
 					persist_binding(nil)
@@ -221,20 +235,34 @@ return function(state, ensure_declare)
 			end
 			local cwd = cwd_flag
 			if cwd ~= nil and not declare.is_abs_posix(cwd) then
-				notify(("--env-cwd %q must be an absolute POSIX path"):format(tostring(cwd)), "error")
+				set_env_error(("--env-cwd %q must be an absolute POSIX path"):format(tostring(cwd)))
 				clear_binding()
 				return
 			end
+			if not declare.get(env_flag) then
+				if not state.startup_done then
+					state.pending_flag_id = env_flag
+					state.pending_flag_cwd = cwd
+					state.pending_flag_persist = persist
+					apply_remote_binding(env_flag, cwd, nil, { persist = false, defer_missing = true, notice = false })
+					return
+				end
+				clear_binding()
+				set_env_error(("Environment %q is not declared."):format(env_flag))
+				return
+			end
+			clear_env_error()
 			apply_remote_binding(env_flag, cwd, nil, { persist = persist })
 			return
 		end
+		clear_env_error()
 		if origin == nil or not origin_allows_binding(origin) then
 			clear_binding()
 			return
 		end
 		local def_id = state.effective_default
 		if type(def_id) == "string" and def_id ~= "" and def_id ~= "local" then
-			apply_remote_binding(def_id, nil, nil, { persist = persist })
+			apply_remote_binding(def_id, nil, nil, { persist = persist, defer_missing = not state.startup_done })
 		else
 			clear_binding()
 		end
@@ -264,6 +292,61 @@ return function(state, ensure_declare)
 		return true
 	end
 
+	local function session_has_messages(info)
+		if not info or (info.count or 0) == 0 then
+			return false
+		end
+		local session = state.svc.session
+		if not (session and session.entries) then
+			return false
+		end
+		local ok, entries = pcall(session.entries, session)
+		if not ok or type(entries) ~= "table" then
+			return false
+		end
+		for i = 1, #entries do
+			local e = entries[i]
+			if type(e) == "table" and e.type == "message" then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function check_flag_against_existing(rec, info)
+		local env_flag = mare.flags and mare.flags.get("env") or nil
+		local cwd_flag = mare.flags and mare.flags.get("env-cwd") or nil
+		if cwd_flag ~= nil and env_flag == nil then
+			set_env_error(session_origin() == "acp" and ACP_REFUSAL or "--env-cwd requires --env")
+			return false
+		end
+		if env_flag == nil then
+			clear_env_error()
+			return true
+		end
+		local origin = session_origin()
+		if origin == "acp" then
+			set_env_error(ACP_REFUSAL)
+			return false
+		end
+		if origin ~= nil and not origin_allows_binding(origin) then
+			set_env_error(("--env cannot be used with %s sessions"):format(origin))
+			return false
+		end
+		if cwd_flag ~= nil and not ensure_declare().is_abs_posix(cwd_flag) then
+			set_env_error(("--env-cwd %q must be an absolute POSIX path"):format(tostring(cwd_flag)))
+			return false
+		end
+		local existing_id = rec and rec.id or "local"
+		local has_turns = session_has_messages(info)
+		if (rec or has_turns) and env_flag ~= existing_id then
+			set_env_error(("Cannot use --env %s on a resumed session bound to %s."):format(env_flag, existing_id))
+			return false
+		end
+		clear_env_error()
+		return true
+	end
+
 	local function init()
 		local declare = ensure_declare()
 		declare.load_config()
@@ -273,13 +356,15 @@ return function(state, ensure_declare)
 			end
 		end
 		local rec = latest_binding_record()
+		local info = session_info()
 		if rec then
-			apply_record(rec, { persist = false })
+			check_flag_against_existing(rec, info)
+			apply_record(rec, { persist = false, defer_missing = not state.startup_done })
 			return
 		end
-		local info = session_info()
-		if info and (info.message_count or 0) > 0 then
+		if session_has_messages(info) then
 			state.has_turn = true
+			check_flag_against_existing(nil, info)
 			clear_binding()
 			return
 		end
@@ -289,37 +374,98 @@ return function(state, ensure_declare)
 	local function on_event(reason, _ev)
 		if reason == "loaded" or reason == "resume" then
 			local info = session_info()
-			state.has_turn = (info and (info.message_count or 0) > 0) or false
+			state.has_turn = session_has_messages(info)
 			if mare.mode == "child" and bind_child_from_config() then
 				return
 			end
 			local rec = latest_binding_record()
 			if rec then
-				apply_record(rec, { persist = false })
+				check_flag_against_existing(rec, info)
+				apply_record(rec, { persist = false, defer_missing = not state.startup_done })
+			elseif reason == "loaded" and not state.has_turn then
+				bind_from_flags_or_default(info ~= nil)
 			else
+				check_flag_against_existing(nil, info)
 				clear_binding()
 			end
 		elseif reason == "fork" then
 			local rec = latest_binding_record()
 			if rec then
-				apply_record(rec, { persist = false })
+				apply_record(rec, { persist = false, defer_missing = not state.startup_done })
 			elseif state.bound then
 				persist_binding(state.bound)
 			end
 		elseif reason == "new" then
 			state.has_turn = false
+			clear_env_error()
 			-- `/new` keeps the current binding (and persists it into the new session).
 			if state.bound then
-				persist_binding(state.bound)
-				if state.bound.target then
-					local decl = ensure_declare().get(state.bound.id)
-					if decl then
-						state.ensure_context().start_background_open(decl, state.bound.target)
+				if state.bound.missing then
+					apply_remote_binding(state.bound.id, state.bound.cwd, state.bound.generation, { persist = true })
+				else
+					persist_binding(state.bound)
+					if state.bound.target then
+						local decl = ensure_declare().get(state.bound.id)
+						if decl then
+							state.ensure_context().start_background_open(decl, state.bound.target)
+						end
 					end
 				end
 			else
 				bind_from_flags_or_default(true)
 			end
+		end
+	end
+
+	local function on_decl_changed(id, change)
+		if change == "added" then
+			if state.pending_flag_id == id then
+				local cwd, persist = state.pending_flag_cwd, state.pending_flag_persist
+				clear_env_error()
+				apply_remote_binding(id, cwd, nil, { persist = persist })
+			elseif state.bound and state.bound.id == id and state.bound.missing then
+				apply_remote_binding(id, state.bound.cwd, nil, { persist = false })
+			elseif not state.bound and not state.has_turn and not state.env_error and state.effective_default == id then
+				local info = session_info()
+				if origin_allows_binding(session_origin()) then
+					apply_remote_binding(id, nil, nil, { persist = info ~= nil })
+				end
+			end
+		elseif change == "removed" then
+			if state.bound and state.bound.id == id then
+				apply_remote_binding(id, state.bound.cwd, state.bound.generation, {
+					persist = false,
+					defer_missing = not state.startup_done,
+				})
+			end
+		end
+	end
+
+	local function on_startup_ready()
+		state.startup_done = true
+		if state.pending_flag_id then
+			local id = state.pending_flag_id
+			local cwd, persist = state.pending_flag_cwd, state.pending_flag_persist
+			if ensure_declare().get(id) then
+				clear_env_error()
+				apply_remote_binding(id, cwd, nil, { persist = persist })
+			else
+				state.pending_flag_id = nil
+				state.pending_flag_cwd = nil
+				state.pending_flag_persist = false
+				clear_binding()
+				set_env_error(("Environment %q is not declared."):format(id))
+			end
+			return
+		end
+		if state.bound and state.bound.missing and not state.bound.notified_missing then
+			state.bound.notified_missing = true
+			notify(
+				("This session is bound to %s, which is no longer configured. Target-aware tools will refuse to run until it is restored."):format(
+					state.bound.id
+				),
+				"warning"
+			)
 		end
 	end
 
@@ -362,6 +508,9 @@ return function(state, ensure_declare)
 			local d = decls[id]
 			local h = state.handles[handle_key(d.id, d.generation)]
 			local status = h and select(1, h:status()) or "idle"
+			if status == "idle" and h and state.open_target == h and state.open_active then
+				status = "connecting"
+			end
 			local info = h and h:info() or nil
 			out[#out + 1] = {
 				env_id = d.id,
@@ -388,7 +537,7 @@ return function(state, ensure_declare)
 
 	local function use(id, cwd)
 		local info = session_info()
-		if state.has_turn or (info and (info.message_count or 0) > 0) then
+		if state.has_turn or session_has_messages(info) then
 			return nil, "Cannot switch execution environment after the first turn."
 		end
 		local origin = session_origin()
@@ -396,6 +545,7 @@ return function(state, ensure_declare)
 			return nil, ("Cannot bind environment in a %s session."):format(origin)
 		end
 		if id == "local" then
+			clear_env_error()
 			clear_binding()
 			persist_binding(nil)
 			return true
@@ -408,6 +558,7 @@ return function(state, ensure_declare)
 		if cwd ~= nil and not declare.is_abs_posix(cwd) then
 			return nil, ("cwd must be an absolute POSIX path: %s"):format(tostring(cwd))
 		end
+		clear_env_error()
 		apply_remote_binding(id, cwd, nil, { persist = true })
 		return true
 	end
@@ -448,6 +599,8 @@ return function(state, ensure_declare)
 	return {
 		init = init,
 		on_event = on_event,
+		on_decl_changed = on_decl_changed,
+		on_startup_ready = on_startup_ready,
 		current = current,
 		list = list,
 		use = use,

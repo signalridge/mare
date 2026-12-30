@@ -133,7 +133,7 @@ return function(D, projection)
 			end
 		end
 		local env_refusal, remote_target, target_pin =
-			target_mod.prepare_guard(D.svc.environments, def, call.name, info)
+			target_mod.prepare_guard(D.svc.environments, def, call.name, info, run_cancel)
 		if env_refusal then
 			return env_refusal
 		end

@@ -116,7 +116,7 @@ end
 
 --- Resolve and open the bound remote target for a target-aware tool call.
 --- Returns `target, nil` on success or `nil, tool_result_error` on failure.
-function M.resolve_remote(envs, binding)
+function M.resolve_remote(envs, binding, cancel)
 	if not (envs and envs.resolve) then
 		return nil,
 			{
@@ -126,17 +126,28 @@ function M.resolve_remote(envs, binding)
 				is_error = true,
 				error_code = "ENV_NOT_DECLARED",
 				refused = true,
+				_mare_not_denied = true,
 			}
 	end
-	local target, err, code = envs:resolve()
+	local target, err, code = envs:resolve(nil, cancel)
 	if not target then
 		local err_code = code or "ENV_OFFLINE"
+		if err_code == "CANCELLED" then
+			return nil, {
+				content = "Tool call cancelled",
+				is_error = true,
+				cancelled = true,
+			}
+		end
+		local not_denied = (err_code == "ENV_OFFLINE" or err_code == "ENV_EXECUTOR_MISSING" or err_code == "ENV_LOST")
+			or nil
 		return nil,
 			{
 				content = tostring(err or ("Could not reach " .. binding.env_id)),
 				is_error = true,
 				error_code = err_code,
 				refused = true,
+				_mare_not_denied = not_denied,
 			}
 	end
 	return target, nil
@@ -173,7 +184,7 @@ end
 --- before approval, resolves the remote target for target-aware tools, and marks remote calls
 --- unconfined with `info.environment = binding.id` (P2a: no remote sandbox yet).
 --- Returns `refusal_or_nil, remote_target_or_nil, pin_or_nil`.
-function M.prepare_guard(envs, def, call_name, info)
+function M.prepare_guard(envs, def, call_name, info, cancel)
 	local binding = M.active_binding(envs)
 	if not binding then
 		return nil, nil, nil
@@ -183,7 +194,7 @@ function M.prepare_guard(envs, def, call_name, info)
 		return M.unsupported_error(call_name, binding), nil, nil
 	end
 	if class == "target" then
-		local target, err = M.resolve_remote(envs, binding)
+		local target, err = M.resolve_remote(envs, binding, cancel)
 		if not target then
 			return err, nil, nil
 		end

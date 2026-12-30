@@ -15,7 +15,10 @@ return function(state, ensure_declare, _ensure_binding)
 		elseif code == "ENV_CHANGED" then
 			return ("%s's configuration changed after this call was approved. Call the tool again."):format(id)
 		elseif code == "ENV_EXECUTOR_MISSING" then
-			return ("mare could not be started on %s at %s."):format(id, bin or "~/.local/bin/mare")
+			if bin then
+				return ("mare could not be started on %s at %s."):format(id, bin)
+			end
+			return ("mare could not be started on %s."):format(id)
 		elseif code == "ENV_LOST" then
 			return ("The connection to %s dropped while this call was running, so it may or may not have taken effect. Check its result on %s before repeating it."):format(
 				id,
@@ -39,12 +42,19 @@ return function(state, ensure_declare, _ensure_binding)
 		state.reported_errors[key] = true
 		local msg
 		if code == "ENV_EXECUTOR_MISSING" then
-			msg = ("mare could not be started on %s at %s (%s). Install mare on %s or set `bin` in its declaration."):format(
-				decl.id,
-				decl.bin or "~/.local/bin/mare",
-				tostring(err or "executor missing"),
-				decl.id
-			)
+			if decl.bin then
+				msg = ("mare could not be started on %s at %s (%s). Install mare on %s or set `bin` in its declaration."):format(
+					decl.id,
+					decl.bin,
+					tostring(err or "executor missing"),
+					decl.id
+				)
+			else
+				msg = ("mare could not be started on %s (%s). Check the environment's command declaration."):format(
+					decl.id,
+					tostring(err or "executor missing")
+				)
+			end
 		else
 			msg = ("Could not connect to %s: %s."):format(decl.id, tostring(err or "offline"))
 		end
@@ -112,6 +122,9 @@ return function(state, ensure_declare, _ensure_binding)
 		state.open_cancel = tok
 		state.open_target = target
 		state.open_active = true
+		if state.bound and state.bound.id == decl.id and state.bound.generation == decl.generation and st == "idle" then
+			state.snap = { status = "connecting", info = target:info() }
+		end
 		ctx:spawn(function()
 			local timeout_ms = state.effective_timeout_ms or 30000
 			local info, err, code
@@ -133,10 +146,10 @@ return function(state, ensure_declare, _ensure_binding)
 				if info and which == 1 and not timed_out then
 					state.snap = { status = "ready", info = info }
 					invalidate_context()
-					emit_changed(decl, target, "ready", nil)
 				else
 					local final_code = timed_out and "ENV_OFFLINE" or (code or "ENV_OFFLINE")
 					local final_err = timed_out and ("connection timed out after %dms"):format(timeout_ms) or err
+					local prev_status = target:status()
 					state.snap = {
 						status = "lost",
 						info = target:info(),
@@ -145,13 +158,16 @@ return function(state, ensure_declare, _ensure_binding)
 					}
 					invalidate_context()
 					report_open_failure(decl, target, final_err, final_code)
-					emit_changed(decl, target, "lost", final_err)
+					-- watch_target's on_status already emits for target-driven transitions; only emit on local timeout.
+					if timed_out and prev_status ~= "lost" then
+						emit_changed(decl, target, "lost", final_err)
+					end
 				end
 			end
 		end)
 	end
 
-	local function resolve(id)
+	local function resolve(id, cancel)
 		local b = state.bound
 		if not b then
 			if id == nil or id == "local" then
@@ -183,19 +199,42 @@ return function(state, ensure_declare, _ensure_binding)
 		if st == "ready" then
 			return target
 		end
-		-- Wait for the open (bounded by connect_timeout_ms).
+		if cancel and cancel:is_cancelled() then
+			return nil, "Tool call cancelled", "CANCELLED"
+		end
+		-- Wait for the open (bounded by connect_timeout_ms and caller cancel token).
 		local timeout_ms = state.effective_timeout_ms or 30000
 		local tok = mare.task.token()
 		local info, err, code
 		local timed_out = false
-		local which = mare.task.select(function()
-			info, err, code = target:open({ cancel = tok })
-		end, function()
-			if mare.task.sleep(timeout_ms, tok) then
-				timed_out = true
+		local cancelled = false
+		local which
+		if cancel then
+			which = mare.task.select(function()
+				info, err, code = target:open({ cancel = tok })
+			end, function()
+				if mare.task.sleep(timeout_ms, tok) then
+					timed_out = true
+					tok:cancel()
+				end
+			end, function()
+				cancel:wait()
+				cancelled = true
 				tok:cancel()
-			end
-		end)
+			end)
+		else
+			which = mare.task.select(function()
+				info, err, code = target:open({ cancel = tok })
+			end, function()
+				if mare.task.sleep(timeout_ms, tok) then
+					timed_out = true
+					tok:cancel()
+				end
+			end)
+		end
+		if cancelled or (cancel and cancel:is_cancelled()) then
+			return nil, "Tool call cancelled", "CANCELLED"
+		end
 		if info and which == 1 and not timed_out then
 			state.snap = { status = "ready", info = info }
 			return target

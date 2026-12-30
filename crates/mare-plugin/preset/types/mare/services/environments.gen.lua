@@ -23,12 +23,13 @@ function M:declare(env_id, decl) end
 ---@return {current: boolean, cwd: string, env_id: string, executor_version?: string, fingerprint: string, kind: string, status: string, [string]: any}[]
 function M:list() end
 
---- Open (if needed, bounded by connect_timeout_ms) and return the target handle for `env_id` or the current binding.
+--- Open (if needed, bounded by connect_timeout_ms and optional cancel token) and return the target handle for `env_id` or the current binding.
 ---@param env_id? string
+---@param cancel? mare.Token
 ---@return mare.Target|nil
 ---@return string?
 ---@return string?
-function M:resolve(env_id) end
+function M:resolve(env_id, cancel) end
 
 --- Return the prefetched facts (`info`, `instructions`, `skills`, `status`) for the bound environment.
 ---@return {info?: mare.TargetInfo, instructions?: table[], skills?: table[], status: string, error?: string, error_code?: string}

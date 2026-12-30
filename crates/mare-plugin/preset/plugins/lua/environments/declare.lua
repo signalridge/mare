@@ -184,12 +184,14 @@ local function lower_command(cmd, args, bin)
 			argv[#argv + 1] = v
 		end
 	end
+	local appended = false
 	if not has_exec_server_arg(argv) then
 		argv[#argv + 1] = bin
 		argv[#argv + 1] = "exec-server"
 		argv[#argv + 1] = "--stdio"
+		appended = true
 	end
-	return argv
+	return argv, nil, appended
 end
 
 local function normalize_decl(id, raw, source)
@@ -232,16 +234,18 @@ local function normalize_decl(id, raw, source)
 	if kinds ~= 1 then
 		return nil, ("environment %q: declare exactly one of ssh, docker, or command"):format(id)
 	end
-	local kind, argv, lerr
+	local kind, argv, lerr, appended
 	if raw.ssh ~= nil then
 		kind = "ssh"
 		argv, lerr = lower_ssh(raw.ssh, bin)
+		appended = true
 	elseif raw.docker ~= nil then
 		kind = "docker"
 		argv, lerr = lower_docker(raw.docker, raw.docker_context, bin)
+		appended = true
 	else
 		kind = "command"
-		argv, lerr = lower_command(raw.command, raw.args, bin)
+		argv, lerr, appended = lower_command(raw.command, raw.args, bin)
 	end
 	if not argv then
 		return nil, ("environment %q: %s"):format(id, lerr)
@@ -252,7 +256,7 @@ local function normalize_decl(id, raw, source)
 		kind = kind,
 		argv = argv,
 		cwd = raw.cwd,
-		bin = bin,
+		bin = appended and bin or nil,
 		sandbox = sandbox,
 		env = env,
 		generation = generation,
@@ -412,12 +416,18 @@ return function(state)
 		end
 		decls[id] = decl
 		state.plugin_decls[id] = decl
+		if state.ensure_binding then
+			state.ensure_binding().on_decl_changed(id, "added")
+		end
 		return function()
 			if state.plugin_decls[id] == decl then
 				state.plugin_decls[id] = nil
 			end
 			if state.decls and state.decls[id] == decl then
 				state.decls[id] = nil
+			end
+			if state.ensure_binding then
+				state.ensure_binding().on_decl_changed(id, "removed")
 			end
 		end
 	end

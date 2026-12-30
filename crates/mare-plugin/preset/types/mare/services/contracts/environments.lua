@@ -80,12 +80,14 @@ return {
 				lua_result = { "true|nil", "string?" },
 			},
 			resolve = {
-				doc = "Open (if needed, bounded by connect_timeout_ms) and return the target handle for `env_id` or the current binding.",
+				doc = "Open (if needed, bounded by connect_timeout_ms and optional cancel token) and return the target handle for `env_id` or the current binding.",
 				lua_unchecked = true,
 				params = object({
 					env_id = string,
+					cancel = object({}, nil, true),
 				}),
-				order = { "env_id" },
+				order = { "env_id", "cancel" },
+				lua = { cancel = "mare.Token?" },
 				result = object({}, nil, true),
 				lua_result = { "mare.Target|nil", "string?", "string?" },
 			},

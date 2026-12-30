@@ -58,6 +58,26 @@ return function(_state, _ensure_declare, ensure_binding, ensure_context)
 		end
 	end
 
+	local function show_table(text)
+		if mare.ui and mare.ui.connected and mare.ui.connected() and mare.ui.overlay then
+			local lines = {}
+			local in_note = false
+			for line in (text .. "\n"):gmatch("(.-)\n") do
+				if line == "" then
+					in_note = true
+					lines[#lines + 1] = ui.Gap()
+				elseif in_note then
+					lines[#lines + 1] = ui.Paragraph(ui.Line({ ui.Span(line) }))
+				else
+					lines[#lines + 1] = ui.Line({ ui.Span(line) })
+				end
+			end
+			pcall(mare.ui.overlay, "Environments", ui.Lines(lines))
+		else
+			show(text, "info")
+		end
+	end
+
 	local function run(raw_args)
 		local trimmed = tostring(raw_args or ""):match("^%s*(.-)%s*$")
 		local parts = {}
@@ -69,14 +89,19 @@ return function(_state, _ensure_declare, ensure_binding, ensure_context)
 		if cmd == "list" or cmd == "status" then
 			local cur = binding.current()
 			local current_id = (cur and cur.env_id ~= "local") and cur.env_id or nil
-			local text = format_table(binding.list(), current_id)
+			local rows = binding.list()
+			local text = format_table(rows, current_id)
 			if cmd == "status" and current_id then
 				local snap = ensure_context().snapshot()
 				if snap.error then
 					text = text .. "\nLast error: " .. tostring(snap.error)
 				end
 			end
-			show(text, "info")
+			if #rows == 0 and current_id == nil then
+				show(text, "info")
+			else
+				show_table(text)
+			end
 			return text
 		elseif cmd == "use" then
 			local id = parts[2]

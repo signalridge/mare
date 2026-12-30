@@ -203,7 +203,7 @@
 | `ctx.environments:current()` | Return the session's current environment binding and target handle (`local` when unbound). |
 | `ctx.environments:declare(env_id, decl)` | Declare a remote execution environment for this VM; returns an owner-scoped disposer. |
 | `ctx.environments:list()` | List declared environments with their cwd, status, fingerprint, and current flag. |
-| `ctx.environments:resolve(env_id)` | Open (if needed, bounded by connect_timeout_ms) and return the target handle for `env_id` or the current binding. |
+| `ctx.environments:resolve(env_id, cancel)` | Open (if needed, bounded by connect_timeout_ms and optional cancel token) and return the target handle for `env_id` or the current binding. |
 | `ctx.environments:snapshot()` | Return the prefetched facts (`info`, `instructions`, `skills`, `status`) for the bound environment. |
 | `ctx.environments:use(env_id, cwd)` | Bind the current session to `env_id` (with optional `cwd`) before the first turn. |
 

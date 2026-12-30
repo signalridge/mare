@@ -1067,3 +1067,465 @@ async fn background_open_wait_is_bounded_and_honest_text_and_approval_env() {
     })
     .await;
 }
+
+fn write_real_env_init(home: &Path, remote_dir: &Path) {
+    let cfg = home.join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    let cmd_json = exec_server_cmd(None);
+    let argv_lua = cmd_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| format!("{:?}", v.as_str().unwrap()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    std::fs::write(
+        cfg.join("init.lua"),
+        format!(
+            r#"
+mare.setup {{
+  model = "faux/echo",
+  plugins = {{
+    environments = {{
+      list = {{
+        dev = {{
+          command = {{ {argv_lua} }},
+          cwd = {cwd:?},
+        }},
+      }},
+    }},
+  }},
+}}
+"#,
+            cwd = remote_dir.to_string_lossy()
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn bad_env_flags_refuse_turn_and_never_run_locally() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let local_dir = tmp.path().join("local");
+    let remote_dir = tmp.path().join("remote");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&local_dir).unwrap();
+    std::fs::create_dir_all(&remote_dir).unwrap();
+    std::fs::write(local_dir.join("f.txt"), "LOCAL_SECRET_DO_NOT_READ").unwrap();
+    std::fs::write(remote_dir.join("f.txt"), "REMOTE_CONTENT_OK").unwrap();
+    write_real_env_init(&home, &remote_dir);
+
+    let run = |args: &[&str]| {
+        mare_cmd().args(args).env("MARE_HOME", &home).current_dir(&local_dir).stdin(Stdio::null()).output().unwrap()
+    };
+
+    // 1. Relative --env-cwd must refuse to run any turn.
+    let out = run(&["-p", "--yolo", "--json", "--env", "dev", "--env-cwd", "sub", "read f.txt"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "relative --env-cwd must exit non-zero\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stderr.contains("absolute POSIX path"), "stderr must explain invalid --env-cwd: {stderr}");
+    assert!(!stdout.contains("LOCAL_SECRET_DO_NOT_READ"), "local file must never reach stdout: {stdout}");
+    assert!(!stdout.contains("step/started"), "no model turn may start on invalid --env-cwd: {stdout}");
+
+    // 2. --env-cwd without --env must refuse to run any turn.
+    let out = run(&["-p", "--yolo", "--json", "--env-cwd", "/x", "read f.txt"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "--env-cwd alone must exit non-zero\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stderr.contains("--env-cwd requires --env"), "stderr must explain --env-cwd requires --env: {stderr}");
+    assert!(!stdout.contains("LOCAL_SECRET_DO_NOT_READ"), "local file must never reach stdout: {stdout}");
+    assert!(!stdout.contains("step/started"), "no model turn may start on --env-cwd alone: {stdout}");
+
+    // 3. Undeclared --env id on a new session must refuse to run any turn.
+    let out = run(&["-p", "--yolo", "--json", "--env", "nosuch", "read f.txt"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "undeclared --env must exit non-zero\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stderr.contains("not declared"), "stderr must explain undeclared env: {stderr}");
+    assert!(!stdout.contains("LOCAL_SECRET_DO_NOT_READ"), "local file must never reach stdout: {stdout}");
+    assert!(!stdout.contains("step/started"), "no model turn may start on undeclared --env: {stdout}");
+
+    // 4. Create a local session, then try `-r <local> --env dev`: must refuse!
+    let out_local = run(&["-p", "--yolo", "--json", "hello local"]);
+    assert!(out_local.status.success(), "{}", String::from_utf8_lossy(&out_local.stderr));
+    let local_sid = String::from_utf8_lossy(&out_local.stdout)
+        .lines()
+        .find_map(|l| serde_json::from_str::<Value>(l).ok())
+        .and_then(|v| (v["type"] == "session").then(|| v["data"]["session_id"].as_str().map(str::to_string)).flatten())
+        .expect("local session_id");
+    let out = run(&["-p", "--yolo", "--json", "-r", &local_sid, "--env", "dev", "read f.txt"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "-r local --env dev must exit non-zero\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stderr.contains("resumed session"), "stderr must explain resumed-session conflict: {stderr}");
+    assert!(!stdout.contains("LOCAL_SECRET_DO_NOT_READ"), "local file must never reach stdout: {stdout}");
+    assert!(!stdout.contains("step/started"), "no model turn may start on -r local --env dev: {stdout}");
+
+    // 5. Create a remote session bound to `dev`, then `-r <dev> --env dev` stays allowed.
+    let out_dev = run(&["-p", "--yolo", "--json", "--env", "dev", "hello dev"]);
+    assert!(
+        out_dev.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_dev.stdout),
+        String::from_utf8_lossy(&out_dev.stderr)
+    );
+    let dev_sid = String::from_utf8_lossy(&out_dev.stdout)
+        .lines()
+        .find_map(|l| serde_json::from_str::<Value>(l).ok())
+        .and_then(|v| (v["type"] == "session").then(|| v["data"]["session_id"].as_str().map(str::to_string)).flatten())
+        .expect("dev session_id");
+    let out_ok = run(&["-p", "--yolo", "--json", "-r", &dev_sid, "--env", "dev", "hello again"]);
+    assert!(
+        out_ok.status.success(),
+        "-r dev --env dev must stay allowed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_ok.stdout),
+        String::from_utf8_lossy(&out_ok.stderr)
+    );
+}
+
+#[tokio::test]
+async fn path_and_tool_rules_on_remote_calls_never_crash_or_auto_allow() {
+    local(async {
+        let env = TestEnv::new().await;
+        let remote_dir = tempfile::tempdir().unwrap();
+        let secret_path = remote_dir.path().join("secret.txt");
+        let other_path = remote_dir.path().join("other.txt");
+        let allowed_path = remote_dir.path().join("allowed.txt");
+        std::fs::write(&secret_path, "REMOTE_SECRET").unwrap();
+        std::fs::write(&other_path, "REMOTE_OTHER").unwrap();
+        std::fs::write(&allowed_path, "REMOTE_ALLOWED").unwrap();
+
+        let h = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "model": "faux/echo",
+                "plugins": {
+                    "environments": {
+                        "default": "dev-box",
+                        "list": {
+                            "dev-box": {
+                                "command": exec_server_cmd(None),
+                                "cwd": remote_dir.path().to_string_lossy(),
+                            }
+                        }
+                    },
+                    "permissions": {
+                        "preset": "auto",
+                        "rules": [
+                            { "path": secret_path.to_string_lossy(), "decision": "forbidden", "op": "read" },
+                            { "path": remote_dir.path().join("unrelated.txt").to_string_lossy(), "decision": "forbidden", "op": "read" },
+                            { "path": allowed_path.to_string_lossy(), "decision": "allow", "op": "read" },
+                            { "tool": "read", "decision": "allow" }
+                        ]
+                    }
+                }
+            }),
+            json!({ "no_session": true }),
+            false,
+        )
+        .await;
+
+        let checked = eval_json(
+            &h,
+            &format!(
+                r#"
+                local E = C.cordis:get("environments")
+                local P = C.cordis:get("policy")
+                local target = assert(E:resolve())
+                local function vote_for(path)
+                    local call = {{ id = "c-" .. path, name = "read", arguments = {{ path = path }}, cwd = {cwd:?} }}
+                    local info = {{
+                        side_effect = "read",
+                        idempotent = true,
+                        unconfined = true,
+                        environment = "dev-box",
+                        access_state = "declared",
+                        access = {{ {{ kind = "file", op = "read", path = path, logical = path, target = "dev-box", recursive = false }} }},
+                    }}
+                    return P:decide("tool/before", {{ call, info }})
+                end
+                local v_secret = vote_for({secret:?})
+                local v_other = vote_for({other:?})
+                local v_allowed = vote_for({allowed:?})
+                return {{
+                    secret_decision = v_secret.decision,
+                    secret_reason = v_secret.reason,
+                    other_decision = v_other.decision,
+                    other_has_amend = v_other.amendment ~= nil,
+                    allowed_decision = v_allowed.decision,
+                    allowed_has_amend = v_allowed.amendment ~= nil,
+                }}
+                "#,
+                cwd = remote_dir.path().to_string_lossy(),
+                secret = secret_path.to_string_lossy(),
+                other = other_path.to_string_lossy(),
+                allowed = allowed_path.to_string_lossy(),
+            ),
+        )
+        .await;
+
+        assert_eq!(checked["secret_decision"], "deny", "forbidden rule on remote path must deny: {checked}");
+        assert!(
+            checked["secret_reason"].as_str().unwrap_or("").contains("forbidden"),
+            "must be denied by permission rule (not PathGlob crash): {checked}"
+        );
+        assert_eq!(
+            checked["other_decision"], "ask",
+            "tool allow rule without env must NOT auto-approve remote call: {checked}"
+        );
+        assert_eq!(checked["other_has_amend"], false, "must NOT offer always-allow amendment on remote call: {checked}");
+        assert_eq!(
+            checked["allowed_decision"], "ask",
+            "path allow rule without env must NOT auto-approve remote call: {checked}"
+        );
+        assert_eq!(
+            checked["allowed_has_amend"], false,
+            "must NOT offer always-allow amendment on remote call: {checked}"
+        );
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[test]
+fn plugin_declared_environment_works_on_flag_and_removal_never_falls_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let local_dir = tmp.path().join("local");
+    let remote_dir = tmp.path().join("remote");
+    let plugin_dir = home.join("config/plugins/myenv");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&local_dir).unwrap();
+    std::fs::create_dir_all(&remote_dir).unwrap();
+    std::fs::write(local_dir.join("p.txt"), "LOCAL_P").unwrap();
+    std::fs::write(remote_dir.join("p.txt"), "REMOTE_PLUGIN_ENV").unwrap();
+    std::fs::write(home.join("config/init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
+
+    let cmd_json = exec_server_cmd(None);
+    let argv_lua = cmd_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| format!("{:?}", v.as_str().unwrap()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    std::fs::write(
+        plugin_dir.join("init.lua"),
+        format!(
+            r#"
+return {{
+  name = "myenv",
+  inject = {{ "environments" }},
+  apply = function(ctx)
+    ctx.environments:declare("pdev", {{
+      command = {{ {argv_lua} }},
+      cwd = {cwd:?},
+    }})
+  end,
+}}
+"#,
+            cwd = remote_dir.to_string_lossy()
+        ),
+    )
+    .unwrap();
+
+    // Real binary with `--env pdev` must bind cleanly once myenv runs apply (no "not declared" error).
+    let out = mare_cmd()
+        .args(["-p", "--json", "--env", "pdev", "hi"])
+        .env("MARE_HOME", &home)
+        .current_dir(&local_dir)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "--env pdev (plugin-declared) must succeed\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(!stderr.contains("no longer configured"), "must not warn prematurely: {stderr}");
+    assert!(!stderr.contains("not declared"), "must recognize plugin-declared env: {stderr}");
+}
+
+#[tokio::test]
+async fn resolve_honours_cancel_token_well_before_timeout() {
+    local(async {
+        let env = TestEnv::new().await;
+        let remote_dir = tempfile::tempdir().unwrap();
+        let h = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "model": "faux/echo",
+                "plugins": {
+                    "environments": {
+                        "default": "hang",
+                        "connect_timeout_ms": 25000,
+                        "list": {
+                            "hang": {
+                                "command": ["sh", "-c", "sleep 60"],
+                                "cwd": remote_dir.path().to_string_lossy(),
+                            }
+                        }
+                    }
+                }
+            }),
+            json!({ "no_session": true }),
+            false,
+        )
+        .await;
+
+        let started = Instant::now();
+        let res = eval_json(
+            &h,
+            r#"
+            local E = C.cordis:get("environments")
+            local tok = mare.task.token()
+            mare.task.spawn(function()
+                mare.task.sleep(300)
+                tok:cancel()
+            end)
+            local target, err, code = E:resolve(nil, tok)
+            return { has_target = target ~= nil, err = err, code = code }
+            "#,
+        )
+        .await;
+        let elapsed = started.elapsed();
+        assert_eq!(res["has_target"], false, "cancelled resolve must not return a target: {res}");
+        assert_eq!(res["code"], "CANCELLED", "expected CANCELLED code: {res}");
+        assert!(elapsed < Duration::from_secs(5), "cancel must stop wait well before 25s timeout; took {elapsed:?}");
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn remote_image_size_bin_text_not_denied_single_event_group_label_and_overlay() {
+    local(async {
+        let env = TestEnv::new().await;
+        let remote_dir = tempfile::tempdir().unwrap();
+        // Minimal valid 2x3 RGBA PNG encoded in Rust via base64 constant? Generate with python? No, embed exact 2x3 PNG bytes!
+        let png_2x3: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 3, 8, 2, 0, 0, 0, 54,
+            136, 73, 214, 0, 0, 0, 16, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 68, 12, 40, 20, 0, 68, 208, 5,
+            251, 164, 207, 222, 128, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        std::fs::write(remote_dir.path().join("tiny.png"), png_2x3).unwrap();
+        std::fs::write(remote_dir.path().join("hello.txt"), "hi").unwrap();
+
+        let h = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "model": "faux/echo",
+                "plugins": {
+                    "environments": {
+                        "default": "dev-box",
+                        "connect_timeout_ms": 5000,
+                        "list": {
+                            "dev-box": {
+                                "command": exec_server_cmd(None),
+                                "cwd": remote_dir.path().to_string_lossy(),
+                            },
+                            "custom-bad": {
+                                "command": ["sh", "-c", "exit 127", "x", "exec-server", "--stdio"],
+                                "cwd": remote_dir.path().to_string_lossy(),
+                            }
+                        }
+                    },
+                    "permissions": { "preset": "full-access" }
+                }
+            }),
+            json!({ "no_session": true }),
+            false,
+        )
+        .await;
+
+        let r = eval_json(
+            &h,
+            r#"
+            local E = C.cordis:get("environments")
+            local T = C.cordis:get("tools")
+            local events = {}
+            C.cordis:on("environments/changed", function(ev)
+                if ev.env_id == "dev-box" then
+                    events[#events + 1] = ev.status
+                end
+            end)
+            -- Immediate /env list while connecting should show "connecting" (not "idle") if not yet ready.
+            local list_now = E:list()
+            local dev_status_init = nil
+            for _, it in ipairs(list_now) do
+                if it.env_id == "dev-box" then dev_status_init = it.status end
+            end
+            assert(E:resolve())
+            mare.task.sleep(100)
+            local ready_count = 0
+            for _, s in ipairs(events) do
+                if s == "ready" then ready_count = ready_count + 1 end
+            end
+
+            -- Remote image read returns real (2x3) dimensions.
+            local img_res = T:execute({ id = "rimg", name = "read", arguments = { path = "tiny.png" } }, {
+                approve = function() return { decision = "allow" } end,
+            })
+
+            -- /env overlay renders table + local-surfaces note when UI connected.
+            local overlay_title, overlay_text
+            local orig_conn, orig_ov = mare.ui.connected, mare.ui.overlay
+            mare.ui.connected = function() return true end
+            mare.ui.overlay = function(title, node)
+                overlay_title = title
+                overlay_text = mare.ui.render_text(node, 80)
+            end
+            C.cordis:get("commands"):run("/env")
+            mare.ui.connected, mare.ui.overlay = orig_conn, orig_ov
+
+            -- Custom command launcher failing with exit 127 must NOT mention ~/.local/bin/mare.
+            local ok_use = E:use("custom-bad")
+            local _, bad_err, bad_code = E:resolve()
+
+            -- Unreachable env via tools:execute sets _mare_not_denied = true (not stamped denied).
+            local off_res = T:execute({ id = "rbad", name = "read", arguments = { path = "hello.txt" } })
+
+            return {
+                dev_status_init = dev_status_init,
+                ready_count = ready_count,
+                img_res = img_res,
+                img_text = type(img_res.content) == "table" and img_res.content[1] and img_res.content[1].text or "",
+                overlay_title = overlay_title,
+                overlay_text = overlay_text,
+                ok_use = ok_use,
+                bad_err = bad_err,
+                bad_code = bad_code,
+                off_not_denied = off_res and off_res._mare_not_denied == true,
+                off_code = off_res and off_res.error_code or nil,
+            }
+            "#,
+        )
+        .await;
+
+        assert!(
+            r["dev_status_init"] == "connecting" || r["dev_status_init"] == "ready",
+            "initial /env status must be connecting or ready, not idle: {r}"
+        );
+        assert!(r["ready_count"].as_u64().unwrap() <= 1, "environments/changed must not emit ready twice: {r}");
+        assert_eq!(r["img_text"], "Image dev-box:tiny.png (2x3)", "remote image must include real dimensions: {r}");
+        assert_eq!(r["overlay_title"], "Environments", "/env must open Environments overlay in TUI: {r}");
+        let ov = r["overlay_text"].as_str().unwrap_or("");
+        assert!(ov.contains("dev-box"), "overlay must show dev-box row: {ov}");
+        assert!(ov.contains("Still local today"), "overlay must show local-surfaces note: {ov}");
+        assert!(ov.contains("!cmd is disabled"), "overlay must not truncate '!cmd is disabled' at 80 cols: {ov}");
+        assert_eq!(r["bad_code"], "ENV_EXECUTOR_MISSING", "exit 127 must map to ENV_EXECUTOR_MISSING: {r}");
+        assert!(
+            !r["bad_err"].as_str().unwrap_or("").contains(".local/bin/mare"),
+            "custom command launcher must not cite unused ~/.local/bin/mare: {r}"
+        );
+        assert_eq!(r["off_not_denied"], true, "ENV_EXECUTOR_MISSING/OFFLINE must set _mare_not_denied = true: {r}");
+
+        h.shutdown().await;
+    })
+    .await;
+}

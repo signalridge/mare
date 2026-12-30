@@ -274,11 +274,14 @@ return function(D)
 					return { content = "Cannot load image: " .. tostring(err), is_error = true }
 				end
 				local display_path = target and (target:id() .. ":" .. a.path) or rel(path)
+				local img_text = (img.width and img.height)
+						and ("Image %s (%dx%d)"):format(display_path, img.width, img.height)
+					or ("Image %s"):format(display_path)
 				return {
 					content = {
 						{
 							type = "text",
-							text = ("Image %s (%dx%d)"):format(display_path, img.width or 0, img.height or 0),
+							text = img_text,
 						},
 						{ type = "image", data = img.data, mime = img.mime, path = a.path },
 					},
