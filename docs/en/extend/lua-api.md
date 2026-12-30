@@ -158,8 +158,10 @@ Defined in `types/mare/services/context.gen.lua`.
 | `ctx.context:replaced()` | Whether SYSTEM.md or the `system` option replaces the whole default prompt, else nil. |
 | `ctx.context:report()` | Per-source /context report table. |
 | `ctx.context:section(def)` | Register a prompt section (`name`, `order`, `text`, `when`, `scope`, ...); released with the caller or returned disposer. |
+| `ctx.context:select_skills(names)` | Restrict the skills offered in the prompt and `skills()` to `names` (`{}` offers none) until released. |
 | `ctx.context:skill_problems()` | What the last skill scan warned about or skipped: {path, message, skipped?}. |
 | `ctx.context:skills()` | The skills offered to the model: {name, description, path}. |
+| `ctx.context:skills_text(model, tools)` | The current skills listing text for `model` and request `tools`, or nil when none are offered. |
 | `ctx.context:suppress(name)` | Hide a section by name in every scope until released; sections registered under that name later stay hidden too. |
 | `ctx.context:suppress_runtime(opts)` | Hide non-required runtime sections (`runtime = true`, not `required = true`) in the matching layer until released. |
 | `ctx.context:system_prompt(model, agent, opts)` | The assembled prompt (cached per model, agent, and active skill reader); pass `{ tools }` to derive skills guidance from resolved request declarations. |
