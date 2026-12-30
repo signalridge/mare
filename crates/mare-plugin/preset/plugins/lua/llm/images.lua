@@ -7,8 +7,7 @@ return function(D)
 	local function sanitize_message(msg)
 		local s = type(msg) == "table" and tostring(msg.message or msg.error or "image generation failed")
 			or tostring(msg)
-		s = s:gsub("data:[^;,%s]+;base64,[A-Za-z0-9+/=%s_-]+", "[image omitted]")
-		return mare.text.redact(s)
+		return mare.text.redact(require("mare_lib").redact_data_urls(s))
 	end
 
 	local function provider_ready(name, p)

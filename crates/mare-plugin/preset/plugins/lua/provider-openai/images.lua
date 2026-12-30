@@ -33,8 +33,7 @@ local function sanitize_error(msg, secrets)
 			s = s:gsub(escape_pattern(secret), "[REDACTED]")
 		end
 	end
-	s = s:gsub("data:[^;,%s]+;base64,[A-Za-z0-9+/=%s_-]+", "[image omitted]")
-	return mare.text.redact(s)
+	return mare.text.redact(require("mare_lib").redact_data_urls(s))
 end
 
 local function parse_usage(u, is_chatgpt)

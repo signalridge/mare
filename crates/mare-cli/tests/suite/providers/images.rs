@@ -476,7 +476,7 @@ async fn errors_tell_truth_do_not_retry_and_redact_secrets_and_base64() {
                 400,
                 json!({
                     "error": {
-                        "message": format!("edit rejected data:image/png;base64,{base64_secret}")
+                        "message": "bad image data:image/png;base64,AAAA is too large"
                     }
                 })
                 .to_string(),
@@ -531,7 +531,11 @@ async fn errors_tell_truth_do_not_retry_and_redact_secrets_and_base64() {
 
         assert_eq!(res["kedit"], "invalid");
         let eedit = res["eedit"].as_str().unwrap();
-        assert!(!eedit.contains(base64_secret), "edit base64 leaked in error: {eedit}");
+        assert!(
+            eedit.contains("bad image [image omitted] is too large"),
+            "surrounding message must be preserved: {eedit}"
+        );
+        assert!(!eedit.contains("AAAA"), "edit base64 leaked in error: {eedit}");
 
         for ev in res["wire_events"].as_array().unwrap() {
             let s = ev.as_str().unwrap();
@@ -631,10 +635,12 @@ async fn api_key_image_cost_is_unknown_never_priced_as_chat_model() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
+        let mut usage_with_tier = sample_usage();
+        usage_with_tier["service_tier"] = json!("priority");
         server.route(
             "/openai/images/generations",
             vec![
-                Resp::status(200, image_response_json("IMG1", Some("png"), Some(sample_usage()))),
+                Resp::status(200, image_response_json("IMG1", Some("png"), Some(usage_with_tier))),
                 Resp::status(200, image_response_json("IMG2", Some("png"), None)),
             ],
         );
@@ -645,15 +651,23 @@ async fn api_key_image_cost_is_unknown_never_priced_as_chat_model() {
                 "models": {
                     "openai/gpt-6.1-terra": {
                         "cost": { "input": 10.0, "output": 30.0 },
+                        "service_tiers": [
+                            { "id": "priority", "name": "Fast", "cost_scale": 2 },
+                        ],
                     },
                 },
             }),
         )
         .await;
+        exec(&h, &attach_usage_spy(&h)).await;
 
         let res = eval_json(
             &h,
             r#"
+            -- Select Fast (service_tier = "priority") for the session; image calls must ignore it.
+            local selected, serr = LLM:set_param("speed", "priority", { save = false })
+            assert(selected == "priority", tostring(selected) .. ": " .. tostring(serr))
+
             -- Also pass the priced chat model id so this fails if cost_unknown is omitted.
             local r1, e1 = LLM:generate_image({ op = "generate", prompt = "first", model = "gpt-6.1-terra" })
             assert(r1 ~= nil, tostring(e1))
@@ -664,10 +678,16 @@ async fn api_key_image_cost_is_unknown_never_priced_as_chat_model() {
             assert(r2 ~= nil, tostring(e2))
             local t2 = table.copy(USAGE:totals())
             local c2 = USAGE:cost_text()
-            return { t1 = t1, c1 = c1, t2 = t2, c2 = c2 }
+            return { t1 = t1, c1 = c1, t2 = t2, c2 = c2, usage_events = USAGE_EVENTS }
             "#,
         )
         .await;
+
+        let reqs = server.requests();
+        assert!(reqs[0].json().get("service_tier").is_none_or(Value::is_null), "request leaked service_tier");
+        assert!(reqs[1].json().get("service_tier").is_none_or(Value::is_null), "request leaked service_tier");
+        let uev0 = &res["usage_events"].as_array().unwrap()[0];
+        assert!(uev0["usage"].get("service_tier").is_none_or(Value::is_null), "usage leaked service_tier: {uev0}");
 
         assert_eq!(res["t1"]["cost"], 0);
         assert_eq!(res["t1"]["cost_unknown"], true);
