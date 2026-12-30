@@ -213,13 +213,6 @@ SDK 使用协议版本 `3.3`（`PROTOCOL_VERSION`）。主版本不同时握手�
 
 `close()` 在子进程退出后才 resolve，会以 `TransportClosedError` 结束所有活跃的 `TurnHandle` 与 `events()` 迭代器，并以 `TransportClosedError` 拒绝后续请求。
 
-## 参见
-
-- [RPC 指南](rpc.md) — 完整协议说明与零依赖 Python 最小客户端
-- [RPC 参考](../reference/rpc.md) — 由 schema 生成的方法、回调、通知和错误码目录
-- [`sdk/typescript/README.md`](../../../sdk/typescript/README.md) — TypeScript 包快速上手（英文）
-- [`sdk/python/README.md`](../../../sdk/python/README.md) — Python 包快速上手（英文）
-
 ### Python API
 
 Python SDK（`mare_sdk`）使用 `asyncio` 与同源生成的 Python 3.11+ `TypedDict` 类型（含 `py.typed`），以 `snake_case` 镜像 TypeScript API。全部示例位于 `sdk/python/examples/`：[`basic.py`](../../../sdk/python/examples/basic.py)、[`stream_steer.py`](../../../sdk/python/examples/stream_steer.py)、[`tools_and_hooks.py`](../../../sdk/python/examples/tools_and_hooks.py)、[`websocket_connect.py`](../../../sdk/python/examples/websocket_connect.py) 与 [`sync_basic.py`](../../../sdk/python/examples/sync_basic.py)。
@@ -277,7 +270,6 @@ async with await mare_sdk.connect(url="ws://127.0.0.1:7432/rpc", token_file=path
 - 通过 `pip install "mare-sdk[ws]"` 安装可选依赖（`websockets>=15,<18`）。导入 `mare_sdk` 不会加载 `websockets`；未安装时调用 `connect()` 会抛出说明安装命令的 `ImportError`。
 - 默认（`proxy=None`）对回环地址（`127.0.0.1`、`localhost`、`::1`、`::ffff:127.0.0.1`）绕过环境代理变量（`HTTP_PROXY`、`HTTPS_PROXY`、`WS_PROXY`、`WSS_PROXY`、`ALL_PROXY`），避免把令牌发送给代理；远端地址默认遵循环境代理，可通过 `proxy=False` 关闭或显式传 `proxy=True`/代理 URL 启用。
 - 不跟随任何 3xx 重定向，`connect_timeout_ms` 同时覆盖 WebSocket 升级与 `initialize` 握手，`4001` 抛出 `AuthError`，其他握手错误在 `TransportClosedError` 中报告真实 HTTP 状态码（如 `HTTP 404`）。
-- 缺少 `websockets` 时实时 WebSocket 测试会带安装说明跳过。CI 通过固定版本和哈希的 `sdk/python/requirements-ws.txt` 安装依赖并设置 `MARE_REQUIRE_WS_TESTS=1`，确保测试不会跳过。
 
 #### Python 同步客户端（`mare_sdk.sync`）
 
@@ -296,3 +288,10 @@ with sync.spawn(persist=False, on_approval=lambda req, ctx: {"decision": "allow"
 - **不要**在 `os.fork()` 或 `multiprocessing` `"fork"` 模式下跨进程共享活跃的 `mare_sdk.sync.Mare`，请在子进程内创建客户端或使用 `"spawn"`。
 - 提前跳出迭代时，请使用 `with iter(turn) as it:`（或调用 `.close()`）以立即解除监听而不取消轮次。
 - 后续阶段才会提供：PyPI 打包与发布。
+
+## 参见
+
+- [RPC 指南](rpc.md) — 完整协议说明与零依赖 Python 最小客户端
+- [RPC 参考](../reference/rpc.md) — 由 schema 生成的方法、回调、通知和错误码目录
+- [`sdk/typescript/README.md`](../../../sdk/typescript/README.md) — TypeScript 包快速上手（英文）
+- [`sdk/python/README.md`](../../../sdk/python/README.md) — Python 包快速上手（英文）

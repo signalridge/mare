@@ -213,13 +213,6 @@ The SDK speaks protocol `3.3` (`PROTOCOL_VERSION`). A server with a different ma
 
 `close()` resolves once the child has exited, fails any active turn handles and `events()` iterators with `TransportClosedError`, and rejects subsequent requests with `TransportClosedError`.
 
-## See also
-
-- [RPC guide](rpc.md) — full protocol specification and minimal stdlib Python client
-- [RPC reference](../reference/rpc.md) — generated catalog of methods, callbacks, notifications, and error codes
-- [`sdk/typescript/README.md`](../../../sdk/typescript/README.md) — TypeScript package quickstart
-- [`sdk/python/README.md`](../../../sdk/python/README.md) — Python package quickstart
-
 ### Python API
 
 The Python SDK (`mare_sdk`) mirrors the TypeScript API in `snake_case` using `asyncio` and Python 3.11+ `TypedDict` types generated from the same catalog (with `py.typed` included). All examples live under `sdk/python/examples/`: [`basic.py`](../../../sdk/python/examples/basic.py), [`stream_steer.py`](../../../sdk/python/examples/stream_steer.py), [`tools_and_hooks.py`](../../../sdk/python/examples/tools_and_hooks.py), [`websocket_connect.py`](../../../sdk/python/examples/websocket_connect.py), and [`sync_basic.py`](../../../sdk/python/examples/sync_basic.py).
@@ -277,7 +270,6 @@ async with await mare_sdk.connect(url="ws://127.0.0.1:7432/rpc", token_file=path
 - Install the optional extra with `pip install "mare-sdk[ws]"` (`websockets>=15,<18`). Importing `mare_sdk` never imports `websockets`; calling `connect()` without it raises `ImportError` telling you what to install.
 - By default (`proxy=None`), ambient proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `WS_PROXY`, `WSS_PROXY`, `ALL_PROXY`) are bypassed for loopback hosts (`127.0.0.1`, `localhost`, `::1`, `::ffff:127.0.0.1`) so tokens never go to a proxy for local servers. Remote hosts follow environment proxies unless `proxy=False` is passed; pass `proxy=True` or a proxy URL to opt in explicitly.
 - Redirects (3xx) are never followed, `connect_timeout_ms` covers both the WebSocket upgrade and the `initialize` handshake, and `4001` raises `AuthError`. Exact HTTP handshake statuses (such as `HTTP 404`) are reported in `TransportClosedError`.
-- Live WebSocket tests skip with install instructions when `websockets` is missing. CI installs the pinned, hashed `sdk/python/requirements-ws.txt` and sets `MARE_REQUIRE_WS_TESTS=1` so tests never skip.
 
 #### Python synchronous client (`mare_sdk.sync`)
 
@@ -296,3 +288,10 @@ with sync.spawn(persist=False, on_approval=lambda req, ctx: {"decision": "allow"
 - Do **not** share a live `mare_sdk.sync.Mare` across `os.fork()` or `multiprocessing` `"fork"` mode; create clients inside each child process or use `"spawn"`.
 - When stopping iteration early, wrap `with iter(turn) as it:` (or call `.close()`) to detach immediately without cancelling the turn.
 - Not yet included in Python (planned follow-up): PyPI packaging and publishing.
+
+## See also
+
+- [RPC guide](rpc.md) — full protocol specification and minimal stdlib Python client
+- [RPC reference](../reference/rpc.md) — generated catalog of methods, callbacks, notifications, and error codes
+- [`sdk/typescript/README.md`](../../../sdk/typescript/README.md) — TypeScript package quickstart
+- [`sdk/python/README.md`](../../../sdk/python/README.md) — Python package quickstart

@@ -213,13 +213,6 @@ SDK は自動リトライを行いません。`agent.prompt`・`agent.steer`・`
 
 `close()` は子プロセスの終了後に resolve し、アクティブな `TurnHandle` と `events()` イテレーターを `TransportClosedError` で終了し、以降の要求を `TransportClosedError` で拒否します。
 
-## 関連リンク
-
-- [RPC ガイド](rpc.md) — プロトコル仕様と依存ゼロの Python 最小クライアント
-- [RPC リファレンス](../reference/rpc.md) — 生成されたメソッド・コールバック・通知・エラーコード一覧
-- [`sdk/typescript/README.md`](../../../sdk/typescript/README.md) — TypeScript パッケージのクイックスタート（英語）
-- [`sdk/python/README.md`](../../../sdk/python/README.md) — Python パッケージのクイックスタート（英語）
-
 ### Python API
 
 Python SDK（`mare_sdk`）は同じカタログから生成された Python 3.11+ の `TypedDict` 型（`py.typed` 同梱）を使い、`asyncio` と `snake_case` で TypeScript API をミラーします。サンプルは `sdk/python/examples/` にあります：[`basic.py`](../../../sdk/python/examples/basic.py)、[`stream_steer.py`](../../../sdk/python/examples/stream_steer.py)、[`tools_and_hooks.py`](../../../sdk/python/examples/tools_and_hooks.py)、[`websocket_connect.py`](../../../sdk/python/examples/websocket_connect.py)、[`sync_basic.py`](../../../sdk/python/examples/sync_basic.py)。
@@ -277,7 +270,6 @@ async with await mare_sdk.connect(url="ws://127.0.0.1:7432/rpc", token_file=path
 - `pip install "mare-sdk[ws]"`（`websockets>=15,<18`）で導入します。`mare_sdk` の import だけでは `websockets` を読み込まず、未導入時の `connect()` は導入方法を案内する `ImportError` を送出します。
 - 既定（`proxy=None`）ではループバック（`127.0.0.1`・`localhost`・`::1`・`::ffff:127.0.0.1`）に対して環境変数のプロキシ（`HTTP_PROXY`・`HTTPS_PROXY`・`WS_PROXY`・`WSS_PROXY`・`ALL_PROXY`）をバイパスし、トークンがプロキシへ送られないようにします。リモートホストは既定で環境プロキシに従い、`proxy=False` で無効化、`proxy=True` または URL 指定で明示的に有効化できます。
 - 3xx リダイレクトは一切追跡しません。`connect_timeout_ms` はアップグレードと `initialize` ハンドシェイクの両方を覆い、`4001` は `AuthError`、その他のハンドシェイク失敗は `HTTP 404` など実際のステータスコード付き `TransportClosedError` になります。
-- `websockets` 未導入時はライブテストがインストール案内付きでスキップされます。CI ではハッシュ固定の `sdk/python/requirements-ws.txt` を導入し、`MARE_REQUIRE_WS_TESTS=1` を設定してスキップさせません。
 
 #### Python 同期クライアント（`mare_sdk.sync`）
 
@@ -296,3 +288,10 @@ with sync.spawn(persist=False, on_approval=lambda req, ctx: {"decision": "allow"
 - アクティブな `mare_sdk.sync.Mare` を `os.fork()` や `multiprocessing` の `"fork"` モードで共有しては**いけません**（子プロセス内で作成するか `"spawn"` を使ってください）。
 - イテレーションを途中でやめる場合は `with iter(turn) as it:`（または `.close()`）でターンをキャンセルせずに即座にデタッチできます。
 - 今後のフェーズで追加予定：PyPI パッケージングと公開。
+
+## 関連リンク
+
+- [RPC ガイド](rpc.md) — プロトコル仕様と依存ゼロの Python 最小クライアント
+- [RPC リファレンス](../reference/rpc.md) — 生成されたメソッド・コールバック・通知・エラーコード一覧
+- [`sdk/typescript/README.md`](../../../sdk/typescript/README.md) — TypeScript パッケージのクイックスタート（英語）
+- [`sdk/python/README.md`](../../../sdk/python/README.md) — Python パッケージのクイックスタート（英語）

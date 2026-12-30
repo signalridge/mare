@@ -41,6 +41,8 @@ python3 -m pip install --require-hashes -r sdk/python/requirements-ws.txt
 MARE_REQUIRE_WS_TESTS=1 python3 sdk/python/tests/run_suite.py --dev
 ```
 
+Live WebSocket tests skip with install instructions when `websockets` is missing; CI installs the pinned, hashed `sdk/python/requirements-ws.txt` and sets `MARE_REQUIRE_WS_TESTS=1` so tests never skip.
+
 ## Documentation
 
 - [English](../../docs/en/integrate/sdk.md)
