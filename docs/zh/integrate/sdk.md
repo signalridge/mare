@@ -2,7 +2,7 @@
 
 官方 TypeScript SDK 位于本仓库的 [`sdk/typescript`](../../../sdk/typescript/README.md) 目录中，直接基于 `mare rpc schema` 生成的线缆类型（`scripts/gen_sdk.py`）封装 [mare RPC 3.3](rpc.md)。它**零运行时依赖**，要求 **Node.js >= 22**。
 
-> **状态（v1）：** 该包目前在仓库内保持私有（`"private": true`），尚未发布到 npm。v1 覆盖通过 stdio 启动 mare、自定义传输、带类型和无类型 `call()`、SDK 托管的事件订阅、`startSession`/`resumeSession`、`Session.run` 以及审批回调。轮次流式事件、steer、宿主工具、钩子、WebSocket 连接和 Python SDK 将在后续阶段提供。
+> **状态（v2）：** 该包目前在仓库内保持私有（`"private": true`），尚未发布到 npm。当前覆盖通过 stdio 启动 mare、自定义传输、带类型和无类型 `call()`、SDK 托管的事件订阅、`startSession`/`resumeSession`/`forkSession`、会话操作（`list`/`archive`/`unarchive`/`delete`/`close`/`setOptions`/`setPermission`）、`Session.run`、流式 `TurnHandle`（`stream`/`turn`/`events`/`steer`/`cancel`/`wait`）以及动态 `approval`/`elicitation`/`ui.*` 回调。宿主工具、钩子、WebSocket 连接和 Python SDK 将在后续阶段提供。
 
 ## 本地构建与测试
 
@@ -48,10 +48,52 @@ console.log(result.text ?? "");
 
 - `mare.startSession({ cwd?, name?, requestId?, onApproval? })` 携带 `request_id`（默认 UUID）调用 `session.create`，并在收到响应时同步注册 `Session`。
 - `mare.resumeSession(sessionId, { onApproval? })` 调用 `session.load`。找不到会话 ID 时直接报错，绝不会回退为创建新会话。
+- `mare.forkSession(sessionId, { beforeItemId?, name?, requestId?, onApproval? })` 携带 `request_id`（默认 UUID）调用 `session.fork`，并在收到响应时同步注册分叉后的 `Session`。在同一宿主上以相同 `requestId` 重发会返回原分叉会话，不会重复创建。
+- `mare.listSessions(params?)`、`mare.archiveSession(id)`、`mare.unarchiveSession(id)` 与 `mare.deleteSession(id)` 是对应 RPC 方法的一行封装。**`deleteSession` 不可逆**，SDK 不添加客户端确认守卫。
+- `session.setOptions(values)`、`session.setPermission(name, { confirm? })` 与 `session.close({ ifUnused? })` 封装 `options.set`、`permissions.set` 与 `session.close`。当 `session.close()` 真正关闭了会话（`result.closed !== false`）时，活跃的 `events()` 迭代器会正常结束，未完成的 `TurnHandle` 会以 `TransportClosedError` 结束；若该会话持有最后一个审批处理器，客户端能力也会随之更新。
 - `session.run(input, { outputSchema?, parse?, signal?, requestId?, effort? })` 以 `when_busy: "reject"` 和 `request_id` 发送 `agent.prompt`，然后调用 `agent.wait`：
   - **结构化输出：** 传入 `outputSchema` 时，由 mare 在服务端校验最终输出。`run()` 原样返回 `wait` 的结果（含 `structured`）。传入 `parse` 时，仅在轮次完成且 `structured !== undefined` 时调用，并将返回值放在 `result.parsed` 中。SDK 不会修复无效输出，失败轮次原样返回且不调用 `parse`。
-  - **会话繁忙：** `when_busy: "reject"` 会将繁忙状态映射为 `BusyError`（待当前轮次结束后可重试）。如需排队发送，请使用 `mare.call("agent.prompt", { session_id, input, when_busy: "queue" })`。
+  - **会话繁忙：** `when_busy: "reject"` 会将繁忙状态映射为 `BusyError`（待当前轮次结束后可重试）。如需排队发送，请使用 `session.stream(input, { whenBusy: "queue" })` 或 `mare.call("agent.prompt", { session_id, input, when_busy: "queue" })`。
   - **取消：** 开始前触发 `signal` 会直接抛出 `AbortError` 而不会发送 `agent.prompt`；轮次进行中触发时会发送对应 `turn_id` 的 `agent.cancel` 并以 `AbortError` 拒绝。
+
+## 流式轮次、steer 与 `events()`
+
+使用 `session.stream(input, { whenBusy?, outputSchema?, effort?, requestId?, signal?, maxBuffer? })` 获取 `TurnHandle`：
+
+```ts
+import { isEvent, isLaggedEvent } from "@signalridge/mare-sdk";
+
+const turn = await session.stream("Refactor the parser.");
+for await (const ev of turn) {
+  if (isEvent(ev, "item/delta") && typeof ev.data.delta === "string") {
+    process.stdout.write(ev.data.delta);
+  } else if (isLaggedEvent(ev)) {
+    console.error(`missed events ${ev.from_seq}..${ev.to_seq}`);
+  }
+}
+const result = await turn.wait();
+```
+
+- **回复前缓冲：** 按 [RPC 限制](rpc.md#limits)，mare 可能在 `agent.prompt` 响应之前就推送 `turn/started` 及早期事件。当会话上有 `stream()` 请求在途中时，路由器会缓冲未被认领的事件，并仅将新 `turn_id` 的事件按顺序交给新的 `TurnHandle`，其他或更早轮次的事件不会混入。
+- **排队提示：** 当 `when_busy` 为 `"queue"`（`stream()` 默认值）或正在压缩上下文时，`agent.prompt` 返回 `{ status: "queued", input_id }`。`TurnHandle` 会跟踪 `queue/changed` 以及携带该 `input_id` 的 `item/started`/`item/completed`，在真正开始后绑定到对应 `turn_id`、回放缓冲的 `turn/started`，并针对该真实轮次执行 `wait()`。排队期间调用 `turn.cancel()` 会发送 `agent.delete_queued`；若在开始前被移除，迭代器和 `wait()` 会以 `AbortError` 结束。
+- **中途加入：** `session.turn(turnId, { maxBuffer? })` 仅接收后续事件，初始 `complete === false`。开始迭代时会发送 `agent.wait { timeout_ms: 0 }` 探测状态：已结束的轮次会直接正常结束迭代而不挂起，不存在的轮次会抛出 `MareRpcError`。
+- **有界缓冲与 `lagged`：** 每个 `TurnHandle` 与 `session.events()` 队列上限为 `maxBuffer`（默认 `1024`）。消费过慢时，较旧事件会合并为 `{ type: "lagged", from_seq, to_seq }` 标记并将 `handle.complete` 设为 `false`；`turn/completed` 保存在独立槽位中，确保迭代器仍会正常结束。可通过权威的 `turn.wait()` 或 `baseline.read` 追平状态。
+- **提前退出迭代：** 在 `for await` 中提前 `break` 会立即解除监听并释放缓冲，**不会取消该轮次**。如需取消请调用 `turn.cancel({ halt?, clearQueue? })`。
+- **控制方法：** `turn.steer(input, { requestId?, clientId?, source? })` 携带 `expected_turn_id` 和 `request_id` 发送 `agent.steer`（若提示仍在排队中则抛出 `UsageError`）。`session.steer(...)` 和 `session.cancel(...)` 提供会话级调用。
+- **`session.events({ maxBuffer? })`：** 流式返回该会话的全部事件（`PublicEvent`、`UnknownEvent`、`{ type: "lagged", ... }` 与 `{ type: "snapshot", snapshot }`）。`TurnHandle` 会忽略 `snapshot` 标记，并原样传递未知的插件/未来事件。
+- **结束语义：** 所有轮次终态都会结束迭代器并结算 `wait()`——正常完成、错误、中断、被其他客户端取消、提示被拒、`session.close()`、`mare.close()`、连接断开或进程退出（`TransportClosedError`）。
+
+完整的流式与 steer 示例见 [`examples/stream-steer.ts`](../../../sdk/typescript/examples/stream-steer.ts)。
+
+## 审批、征询与 UI 回调
+
+可在 `Mare.spawn` / `Mare.fromTransport` 上传入 `onApproval`、`onElicitation`、`ui`，或通过 `mare.onApproval(handler)`、`mare.onElicitation(handler)` 和 `mare.ui({ select?, input?, confirm?, editor?, questions? })` 动态更新。会话级审批覆盖通过 `startSession` / `resumeSession` / `forkSession` 或 `session.onApproval(handler)` 设置。
+
+- `approval.request` 优先路由到匹配 `session_id` 的会话处理器，否则回退到客户端处理器。
+- `mare.ui(...)` 按传入字段合并；传入 `undefined` 表示移除对应处理器。
+- 仅当某类回调至少安装了一个处理器时，SDK 才会声明对应的能力（`approvals`、`ui`、`elicitation`）。增删处理器会按顺序通过 `connection.set_capabilities`（携带全部四个布尔值）动态同步。未安装处理器时，mare 不会发送该回调，也不会阻塞等待回复。
+- 若回调处理器抛出异常或 reject，SDK 会返回不含堆栈或环境变量的有界 JSON-RPC 错误；mare 会将错误、超时和断开视为拒绝/取消，而不会挂起。
+- 收到针对待处理回调的 `$/cancel_request` 时，SDK 会中止 `ctx.signal` 并丢弃之后到达的返回值。
 
 ## 事件订阅
 
@@ -60,19 +102,9 @@ console.log(result.text ?? "");
 为了避免调用方静默切断其他会话的事件流，SDK 托管了 `events.subscribe`：
 
 1. 在 `initialize` 之后，SDK 立即发送**唯一一次**仅实时的 `events.subscribe { scope: "all", include?, exclude? }`。可通过 `Mare.spawn` / `Mare.fromTransport` 的 `events: { include, exclude }` 选项设置过滤条件。
-2. `session.create` 和 `session.load` 依赖 mare 的默认自动订阅（SDK 不会传 `subscribe: false`，也不会发送单会话订阅）。
-3. `event` 通知按 `session_id` 路由到对应 `Session`。原始 `mare.on("event", ...)` 仍能看到连接上的全部事件，包括未通过 `startSession`/`resumeSession` 注册的会话事件。
+2. `session.create`、`session.load` 与 `session.fork` 依赖 mare 的默认自动订阅（SDK 不会传 `subscribe: false`，也不会发送单会话订阅）。
+3. `event`、`lagged` 与 `snapshot` 通知按 `session_id` 路由到对应 `Session`。原始 `mare.on("event", ...)` 仍能看到连接上的全部事件，包括未通过 `startSession`/`resumeSession`/`forkSession` 注册的会话事件。
 4. `mare.call("events.subscribe", ...)` 已被保留，调用会在本地以 `UsageError` 拒绝。如需直接控制 `events.subscribe`，请直接使用自定义传输；这样做会替代 SDK 的路由。
-
-## 审批回调
-
-在 `Mare.spawn` / `Mare.fromTransport` 上传入 `onApproval` 安装客户端级处理器，也可以在 `startSession` / `resumeSession` 或 `session.onApproval(handler)` 上按会话覆盖。
-
-- `approval.request` 优先路由到匹配 `session_id` 的会话处理器，否则回退到客户端处理器。
-- 仅当安装了处理器时，SDK 才会声明 `capabilities.approvals: true`。没有处理器时，mare 不会发送 `approval.request`，并按拒绝处理。
-- 如果初始 `capabilities.approvals` 为 `false`，随后添加会话处理器时会用全部四个布尔字段调用 `connection.set_capabilities`。
-- 处理器抛出异常时，SDK 返回不含堆栈或环境变量的有界 JSON-RPC 错误；mare 会将错误、超时和断开视为 `deny`。
-- 收到针对待处理审批的 `$/cancel_request` 时，SDK 会中止 `ctx.signal` 并丢弃之后到达的返回值。
 
 ## 调用方法与插件服务
 
@@ -92,10 +124,10 @@ console.log(result.text ?? "");
 - `TransportClosedError`：包含有界 `stderrTail`（最多 64 KiB）、`exitCode`、`signal` 和可选的 `requestId`。
 - `IncompatibleServerError`：服务器 RPC 主版本不兼容时抛出（子进程会被回收）。
 - `UnsupportedError`：当 `supports(method)` 为 `false` 时，由带类型包装方法在本地抛出。
-- `UsageError`：SDK 用法错误，例如调用被保留的 `events.subscribe`。
-- `AbortError`：调用方通过 `AbortSignal` 取消操作。
+- `UsageError`：SDK 用法错误，例如调用被保留的 `events.subscribe`，或在排队提示尚未开始时调用 `turn.steer()`。
+- `AbortError`：调用方通过 `AbortSignal` 取消操作，或排队提示在开始前被取消/移除。
 
-SDK 绝不自动重试。`agent.prompt` 和 `session.create` 始终携带 `request_id`（调用方传入或自动生成的 UUID）。不在提交前拒绝列表中的错误（见 `isRejectedBeforeCommit(code)`）以及 `TransportClosedError` 会附带 `requestId`。在同一宿主上重发时，请使用相同的 `requestId` 以便 mare 去重；如果重新启动了新的 stdio 进程（回执仅存在于进程内存中），重发前请先检查 `agent.list_messages` 或 `session.list`。
+SDK 绝不自动重试。`agent.prompt`、`agent.steer`、`session.create` 和 `session.fork` 始终携带 `request_id`（调用方传入或自动生成的 UUID）。不在提交前拒绝列表中的错误（见 `isRejectedBeforeCommit(code)`）以及 `TransportClosedError` 会附带 `requestId`。在同一宿主上重发时，请使用相同的 `requestId` 以便 mare 去重；如果重新启动了新的 stdio 进程（回执仅存在于进程内存中），重发前请先检查 `agent.list_messages` 或 `session.list`。
 
 ## 版本兼容性
 
@@ -110,7 +142,7 @@ SDK 使用协议版本 `3.3`（`PROTOCOL_VERSION`）。主版本不同时握手�
 3. 在 Unix 上发送 `SIGTERM`（受 `killTimeoutMs` 限制，默认 1000 ms）。
 4. 若进程仍未退出，发送 `SIGKILL`（有界等待）。
 
-`close()` 在子进程退出后才 resolve，已关闭的客户端会以 `TransportClosedError` 拒绝后续请求。
+`close()` 在子进程退出后才 resolve，会以 `TransportClosedError` 结束所有活跃的 `TurnHandle` 与 `events()` 迭代器，并以 `TransportClosedError` 拒绝后续请求。
 
 ## 参见
 
