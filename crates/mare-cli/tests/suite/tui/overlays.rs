@@ -2123,24 +2123,62 @@ async fn issue_814_ctrl_r_after_up_searches_history_and_hotkeys_not_duplicated()
         // /hotkeys must not duplicate Ctrl+R in Shortcuts, and documents Ctrl+R (after ↑) in Input editor.
         t.submit("/hotkeys").await;
         t.until("hotkeys overlay", |s| s.contains("Key bindings") && s.contains("Shortcuts")).await;
-        let hk_top = t.screen();
-        let shortcuts_cr = hk_top.lines().filter(|l| l.contains("Ctrl+R") && !l.contains("after ↑")).count();
-        assert_eq!(shortcuts_cr, 1, "Shortcuts must list Ctrl+R once:\n{hk_top}");
-
-        let mut seen_input_editor = hk_top.contains("Input editor");
-        for _ in 0..8 {
-            let cur = t.screen();
-            seen_input_editor |= cur.contains("Input editor");
-            if cur.contains("Ctrl+R (after ↑)") {
-                break;
-            }
-            t.key(KeyCode::PageDown, Modifiers::NONE);
-            t.step().await;
-        }
-        assert!(seen_input_editor, "expected Input editor section in /hotkeys");
-        t.until("hotkeys overlay shows Ctrl+R (after ↑)", |s| s.contains("Ctrl+R (after ↑)")).await;
+        let all = collect_hotkeys_lines(&mut t).await;
+        let start = all.iter().position(|l| l == "Shortcuts").expect("Shortcuts section in /hotkeys");
+        let rest = &all[start + 1..];
+        let end = rest.iter().position(|l| l == "Input editor").expect("Input editor section in /hotkeys");
+        let shortcuts = &rest[..end];
+        let shortcuts_cr = shortcuts.iter().filter(|l| l.contains("Ctrl+R")).count();
+        assert_eq!(shortcuts_cr, 1, "Shortcuts must list Ctrl+R once:\n{}", shortcuts.join("\n"));
+        let input_editor = &rest[end + 1..];
+        assert!(
+            input_editor.iter().any(|l| l.contains("Ctrl+R (after ↑)")),
+            "expected Ctrl+R (after ↑) in Input editor:\n{}",
+            input_editor.join("\n")
+        );
     })
     .await
+}
+
+fn hotkeys_body_lines(screen: &str) -> Vec<String> {
+    let mut inside = false;
+    let mut out = Vec::new();
+    for line in screen.lines() {
+        let t = line.trim();
+        if !inside {
+            if t.starts_with('╭') && t.contains("Key bindings") {
+                inside = true;
+            }
+            continue;
+        }
+        if t.starts_with('╰') {
+            break;
+        }
+        if let Some(inner) = t.strip_prefix('│').and_then(|r| r.strip_suffix('│').or_else(|| r.strip_suffix('┃')))
+        {
+            out.push(inner.trim().to_string());
+        }
+    }
+    out
+}
+
+/// Stitch overlapping `/hotkeys` pages together while paging down until the overlay stops moving.
+async fn collect_hotkeys_lines(t: &mut Term) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    let mut prev: Vec<String> = Vec::new();
+    for _ in 0..40 {
+        let page = hotkeys_body_lines(&t.screen());
+        if page == prev {
+            break;
+        }
+        let max_ov = all.len().min(page.len());
+        let overlap = (0..=max_ov).rev().find(|&k| all[all.len() - k..] == page[..k]).unwrap_or(0);
+        all.extend_from_slice(&page[overlap..]);
+        prev = page;
+        t.key(KeyCode::PageDown, Modifiers::NONE);
+        t.step().await;
+    }
+    all
 }
 
 #[tokio::test]
