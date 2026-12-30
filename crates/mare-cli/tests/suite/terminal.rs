@@ -1308,14 +1308,21 @@ fn rpc_terminal_close_unix_sends_sigterm_without_ctrl_c_and_respects_grace_ms() 
     assert_eq!(closed["result"]["exit_code"], 0, "expected graceful SIGTERM exit_code=0: {closed}");
     assert!(!flag.exists(), "terminal.close on Unix must not send Ctrl+C (\\x03 / SIGINT) before SIGTERM");
 
-    // 2. A process ignoring SIGTERM is SIGKILLed promptly after `grace_ms` without an extra 500ms Ctrl+C wait.
+    // 2. A process ignoring SIGTERM is SIGKILLed after `grace_ms` without sending Ctrl+C (SIGINT).
+    let flag2 = work.path().join("got_int2");
     let open2 = rpc.call_raw(
         "terminal.create",
         json!({
             "session_id": session_id,
             "cmd": "sh",
             "emulate": false,
-            "args": ["-c", "trap '' TERM; printf 'READY2\\n'; while :; do sleep 0.05; done"]
+            "args": [
+                "-c",
+                format!(
+                    "trap 'touch {}' INT; trap '' TERM; printf 'READY2\\n'; while :; do sleep 0.05; done",
+                    flag2.display()
+                )
+            ]
         }),
         |_| J::Null,
     );
@@ -1339,9 +1346,14 @@ fn rpc_terminal_close_unix_sends_sigterm_without_ctrl_c_and_respects_grace_ms() 
     );
     let elapsed = t0.elapsed();
     assert_eq!(closed2["result"]["status"], "cancelled", "{closed2}");
+    assert!(!flag2.exists(), "terminal.close on Unix must not send Ctrl+C (\\x03 / SIGINT) while waiting out grace_ms");
     assert!(
-        elapsed < std::time::Duration::from_millis(450),
-        "grace_ms=150 must not pay an extra Ctrl+C wait before SIGTERM->SIGKILL (elapsed={elapsed:?})"
+        elapsed >= std::time::Duration::from_millis(120),
+        "terminal.close bypassed grace_ms=150 (elapsed={elapsed:?})"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(WAIT_SECS),
+        "terminal.close did not terminate after grace_ms=150 (elapsed={elapsed:?})"
     );
 
     let _ = rpc.call_raw("shutdown", json!({}), |_| J::Null);

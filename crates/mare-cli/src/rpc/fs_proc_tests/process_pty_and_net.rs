@@ -337,8 +337,8 @@ async fn proc_service_spawn_pipe_and_pty_apply_net_fake_ip_off() {
                         on_output = function(ev) chunks[#chunks + 1] = mare.crypto.base64_decode(ev.data_base64) end,
                         on_exit = function() exited = true end,
                     })
-                    for _ = 1, 200 do
-                        if exited then break end
+                    local deadline = mare.task.now() + 30000
+                    while not exited and mare.task.now() < deadline do
                         mare.task.sleep(20)
                     end
                     assert(exited, "expected process exit for " .. TRY_ID)

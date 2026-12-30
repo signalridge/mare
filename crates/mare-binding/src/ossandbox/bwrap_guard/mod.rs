@@ -378,7 +378,7 @@ fn scan_process_group(proc_root: &Path, group: u32) -> std::io::Result<bool> {
             .and_then(|s| std::str::from_utf8(s).ok()?.parse::<u32>().ok())
             .ok_or_else(|| std::io::Error::other("missing process group"))?;
         if pgrp == group {
-            if *state != b"Z" && *state != b"X" {
+            if !(state.len() == 1 && crate::platform::is_dead_proc_state(state[0] as char)) {
                 #[cfg(test)]
                 if force_enoent {
                     continue;

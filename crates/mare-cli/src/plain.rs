@@ -662,7 +662,7 @@ async fn drive_with_options<R: AsyncBufRead + Unpin, W: Write>(
                 p.pending_prompt = None;
                 p.prompt();
             }
-            line = lines.next_line(), if !eof => match line {
+            line = lines.next_line(), if !eof && (startup_done || p.pending.is_some()) => match line {
                 Ok(Some(l)) => {
                     p.pending_prompt = None;
                     quiet_since = std::time::Instant::now();
