@@ -247,15 +247,17 @@ return function(D)
 		}
 	end
 
-	local known_oauth = nil
+	local openai_auth_mode = nil
+	local function set_auth_mode(cred)
+		openai_auth_mode = cred and (cred.kind == "oauth" and "chatgpt" or "api_key") or nil
+		return openai_auth_mode
+	end
 	local function use_oauth()
-		local cred = llm:active_credential("openai", { "OPENAI_API_KEY" })
-		known_oauth = cred ~= nil and cred.kind == "oauth"
-		return known_oauth
+		return set_auth_mode(llm:active_credential("openai", { "OPENAI_API_KEY" })) == "chatgpt"
 	end
 	local function clear_oauth(e)
 		if type(e) == "table" and e.provider == "openai" then
-			known_oauth = nil
+			openai_auth_mode = nil
 		end
 	end
 	ctx:on("llm/login", clear_oauth)
@@ -955,7 +957,7 @@ return function(D)
 			supports_in_memory_cache_retention = "boolean",
 		},
 		enrich_model = function(m, entry, mark)
-			ensure_service_tiers().enrich(m, entry, mark, known_oauth)
+			ensure_service_tiers().enrich(m, entry, mark, openai_auth_mode)
 		end,
 	})
 	M.stream = llm:wire("openai-responses")
@@ -1232,12 +1234,7 @@ return function(D)
 			}, 0)
 		end,
 		auth_mode = function()
-			local cred = llm:active_credential("openai", { "OPENAI_API_KEY" })
-			known_oauth = cred ~= nil and cred.kind == "oauth"
-			if not cred then
-				return nil
-			end
-			return cred.kind == "oauth" and "chatgpt" or "api_key"
+			return set_auth_mode(llm:active_credential("openai", { "OPENAI_API_KEY" }))
 		end,
 		catalog_target = function()
 			if use_oauth() then

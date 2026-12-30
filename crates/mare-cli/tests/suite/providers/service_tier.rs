@@ -297,11 +297,23 @@ async fn api_key_host(host: HostBuilder, server: &MockServer, model: &str) -> Ar
     h
 }
 
-/// On an OpenAI API key, Flex is offered without catalog support on supported models, omitted on
-/// `gpt-6.2+` (where OpenAI states Flex is unavailable), never selected by default, and Priority
-/// stays unadvertised unless model metadata lists it (A-Q1). Third-party `openai-responses`
-/// providers do not get Flex injected. Port of Codex `protocol/src/openai_models.rs:2647`
-/// `service_tier_for_request_preserves_flex_without_catalog_support`.
+/// `env.config_dir().join("auth.json")` written before the host starts (mode `0600` on Unix).
+fn write_auth_file(env: &TestEnv, value: Value) {
+    let path = env.config_dir().join("auth.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+/// On an OpenAI API key, Flex is offered without catalog support on the closed OpenAI Flex list
+/// (omitted on `gpt-4o`, `gpt-4.1`, `gpt-5.3-codex`, `gpt-6.2-sol`, `gpt-6.3-astra`), never
+/// selected by default, and Priority stays unadvertised unless model metadata lists it (A-Q1).
+/// Third-party `openai-responses` providers do not get Flex injected. Port of Codex
+/// `protocol/src/openai_models.rs:2647` `service_tier_for_request_preserves_flex_without_catalog_support`.
 #[tokio::test]
 async fn api_key_offers_flex_without_catalog_and_keeps_priority_advertised_only() {
     local(async {
@@ -332,10 +344,19 @@ async fn api_key_offers_flex_without_catalog_and_keeps_priority_advertised_only(
         prompt(&h).await;
         assert_eq!(sent(&server), [Value::Null, json!("flex"), Value::Null, Value::Null]);
 
-        // gpt-6-luna supports Flex; gpt-6.2-sol and gpt-6.3-astra do not.
-        exec(&h, "assert(LLM:set_model('openai/gpt-6-luna', { save = false }))").await;
-        assert_eq!(eval::<String>(&h, "return SPEED()").await, "standard,flex=standard");
-        for model in ["openai/gpt-6.2-sol", "openai/gpt-6.3-astra", "custom-oai/gpt-6.1-terra"] {
+        // Closed Flex list: gpt-6-luna / gpt-5.4 / gpt-5.5 support Flex; older and 6.2+ models do not.
+        for model in ["openai/gpt-6-luna", "openai/gpt-5.4", "openai/gpt-5.5"] {
+            exec(&h, &format!("assert(LLM:set_model('{model}', {{ save = false }}))")).await;
+            assert_eq!(eval::<String>(&h, "return SPEED()").await, "standard,flex=standard", "{model}");
+        }
+        for model in [
+            "openai/gpt-4o",
+            "openai/gpt-4.1",
+            "openai/gpt-5.3-codex",
+            "openai/gpt-6.2-sol",
+            "openai/gpt-6.3-astra",
+            "custom-oai/gpt-6.1-terra",
+        ] {
             exec(&h, &format!("assert(LLM:set_model('{model}', {{ save = false }}))")).await;
             assert_eq!(eval::<String>(&h, "return SPEED()").await, "none", "{model}");
         }
@@ -403,19 +424,33 @@ async fn usage_cost_multiplies_estimated_cost_by_service_tier_scale() {
                 assert(not row.cost.standard, "standard must not be marked as costing more")
               end
             end
-            -- provider-openai.service_tiers fills missing cost_scale on advertised tiers.
+            -- provider-openai.service_tiers fills sourced cost_scale values and respects the closed Flex list.
             local st = require("provider-openai.service_tiers")
             local orig = { { id = "priority", name = "Fast" } }
-            local m54 = { id = "gpt-5.4", provider = "openai", service_tiers = orig }
-            st.enrich(m54, {}, function() end, false)
+            local m54 = { id = "gpt-5.4-2026-03-01", provider = "openai", service_tiers = orig }
+            st.enrich(m54, {}, function() end, "api_key")
             assert(orig[1].cost_scale == nil, "must not mutate input tier table")
             assert(m54.service_tiers[1].cost_scale == 2 and m54.service_tiers[2].id == "flex" and m54.service_tiers[2].cost_scale == 0.5)
-            local m55 = { id = "gpt-5.5", provider = "openai", service_tiers = { { id = "priority", name = "Fast" } } }
-            st.enrich(m55, {}, function() end, false)
-            assert(m55.service_tiers[1].cost_scale == 2.5)
-            local moauth = { id = "gpt-5.4", provider = "openai", service_tiers = orig }
-            st.enrich(moauth, {}, function() end, true)
-            assert(moauth.service_tiers == orig and orig[1].cost_scale == nil, "oauth must skip api-key enrichment")"#,
+            for _, case in ipairs({
+              { "gpt-5.5", 2.5, true },
+              { "gpt-5.5-2026-04-01", 2.5, true },
+              { "gpt-4.1", 1.75, false },
+              { "gpt-4.1-mini", 1.75, false },
+              { "gpt-4o", 1.7, false },
+              { "gpt-4o-mini", nil, false },
+              { "gpt-5.3-codex", 2, false },
+            }) do
+              local m = { id = case[1], provider = "openai", service_tiers = { { id = "priority", name = "Fast" } } }
+              st.enrich(m, {}, function() end, "api_key")
+              assert(m.service_tiers[1].cost_scale == case[2], case[1] .. " scale: got " .. tostring(m.service_tiers[1].cost_scale))
+              local has_flex = m.service_tiers[2] and m.service_tiers[2].id == "flex" or false
+              assert(has_flex == case[3], case[1] .. " flex mismatch")
+            end
+            for _, mode in ipairs({ "chatgpt", false }) do
+              local m = { id = "gpt-5.4", provider = "openai", service_tiers = orig }
+              st.enrich(m, {}, function() end, mode or nil)
+              assert(m.service_tiers == orig and orig[1].cost_scale == nil, "non-api_key must skip api-key enrichment")
+            end"#,
         )
         .await;
         h.shutdown().await;
@@ -510,6 +545,151 @@ async fn api_key_usage_and_headless_cost_follow_the_response_service_tier() {
         assert!((total_cost - 13.15).abs() < 1e-6, "expected total 13.15, got {total_cost}");
         assert!((changed_cost - 13.15).abs() < 1e-6, "expected usage/changed 13.15, got {changed_cost}");
         assert_eq!(cost_text, "$13.1500");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// With an OAuth credential present in `auth.json` before the host starts and no cached listing,
+/// `openai/gpt-6.1-terra` exposes no `speed` parameter at start or after a turn. With a ChatGPT
+/// listing that advertises only Fast (`priority`), it exposes exactly `standard,priority` with no
+/// API `cost_scale`.
+#[tokio::test]
+async fn oauth_start_never_offers_flex_or_api_cost_scale() {
+    local(async {
+        let oauth = json!({
+            "version": 1,
+            "openai-codex": {
+                "type": "oauth",
+                "access": "tok",
+                "refresh": "ref",
+                "expires": 9999999999999u64,
+                "account_id": "acct",
+            },
+        });
+
+        // Case 1: no cached listing — no speed param immediately at start or after a turn.
+        let speed_of = |h: &Arc<Host>| {
+            let h = Arc::clone(h);
+            async move {
+                eval::<String>(
+                    &h,
+                    r#"local params = LLM:capabilities("openai/gpt-6.1-terra").parameters
+                       for _, p in ipairs(params) do
+                         if p.parameter_id == "speed" then return table.concat(p.values, ",") .. "=" .. tostring(p.default) end
+                       end
+                       return "none""#,
+                )
+                .await
+            }
+        };
+        {
+            let env1 = TestEnv::new().await;
+            write_auth_file(&env1, oauth.clone());
+            let server1 = chatgpt(vec![], &[None]).await;
+            let h1 = env1
+                .host()
+                .no_session()
+                .config(json!({
+                    "model": TERRA,
+                    "plugins": {
+                        "llm": { "catalog_refresh_ms": 0, "retry_base_ms": 1 },
+                        "provider-openai": { "codex_base_url": format!("{}/codex", server1.base) },
+                    },
+                }))
+                .build_exposed()
+                .await;
+            global(&h1, "LLM", h1.service_table("llm").unwrap());
+            assert_eq!(speed_of(&h1).await, "none", "OAuth without listing must not offer Flex at start");
+            prompt(&h1).await;
+            assert_eq!(speed_of(&h1).await, "none", "OAuth without listing must not offer Flex after a turn");
+            assert_eq!(sent(&server1), [Value::Null]);
+            h1.shutdown().await;
+        }
+
+        // Case 2: ChatGPT listing with only Fast -> exactly standard,priority and no API cost_scale.
+        let env2 = TestEnv::new().await;
+        write_auth_file(&env2, oauth);
+        let server2 = chatgpt(vec![listed("gpt-6.1-terra", FAST, None)], &[None]).await;
+        let h2 = env2
+            .host()
+            .no_session()
+            .config(json!({
+                "model": TERRA,
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 0, "retry_base_ms": 1 },
+                    "provider-openai": { "codex_base_url": format!("{}/codex", server2.base) },
+                },
+            }))
+            .build_exposed()
+            .await;
+        global(&h2, "LLM", h2.service_table("llm").unwrap());
+        exec(&h2, r#"LLM:refresh_catalog({ name = "openai", force = true })"#).await;
+        assert_eq!(speed_of(&h2).await, "standard,priority=standard");
+        let has_scale: bool =
+            eval(&h2, r#"return LLM:resolve("openai/gpt-6.1-terra").service_tiers[1].cost_scale ~= nil"#).await;
+        assert!(!has_scale, "ChatGPT listing must not receive API cost_scale");
+        h2.shutdown().await;
+    })
+    .await
+}
+
+/// Logging in from an API key to ChatGPT OAuth and logging back out updates `speed` immediately
+/// for models already cached in the running process.
+#[tokio::test]
+async fn login_and_logout_switch_speed_offer_in_running_process() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENAI_API_KEY", "sk-env");
+        let server = api_key_server(vec![], &[]).await;
+        let h = env
+            .host()
+            .no_session()
+            .config(json!({
+                "model": TERRA,
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 0, "retry_base_ms": 1 },
+                    "provider-openai": {
+                        "base_url": format!("{}/v1", server.base),
+                        "codex_base_url": format!("{}/codex", server.base),
+                        "transport": "http",
+                    },
+                },
+            }))
+            .build_exposed()
+            .await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        exec(
+            &h,
+            r#"function SPEED()
+                 local params = LLM:capabilities("openai/gpt-6.1-terra").parameters
+                 for _, p in ipairs(params) do
+                   if p.parameter_id == "speed" then return table.concat(p.values, ",") .. "=" .. tostring(p.default) end
+                 end
+                 return "none"
+               end"#,
+        )
+        .await;
+        assert_eq!(eval::<String>(&h, "return SPEED()").await, "standard,flex=standard");
+
+        // Switch API key -> ChatGPT OAuth in the running process.
+        exec(
+            &h,
+            r#"mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, ["openai-codex"] = {
+                 type = "oauth", access = "tok", refresh = "ref", expires = 9999999999999, account_id = "acct" } }), { mode = 384 })
+               C.cordis:emit("llm/login", { provider = "openai" })"#,
+        )
+        .await;
+        assert_eq!(eval::<String>(&h, "return SPEED()").await, "none");
+
+        // Log back out of ChatGPT OAuth -> OPENAI_API_KEY env is active again.
+        exec(
+            &h,
+            r#"mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1 }), { mode = 384 })
+               C.cordis:emit("llm/logout", { provider = "openai" })"#,
+        )
+        .await;
+        assert_eq!(eval::<String>(&h, "return SPEED()").await, "standard,flex=standard");
         h.shutdown().await;
     })
     .await

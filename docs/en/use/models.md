@@ -144,7 +144,7 @@ Some models can answer faster for a higher price. On a ChatGPT login, the model 
 
 A subagent runs at its parent's speed when its model offers it, and at the standard speed otherwise. When the parent's model has no speeds to choose from, the subagent uses its own model's default.
 
-With an OpenAI API key, Flex (`flex`, `cost_scale = 0.5`) is offered automatically for supported models, without being selected by default. OpenAI states that Flex is unavailable on `gpt-6.2-astra`, `gpt-6.2-sol`, and newer models, so mare omits it there. Fast (`priority`) is offered on API-key models only when the model's metadata lists it.
+With an OpenAI API key only (never on a ChatGPT login or before credentials are read), Flex (`flex`, `cost_scale = 0.5`) is offered automatically for the models listed in OpenAI's Flex pricing table (and their dated snapshots): `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5`, `gpt-5.5-pro`, `gpt-5.4`, `gpt-5.4-pro`, `gpt-5.4-mini`, `gpt-5.2`, and `gpt-5.1`. It is never selected by default. OpenAI states that Flex is unavailable on `gpt-6.2-astra`, `gpt-6.2-sol`, and future models; all other models need your own `service_tiers` entry. Fast (`priority`) is offered on API-key models only when the model's metadata lists it.
 
 To choose Flex for unattended runs that may take longer:
 

@@ -10,7 +10,7 @@ mare 按会话累计 token 与费用并记录服务商额度窗口（`usage`）�
 
 - 总请求数（标注其中有多少次属于旁路对话或摘要等对话外请求）。
 - 输入、输出、缓存读取和缓存写入 token 合计。
-- 按模型目录定价或 `mare.setup { models = ... }` 中自定义 `cost` 估算的费用（ChatGPT OAuth 等订阅请求显示为 `subscription, not billed`）。响应报告 `service_tier` 时，估算费用会乘以模型 `service_tiers` 中对应层级的 `cost_scale`（OpenAI API key 上 `flex` 为 `0.5`，`priority`/`fast` 为 `2`，`gpt-5.5` 为 `2.5`）；provider 直接报告的实际费用和订阅请求不受影响。
+- 按模型目录定价或 `mare.setup { models = ... }` 中自定义 `cost` 估算的费用（ChatGPT OAuth 等订阅请求显示为 `subscription, not billed`）。响应报告 `service_tier` 时，估算费用会乘以模型 `service_tiers` 中对应层级的 `cost_scale`（OpenAI API key 上：`flex` 为 `0.5`，`priority`/`fast` 对 `gpt-5.x`/`gpt-6.x` 为 `2`，`gpt-5.5` 及其快照为 `2.5`，`gpt-4.1`/`gpt-4.1-mini` 为 `1.75`，`gpt-4o` 为 `1.7`）；provider 直接报告的实际费用和订阅请求不受影响。
 - 响应头带回的服务商额度窗口（`5h`、`weekly`、点数余额和重置倒计时）。
 
 用量按会话独立计算。新建会话从 0 开始；恢复或分叉会话时，mare 会根据会话 JSONL 中的记录重新汇总。

@@ -144,7 +144,7 @@ mare -e high "refactor this module"
 
 子代理的模型提供父代理当前的速度时，子代理以该速度运行，否则以标准速度运行。父代理的模型没有可选速度时，子代理使用自己模型的默认速度。
 
-使用 OpenAI API key 时，mare 会为受支持的模型自动提供 Flex（`flex`，`cost_scale = 0.5`），不会默认选中。OpenAI 说明 Flex 在 `gpt-6.2-astra`、`gpt-6.2-sol` 及更新模型上不可用，因此 mare 在这些模型上不提供它。API key 模型上的 Fast（`priority`）仅在模型元数据列出时才提供。
+仅在使用 OpenAI API key 时（绝不用于 ChatGPT 登录或在凭据读取之前），mare 会为 OpenAI Flex 价格表中列出的模型及其带日期快照自动提供 Flex（`flex`，`cost_scale = 0.5`）：`gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-5.6-sol`、`gpt-5.6-terra`、`gpt-5.6-luna`、`gpt-5.5`、`gpt-5.5-pro`、`gpt-5.4`、`gpt-5.4-pro`、`gpt-5.4-mini`、`gpt-5.2` 和 `gpt-5.1`。它绝不会被默认选中。OpenAI 说明 Flex 在 `gpt-6.2-astra`、`gpt-6.2-sol` 及未来模型上不可用；其他模型需要你在 `service_tiers` 中自行声明。API key 模型上的 Fast（`priority`）仅在模型元数据列出时才提供。
 
 在可以慢一些的无人值守运行中选择 Flex：
 
