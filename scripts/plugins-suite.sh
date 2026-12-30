@@ -94,8 +94,10 @@ commit="$(git -C "$src" rev-parse --verify "${archive_ref}^{commit}")"
 tmp_root="${MARE_TMPDIR:-${TMPDIR:-${TEMP:-${TMP:-/tmp}}}}"
 tmp="$(mktemp -d "$tmp_root/mare-plugins-suite.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT INT TERM
-mkdir -p "$tmp/src"
-git -C "$src" archive "$archive_ref" | tar -x -C "$tmp/src"
+# Use a detached shared clone rather than git archive so specs that need a git worktree pass
+# without modifying $src (no worktree registration) or running hooks/prompts.
+GIT_TERMINAL_PROMPT=0 git -c core.hooksPath=/dev/null clone --quiet --shared --no-checkout -- "$src" "$tmp/src"
+GIT_TERMINAL_PROMPT=0 git -C "$tmp/src" -c core.hooksPath=/dev/null checkout --quiet --detach "$commit"
 cd "$tmp/src"
 echo "plugins-suite: mare-plugins ${display_ref} (${commit})"
 TMPDIR="$tmp" MARE_BIN="$mare_bin" ./tests/run-specs.sh
