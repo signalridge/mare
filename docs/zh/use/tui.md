@@ -80,7 +80,7 @@ mare.setup { editor = "nvim" }
 | 上下文 | `/init`、`/memory`、`/context`、`/add-dir` |
 | 安全 | `/permission`（`/permissions`）、`/yolo`、`/approval` |
 | 检查 | `/status`、`/usage`、`/diff`、`/jobs`、`/mcp`、`/doctor`、`/config`、`/debug` |
-| 界面 | `/theme`、`/statusline`、`/hotkeys`、`/terminal-setup`、`/show-reasoning`、`/notifications` |
+| 界面 | `/theme`、`/language`、`/statusline`、`/hotkeys`、`/terminal-setup`、`/show-reasoning`、`/notifications` |
 | 其他 | `/btw`、`/reload`、`/plugins`、`/exit`（`/quit`） |
 
 命令列表取决于启用了哪些插件，所以请以 `/help` 为准查看你安装中的权威列表。完整参考见[斜杠命令](../reference/slash-commands.md)。

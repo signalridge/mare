@@ -193,6 +193,22 @@ end
 
 第一个参数是命名空间：使用你的插件名。该函数只在对应语言启用时运行。请在绘制文本的地方调用 `T`，而不是在加载时调用一次，这样文本才会跟随语言切换；切换之后 mare 会重绘。译文中的 `{占位符}`、`/命令` 和按键名保持原样，并且不要翻译模型也会读到的文本，例如工具描述和工具结果。
 
+语言包是添加一种语言、并翻译其他命名空间的插件。`core` 是 mare 自身绘制的文本，每个内置插件使用自己的名字：
+
+```lua
+-- lang-ko.lua
+return {
+  name = "lang-ko",
+  inject = { "locale" },
+  apply = function(ctx)
+    mare.i18n.register("core", "ko", function() return require("lang-ko.core") end)
+    ctx.locale:add_language({ code = "ko", label = "한국어", fallback = "en" })
+  end,
+}
+```
+
+`label` 是该语言自己的名称，由 `/language` 显示。`fallback` 是一种已安装的语言，用来补上语言包缺少的译文。插件卸载时，该语言随之移除。
+
 ### 子智能体子 VM（`mare.mode == "child"`）
 
 同一受信任工作区内运行的子智能体会继承该项目的信任状态，因此项目插件会在每个子 VM 中再次执行 `apply(ctx)`（若切换到不同工作区，仍按该工作区自身的信任状态判断）。请在检查 `mare.mode` 之前注册工具与权限钩子，并对只应在父会话中执行的启动操作加上守卫：

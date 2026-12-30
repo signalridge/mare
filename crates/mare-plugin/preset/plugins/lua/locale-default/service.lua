@@ -7,6 +7,7 @@ local function getenv(name)
 	return mare.env(name)
 end
 
+--- Provides the service; returns what the /language picker needs besides it.
 return function(ctx)
 	-- labels are the languages' own names
 	local languages = {
@@ -14,10 +15,12 @@ return function(ctx)
 		{ code = "zh-CN", label = "简体中文", fallback = "en", origin = "builtin" },
 		{ code = "ja", label = "日本語", fallback = "en", origin = "builtin" },
 	}
+	-- the language shown while the picker is open, in place of the option's
+	local preview
 	local service = {}
 
 	local function current()
-		return match.resolve(mare.o.locale, getenv, languages)
+		return match.resolve(preview or mare.o.locale, getenv, languages)
 	end
 
 	local function apply()
@@ -59,6 +62,7 @@ return function(ctx)
 			local set_fn = (coroutine.isyieldable() and mare.state.set_async) or mare.state.set
 			set_fn("locale", code ~= "auto" and code or nil)
 		end
+		preview = nil
 		mare.o.locale = code
 		apply()
 		return service.get()
@@ -113,4 +117,16 @@ return function(ctx)
 			apply()
 		end
 	end)
+
+	return {
+		--- Show `code` ("auto" or an installed language) without touching the option; nil ends it.
+		preview = function(code)
+			preview = code
+			apply()
+		end,
+		--- The language "auto" stands for.
+		system = function()
+			return (match.resolve("auto", getenv, languages))
+		end,
+	}
 end

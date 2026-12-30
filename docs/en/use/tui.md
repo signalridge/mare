@@ -80,7 +80,7 @@ Type `/` at the start of the input to open the command list, then pick with the 
 | Context | `/init`, `/memory`, `/context`, `/add-dir` |
 | Safety | `/permission` (`/permissions`), `/yolo`, `/approval` |
 | Inspect | `/status`, `/usage`, `/diff`, `/jobs`, `/mcp`, `/doctor`, `/config`, `/debug` |
-| Interface | `/theme`, `/statusline`, `/hotkeys`, `/terminal-setup`, `/show-reasoning`, `/notifications` |
+| Interface | `/theme`, `/language`, `/statusline`, `/hotkeys`, `/terminal-setup`, `/show-reasoning`, `/notifications` |
 | Other | `/btw`, `/reload`, `/plugins`, `/exit` (`/quit`) |
 
 The command list depends on which plugins are enabled, so use `/help` for the authoritative list in your install. The full reference is in [Slash commands](../reference/slash-commands.md).

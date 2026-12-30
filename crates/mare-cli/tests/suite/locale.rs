@@ -1,5 +1,5 @@
-//! The interface language: when the `locale` option takes effect, the `locale` service,
-//! and that the language never reaches the model. Translations themselves are data
+//! The interface language: when the `locale` option takes effect, the `locale` service and
+//! /language, and that the language never reaches the model. Translations themselves are data
 //! (`scripts/check_i18n.py`); no shipped string is pinned.
 
 use mare_tui::tty::{KeyCode, Modifiers};
@@ -275,6 +275,9 @@ async fn a_client_selects_the_language_and_a_saved_one_survives_a_restart() {
     assert_eq!((&event["data"]["locale"], &event["data"]["chain"]), (&json!("ja"), &json!(["ja"])), "{event}");
     let unknown = client.call_err("locale.select", json!({ "locale": "xx" }));
     assert_eq!(unknown["data"], json!({ "code": "locale.unknown_locale" }), "{unknown}");
+    // without a UI the command answers with text instead of a picker
+    let listed = client.call("commands.run", json!({ "line": "/language" }));
+    assert!(listed["result"].as_str().unwrap().contains("auto, en, zh-CN, ja"), "{listed}");
     client.shutdown_and_wait();
 
     let mut client = start(&[]);
@@ -289,13 +292,59 @@ async fn a_client_selects_the_language_and_a_saved_one_survives_a_restart() {
     std::fs::write(&init, "mare.o.locale = 'en'").unwrap();
     let mut client = start(&[]);
     assert_eq!(client.call("locale.get", json!({})), snapshot("en", "en", "option"));
-    client.call("locale.select", json!({ "locale": "auto", "save": true }));
+    client.call("commands.run", json!({ "line": "/language auto" }));
     assert_eq!(client.call("locale.get", json!({})), system);
     client.shutdown_and_wait();
     std::fs::remove_file(&init).unwrap();
     let mut client = start(&[]);
     assert_eq!(client.call("locale.get", json!({})), system, "`auto` removes the saved language");
     client.shutdown_and_wait();
+}
+
+/// Moving through the /language list shows each language at once; Esc brings back the language and
+/// leaves the option and `state.json` alone, Enter saves (dim crates/dim-cli/src/ui/language_panel.rs:49-58).
+#[tokio::test]
+async fn the_language_picker_previews_restores_and_saves() {
+    crate::suite::tui::local(async {
+        let config = json!({ "plugins": { "locale-default": { "enabled": true } } });
+        let mut t = Term::with(json!([]), config, 100, 30).await;
+        let now = "return mare.i18n.locale() .. ' ' .. tostring((mare.config_sources().locale or {}).layer) .. ' '
+            .. tostring(mare.state.read().locale)";
+        let start: String = eval(&t.vt.host, now).await;
+        assert!(start.starts_with("en ") && start.ends_with(" nil"), "{start}");
+
+        t.vt.type_str("/language");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("the picker", |s| s.contains("日本語")).await;
+        let shows = async |t: &mut Term, code: &str| {
+            for _ in 0..200 {
+                t.step().await;
+                if eval::<String>(&t.vt.host, "return mare.i18n.locale()").await == code {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            panic!("{code} was never shown:\n{}", t.screen());
+        };
+        t.key(KeyCode::Down, Modifiers::NONE);
+        shows(&mut t, "zh-CN").await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        shows(&mut t, "ja").await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        shows(&mut t, "en").await;
+        assert_eq!(eval::<String>(&t.vt.host, now).await, start);
+
+        t.until("the picker closed", |s| !s.contains("日本語")).await;
+        t.vt.type_str("/language");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("the picker again", |s| s.contains("日本語")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("the saved language", |s| s.contains("日本語") && !s.contains("简体中文")).await;
+        assert_eq!(eval::<String>(&t.vt.host, now).await, "ja runtime ja");
+    })
+    .await
 }
 
 fn sse(item: Value) -> Resp {
