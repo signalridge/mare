@@ -447,7 +447,7 @@ pub(crate) fn tree_has_live_member(pid: u32) -> bool {
         return true;
     }
     if let Some((state, _)) = proc_stat_state_and_pgrp(pid)
-        && state != 'Z'
+        && !platform::is_dead_proc_state(state)
     {
         return true;
     }
@@ -463,7 +463,7 @@ pub(crate) fn tree_has_live_member(pid: u32) -> bool {
         }
         if let Some((state, pgrp)) = proc_stat_state_and_pgrp(other_pid)
             && pgrp == target_pgrp
-            && state != 'Z'
+            && !platform::is_dead_proc_state(state)
         {
             return true;
         }

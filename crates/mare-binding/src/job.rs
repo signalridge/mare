@@ -1231,8 +1231,19 @@ mod tests {
             return true;
         }
         // killed but not yet reaped by its new parent: gone all the same
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+                s.rsplit_once(')')
+                    .and_then(|(_, rest)| rest.trim_start().chars().next())
+                    .is_some_and(super::platform::is_dead_proc_state)
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = pid;
+            false
+        }
     }
 
     /// The runtime going away while a job runs (mare exiting, a test's runtime dropped) ends the
