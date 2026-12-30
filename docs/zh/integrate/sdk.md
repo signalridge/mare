@@ -77,11 +77,13 @@ const result = await turn.wait();
 - **回复前缓冲：** 按 [RPC 限制](rpc.md#limits)，mare 可能在 `agent.prompt` 响应之前就推送 `turn/started` 及早期事件。当会话上有 `stream()` 请求在途中时，路由器会缓冲未被认领的事件，并仅将新 `turn_id` 的事件按顺序交给新的 `TurnHandle`，其他或更早轮次的事件不会混入。
 - **排队提示：** 当 `when_busy` 为 `"queue"`（`stream()` 默认值）或正在压缩上下文时，`agent.prompt` 返回 `{ status: "queued", input_id }`。`TurnHandle` 会跟踪 `queue/changed` 以及携带该 `input_id` 的 `item/started`/`item/completed`，在真正开始后绑定到对应 `turn_id`、回放缓冲的 `turn/started`，并针对该真实轮次执行 `wait()`。排队期间调用 `turn.cancel()` 会发送 `agent.delete_queued`；若在开始前被移除，迭代器和 `wait()` 会以 `AbortError` 结束。
 - **中途加入：** `session.turn(turnId, { maxBuffer? })` 仅接收后续事件，初始 `complete === false`。开始迭代时会发送 `agent.wait { timeout_ms: 0 }` 探测状态：已结束的轮次会直接正常结束迭代而不挂起，不存在的轮次会抛出 `MareRpcError`。
-- **有界缓冲与 `lagged`：** 每个 `TurnHandle` 与 `session.events()` 队列上限为 `maxBuffer`（默认 `1024`）。消费过慢时，较旧事件会合并为 `{ type: "lagged", from_seq, to_seq }` 标记并将 `handle.complete` 设为 `false`；`turn/completed` 保存在独立槽位中，确保迭代器仍会正常结束。可通过权威的 `turn.wait()` 或 `baseline.read` 追平状态。
+- **有界缓冲与 `lagged`：** 每个 `TurnHandle` 与 `session.events()` 队列上限为 `maxBuffer`（默认 `1024`）。消费过慢时，较旧事件会合并为 `{ type: "lagged", from_seq, to_seq }` 标记并将 `handle.complete` 设为 `false`；`turn/completed` 保存在独立槽位中，确保迭代器仍会正常结束。已绑定轮次收到服务端 `lagged` 后会通过 `agent.wait`（无轮询）收尾，即使 `turn/completed` 落在缺口内也不会挂起；未绑定的排队提示会查询 `agent.list_messages`（匹配 `input_id` 与 `turn_id`）和 `agent.list_queue`：若已进入消息记录则绑定并通过 `agent.wait` 结束，若仍在队列中则继续等待，若两者均不存在则以 `MareError` 结束而非挂起。
+- **事件过滤：** 若 `events`（`include`/`exclude`）排除了 `turn/completed`，`TurnHandle` 会在所有匹配的已入队事件到达后通过 `agent.wait`（无轮询）正常结束。若同时排除了 `item/started` 和 `item/completed`，流上无法观测到排队提示启动，此时 `stream()` 会立即以 `UsageError` 失败——请保留其中之一或传入 `whenBusy: "reject"`。
+- **单读者：** 每个 `TurnHandle` 仅支持一个 `for await` 读者。再次迭代会抛出 `UsageError`；如需第二个读者请使用 `session.events()` 或 `session.turn(id)`。
 - **提前退出迭代：** 在 `for await` 中提前 `break` 会立即解除监听并释放缓冲，**不会取消该轮次**。如需取消请调用 `turn.cancel({ halt?, clearQueue? })`。
 - **控制方法：** `turn.steer(input, { requestId?, clientId?, source? })` 携带 `expected_turn_id` 和 `request_id` 发送 `agent.steer`（若提示仍在排队中则抛出 `UsageError`）。`session.steer(...)` 和 `session.cancel(...)` 提供会话级调用。
 - **`session.events({ maxBuffer? })`：** 流式返回该会话的全部事件（`PublicEvent`、`UnknownEvent`、`{ type: "lagged", ... }` 与 `{ type: "snapshot", snapshot }`）。`TurnHandle` 会忽略 `snapshot` 标记，并原样传递未知的插件/未来事件。
-- **结束语义：** 所有轮次终态都会结束迭代器并结算 `wait()`——正常完成、错误、中断、被其他客户端取消、提示被拒、`session.close()`、`mare.close()`、连接断开或进程退出（`TransportClosedError`）。
+- **结束语义：** 所有轮次终态都会结束迭代器并结算 `wait()`——正常完成、错误、中断、被其他客户端取消、提示被拒、`session.close()`、`mare.close()`、连接断开或进程退出（`TransportClosedError`）。连接断开或关闭时，缓冲中尚未读取的事件会先被排空，随后再抛出错误。
 
 完整的流式与 steer 示例见 [`examples/stream-steer.ts`](../../../sdk/typescript/examples/stream-steer.ts)。
 
