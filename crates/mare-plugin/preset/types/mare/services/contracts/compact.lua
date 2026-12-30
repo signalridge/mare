@@ -170,7 +170,8 @@ return {
 				}, nil, true),
 			},
 			["stage"] = {
-				doc = "Best-effort compaction pipeline stage diagnostic.",
+				doc = "Best-effort compaction pipeline stage diagnostic. `stage` is a name from the `stages` option, "
+					.. "or `precomputed`: swapping in the summary written in the background, before the configured stages.",
 				mode = "emit",
 				expose = "both",
 				delivery = "lossy",
@@ -238,6 +239,10 @@ return {
 						tokens_before_measured = { type = { "boolean", "null" } },
 						tokens_after_measured = { type = { "boolean", "null" } },
 						changed = { type = "boolean" },
+						precomputed = {
+							type = { "boolean", "null" },
+							description = "The summary was written in the background before compaction was due.",
+						},
 						error = structured_error,
 						cancelled = { type = { "boolean", "null" } },
 						compactions = { type = { "integer", "null" } },

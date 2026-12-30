@@ -235,13 +235,29 @@ return function(D)
 		-- into the summary and its prompt stays verbatim among the preserved user messages,
 		-- before the summary. Mare's initial context (system prompt, AGENTS.md, skills, tools) is
 		-- not part of the history but sent with every request, so it is in place already.
-		local mid_turn = st.reason ~= "manual"
+		-- A held background summary (`st.fixed_cut`: the first message it does not cover) keeps the
+		-- tail from its cut on instead, as it is.
+		local fixed_cut = nil
+		if st.fixed_cut then
+			for i, m in ipairs(msgs) do
+				if m == st.fixed_cut then
+					fixed_cut = i
+					break
+				end
+			end
+			if not fixed_cut then
+				return nil, "nothing to compact"
+			end
+		end
+		local mid_turn = not fixed_cut
+			and st.reason ~= "manual"
 			and msgs[#msgs].role == "tool_result"
 			and ctx.agent.activity ~= nil
 			and ctx.agent:activity().busy == true
 		local attempt = st.local_attempt or 1
 		local scale = attempt == 1 and 1 or (attempt == 2 and 0.5 or 0)
-		local cut = (mid_turn or scale == 0) and #msgs + 1
+		local cut = fixed_cut
+			or (mid_turn or scale == 0) and #msgs + 1
 			or cut_point(msgs, math.floor(retain(cfg.keep_recent_tokens) * scale))
 		local prev, start = nil, 1
 		while start <= #msgs and (msgs[start].compaction or msgs[start].preserved) do
@@ -425,7 +441,9 @@ return function(D)
 			return nil, err, action
 		end
 		local msgs, mid_turn, cut, prev, start = plan.msgs, plan.mid_turn, plan.cut, plan.prev, plan.start
-		local split = cut <= #msgs and not mid_turn and msgs[cut].role ~= "user"
+		-- a fixed cut is a single leg, the start of its turn included: the request stays a prefix of
+		-- the conversation's, which the provider has cached
+		local split = not st.fixed_cut and cut <= #msgs and not mid_turn and msgs[cut].role ~= "user"
 		local history_end, turn = cut - 1, nil
 		if split then
 			local ts = turn_start(msgs, cut)
@@ -512,7 +530,22 @@ return function(D)
 		}
 	end
 
+	--- identity of a candidate's summary input; nil when it can't be encoded
+	local function input_hash(cand)
+		local ok, hash = pcall(function()
+			return mare.crypto.sha256(mare.json.encode({
+				prefix = cand.summary_prefix,
+				history = cand.summary_history,
+				turn = cand.turn,
+				instruction = cand.instruction,
+			}))
+		end)
+		return ok and hash or nil
+	end
+
 	return {
+		input_hash = input_hash,
+		image_count = image_count,
 		retain = retain,
 		preserve_users = preserve_users,
 		minimal_users = minimal_users,

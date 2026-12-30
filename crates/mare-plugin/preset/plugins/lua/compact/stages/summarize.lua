@@ -76,10 +76,10 @@ return function(D)
 	end
 
 	--- one summary request; checks the result (empty / truncated / degenerate / longer than its input)
-	local function request(req, input_tokens, instruction)
+	local function request(req, input_tokens, instruction, detached)
 		req.model = req.model or summary_model()
 		req.purpose = "compact" -- llm/usage: counted apart from the conversation
-		req.cancel = S.token
+		req.cancel = detached and detached.cancel or S.token
 		req.cache = "read" -- reuse the prompt cache, don't write it
 		req.session_id = S.svc.session and S.svc.session:info().session_id or nil
 		local res = ctx.llm:complete(req)
@@ -212,7 +212,10 @@ return function(D)
 
 	local LIVE_SHRINK_STEPS = { 0.85, 0.70, 0.50, 0.35 }
 
-	local function request_context(model)
+	local function request_context(model, detached)
+		if detached and model.ref == detached.model_ref then
+			return detached.system or "", detached.tools or {}
+		end
 		if S.prepared and model and S.prepared.model and model.ref == S.prepared.model.ref then
 			return S.prepared.system or "", S.prepared.tools or {}
 		end
@@ -682,6 +685,7 @@ return function(D)
 	end
 
 	local function summarize_with_model(model, prefix, units_in, instruction, allow_fallback, opts)
+		local detached = opts and opts.detached
 		local b, berr = budgets(model)
 		if not b then
 			return nil, berr, "context_overflow"
@@ -692,7 +696,7 @@ return function(D)
 		end
 		local summary_b = budget.summary(cfg, model, b)
 		local out_cap, input_budget = summary_b.out_cap, summary_b.input_budget
-		local system, tools = request_context(model)
+		local system, tools = request_context(model, detached)
 		local instr = { role = "user", content = { { type = "text", text = instruction } } }
 		local dropped, without_tools, trimmed, images_stripped = {}, false, false, false
 		local live_overflow_step, live_drop_count = 0, 0
@@ -719,7 +723,7 @@ return function(D)
 				return nil, input_limit_or_err, need_or_kind
 			end
 			trimmed = flag == true
-			if S.prepared then
+			if S.prepared and not detached then
 				S.prepared.last_summary_attempt = {
 					fingerprint = fingerprint_prepared_request(req, model, input_budget),
 					model_ref = model.ref,
@@ -731,7 +735,7 @@ return function(D)
 					live_drop_count = live_drop_count,
 				}
 			end
-			local s, err, kind, worthy, image_unsupported = request(req, input_limit_or_err, instruction)
+			local s, err, kind, worthy, image_unsupported = request(req, input_limit_or_err, instruction, detached)
 			if s then
 				return s, dropped
 			end
@@ -787,8 +791,10 @@ return function(D)
 	--- fails due to window or limit/quota — or an error `fallback_models` answer (overloaded, missing
 	--- model) — retry once with the current model, whose request may still use `fallback_models`:
 	--- summary model → current model → fallback_models (never on policy refusal or cancellation;
-	--- usage is recorded for every attempt). Returns summary, dropped
-	--- (units) | nil, err, kind.
+	--- usage is recorded for every attempt). `opts.detached` = {cancel, system, tools, model_ref}
+	--- runs it apart from the compaction in progress (lua/compact/background.lua): its own token,
+	--- the captured system prompt and tools of the conversation's request, nothing recorded.
+	--- Returns summary, dropped (units) | nil, err, kind.
 	local function summarize(prefix, units, instruction, opts)
 		local current = ctx.llm:current()
 		local primary = summary_model()
@@ -804,7 +810,9 @@ return function(D)
 		if s then
 			return s, dropped
 		end
-		if can_fallback and (FALLBACK_KINDS[kind] or handoff) and not (S.token and S.token:is_cancelled()) then
+		local detached = opts and opts.detached
+		local token = detached and detached.cancel or S.token
+		if can_fallback and (FALLBACK_KINDS[kind] or handoff) and not (token and token:is_cancelled()) then
 			mare.log(
 				"warn",
 				("summary model %s failed (%s); retrying with current model %s"):format(
@@ -821,6 +829,10 @@ return function(D)
 				return s2, dropped2
 			end
 			dropped, kind = dropped2, kind2
+		end
+		-- no compaction failed yet: the one that is due asks the listeners itself
+		if detached then
+			return nil, dropped, kind
 		end
 		local alt =
 			ctx.bus:waterfall("compact/summary-error", { error = dropped, kind = kind, messages = flatten(units) })
