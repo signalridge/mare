@@ -11,7 +11,7 @@ pub(super) const A11Y_TIMEOUT: Duration = Duration::from_millis(450);
 pub(in crate::app) fn start_a11y_probe(app: &App) {
     let tx = app.app_tx.clone();
     tokio::task::spawn_local(async move {
-        let prefs = tokio::time::timeout(A11Y_TIMEOUT, probe_a11y()).await.unwrap_or_default();
+        let prefs = probe_a11y(A11Y_TIMEOUT).await;
         let _ = tx.send(AppMsg::A11y(prefs));
     });
 }

@@ -10,17 +10,16 @@ pub struct A11yPrefs {
     pub prefers_reduced_motion: Option<bool>,
 }
 
-/// Asks the OS once for screen-reader presence and the system reduce-motion setting.
-/// Unbounded by itself: the caller wraps it in `tokio::time::timeout`.
+/// Asks the OS once for screen-reader presence and the system reduce-motion setting within `limit`.
 #[cfg(any(target_os = "macos", windows))]
-pub async fn probe_a11y() -> A11yPrefs {
+pub async fn probe_a11y(limit: std::time::Duration) -> A11yPrefs {
     let (tx, rx) = tokio::sync::oneshot::channel();
     // Native calls cannot be cancelled. A detached thread avoids waiting for a blocked OS probe
     // when the Tokio runtime shuts down.
     let _ = std::thread::Builder::new().name("a11y-probe".into()).spawn(move || {
         let _ = tx.send(probe_native());
     });
-    rx.await.unwrap_or_default()
+    tokio::time::timeout(limit, rx).await.ok().and_then(Result::ok).unwrap_or_default()
 }
 
 #[cfg(target_os = "macos")]
@@ -71,9 +70,26 @@ fn system_param_bool(
     (ok != 0).then_some(enabled != 0)
 }
 
+/// Bounds each accessibility fact independently to `deadline` so one slow service cannot discard
+/// the other fact's answer.
+#[cfg(any(target_os = "linux", test))]
+async fn probe_pair_until(
+    deadline: tokio::time::Instant,
+    screen_reader: impl std::future::Future<Output = Option<bool>>,
+    prefers_reduced_motion: impl std::future::Future<Output = Option<bool>>,
+) -> A11yPrefs {
+    let (screen_reader, prefers_reduced_motion) =
+        tokio::join!(async { tokio::time::timeout_at(deadline, screen_reader).await.ok().flatten() }, async {
+            tokio::time::timeout_at(deadline, prefers_reduced_motion).await.ok().flatten()
+        },);
+    A11yPrefs { screen_reader, prefers_reduced_motion }
+}
+
+/// Asks the OS once for screen-reader presence and the system reduce-motion setting within `limit`.
 #[cfg(target_os = "linux")]
-pub async fn probe_a11y() -> A11yPrefs {
-    let Ok(connection) = zbus::Connection::session().await else {
+pub async fn probe_a11y(limit: std::time::Duration) -> A11yPrefs {
+    let deadline = tokio::time::Instant::now() + limit;
+    let Ok(Ok(connection)) = tokio::time::timeout_at(deadline, zbus::Connection::session()).await else {
         return A11yPrefs::default();
     };
     let atspi = async {
@@ -111,11 +127,33 @@ pub async fn probe_a11y() -> A11yPrefs {
             proxy.call("ReadOne", &("org.gnome.desktop.interface", "enable-animations")).await.ok()?;
         bool::try_from(val).ok().map(|enabled| !enabled)
     };
-    let (screen_reader, prefers_reduced_motion) = tokio::join!(screen_reader, reduced_motion);
-    A11yPrefs { screen_reader, prefers_reduced_motion }
+    probe_pair_until(deadline, screen_reader, reduced_motion).await
 }
 
+/// Asks the OS once for screen-reader presence and the system reduce-motion setting within `limit`.
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-pub async fn probe_a11y() -> A11yPrefs {
+pub async fn probe_a11y(_limit: std::time::Duration) -> A11yPrefs {
     A11yPrefs::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn probe_pair_until_keeps_ready_fact_when_other_hangs() {
+        let limit = Duration::from_millis(450);
+
+        let start = tokio::time::Instant::now();
+        let prefs = probe_pair_until(start + limit, std::future::ready(Some(true)), std::future::pending()).await;
+        assert_eq!(prefs, A11yPrefs { screen_reader: Some(true), prefers_reduced_motion: None });
+        assert_eq!(tokio::time::Instant::now() - start, limit);
+
+        let start = tokio::time::Instant::now();
+        let prefs = probe_pair_until(start + limit, std::future::pending(), std::future::ready(Some(true))).await;
+        assert_eq!(prefs, A11yPrefs { screen_reader: None, prefers_reduced_motion: Some(true) });
+        assert_eq!(tokio::time::Instant::now() - start, limit);
+    }
 }
