@@ -147,6 +147,8 @@ local function stop_detail(snap)
 	end
 	if snap.turn then
 		stops[#stops + 1] = "the current turn"
+	elseif snap.compacting then
+		stops[#stops + 1] = "the running compaction"
 	end
 	local clauses = {}
 	if #stops > 0 then
@@ -171,6 +173,7 @@ local function has_work(snap)
 		or snap.waiting > 0
 		or snap.workflow
 		or snap.turn
+		or snap.compacting
 		or snap.approval
 		or snap.queued > 0
 end
@@ -191,7 +194,7 @@ return {
 	inject = { "bus", "task" },
 	apply = function(ctx, _cfg)
 		local lib = require("mare_lib")
-		local svc = lib.followers(ctx, { "jobs", "tasks", "status", "agent", "subagent" })
+		local svc = lib.followers(ctx, { "jobs", "tasks", "status", "agent", "subagent", "compact" })
 		local outer_waits = {}
 		local pre_existing_blocked = false
 		local opening_self = false
@@ -279,7 +282,7 @@ return {
 			return out
 		end
 
-		local function snapshot_work(ignore_self_wait)
+		local function snapshot_work(ignore_self_wait, ev_name, ev)
 			local jobs = running_jobs()
 			local subagents, waiting, wf_running = 0, 0, nil
 			if svc.tasks and svc.tasks.counts then
@@ -305,6 +308,22 @@ return {
 					queued = tonumber(ag.queued) or 0
 				end
 			end
+			-- `agent/settled` carries the authoritative busy flag after turn drain finishes.
+			if ev_name == "agent/settled" and type(ev) == "table" and type(ev.busy) == "boolean" then
+				busy = ev.busy
+			end
+			local compacting = false
+			if not busy and svc.compact and svc.compact.busy then
+				local ok, cb = pcall(svc.compact.busy, svc.compact)
+				if ok and cb == true then
+					compacting = true
+				end
+			end
+			if ev_name == "compact/completed" or ev_name == "compact/idle" then
+				compacting = false
+			elseif ev_name == "compact/started" and not busy then
+				compacting = true
+			end
 			local approval
 			if ignore_self_wait then
 				approval = next(outer_waits) ~= nil or pre_existing_blocked
@@ -316,7 +335,8 @@ return {
 				subagents = subagents,
 				waiting = waiting,
 				workflow = wf_running ~= nil and not wf_running.waiting,
-				turn = busy or status_state == "working",
+				turn = busy,
+				compacting = compacting,
 				approval = approval,
 				queued = queued,
 			}
@@ -334,6 +354,12 @@ return {
 					if sid then
 						pcall(svc.subagent.cancel, svc.subagent, sid)
 					end
+				end
+			end
+			if svc.compact and svc.compact.busy and svc.compact.cancel then
+				local ok, cb = pcall(svc.compact.busy, svc.compact)
+				if ok and cb == true then
+					pcall(svc.compact.cancel, svc.compact)
 				end
 			end
 		end
@@ -378,33 +404,54 @@ return {
 
 			local term_w = (ui.width and ui.width()) or 80
 			local inner_w = math.max(20, math.min(92, term_w - 8))
-			---@type mare.SelectItem[]
-			local items = {
-				{
-					item_id = "background",
-					label = "Keep running in the background",
-					detail = bg_detail,
-					lines = item_lines("Keep running in the background", bg_detail, inner_w),
-				},
-				{
-					item_id = "stop",
-					label = "Stop and quit",
-					detail = stop_desc,
-					lines = item_lines("Stop and quit", stop_desc, inner_w),
-				},
-				{
-					item_id = "stay",
-					label = "Stay",
-					detail = stay_detail,
-					lines = item_lines("Stay", stay_detail, inner_w),
-				},
-			}
+			---@param cur_stop_desc string
+			---@return mare.SelectItem[]
+			local function build_items(cur_stop_desc)
+				return {
+					{
+						item_id = "background",
+						label = "Keep running in the background",
+						detail = bg_detail,
+						lines = item_lines("Keep running in the background", bg_detail, inner_w),
+					},
+					{
+						item_id = "stop",
+						label = "Stop and quit",
+						detail = cur_stop_desc,
+						lines = item_lines("Stop and quit", cur_stop_desc, inner_w),
+					},
+					{
+						item_id = "stay",
+						label = "Stay",
+						detail = stay_detail,
+						lines = item_lines("Stay", stay_detail, inner_w),
+					},
+				}
+			end
 
 			local cancel = mare.task.token()
 			local offs = {}
-			local function check_stale()
-				if cancel and not cancel:is_cancelled() and not has_work(snapshot_work(true)) then
-					cancel:cancel()
+			local sel_handle = nil
+			local last_stop_desc = stop_desc
+			local function make_refresh(ev_name)
+				return function(ev)
+					if cancel and cancel:is_cancelled() then
+						return
+					end
+					local cur = snapshot_work(true, ev_name, ev)
+					if not has_work(cur) then
+						if cancel then
+							cancel:cancel()
+						end
+						return
+					end
+					local next_stop = stop_detail(cur)
+					if next_stop ~= last_stop_desc then
+						last_stop_desc = next_stop
+						if sel_handle and sel_handle.update then
+							pcall(sel_handle.update, sel_handle, build_items(next_stop))
+						end
+					end
 				end
 			end
 			for _, ev_name in ipairs({
@@ -412,14 +459,20 @@ return {
 				"tasks/changed",
 				"status/changed",
 				"queue/changed",
+				"agent/settled",
+				"compact/started",
+				"compact/completed",
+				"compact/idle",
+				"ui/wait-started",
 				"ui/wait-completed",
 			}) do
-				offs[#offs + 1] = ctx:on(ev_name, check_stale)
+				offs[#offs + 1] = ctx:on(ev_name, make_refresh(ev_name))
 			end
 			local _unsub <close> = lib.guard(function()
 				opening_self = false
 				self_wait_id = nil
 				pre_existing_blocked = false
+				sel_handle = nil
 				for _, off in ipairs(offs) do
 					pcall(off)
 				end
@@ -428,10 +481,27 @@ return {
 			opening_self = true
 			local ok, idx, second, _, _, item_id = pcall(ui.select, {
 				title = DIALOG_TITLE,
-				items = items,
+				items = build_items(stop_desc),
 				selected = 1,
 				allow_search = false,
 				cancel = cancel,
+				on_open = function(sel)
+					sel_handle = sel
+					local cur = snapshot_work(true)
+					if not has_work(cur) then
+						if cancel then
+							cancel:cancel()
+						end
+						return
+					end
+					local next_stop = stop_detail(cur)
+					if next_stop ~= last_stop_desc then
+						last_stop_desc = next_stop
+						if sel and sel.update then
+							pcall(sel.update, sel, build_items(next_stop))
+						end
+					end
+				end,
 			})
 			_unsub:release()
 			if not ok then

@@ -46,6 +46,7 @@ local function make_host(opts)
 		tasks = opts.tasks or {},
 		status = opts.status or { state = "idle" },
 		agent = opts.agent or { busy = false, queued = 0 },
+		compact_busy = opts.compact_busy == true,
 	}
 	local host = t.host({
 		builtins = { "exit", "commands" },
@@ -166,6 +167,14 @@ local function make_host(opts)
 			cancel = function(_, id)
 				state.cancelled_subagents[#state.cancelled_subagents + 1] = id
 				return {}
+			end,
+		})
+	)
+	host:provide(
+		"compact",
+		stub_methods({ "run", "register_stage", "measure", "cancel" }, {
+			busy = function()
+				return state.compact_busy
 			end,
 		})
 	)
@@ -504,7 +513,7 @@ describe("exit plugin and /detach", function()
 		end
 	end)
 
-	it("cancels stale quit dialog when work finishes while open", function()
+	it("cancels stale quit dialog on agent/settled even when status stays blocked", function()
 		local cancel_seen = nil
 		local exits = 0
 		local detaches = 0
@@ -533,15 +542,134 @@ describe("exit plugin and /detach", function()
 			})
 			mare.ui.select = function(opts)
 				cancel_seen = opts.cancel
+				-- Simulate a real session where status stays "blocked" because of the open dialog
+				-- and no status/changed event fires when the turn ends.
+				state.status.state = "blocked"
 				state.agent.busy = false
-				state.status.state = "idle"
-				emit(host, "status/changed", { state = "idle" })
+				emit(host, "agent/settled", { turn_id = "t-1", busy = false })
 				return nil, "cancelled"
 			end
 			emit(host, "app/exit-requested")
 			expect.truthy(cancel_seen ~= nil and cancel_seen:is_cancelled())
 			expect.eq(exits, 0)
 			expect.eq(detaches, 0)
+		end)
+	end)
+
+	it("names job-only and compaction truthfully and refreshes open dialog on partial finish", function()
+		---@type mare.UiSelectOpts|nil
+		local captured = nil
+		---@type mare.SelectItem[]|nil
+		local updated = nil
+		with_ui_stubs({
+			detachable = function()
+				return "work-1a2b"
+			end,
+			attach_command = function()
+				return "mare bg attach work-1a2b"
+			end,
+			exit_guard = function() end,
+			select = function(opts)
+				captured = opts
+				return nil, "cancelled"
+			end,
+		}, function()
+			-- Unified status is "working" for a job too, but agent.busy is false: must NOT say "turn".
+			local host = make_host({
+				jobs = {
+					{
+						job_id = "bash-job",
+						kind = "bash",
+						owner = "main",
+						status = "running",
+						started_at_ms = math.floor(mare.task.now()),
+					},
+				},
+				agent = { busy = false, queued = 0 },
+				status = { state = "working" },
+			})
+			emit(host, "app/exit-requested")
+			local sel = assert(captured)
+			local items = assert(sel.items)
+			expect.eq(items[2].detail, "Stops 1 job")
+		end)
+
+		captured = nil
+		with_ui_stubs({
+			detachable = function()
+				return "work-1a2b"
+			end,
+			attach_command = function()
+				return "mare bg attach work-1a2b"
+			end,
+			exit_guard = function() end,
+			select = function(opts)
+				captured = opts
+				return nil, "cancelled"
+			end,
+		}, function()
+			local host = make_host({
+				agent = { busy = false, queued = 0 },
+				status = { state = "working" },
+				compact_busy = true,
+			})
+			emit(host, "app/exit-requested")
+			local sel = assert(captured)
+			local items = assert(sel.items)
+			expect.eq(items[2].detail, "Stops the running compaction")
+		end)
+
+		captured = nil
+		updated = nil
+		with_ui_stubs({
+			detachable = function()
+				return "work-1a2b"
+			end,
+			attach_command = function()
+				return "mare bg attach work-1a2b"
+			end,
+			exit_guard = function() end,
+			select = function()
+				return nil, "cancelled"
+			end,
+		}, function()
+			local host, state = make_host({
+				jobs = {
+					{
+						job_id = "bash-job",
+						kind = "bash",
+						owner = "main",
+						status = "running",
+						started_at_ms = math.floor(mare.task.now()),
+					},
+				},
+				agent = { busy = true, queued = 0 },
+				status = { state = "working" },
+			})
+			mare.ui.select = function(opts)
+				captured = opts
+				if opts.on_open then
+					opts.on_open({
+						update = function(_, next_items)
+							updated = next_items
+							return true
+						end,
+						is_open = function()
+							return true
+						end,
+					})
+				end
+				state.agent.busy = false
+				state.status.state = "blocked"
+				emit(host, "agent/settled", { turn_id = "t-2", busy = false })
+				return nil, "cancelled"
+			end
+			emit(host, "app/exit-requested")
+			local sel = assert(captured)
+			expect.eq(assert(sel.items)[2].detail, "Stops 1 job and the current turn")
+			local upd = assert(updated)
+			expect.eq(upd[2].detail, "Stops 1 job")
+			expect.falsy(sel.cancel ~= nil and sel.cancel:is_cancelled())
 		end)
 	end)
 

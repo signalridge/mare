@@ -253,3 +253,122 @@ fn pty_ctrl_z_detaches_while_resume_picker_open() {
     let out = d.run_bg(&["bg", "stop", "picker-det"]);
     assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
 }
+
+/// Real-service PTY regression: when the running turn ends while the quit dialog is open (even
+/// though unified status stays `blocked` because of the dialog itself), the dialog closes on its
+/// own instead of staying open and detaching an idle session on Enter.
+#[test]
+fn pty_quit_dialog_closes_when_turn_ends_while_open() {
+    let Some(d) = Detachable::new("pty_quit_dialog_closes_when_turn_ends_while_open") else { return };
+    let gate = d.path().join("release");
+    let started = d.path().join("started");
+    let script = slow_bash_script(&gate, &started);
+    let mut first = d
+        .start(script)
+        .setup("plugins = { permissions = { preset = \"full-access\", untrusted_preset = \"full-access\" } }")
+        .args(["--set", "peer.name=stale-turn"])
+        .no_term_probe()
+        .pty(90, 24);
+    first.wait_screen("ready", |s| s.contains(READY));
+    first.prompt_screen("run it", "turn bash started", |s| s.contains("TOOL_STARTED"));
+    wait_until("turn bash command started", || started.exists());
+    let worker = d.worker();
+
+    first.send(b"/exit\r");
+    first.wait_screen("quit dialog open", |s| {
+        s.contains("Work is still running") && s.contains("Stops the current turn")
+    });
+
+    // Release the turn while the dialog is open; the stale dialog must close on its own.
+    std::fs::write(&gate, "go").unwrap();
+    first.wait_screen("dialog closed and turn complete", |s| {
+        s.contains("TURN_COMPLETE") && !s.contains("Work is still running")
+    });
+    // Pressing Enter at the idle prompt must NOT detach the session.
+    first.send(b"\r");
+    assert!(pid_alive(worker), "worker must remain attached and alive");
+    first.send(b"/quit\r");
+    assert_eq!(first.wait_exit_code(15), Some(0));
+    wait_until("worker exited", || d.sockets().is_empty() && !pid_alive(worker));
+}
+
+/// Real-service PTY regression: a background job alone (with the input line idle) must say
+/// "Stops 1 job" and never "the current turn", and when a running turn ends while a background
+/// job keeps running, the open dialog must refresh in place to "Stops 1 job".
+#[test]
+fn pty_quit_dialog_job_only_and_partial_refresh() {
+    let Some(d) = Detachable::new("pty_quit_dialog_job_only_and_partial_refresh") else { return };
+    let job_gate = d.path().join("job_release");
+    let job_started = d.path().join("job_started");
+    let turn_gate = d.path().join("turn_release");
+    let turn_started = d.path().join("turn_started");
+    let bg_cmd = format!(
+        "touch '{}'; while [ ! -f '{}' ]; do sleep 0.05; done; echo BG_JOB_DONE",
+        job_started.display(),
+        job_gate.display()
+    );
+    let fg_cmd = format!(
+        "touch '{}'; echo FG_STARTED; while [ ! -f '{}' ]; do sleep 0.05; done; echo FG_DONE",
+        turn_started.display(),
+        turn_gate.display()
+    );
+    let script = json!([
+        {
+            "tool_calls": [
+                {
+                    "name": "bash",
+                    "arguments": {
+                        "command": bg_cmd,
+                        "description": "slow bg job",
+                        "run_in_background": true
+                    }
+                },
+                {
+                    "name": "bash",
+                    "arguments": {
+                        "command": fg_cmd,
+                        "description": "slow fg turn"
+                    }
+                }
+            ]
+        },
+        { "text": "FG_TURN_DONE" }
+    ]);
+    let mut first = d
+        .start(script)
+        .setup("plugins = { permissions = { preset = \"full-access\", untrusted_preset = \"full-access\" } }")
+        .args(["--set", "peer.name=job-truth"])
+        .no_term_probe()
+        .pty(90, 24);
+    first.wait_screen("ready", |s| s.contains(READY));
+    first.prompt_screen("start both", "fg started", |s| s.contains("FG_STARTED"));
+    wait_until("bg job started", || job_started.exists());
+    wait_until("fg turn started", || turn_started.exists());
+
+    // Both job and turn run: dialog says both.
+    first.send(b"/exit\r");
+    first.wait_screen("job and turn dialog", |s| {
+        s.contains("Work is still running") && s.contains("Stops 1 job and the current turn")
+    });
+
+    // Finish only the turn while the dialog stays open; dialog refreshes to job only.
+    std::fs::write(&turn_gate, "go").unwrap();
+    first.wait_screen("refreshed job-only dialog", |s| {
+        s.contains("Work is still running") && s.contains("Stops 1 job") && !s.contains("the current turn")
+    });
+
+    // Dismiss with Esc, reopen with only the background job running (idle input line).
+    first.send(b"\x1b");
+    first.wait_screen("dialog dismissed", |s| !s.contains("Work is still running") && s.contains("FG_TURN_DONE"));
+    first.send(b"/exit\r");
+    first.wait_screen("job-only dialog after reopen", |s| {
+        s.contains("Work is still running") && s.contains("Stops 1 job") && !s.contains("the current turn")
+    });
+
+    // Clean up.
+    std::fs::write(&job_gate, "go").unwrap();
+    first.wait_screen("dialog closed after job ends", |s| !s.contains("Work is still running"));
+    first.send(b"/quit\r");
+    assert_eq!(first.wait_exit_code(15), Some(0));
+    wait_until("worker exited", || d.sockets().is_empty());
+}
