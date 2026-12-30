@@ -260,7 +260,14 @@ fn rpc_compact_run_when_busy_queues_replaces_and_cancels() {
         "events.subscribe",
         json!({
             "scope": "all",
-            "include": ["probe/held", "probe/summary", "compact/queued", "compact/completed", "turn/completed"],
+            "include": [
+                "probe/held",
+                "probe/summary",
+                "compact/queued",
+                "compact/started",
+                "compact/completed",
+                "turn/completed",
+            ],
         }),
     );
 
@@ -300,6 +307,8 @@ fn rpc_compact_run_when_busy_queues_replaces_and_cancels() {
     rpc.call("commands.run", json!({ "session_id": session_id, "line": "/probe-release" }));
     let cleared1 = rpc.wait_event("compact/queued");
     assert_eq!(cleared1["data"]["queued"], false, "{cleared1}");
+    let started1 = rpc.wait_event("compact/started");
+    assert_eq!(started1["data"]["reason"], "manual", "{started1}");
     let sum = rpc.wait_event("probe/summary");
     let inst = sum["data"]["instruction"].as_str().unwrap_or("");
     assert!(inst.contains("RPC-FINAL"), "latest focus must win: {inst}");
@@ -353,5 +362,28 @@ fn rpc_compact_run_when_busy_queues_replaces_and_cancels() {
     let rpc_cancel = rpc.call_raw("compact.cancel", json!({ "session_id": session_id }), |_| json!(null));
     assert_eq!(rpc_cancel["error"]["code"], -32601, "compact.cancel stays Lua-only: {rpc_cancel}");
 
-    rpc.shutdown_and_wait();
+    // Confirm neither cancelled request emitted compact/started or compact/completed.
+    let unexpected_buffered: Vec<_> = rpc
+        .events
+        .iter()
+        .filter(|e| matches!(e["type"].as_str(), Some("compact/started" | "compact/completed")))
+        .collect();
+    assert!(
+        unexpected_buffered.is_empty(),
+        "cancelled queued requests emitted compact lifecycle events: {unexpected_buffered:?}"
+    );
+    let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
+    assert!(shutdown.get("error").is_none(), "{shutdown}");
+    let unexpected_tail: Vec<_> = rpc
+        .drain_and_wait()
+        .into_iter()
+        .filter(|m| {
+            m["method"] == "event"
+                && matches!(m["params"]["type"].as_str(), Some("compact/started" | "compact/completed"))
+        })
+        .collect();
+    assert!(
+        unexpected_tail.is_empty(),
+        "cancelled queued requests emitted compact lifecycle events during shutdown: {unexpected_tail:?}"
+    );
 }

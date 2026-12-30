@@ -67,8 +67,11 @@ return {
 					.. "`instructions` adds a focus to the summary. "
 					.. '`when_busy`: `"reject"` (default) raises `compact.not_compacted` when a turn is running; '
 					.. '`"queue"` stores a single pending manual request per session (shared with `/compact`: a later request replaces the earlier focus and runs once) '
-					.. 'and returns `{status = "queued", tokens_before, tokens_after}` immediately — that is the whole reply; '
-					.. "follow `compact/queued` and `compact/completed` to learn how it ended. "
+					.. 'and returns `{status = "queued", tokens_before, tokens_after}` immediately — that is the whole reply. '
+					.. "`compact/queued` with `queued = false` ends the wait for the queue; a request that runs emits `compact/started` and then `compact/completed` "
+					.. "(except on a session error/close, which releases admission and re-raises without `compact/completed`). "
+					.. "If no `compact/started` follows, the request was withdrawn or did not run "
+					.. "(for example: `/compact --cancel`, `agent.cancel`, Lua `compact.cancel`, an interrupt, a session switch, a `compact/before` veto, no budget for the model, or a prepared request that cannot be mapped uniquely to history). "
 					.. "If a compaction is already running, `compact.run` still raises `compact.not_compacted`. "
 					.. "Returns `{status, tokens_before, tokens_after}` "
 					.. '(or `{status = "summarized", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). '
@@ -166,7 +169,11 @@ return {
 				data = object({}),
 			},
 			["queued"] = {
-				doc = "A manual compaction was queued for the next step boundary or turn end, replaced, or dropped/started.",
+				doc = "A manual compaction was queued for the next step boundary or turn end, replaced, or dropped/started. "
+					.. "`queued = false` ends the wait for the queue: if the request runs it emits `compact/started` and then `compact/completed` "
+					.. "(except on a session error/close, which skips `compact/completed`); "
+					.. "if no `compact/started` follows, it was withdrawn or did not run "
+					.. "(e.g. `/compact --cancel`, `agent.cancel`, Lua `compact.cancel`, interrupt, session switch, `compact/before` veto, missing model budget, or unmappable prepared request).",
 				mode = "emit",
 				expose = "both",
 				scope = "session",

@@ -108,7 +108,7 @@ return {
 		},
 		summary_prompt = {
 			type = "string",
-			desc = "Replaces the built-in summary format and merge rules (also ~/.config/mare/COMPACT.md).",
+			desc = "Replaces the local summary format and merge rules (also ~/.config/mare/COMPACT.md). Ignored by the remote stage; set remote = false to disable it.",
 		},
 		summary_max_tokens = { type = "number", desc = "Output cap of a summary request; default headroom." },
 		failure_backoff_ms = { type = "integer", default = 30000, desc = "Initial backoff after a failed compaction." },

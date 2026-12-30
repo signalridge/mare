@@ -82,6 +82,7 @@ The local summary stage's format and merge rules can be replaced with the `summa
 - **What stays fixed**: the system role line, the lead sentence, the `<previous-summary>` wrapper for incremental merges, the split-turn header, the `/compact` focus text, and the deterministic sections appended after the model's output (todo list, read/modified files, recovery footer, and dropped-range note).
 - **Fallback**: an empty, whitespace-only, oversized, or unreadable `COMPACT.md` falls back to the built-in text with a warning shown once. `mare doctor` reports when a replacement is active or when `COMPACT.md` cannot be used.
 - **Background summaries**: background jobs read the same policy text; if it changes before adoption, the held summary is discarded and the local stage re-runs with the new text.
+- **Remote stage**: with a provider that compacts on its own server (the `remote` stage, which runs before `local` by default — for example, on a ChatGPT login), `summary_prompt` and `COMPACT.md` have no effect. Set `remote = false` (or remove `"remote"` from `stages`) to disable the remote stage.
 
 ### Failures, backoff, and `stalled`
 

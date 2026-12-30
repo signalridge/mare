@@ -136,7 +136,7 @@ proc.wait()
 
 `agent.prompt` 接受 `{session_id, input, when_busy?, request_id?, output_schema?}`，返回 `{status, turn_id?, input_id?, duplicate?}`。`input` 是文本或内容块数组。忙时默认排队，设置 `when_busy: "reject"` 可拒绝。轮次之间运行压缩时同样如此：提示返回 `queued`，在压缩结束或被取消后执行；`when_busy: "reject"` 返回 `busy`；与其他排队提示一样，不支持 `output_schema`。`agent.continue` 仍返回 `busy`。使用 `agent.wait {session_id, turn_id}` 获取结果，或通过 `event` 通知跟踪；`agent.steer` 向运行中的轮次提供输入，`agent.cancel` 取消轮次。`request_id` 支持会话内幂等重试。
 
-`compact.run` 接受 `{session_id, instructions?, when_busy?}`。回合运行期间，默认的 `when_busy: "reject"` 会返回 `compact.not_compacted`；`when_busy: "queue"` 将请求放入与 `/compact` 共用的单一待执行槽位（后来的排队请求会替换此前的 focus 并只执行一次），并立即返回 `{status: "queued", tokens_before, tokens_after}` 作为完整响应——后续通过 `compact/queued` 和 `compact/completed` 了解结果。可通过 `commands.run {line: "/compact --cancel"}` 或 `agent.cancel` 撤回排队请求（`compact.cancel` 仅限 Lua）。若已有压缩正在运行，`compact.run` 仍返回 `compact.not_compacted`。
+`compact.run` 接受 `{session_id, instructions?, when_busy?}`。回合运行期间，默认的 `when_busy: "reject"` 会返回 `compact.not_compacted`；`when_busy: "queue"` 将请求放入与 `/compact` 共用的单一待执行槽位（后来的排队请求会替换此前的 focus 并只执行一次），并立即返回 `{status: "queued", tokens_before, tokens_after}` 作为完整响应。`compact/queued` 的 `queued = false` 表示排队等待结束：若请求实际执行，会发出 `compact/started`，并在结束后发出 `compact/completed`（会话出错或关闭时会释放占用并抛出错误，不发 `compact/completed`）；若后续没有 `compact/started`，说明请求已被撤回或未执行（例如 `/compact --cancel`、`agent.cancel`、Lua `compact.cancel`、回合中断、切换会话、`compact/before` 否决、模型没有可用预算，或 prepared request 无法唯一映射到历史）。可通过 `commands.run {line: "/compact --cancel"}` 或 `agent.cancel` 撤回排队请求（`compact.cancel` 仅限 Lua）。若已有压缩正在运行，`compact.run` 仍返回 `compact.not_compacted`。
 
 #### 安全重发（`agent.prompt` 与 `agent.steer`）
 
