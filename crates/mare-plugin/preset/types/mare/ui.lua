@@ -975,7 +975,7 @@ function mare.image.is_image(path) end
 --- Decode base64-encoded image bytes within safety limits, reusing fitting PNG/JPEG bytes or downscaling and encoding opaque images as the smaller of PNG/JPEG (transparent images stay PNG) within the attachment size limit.
 ---@async
 ---@param data string
----@return {mime: string, data: string}|nil, string|nil err
+---@return {type: "image", mime: string, data: string, width: integer, height: integer}|nil, string|nil err
 function mare.image.to_png(data) end
 --- Validate base64-encoded image bytes by magic bytes and bounded decode, returning the detected MIME type (`image/png`, `image/jpeg`, `image/gif`, or `image/webp`) and normalized base64.
 ---@async

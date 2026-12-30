@@ -302,6 +302,24 @@
 --- `editor/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@alias mare.event.editor__changed table<string, any>
 
+--- The session bound to an execution environment.
+--- `environments/bound` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class mare.event.environments__bound
+---@field cwd string
+---@field env_id string
+---@field fingerprint string
+---@field [string] any
+
+--- An environment handle changed connection status.
+--- `environments/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
+---@class mare.event.environments__changed
+---@field env_id string
+---@field epoch integer
+---@field fingerprint string
+---@field reason? string
+---@field status string
+---@field [string] any
+
 --- A file edit tool could not establish exact diff line bounds.
 --- `fs/changes-inexact` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class (exact) mare.event.fs__changes_inexact
@@ -1488,6 +1506,8 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "copy/completed", listener: (fun(data: mare.event.copy__completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "copy/request", listener: (fun(data: mare.event.copy__request, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "editor/changed", listener: (fun(data: mare.event.editor__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "environments/bound", listener: (fun(data: mare.event.environments__bound, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "environments/changed", listener: (fun(data: mare.event.environments__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "fs/changes-inexact", listener: (fun(data: mare.event.fs__changes_inexact, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "fs/watch-event", listener: (fun(data: mare.event.fs__watch_event, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "host/notice", listener: (fun(data: mare.event.host__notice, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()

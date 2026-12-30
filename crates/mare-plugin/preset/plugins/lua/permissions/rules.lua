@@ -327,15 +327,15 @@ return function(D)
 		return rule.op == nil or rule.op == op or (rule.op == "write" and (op == "create" or op == "delete"))
 	end
 	local function scope_covers(rule, item)
-		local scope = rule.scope
+		local scope, p = rule.scope, item.physical
 		return not scope
 			or scope == "all"
 			or scope == "danger-full-access"
-			or (scope == "workspace-write" and mare.proc.sandbox.within(item.physical, { mare.cwd }))
-			or (scope:match("^write:(.+)$") and mare.proc.sandbox.within(item.physical, { scope:sub(7) }))
+			or (scope == "workspace-write" and p and mare.proc.sandbox.within(p, { mare.cwd }))
+			or (scope:match("^write:(.+)$") and p and mare.proc.sandbox.within(p, { scope:sub(7) }))
 	end
 	local function sensitive_exempt(call, item)
-		if item.recursive then
+		if item.recursive or not item.physical then
 			return false
 		end
 		for _, r in ipairs(all_rules()) do
@@ -426,7 +426,7 @@ return function(D)
 						end
 						return false
 					end
-					local logical, physical = hit(item.logical), hit(item.physical)
+					local logical, physical = hit(item.logical), item.physical and hit(item.physical) or false
 					if (logical or physical) and r.decision == "forbidden" then
 						return r
 					end

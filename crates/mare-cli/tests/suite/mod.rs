@@ -56,6 +56,7 @@ mod prompt_registry;
 mod providers;
 mod readiness;
 mod record_termination;
+mod remote_env;
 mod render;
 mod replay_corpus;
 mod rpc_first_run;
