@@ -70,6 +70,7 @@ pub(in crate::app) struct ComponentCaches {
     pub(super) modal_frame: Memo<ModalFrameSpec>,
     pub(super) failed_components: std::cell::RefCell<std::collections::HashSet<(String, String)>>,
     pub(super) component_notices: std::cell::RefCell<Vec<String>>,
+    pub(super) last_locale: std::cell::RefCell<Option<String>>,
 }
 
 /// The value cached for `key`, or `make()`'s (cached too, a failure included, so a broken
@@ -186,6 +187,28 @@ impl App {
     /// The working line through `mare.ui.Working:render(info)` (single Lua path),
     /// including the `stopping` state (`info.stopping = true`). When Lua returns `nil` or errors,
     /// the caller renders a generic `Fallback::Lines` text fallback.
+    pub(in crate::app) fn sync_component_locale(&self) {
+        let cur = self.ui.i18n.locale();
+        let mut last = self.component_caches.last_locale.borrow_mut();
+        if *last == cur {
+            return;
+        }
+        *last = cur;
+        *self.component_caches.hints.borrow_mut() = None;
+        *self.component_caches.working.borrow_mut() = None;
+        *self.component_caches.frame.borrow_mut() = None;
+        *self.component_caches.confirm.borrow_mut() = None;
+        *self.component_caches.notice_card.borrow_mut() = None;
+        *self.component_caches.completion_popup.borrow_mut() = None;
+        *self.component_caches.which_key.borrow_mut() = None;
+        *self.component_caches.editor_chrome.borrow_mut() = None;
+        *self.component_caches.modal_frame.borrow_mut() = None;
+        self.component_caches.select_row.borrow_mut().clear();
+        self.component_caches.select_row_failed.borrow_mut().clear();
+        self.component_caches.select_row_heights.borrow_mut().clear();
+        self.component_caches.select_row_gen.set(self.component_caches.select_row_gen.get() + 1);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn working_node(
         &self,
@@ -209,6 +232,8 @@ impl App {
             mare_shared::style::theme_gen()
         );
         cached(&self.component_caches.working, key, || {
+            let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
+            let stop_hint = stopping.then(|| tx.tr("stopping… (Ctrl+C again to force)"));
             let info = serde_json::json!({
                 "label": label,
                 "detail": detail,
@@ -218,7 +243,7 @@ impl App {
                 "color": color,
                 "still": still,
                 "stopping": stopping,
-                "stop_hint": stopping.then_some(STOP_HINT),
+                "stop_hint": stop_hint,
             });
             let v = self.lua_component("Working", "render", &[info])?;
             match mare_binding::ui::node_from(theme, v) {
@@ -342,14 +367,18 @@ impl App {
             } else {
                 vec![Span::styled(title.to_string(), theme.style("MareTitle"))]
             };
+            let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
             SelectFrame {
                 title,
                 border: if searching { "MareBorderSearch" } else { "MareBorderActive" }.into(),
                 search: vec![Span::styled("/ ", theme.style("MareBorderSearch"))],
                 cursor: vec![Span::styled("▏", theme.style("MareBorderSearch"))],
-                empty: Line::styled(if empty { "(empty)" } else { "(no matches)" }, theme.fg("MareDim")),
+                empty: Line::styled(
+                    if empty { tx.tr("(empty)") } else { tx.tr("(no matches)") }.into_owned(),
+                    theme.fg("MareDim"),
+                ),
                 footer_style: "MareDim".into(),
-                preview_title: vec![Span::styled("Preview", theme.style("MareMuted"))],
+                preview_title: vec![Span::styled(tx.tr("Preview").into_owned(), theme.style("MareMuted"))],
                 preview_border: "MareBorder".into(),
             }
         })

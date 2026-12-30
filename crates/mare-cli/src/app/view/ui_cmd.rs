@@ -613,11 +613,13 @@ impl App {
                 } else if keep_draft && !empty {
                     // the draft wins; say where the message text would have gone
                     if !text.is_empty() || has_images {
-                        self.push_notice((
-                            "Kept your draft (the message text was not put in the input)".into(),
-                            "info".into(),
-                            Instant::now(),
-                        ));
+                        let msg = self
+                            .ui
+                            .i18n
+                            .bind(mare_shared::i18n::CORE_NS)
+                            .tr("Kept your draft (the message text was not put in the input)")
+                            .into_owned();
+                        self.push_notice((msg, "info".into(), Instant::now()));
                     }
                 } else {
                     if self.queue_edit_loading {

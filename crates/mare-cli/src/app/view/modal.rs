@@ -233,7 +233,7 @@ impl App {
             .unwrap_or_else(|| vec!["info".to_string()])
     }
 
-    fn modal_hint_entry<'a>(&self, actions: &[&str], chain: &[&str], label: &'a str) -> Option<(String, &'a str)> {
+    pub(super) fn modal_hint_entry(&self, actions: &[&str], chain: &[&str], label: &str) -> Option<(String, String)> {
         let keys: Vec<String> = actions
             .iter()
             .filter_map(|a| self.keymap.hint(a, chain).first().map(|k| mare_shared::bindings::key_label(k)))
@@ -242,13 +242,14 @@ impl App {
             return None;
         }
         let sep = if keys.iter().all(|s| s.chars().count() == 1) { "" } else { "/" };
-        Some((keys.join(sep), label))
+        Some((keys.join(sep), label.to_owned()))
     }
 
     /// Key hints for the status bar while an overlay is open (lazygit options bar).
-    pub(super) fn modal_hints(&self) -> Vec<(String, &str)> {
+    pub(super) fn modal_hints(&self) -> Vec<(String, String)> {
+        let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
         let mut h = Vec::new();
-        fn push<'a>(out: &mut Vec<(String, &'a str)>, item: Option<(String, &'a str)>) {
+        fn push(out: &mut Vec<(String, String)>, item: Option<(String, String)>) {
             if let Some(entry) = item {
                 out.push(entry);
             }
@@ -256,15 +257,16 @@ impl App {
         match &self.modal {
             Some(Modal::Select { kind, accept_label, selected, .. }) if kind == "confirm" => {
                 let c = &["confirm"];
-                push(&mut h, self.modal_hint_entry(&["confirm.yes"], c, "yes"));
-                push(&mut h, self.modal_hint_entry(&["confirm.no"], c, "no"));
-                push(&mut h, self.modal_hint_entry(&["confirm.toggle"], c, "choose"));
-                let accept = accept_label.as_deref().unwrap_or("confirm");
+                push(&mut h, self.modal_hint_entry(&["confirm.yes"], c, &tx.tr("yes")));
+                push(&mut h, self.modal_hint_entry(&["confirm.no"], c, &tx.tr("no")));
+                push(&mut h, self.modal_hint_entry(&["confirm.toggle"], c, &tx.tr("choose")));
+                let accept_default = tx.tr("confirm");
+                let accept = accept_label.as_deref().unwrap_or(accept_default.as_ref());
                 if !accept.is_empty() {
-                    let label = if *selected == 0 { accept } else { "confirm" };
+                    let label = if *selected == 0 { accept } else { accept_default.as_ref() };
                     push(&mut h, self.modal_hint_entry(&["confirm.accept"], c, label));
                 }
-                push(&mut h, self.modal_hint_entry(&["confirm.cancel"], c, "cancel"));
+                push(&mut h, self.modal_hint_entry(&["confirm.cancel"], c, &tx.tr("cancel")));
             }
             Some(Modal::Select {
                 tabs,
@@ -283,14 +285,15 @@ impl App {
                 ..
             }) => {
                 let c = crate::app::input::select_chain(*searching, *vim, *approval);
-                let accept = accept_label.as_deref().unwrap_or(if *multi { "apply" } else { "select" });
+                let accept_default = if *multi { tx.tr("apply") } else { tx.tr("select") };
+                let accept = accept_label.as_deref().unwrap_or(accept_default.as_ref());
                 if !accept.is_empty() {
                     push(&mut h, self.modal_hint_entry(&["select.accept"], c, accept));
                 }
                 if *multi && !*searching {
-                    push(&mut h, self.modal_hint_entry(&["select.toggle"], c, "toggle"));
+                    push(&mut h, self.modal_hint_entry(&["select.toggle"], c, &tx.tr("toggle")));
                 }
-                let mut movement = self.modal_hint_entry(&["select.up", "select.down"], c, "move");
+                let mut movement = self.modal_hint_entry(&["select.up", "select.down"], c, &tx.tr("move"));
                 if *vim
                     && !*searching
                     && self.keymap.hint("select.up", c).contains(&"k")
@@ -301,45 +304,48 @@ impl App {
                 }
                 push(&mut h, movement);
                 if *searching {
-                    push(&mut h, self.modal_hint_entry(&["select.back"], c, "clear search"));
+                    push(&mut h, self.modal_hint_entry(&["select.back"], c, &tx.tr("clear search")));
                 } else if *allow_search {
-                    push(&mut h, self.modal_hint_entry(&["select.search"], c, "search"));
+                    push(&mut h, self.modal_hint_entry(&["select.search"], c, &tx.tr("search")));
                 }
                 if filter_cache
                     .get(items, *tab, filter.current_line_str())
                     .get(*selected)
                     .is_some_and(|&i| items[i].preview.is_some())
                 {
-                    push(&mut h, self.modal_hint_entry(&["select.preview_up", "select.preview_down"], c, "preview"));
+                    push(
+                        &mut h,
+                        self.modal_hint_entry(&["select.preview_up", "select.preview_down"], c, &tx.tr("preview")),
+                    );
                     if !*approval {
-                        push(&mut h, self.modal_hint_entry(&["select.toggle_preview"], c, "toggle preview"));
+                        push(&mut h, self.modal_hint_entry(&["select.toggle_preview"], c, &tx.tr("toggle preview")));
                     }
                 }
                 if body_scroll_max.is_some_and(|m| m > 0) {
-                    push(&mut h, self.modal_hint_entry(&["select.body_up", "select.body_down"], c, "scroll"));
+                    push(&mut h, self.modal_hint_entry(&["select.body_up", "select.body_down"], c, &tx.tr("scroll")));
                 }
                 if tabs.len() > 1 {
-                    push(&mut h, self.modal_hint_entry(&["select.tab_next"], c, "switch tab"));
+                    push(&mut h, self.modal_hint_entry(&["select.tab_next"], c, &tx.tr("switch tab")));
                 }
                 if *approval {
-                    push(&mut h, self.modal_hint_entry(&["select.transcript"], c, "transcript"));
+                    push(&mut h, self.modal_hint_entry(&["select.transcript"], c, &tx.tr("transcript")));
                 }
                 if !*searching {
-                    push(&mut h, self.modal_hint_entry(&["select.back"], c, "cancel"));
+                    push(&mut h, self.modal_hint_entry(&["select.back"], c, &tx.tr("cancel")));
                 }
-                push(&mut h, self.modal_hint_entry(&["select.help"], c, "all keys"));
+                push(&mut h, self.modal_hint_entry(&["select.help"], c, &tx.tr("all keys")));
             }
             Some(Modal::Help { .. }) => {
                 let c = &["help"];
-                push(&mut h, self.modal_hint_entry(&["help.accept"], c, "run"));
-                h.push(("type".to_string(), "search"));
-                push(&mut h, self.modal_hint_entry(&["help.cancel"], c, "back"));
+                push(&mut h, self.modal_hint_entry(&["help.accept"], c, &tx.tr("run")));
+                h.push((tx.tr("type").into_owned(), tx.tr("search").into_owned()));
+                push(&mut h, self.modal_hint_entry(&["help.cancel"], c, &tx.tr("back")));
             }
             Some(Modal::Input { .. }) => {
                 let chain = self.keymap.chain_for("input").unwrap_or_else(|_| vec!["input", "text"]);
-                for (act, label) in [("input.accept", "confirm"), ("input.cancel", "cancel")] {
+                for (act, label) in [("input.accept", tx.tr("confirm")), ("input.cancel", tx.tr("cancel"))] {
                     if let Some(k) = self.keymap.hint(act, &chain).first() {
-                        h.push((mare_shared::bindings::key_label(k), label));
+                        h.push((mare_shared::bindings::key_label(k), label.into_owned()));
                     }
                 }
             }
@@ -347,20 +353,20 @@ impl App {
                 let owned = self.info_context_chain(context.as_deref());
                 let chain: Vec<&str> = owned.iter().map(String::as_str).collect();
                 if scroll_max.is_some_and(|m| m > 0) {
-                    push(&mut h, self.modal_hint_entry(&["info.up", "info.down"], &chain, "scroll"));
+                    push(&mut h, self.modal_hint_entry(&["info.up", "info.down"], &chain, &tx.tr("scroll")));
                 }
                 if context.is_some() {
-                    push(&mut h, self.modal_hint_entry(&["info.close"], &chain, "close"));
+                    push(&mut h, self.modal_hint_entry(&["info.close"], &chain, &tx.tr("close")));
                 } else {
-                    h.push(("any key".to_string(), "close"));
+                    h.push((tx.tr("any key").into_owned(), tx.tr("close").into_owned()));
                 }
             }
             None if self.select.active() => {
-                h.push(("drag".to_string(), "select text"));
-                h.push(("release".to_string(), "copy"));
+                h.push((tx.tr("drag").into_owned(), tx.tr("select text").into_owned()));
+                h.push((tx.tr("release").into_owned(), tx.tr("copy").into_owned()));
                 let owned = self.current_editor_chain();
                 let chain: Vec<&str> = owned.iter().map(String::as_str).collect();
-                push(&mut h, self.modal_hint_entry(&["interrupt"], &chain, "cancel"));
+                push(&mut h, self.modal_hint_entry(&["interrupt"], &chain, &tx.tr("cancel")));
             }
             None => {}
         }

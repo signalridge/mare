@@ -31,7 +31,7 @@ impl App {
         let text = match &b.md {
             Some(md) => md.text().to_string(),
             None => b
-                .render(w, &theme, frame, Expand::All, show_reasoning, None)
+                .render(w, &theme, frame, Expand::All, show_reasoning, None, &self.ui.i18n)
                 .iter()
                 .map(|l| l.plain())
                 .collect::<Vec<_>>()

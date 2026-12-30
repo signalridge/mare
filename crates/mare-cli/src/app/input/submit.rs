@@ -76,12 +76,13 @@ impl App {
         if !self.pending_main_editor_pastes() {
             return false;
         }
-        self.push_notice_for_id(
-            "Paste is still in progress — try again when it finishes",
-            "info",
-            Duration::from_secs(3),
-            "paste-pending",
-        );
+        let msg = self
+            .ui
+            .i18n
+            .bind(mare_shared::i18n::CORE_NS)
+            .tr("Paste is still in progress — try again when it finishes")
+            .into_owned();
+        self.push_notice_for_id(&msg, "info", Duration::from_secs(3), "paste-pending");
         true
     }
 }

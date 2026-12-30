@@ -553,13 +553,20 @@ impl App {
         bytes: usize,
         result: std::result::Result<mare_binding::clipboard::Method, String>,
     ) {
+        let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
         let (msg, level) = match result {
             // OSC 52 can't confirm the terminal accepted it
             Ok(mare_binding::clipboard::Method::Osc52) => {
-                ("Selection sent to the terminal clipboard (if the terminal allows it)".to_string(), "info")
+                (tx.tr("Selection sent to the terminal clipboard (if the terminal allows it)").into_owned(), "info")
             }
-            Ok(m) => (format!("Copied the selection ({chars} chars, {})", m.name()), "success"),
-            Err(e) => (format!("Copy failed: {e}"), "error"),
+            Ok(m) => (
+                tx.trf(
+                    "Copied the selection ({chars} chars, {method})",
+                    &[("chars", &chars.to_string()), ("method", m.name())],
+                ),
+                "success",
+            ),
+            Err(e) => (tx.trf("Copy failed: {error}", &[("error", &e)]), "error"),
         };
         self.push_notice((msg, level.into(), mare_tui::render::clock_now()));
         self.emit("copy/completed", serde_json::json!({ "bytes": bytes, "target": "selection" }));

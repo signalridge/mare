@@ -157,18 +157,20 @@ impl Block {
         show_reasoning: bool,
         height: usize,
         expand_key: Option<&str>,
+        i18n: &mare_shared::i18n::Store,
     ) -> Vec<Line> {
         if !self.has_images(expand, show_reasoning) {
-            return self.render(width, theme, frame, expand, show_reasoning, expand_key);
+            return self.render(width, theme, frame, expand, show_reasoning, expand_key, i18n);
         }
         let measured = {
             let _measure = mare_tui::image::measure_only();
-            self.render(width, theme, frame, expand, show_reasoning, expand_key)
+            self.render(width, theme, frame, expand, show_reasoning, expand_key, i18n)
         };
         let _window = mare_tui::image::window(measured.len().saturating_sub(height), measured.len());
-        self.render(width, theme, frame, expand, show_reasoning, expand_key)
+        self.render(width, theme, frame, expand, show_reasoning, expand_key, i18n)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::app) fn render(
         &mut self,
         width: usize,
@@ -177,6 +179,7 @@ impl Block {
         expand: Expand,
         show_reasoning: bool,
         expand_key: Option<&str>,
+        i18n: &mare_shared::i18n::Store,
     ) -> Vec<Line> {
         // /show-reasoning: finished reasoning shows its expanded form instead of "Thought for N s"
         let expanded = self.effective_expanded(expand, show_reasoning);
@@ -194,11 +197,17 @@ impl Block {
                 // finished reasoning folds to one line; /show-reasoning or
                 // the expanded view shows the text
                 if self.finished && !show {
+                    let tx = i18n.bind(mare_shared::i18n::CORE_NS);
                     let secs = self.ended.unwrap_or_else(Instant::now).duration_since(self.started).as_secs().max(1);
-                    let mut spans =
-                        vec![Span::styled("◇ ", style), Span::styled(format!("Thought for {secs}s"), style)];
+                    let mut spans = vec![
+                        Span::styled("◇ ", style),
+                        Span::styled(tx.trf("Thought for {secs}s", &[("secs", &secs.to_string())]), style),
+                    ];
                     if let Some(key) = expand_key {
-                        spans.push(Span::styled(format!("  ({key} to expand)"), theme.fg("dim")));
+                        spans.push(Span::styled(
+                            format!("  {}", tx.trf("({key} to expand)", &[("key", key)])),
+                            theme.fg("dim"),
+                        ));
                     }
                     return vec![Line::new(spans)];
                 }
@@ -296,6 +305,7 @@ impl Block {
         frame: usize,
         skip: usize,
         show_reasoning: bool,
+        i18n: &mare_shared::i18n::Store,
     ) -> Vec<Line> {
         if self.kind == "assistant"
             && self.node.is_none()
@@ -342,7 +352,10 @@ impl Block {
                 })
                 .collect();
         }
-        self.render(width, theme, frame, Expand::View(false), show_reasoning, None).into_iter().skip(skip).collect()
+        self.render(width, theme, frame, Expand::View(false), show_reasoning, None, i18n)
+            .into_iter()
+            .skip(skip)
+            .collect()
     }
     pub(super) fn has_animation(&self, expand: Expand, show_reasoning: bool) -> bool {
         if self.effective_expanded(expand, show_reasoning) && self.expanded.is_some() {
@@ -450,7 +463,8 @@ mod tests {
             expanded: None,
             kind: None,
         });
-        let id_append = osc8_id(&blk.render(80, &theme, 0, Expand::View(false), false, None));
+        let i18n = mare_shared::i18n::Store::default();
+        let id_append = osc8_id(&blk.render(80, &theme, 0, Expand::View(false), false, None, &i18n));
 
         blk.apply(BlockPatch {
             node: None,
@@ -460,7 +474,7 @@ mod tests {
             expanded: None,
             kind: None,
         });
-        let id_markdown = osc8_id(&blk.render(80, &theme, 0, Expand::View(false), false, None));
+        let id_markdown = osc8_id(&blk.render(80, &theme, 0, Expand::View(false), false, None, &i18n));
 
         blk.apply(BlockPatch {
             node: Some(Node::presented_markdown(
@@ -473,7 +487,7 @@ mod tests {
             expanded: None,
             kind: None,
         });
-        let id_presented = osc8_id(&blk.render(80, &theme, 0, Expand::View(false), false, None));
+        let id_presented = osc8_id(&blk.render(80, &theme, 0, Expand::View(false), false, None, &i18n));
 
         assert_eq!(id_append, id_markdown, "append -> full markdown replace must keep OSC 8 id");
         assert_eq!(id_markdown, id_presented, "markdown -> PresentedMarkdown transition must keep OSC 8 id");
@@ -487,7 +501,7 @@ mod tests {
             expanded: None,
             kind: None,
         });
-        let id_other = osc8_id(&other.render(80, &theme, 0, Expand::View(false), false, None));
+        let id_other = osc8_id(&other.render(80, &theme, 0, Expand::View(false), false, None, &i18n));
         assert_ne!(id_append, id_other, "distinct transcript blocks must get distinct OSC 8 ids");
     }
 
@@ -522,7 +536,8 @@ mod tests {
             expanded: None,
             kind: None,
         });
-        let initial = blk.render(80, &theme, 0, Expand::View(false), false, None);
+        let i18n = mare_shared::i18n::Store::default();
+        let initial = blk.render(80, &theme, 0, Expand::View(false), false, None, &i18n);
         assert!(initial[0].spans.iter().all(|s| s.style.link == 0), "unresolved ref must not link yet: {initial:?}");
         assert!(blk.md.as_ref().unwrap().stable_src() > 0, "initial render should populate prefix cache");
 
@@ -541,7 +556,7 @@ mod tests {
             0,
             "full markdown replacement must reconstruct StreamingMarkdown instead of retaining stale prefix cache"
         );
-        let updated = blk.render(80, &theme, 0, Expand::View(false), false, None);
+        let updated = blk.render(80, &theme, 0, Expand::View(false), false, None, &i18n);
         let ansi = mare_shared::style::line_to_ansi(&updated[0], 80, mare_shared::style::ColorMode::TrueColor);
         assert!(
             ansi.contains(";https://example.com/doc\x1b\\") || ansi.contains(";https://example.com/doc\x07"),
@@ -569,6 +584,7 @@ mod tests {
             sc: Default::default(),
             reasoning_cache: None,
         };
+        let i18n = mare_shared::i18n::Store::default();
         let t0 = std::time::Instant::now();
         for i in 0..160 {
             blk.apply(BlockPatch {
@@ -579,9 +595,9 @@ mod tests {
                 expanded: None,
                 kind: None,
             });
-            let collapsed = blk.render(80, &theme, 0, Expand::View(false), false, None);
+            let collapsed = blk.render(80, &theme, 0, Expand::View(false), false, None, &i18n);
             assert!(collapsed.len() <= 6, "collapsed reasoning preview capped at 6 lines");
-            let _expanded = blk.render(80, &theme, 0, Expand::View(true), false, None);
+            let _expanded = blk.render(80, &theme, 0, Expand::View(true), false, None, &i18n);
         }
         let dt = t0.elapsed();
         let mut fresh = Block {
@@ -610,12 +626,12 @@ mod tests {
             kind: None,
         });
         assert_eq!(
-            blk.render(80, &theme, 0, Expand::View(false), false, None),
-            fresh.render(80, &theme, 0, Expand::View(false), false, None)
+            blk.render(80, &theme, 0, Expand::View(false), false, None, &i18n),
+            fresh.render(80, &theme, 0, Expand::View(false), false, None, &i18n)
         );
         assert_eq!(
-            blk.render(80, &theme, 0, Expand::View(true), false, None),
-            fresh.render(80, &theme, 0, Expand::View(true), false, None)
+            blk.render(80, &theme, 0, Expand::View(true), false, None, &i18n),
+            fresh.render(80, &theme, 0, Expand::View(true), false, None, &i18n)
         );
         eprintln!("[#720 reasoning perf] 160 chunks collapsed+expanded={dt:?}");
     }
@@ -640,6 +656,7 @@ mod tests {
             sc: Default::default(),
             reasoning_cache: None,
         };
+        let i18n = mare_shared::i18n::Store::default();
         for i in 0..40 {
             blk.apply(BlockPatch {
                 node: None,
@@ -649,7 +666,7 @@ mod tests {
                 expanded: None,
                 kind: None,
             });
-            let _ = blk.render(80, &theme, 0, Expand::View(true), false, None);
+            let _ = blk.render(80, &theme, 0, Expand::View(true), false, None, &i18n);
         }
         assert!(blk.reasoning_cache.is_some(), "plain expanded reasoning populates prefix cache");
 
@@ -657,7 +674,7 @@ mod tests {
         let layout_rendered = {
             let _measure = mare_tui::image::measure_only();
             assert!(mare_tui::image::layout_pass_active());
-            blk.render(80, &theme, 0, Expand::View(true), false, None)
+            blk.render(80, &theme, 0, Expand::View(true), false, None, &i18n)
         };
         let style = theme.fg("MareReasoning");
         let expected_plain = prefix_lines(
@@ -679,7 +696,7 @@ mod tests {
             expanded: None,
             kind: None,
         });
-        let rendered_tail = blk.render_tail(80, &theme, 0, Expand::View(true), false, 24, None);
+        let rendered_tail = blk.render_tail(80, &theme, 0, Expand::View(true), false, 24, None, &i18n);
         assert!(blk.reasoning_cache.is_none(), "has_images must clear reasoning_cache");
         let expected_with_img = {
             let _measure = mare_tui::image::measure_only();
@@ -697,5 +714,38 @@ mod tests {
             rendered_tail.iter().map(Line::plain).collect::<Vec<_>>(),
             expected_with_img.iter().map(Line::plain).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn finished_reasoning_header_follows_i18n_store() {
+        let theme = Theme::default();
+        let mut blk = Block::new(9, "reasoning".into());
+        blk.apply(BlockPatch {
+            node: None,
+            title: None,
+            markdown: Some("step".into()),
+            append: None,
+            expanded: None,
+            kind: None,
+        });
+        blk.finished = true;
+        blk.ended = Some(blk.started + Duration::from_secs(3));
+        let i18n = mare_shared::i18n::Store::default();
+        let en = blk.render(80, &theme, 0, Expand::View(false), false, Some("Ctrl+O"), &i18n)[0].plain();
+        assert!(en.contains("Thought for 3s") && en.contains("(Ctrl+O to expand)"), "{en}");
+        i18n.put(
+            1,
+            mare_shared::i18n::CORE_NS,
+            "xx",
+            [
+                ("Thought for {secs}s".into(), "SENTINEL_T({secs})".into()),
+                ("({key} to expand)".into(), "SENTINEL_E({key})".into()),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        i18n.set_chain(vec!["xx".into()]);
+        let tr = blk.render(80, &theme, 0, Expand::View(false), false, Some("Ctrl+O"), &i18n)[0].plain();
+        assert!(tr.contains("SENTINEL_T(3)") && tr.contains("SENTINEL_E(Ctrl+O)"), "{tr}");
     }
 }

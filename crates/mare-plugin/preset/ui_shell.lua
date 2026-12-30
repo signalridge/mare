@@ -3,8 +3,47 @@
 -- size rule); loaded right after it by the same runtime, with the same `mare` argument, so users
 -- override these exactly like the components there (`mare.ui.icons`, `mare.ui.Logo`, ...).
 
-local mare = ...
+local mare, core = ...
 local ui = mare.ui
+local ui_core = core and core.ui
+
+-- Invalidate Rust component caches whenever a user/plugin mutates a cached UI component table.
+if ui_core and ui_core.component_changed then
+	local bump = ui_core.component_changed
+	local function watch_component(backing)
+		return setmetatable({}, {
+			__index = backing,
+			__newindex = function(_, k, v)
+				backing[k] = v
+				bump()
+			end,
+			__pairs = function()
+				return pairs(backing)
+			end,
+			__len = function()
+				return #backing
+			end,
+		})
+	end
+	for _, name in ipairs({
+		"Working",
+		"KeyHints",
+		"Select",
+		"Confirm",
+		"EditorChrome",
+		"NoticeCard",
+		"CompletionPopup",
+		"WhichKey",
+		"HelpModal",
+		"InfoModal",
+		"InputModal",
+		"SelectRow",
+	}) do
+		if type(rawget(ui, name)) == "table" then
+			rawset(ui, name, watch_component(rawget(ui, name)))
+		end
+	end
+end
 
 ---------------------------------------------------------------------------
 -- interface shell: icons, file-type colors, status bar

@@ -62,8 +62,6 @@ use view::transcript::TranscriptView;
 
 /// Two Ctrl+C presses within this window exit.
 const QUIT_WINDOW: Duration = Duration::from_secs(2);
-const QUIT_HINT: &str = "Press Ctrl+C again to exit";
-const STOP_HINT: &str = "stopping… (Ctrl+C again to force)";
 /// Wait this long after the last editor typing activity before popping an incoming approval modal
 /// Typing idle threshold before resetting burst state.
 const PROMPT_TYPING_IDLE_DELAY: Duration = Duration::from_secs(1);
