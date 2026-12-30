@@ -297,6 +297,7 @@ return {
 			estimate_hints = {
 				image_mime_keys = { "mimeType", "mime_type" },
 			},
+			media = { audio = true, video = true },
 			encode = function(req, ep)
 				return ensure_spec().encode(req, ep)
 			end,

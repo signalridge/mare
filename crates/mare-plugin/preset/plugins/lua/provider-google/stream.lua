@@ -95,6 +95,7 @@ return function(D)
 		estimate_hints = {
 			image_mime_keys = { "mimeType", "mime_type" },
 		},
+		media = { audio = true, video = true },
 		encode = encode,
 		decoder = decoder,
 	}

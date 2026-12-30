@@ -129,6 +129,7 @@ return function(D)
 
 	local IMAGE_EXT =
 		{ png = "image/png", jpg = "image/jpeg", jpeg = "image/jpeg", gif = "image/gif", webp = "image/webp" }
+	local file_media = require("tools.file_media")(D, tools, rel)
 
 	tools.register(tools, ctx, "read", {
 		access = function(a)
@@ -138,12 +139,13 @@ return function(D)
 		idempotent = true,
 		snippet = "Read file contents",
 		guidelines = { "Use read to examine files instead of cat or sed." },
-		description = function(_, mode)
+		description = function(model, mode)
 			return "Read a file. Text comes back as `<line number><TAB><content>` per line; the line number and"
 				.. " tab are not part of the file. Output is truncated to "
 				.. MAX_LINES
 				.. " lines or 50KB; use offset/limit for large files. "
 				.. (mare.image and "PNG, JPEG, GIF and WebP files come back as an image. " or "")
+				.. file_media.description_note(model)
 				.. "Read a file before editing it. "
 				.. "After a successful edit or write, do not re-read the file solely to confirm the change landed."
 		end,
@@ -221,6 +223,10 @@ return function(D)
 					},
 					details = { image = true, lines = 0 },
 				}
+			end
+			local media_result = file_media.try_read(a, t, path, st)
+			if media_result then
+				return media_result
 			end
 			-- binary files are refused with their type and size, before loading them
 			local sn = mare.fs.sniff(path)
