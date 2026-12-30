@@ -10,6 +10,7 @@ version, `## <version>`.
 - Fullscreen: click the first row of a tool call or thinking block to open or close just that block; `Ctrl+O` still switches all of them and clears those choices.
 - ACP: editors can switch the permission preset from their mode picker during a session. In an untrusted folder only presets up to `untrusted_preset` are offered.
 - The session cost now includes what subagents, `/review` and other child runs spent: in `/usage`, `/status`, the status line, ACP and `mare -p`. `/usage` and `/status` show that part in a `subagents` row, and resuming or forking a session keeps it.
+- In read-only mode, mare can again answer when a background subagent finishes: the turn that it starts no longer runs in the sandbox of the old tool call.
 - Subagent types (`agents/*.md`) take a `skills` list: the agent is offered only those skills, also when its body replaces the system prompt; `skills: []` offers none.
 - `/permission rules` lists the permission rules you saved and what you allowed for this session or turn, and revokes them one at a time.
 - Math in answers (`$…$` and `$$…$$`) is drawn as Unicode, for example α² + a/b; unsupported TeX still shows its source. `markdown = { math = false }` turns it off.
