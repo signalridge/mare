@@ -54,6 +54,8 @@ export class FakeServer implements Transport {
     "agent.wait",
     "agent.cancel",
     "agent.delete_queued",
+    "agent.list_messages",
+    "agent.list_queue",
   ];
   startupSession: Record<string, unknown> | undefined;
   lastInitParams: Record<string, unknown> | undefined;
@@ -119,6 +121,8 @@ export class FakeServer implements Transport {
           updated_at_ms: 1,
         };
       case "session.list":
+      case "agent.list_messages":
+      case "agent.list_queue":
         return { data: [] };
       case "session.fork":
         return {

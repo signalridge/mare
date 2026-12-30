@@ -242,6 +242,32 @@ describe("mare binary P2 streaming and session ops integration", () => {
     });
   });
 
+  it("ends stream() cleanly via agent.wait when events filter omits turn/completed", { timeout: 20000 }, async () => {
+    await withFauxEnv([{ text: "filtered-stream-output", delay_ms: 20 }], async ({ mareBin, home, cwd, env }) => {
+      await using mare = await Mare.spawn({
+        mareBin,
+        home,
+        cwd,
+        env,
+        model: "faux/echo",
+        persist: false,
+        args: ["--clean"],
+        events: { include: ["item/delta"] },
+      });
+
+      const s = await mare.startSession({ name: "filtered" });
+      const turn = await s.stream("hello");
+      const seen: TurnEvent[] = [];
+      for await (const item of turn) seen.push(item);
+
+      assert.equal(seen.some((e) => e.type === "turn/completed"), false);
+      assert.equal(seen.every((e) => e.type === "item/delta" || e.type === "lagged"), true);
+      const result = await turn.wait();
+      assert.equal(result.status, "completed");
+      assert.equal(result.text, "filtered-stream-output");
+    });
+  });
+
   it("runs the stream-steer example end-to-end against faux", async () => {
     await withFauxEnv([{ text: "example streamed output" }], async ({ mareBin, home, cwd, env }) => {
       const examplePath = resolve(HERE, "../examples/stream-steer.js");

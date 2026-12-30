@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   AbortError,
   Mare,
+  MareError,
   MareRpcError,
   TransportClosedError,
   UsageError,
@@ -375,5 +376,233 @@ describe("TurnHandle streaming, buffering, and routing", () => {
     } finally {
       process.off("unhandledRejection", onUnhandled);
     }
+  });
+
+  it("ends via agent.wait when lagged swallows turn/completed", { timeout: 2000 }, async () => {
+    const server = new FakeServer((req) => {
+      if (req.method === "agent.wait") {
+        return { turn_id: req.params?.turn_id, status: "completed", text: "done", started_at_ms: 1 };
+      }
+      return server.defaultHandle(req);
+    });
+    await using mare = await Mare.fromTransport(server);
+    const s = await mare.startSession();
+    const h = await s.stream("gap");
+    server.emitNotification("event", ev(s.id, 1, "item/delta", { delta: "hi" }, "turn-1"));
+    server.emitNotification("lagged", { session_id: s.id, session_epoch: "epoch-1", from_seq: 2, to_seq: 20 });
+
+    const seen: TurnEvent[] = [];
+    for await (const item of h) seen.push(item);
+    assert.deepEqual(seen.map((e) => e.type), ["item/delta", "lagged"]);
+    assert.equal(h.complete, false);
+    assert.ok(server.received.some((m) => m.method === "agent.wait"));
+  });
+
+  it("recovers or fails cleanly when lagged swallows a queued prompt start", { timeout: 2000 }, async () => {
+    let messages: Array<Record<string, unknown>> = [];
+    let queue: Array<Record<string, unknown>> = [];
+    let nextInputId = "q-found";
+    const server = new FakeServer((req) => {
+      if (req.method === "agent.prompt") {
+        return { status: "queued", input_id: nextInputId };
+      }
+      if (req.method === "agent.list_messages") {
+        return { data: messages };
+      }
+      if (req.method === "agent.list_queue") {
+        return { data: queue };
+      }
+      if (req.method === "agent.wait") {
+        return { turn_id: req.params?.turn_id, status: "completed", text: "recovered", started_at_ms: 1 };
+      }
+      return server.defaultHandle(req);
+    });
+
+    await using mare = await Mare.fromTransport(server);
+    const s = await mare.startSession();
+
+    // 1. Found in agent.list_messages -> binds to turn_id and settles via agent.wait.
+    messages = [{ role: "user", input_id: "q-found", turn_id: "t-rec" }];
+    const hFound = await s.stream("first-q");
+    server.emitNotification("lagged", { session_id: s.id, session_epoch: "epoch-1", from_seq: 1, to_seq: 10 });
+    const foundEvents: TurnEvent[] = [];
+    for await (const item of hFound) foundEvents.push(item);
+    assert.deepEqual(foundEvents.map((e) => e.type), ["lagged"]);
+    assert.equal(hFound.turnId, "t-rec");
+    assert.equal((await hFound.wait()).text, "recovered");
+
+    // 2. Still in agent.list_queue -> keeps waiting until item/started arrives.
+    nextInputId = "q-still";
+    messages = [];
+    queue = [{ input_id: "q-still", lane: "follow_up", text: "wait" }];
+    const hStill = await s.stream("second-q");
+    server.emitNotification("lagged", { session_id: s.id, session_epoch: "epoch-1", from_seq: 11, to_seq: 12 });
+    const stillIter = (async () => {
+      const out: TurnEvent[] = [];
+      for await (const item of hStill) out.push(item);
+      return out;
+    })();
+    await new Promise((r) => setTimeout(r, 20));
+    server.emitNotification(
+      "event",
+      ev(s.id, 13, "item/started", { item: { message: { input_id: "q-still" } } }, "t-still"),
+    );
+    server.emitNotification("event", ev(s.id, 14, "turn/completed", { turn_id: "t-still", status: "completed" }, "t-still"));
+    const stillEvents = await stillIter;
+    assert.equal(hStill.turnId, "t-still");
+    assert.equal(stillEvents[0]?.type, "lagged");
+    assert.equal(stillEvents[stillEvents.length - 1]?.type, "turn/completed");
+
+    // 3. Absent from both -> fails with MareError instead of hanging.
+    nextInputId = "q-lost";
+    messages = [];
+    queue = [];
+    const hLost = await s.stream("third-q");
+    const wLost = hLost.wait();
+    server.emitNotification("lagged", { session_id: s.id, session_epoch: "epoch-1", from_seq: 15, to_seq: 30 });
+    await assert.rejects(async () => {
+      for await (const item of hLost) void item;
+    }, MareError);
+    await assert.rejects(wLost, MareError);
+  });
+
+  it("handles events filters that exclude turn/completed or queued-start events", { timeout: 2000 }, async () => {
+    let promptReply: Record<string, unknown> = { status: "started", turn_id: "t-filt" };
+    const server = new FakeServer((req) => {
+      if (req.method === "agent.prompt") return promptReply;
+      if (req.method === "agent.wait") {
+        return { turn_id: req.params?.turn_id, status: "completed", text: "ok", started_at_ms: 1 };
+      }
+      return server.defaultHandle(req);
+    });
+
+    await using mare = await Mare.fromTransport(server, {
+      events: { include: ["item/delta"] },
+    });
+    const s = await mare.startSession();
+    const h = await s.stream("filtered");
+    server.emitNotification("event", ev(s.id, 1, "item/delta", { delta: "chunk" }, "t-filt"));
+    const seen: TurnEvent[] = [];
+    for await (const item of h) seen.push(item);
+    assert.deepEqual(seen.map((e) => e.type), ["item/delta"]);
+
+    promptReply = { status: "queued", input_id: "q-unobservable" };
+    await assert.rejects(s.stream("queued-under-filter"), UsageError);
+  });
+
+  it("preserves turn/started for queued A when prompt B is pending or answered in between", { timeout: 2000 }, async () => {
+    let seq = 0;
+    const promptQueue: Array<(v: unknown) => void> = [];
+    const server = new FakeServer((req) => {
+      if (req.method === "agent.prompt") {
+        return new Promise((resolve) => {
+          promptQueue.push(resolve);
+        });
+      }
+      return server.defaultHandle(req);
+    });
+
+    await using mare = await Mare.fromTransport(server);
+    const s = await mare.startSession();
+
+    const pA = s.stream("A");
+    await new Promise((r) => setImmediate(r));
+    promptQueue.shift()?.({ status: "queued", input_id: "A" });
+    const hA = await pA;
+
+    const pB = s.stream("B");
+    await new Promise((r) => setImmediate(r));
+    server.emitNotification("event", ev(s.id, ++seq, "turn/started", { turn_id: "tA", trigger: "queued" }, "tA"));
+    promptQueue.shift()?.({ status: "started", turn_id: "tB" });
+    await pB;
+
+    server.emitNotification(
+      "event",
+      ev(s.id, ++seq, "item/started", { item: { message: { input_id: "A" } } }, "tA"),
+    );
+    server.emitNotification("event", ev(s.id, ++seq, "turn/completed", { turn_id: "tA", status: "completed" }, "tA"));
+
+    const seen: TurnEvent[] = [];
+    for await (const item of hA) seen.push(item);
+    assert.deepEqual(
+      seen.map((e) => `${e.type}#${(e as { seq?: number }).seq}`),
+      ["turn/started#1", "item/started#2", "turn/completed#3"],
+    );
+    assert.equal(hA.complete, true);
+  });
+
+  it("does not duplicate turn/started when B and C are pending together", { timeout: 2000 }, async () => {
+    let seq = 0;
+    const promptQueue: Array<(v: unknown) => void> = [];
+    const server = new FakeServer((req) => {
+      if (req.method === "agent.prompt") {
+        return new Promise((resolve) => {
+          promptQueue.push(resolve);
+        });
+      }
+      return server.defaultHandle(req);
+    });
+
+    await using mare = await Mare.fromTransport(server);
+    const s = await mare.startSession();
+
+    const pB = s.stream("B");
+    const pC = s.stream("C");
+    await new Promise((r) => setImmediate(r));
+    server.emitNotification("event", ev(s.id, ++seq, "turn/started", { turn_id: "tB", trigger: "queued" }, "tB"));
+    promptQueue.shift()?.({ status: "queued", input_id: "B" });
+    const hB = await pB;
+    promptQueue.shift()?.({ status: "queued", input_id: "C" });
+    await pC;
+
+    server.emitNotification(
+      "event",
+      ev(s.id, ++seq, "item/started", { item: { message: { input_id: "B" } } }, "tB"),
+    );
+    server.emitNotification("event", ev(s.id, ++seq, "turn/completed", { turn_id: "tB", status: "completed" }, "tB"));
+
+    const seen: TurnEvent[] = [];
+    for await (const item of hB) seen.push(item);
+    assert.deepEqual(
+      seen.map((e) => `${e.type}#${(e as { seq?: number }).seq}`),
+      ["turn/started#1", "item/started#2", "turn/completed#3"],
+    );
+  });
+
+  it("drains unread buffered events before throwing TransportClosedError on disconnect", { timeout: 2000 }, async () => {
+    const server = new FakeServer();
+    const mare = await Mare.fromTransport(server);
+    const s = await mare.startSession();
+    const h = await s.stream("drain-before-error");
+
+    server.emitNotification("event", ev(s.id, 1, "item/delta", { delta: "one" }, "turn-1"));
+    server.emitNotification("event", ev(s.id, 2, "item/delta", { delta: "two" }, "turn-1"));
+    server.disconnect("closed");
+
+    const seen: string[] = [];
+    await assert.rejects(async () => {
+      for await (const item of h) seen.push(item.type);
+    }, TransportClosedError);
+    assert.deepEqual(seen, ["item/delta", "item/delta"]);
+    await mare.close();
+  });
+
+  it("throws UsageError on a second for-await over the same TurnHandle", { timeout: 2000 }, async () => {
+    const server = new FakeServer();
+    await using mare = await Mare.fromTransport(server);
+    const s = await mare.startSession();
+    const h = await s.stream("single-reader");
+    server.emitNotification("event", ev(s.id, 1, "turn/completed", { turn_id: "turn-1", status: "completed" }, "turn-1"));
+
+    for await (const item of h) void item;
+    await assert.rejects(
+      async () => {
+        for await (const item of h) void item;
+      },
+      (err: unknown) =>
+        err instanceof UsageError &&
+        err.message.includes("session.events()") &&
+        err.message.includes("session.turn(id)"),
+    );
   });
 });

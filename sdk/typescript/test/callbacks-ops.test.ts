@@ -16,6 +16,9 @@ describe("Session operations, options, and dynamic UI/elicitation capabilities",
           updated_at_ms: 2,
         };
       }
+      if (req.method === "agent.wait") {
+        return new Promise(() => {});
+      }
       return server.defaultHandle(req);
     });
 
