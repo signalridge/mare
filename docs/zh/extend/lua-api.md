@@ -193,6 +193,20 @@
 | `ctx.copy:text(text, target)` | Copy text to the clipboard, reporting the path used, and emit `copy/completed`. |
 | `ctx.copy:write(text, lang)` | Write text to `mare-copy-<time>.<ext>` in the working directory and return the path, or nil on error. |
 
+## ctx.environments
+
+定义于 `types/mare/services/environments.gen.lua`.
+
+| | |
+|---|---|
+| `ctx.environments:child_binding()` | Return the binding a subagent inherits from this session, or nil when running locally. |
+| `ctx.environments:current()` | Return the session's current environment binding and target handle (`local` when unbound). |
+| `ctx.environments:declare(env_id, decl)` | Declare a remote execution environment for this VM; returns an owner-scoped disposer. |
+| `ctx.environments:list()` | List declared environments with their cwd, status, fingerprint, and current flag. |
+| `ctx.environments:resolve(env_id)` | Open (if needed, bounded by connect_timeout_ms) and return the target handle for `env_id` or the current binding. |
+| `ctx.environments:snapshot()` | Return the prefetched facts (`info`, `instructions`, `skills`, `status`) for the bound environment. |
+| `ctx.environments:use(env_id, cwd)` | Bind the current session to `env_id` (with optional `cwd`) before the first turn. |
+
 ## ctx.file_ref
 
 定义于 `types/mare/services/file_ref.gen.lua`.
