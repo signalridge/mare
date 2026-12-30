@@ -27,6 +27,23 @@ export {
 export { DEFAULT_MAX_BUFFER_SIZE, type LaggedEvent } from "./event-queue.js";
 export type { EventsFilter } from "./events.js";
 export {
+  DEFAULT_MAX_PROGRESS_UPDATES,
+  isHookStop,
+  shapeHookAnswer,
+  stop,
+  type HookContext,
+  type HookHandler,
+  type HookOptions,
+  type HookReturnForMode,
+  type HookStop,
+  type Registration,
+  type ToolDefinition,
+  type ToolExecutionContext,
+  type ToolResult,
+  type ToolResultBlock,
+  type ToolSideEffect,
+} from "./registrations.js";
+export {
   Session,
   type ApprovalHandler,
   type CloseSessionOptions,
