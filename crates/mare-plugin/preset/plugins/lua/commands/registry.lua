@@ -1,5 +1,6 @@
 -- commands.registry: slash-command stack registry and `commands` service;
 -- part of the `commands` plugin (plugins/commands.lua).
+local T = mare.i18n.bind("commands")
 -- the availability checks run when a command runs, so they load on the first run; registering
 -- only needs the condition names
 local avail_module = require("mare_lib").lazy(function()
@@ -364,11 +365,12 @@ function M.create(ctx)
 		local target, chain_local_only = resolve(name)
 		if not entry or not target then
 			local msg = "Unknown command: /" .. name
+			local ui_msg = T("Unknown command: /{name}", { name = name })
 			if notify then
-				ui.notify(msg, "warning")
+				ui.notify(ui_msg, "warning")
 			end
 			if return_outcome then
-				return true, { ok = false, message = msg }
+				return true, { ok = false, message = ui_msg }
 			end
 			error({ code = "commands.unknown_command", message = msg }, 0)
 		end

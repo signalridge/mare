@@ -1,5 +1,6 @@
 -- /export: implementation of the command registered by plugins/commands.lua (the entry
 -- layer); loaded on the first /export. Runs in the commands plugin's env.
+local T = mare.i18n.bind("commands")
 return function(ctx, args)
 	local agent = ctx:get("agent")
 	if not agent then
@@ -12,10 +13,10 @@ return function(ctx, args)
 		local content = mare.text.redact(text)
 		local ok, err = mare.fs.write(path, content, { mode = 384 })
 		if ok then
-			ui.notify("Exported to " .. path, "success")
+			ui.notify(T("Exported to {path}", { path = path }), "success")
 		else
 			local msg = require("mare_lib").clean_error(err):gsub("%s*%(os error %d+%)", "")
-			ui.notify("Export failed: " .. msg, "error")
+			ui.notify(T("Export failed: {err}", { err = msg }), "error")
 		end
 	end)
 end

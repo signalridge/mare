@@ -1,5 +1,6 @@
 -- commands.completion: input routing and completion for `/` commands and path arguments;
 -- part of the `commands` plugin (plugins/commands.lua).
+local T = mare.i18n.bind("commands")
 -- availability checks load on the first completion, not at startup
 local avail_module = require("mare_lib").lazy(function()
 	return require("commands.availability")
@@ -28,9 +29,9 @@ local function complete_commands(ctx, commands, ev)
 			local _, blocked = avail.refusal(ctx, d, running)
 			local detail = d.description
 			if blocked == "idle" then
-				detail = (d.description or "") .. " (after this turn)"
+				detail = (d.description or "") .. T(" (after this turn)")
 			elseif blocked then
-				detail = (d.description or "") .. " (unavailable here)"
+				detail = (d.description or "") .. T(" (unavailable here)")
 			end
 			items[#items + 1] = {
 				icon = ui.icon("command"),
@@ -191,7 +192,7 @@ function M.register(ctx, reg)
 		sub.ui:handler("submit", "commands", { order = 20 }, function(ev)
 			local text = ev.text or ""
 			if string.match(text, "^/%s*$") then
-				ui.notify("Type a command name after / (or /help)", "info")
+				ui.notify(T("Type a command name after / (or /help)"), "info")
 				ev.handled = true
 				return true
 			end

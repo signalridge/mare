@@ -1,5 +1,6 @@
 -- commands.availability: command availability checks and result normalization;
 -- part of the `commands` plugin (plugins/commands.lua).
+local T = mare.i18n.bind("commands")
 local M = {}
 
 --- true while the agent runs a turn (the agent service is looked up lazily: no load-order edge)
@@ -73,12 +74,27 @@ function M.refusal(ctx, def, running)
 	return nil
 end
 
+local function refusal_ui(code, why)
+	if code == "idle" then
+		return T("while a turn is running (Esc stops it)")
+	elseif code == "main" then
+		return T("in a child agent")
+	elseif code == "running" then
+		return T("when no turn is running")
+	elseif code == "tui" then
+		return T("outside the terminal UI")
+	elseif code == "session" and why == "without a session store" then
+		return T("without a session store")
+	end
+	return why
+end
+
 function M.refuse(ctx, name, def, should_notify)
-	local why = M.refusal(ctx, def)
+	local why, code = M.refusal(ctx, def)
 	if why then
 		local msg = ("/%s isn't available %s"):format(name, why)
 		if should_notify ~= false then
-			ui.notify(msg, "warning")
+			ui.notify(T("/{name} isn't available {reason}", { name = name, reason = refusal_ui(code, why) }), "warning")
 		end
 		return msg
 	end

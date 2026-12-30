@@ -1,8 +1,12 @@
 -- /model: implementation of the command registered by plugins/commands.lua (the entry
 -- layer); loaded on the first /model. Runs in the commands plugin's env.
+local T = mare.i18n.bind("commands")
 return function(ctx, args)
+	local fmt = require("commands.fmt")
 	local llm = ctx:get("llm")
-	local headless_client = (mare.mode == "rpc" or mare.mode == "acp") and not (ui.connected and ui.connected())
+	local connected = ui.connected and ui.connected()
+	local headless_client = (mare.mode == "rpc" or mare.mode == "acp") and not connected
+	local T = fmt.translator(connected)
 	local filter = nil
 	if args ~= "" then
 		-- Resolve through the single shared llm setter: exact ref, alias, or unambiguous bare id
@@ -11,8 +15,9 @@ return function(ctx, args)
 		local target = llm.alias_target and llm:alias_target(args)
 		local ok, res = pcall(llm.set_model, llm, args)
 		if ok and res then
-			local msg = (target and target ~= args) and ("Model: %s (alias %s)"):format(res.ref, args)
-				or ("Model: " .. res.ref)
+			local msg = (target and target ~= args)
+					and T("Model: {model} (alias {alias})", { model = res.ref, alias = args })
+				or T("Model: {model}", { model = res.ref })
 			ui.notify(msg)
 			return msg
 		end
@@ -92,7 +97,7 @@ return function(ctx, args)
 		for i, m in ipairs(list) do
 			local parts = { m.name or m.id }
 			if m.context_window then
-				parts[#parts + 1] = ("%dk context"):format(m.context_window // 1000)
+				parts[#parts + 1] = T("{n}k context", { n = m.context_window // 1000 })
 			end
 			if m.reasoning and m.efforts then
 				parts[#parts + 1] = table.concat(m.efforts, "/")
@@ -100,23 +105,23 @@ return function(ctx, args)
 			local is_cur = cur and m.ref == cur.ref
 			-- preview pane
 			local function meta(k, v)
-				return ui.Line({ ui.Span(("%-10s"):format(k)):hl("MareDim"), ui.Span(tostring(v)) })
+				return ui.Line({ ui.Span(fmt.pad_col(k, 10, 1)):hl("MareDim"), ui.Span(tostring(v)) })
 			end
 			local pv = {
 				ui.Line({ ui.Span(m.name or m.id):hl("MareTitle") }),
 				ui.Gap(1),
-				meta("provider", m.provider or "?"),
-				meta("id", m.id or "?"),
+				meta(T("provider"), m.provider or "?"),
+				meta(T("id"), m.id or "?"),
 			}
 			if m.context_window then
-				pv[#pv + 1] = meta("context", ("%dk tokens"):format(m.context_window // 1000))
+				pv[#pv + 1] = meta(T("context"), T("{n}k tokens", { n = m.context_window // 1000 }))
 			end
 			if m.max_output then
-				pv[#pv + 1] = meta("output", ("%dk tokens"):format(m.max_output // 1000))
+				pv[#pv + 1] = meta(T("output"), T("{n}k tokens", { n = m.max_output // 1000 }))
 			end
-			pv[#pv + 1] = meta("reasoning", m.reasoning and table.concat(m.efforts or { "yes" }, "/") or "no")
+			pv[#pv + 1] = meta(T("reasoning"), m.reasoning and table.concat(m.efforts or { T("yes") }, "/") or T("no"))
 			if m.input then
-				pv[#pv + 1] = meta("input", type(m.input) == "table" and table.concat(m.input, ", ") or m.input)
+				pv[#pv + 1] = meta(T("input"), type(m.input) == "table" and table.concat(m.input, ", ") or m.input)
 			end
 			-- the current model's effective parameters: value ← source layer, the exact wire fields
 			-- and the options (* increases cost) — llm:explain_params
@@ -125,7 +130,7 @@ return function(ctx, args)
 				local ok, lines = pcall(llm.explain_lines, llm, m)
 				if ok and #lines > 0 then
 					pv[#pv + 1] = ui.Gap(1)
-					pv[#pv + 1] = ui.Line({ ui.Span("parameters"):hl("MareDim") })
+					pv[#pv + 1] = ui.Line({ ui.Span(T("parameters")):hl("MareDim") })
 					for _, l in ipairs(lines) do
 						pv[#pv + 1] = ui.Line({ ui.Span(l):hl("MareMuted") })
 					end
@@ -133,7 +138,10 @@ return function(ctx, args)
 			end
 			if not can_use(m.provider) then
 				local p = llm:provider(m.provider)
-				parts = { p and p.login and ("needs login — /login " .. m.provider) or "not configured" }
+				parts = {
+					p and p.login and T("needs login — /login {provider}", { provider = m.provider })
+						or T("not configured"),
+				}
 			end
 			items[i] = {
 				item_id = m.ref,
@@ -188,14 +196,17 @@ return function(ctx, args)
 			local reopen_preserve = preserve_sel
 			preserve_sel = false
 			i, _, key, ret_filter, chosen_id = ui.select({
-				title = "Select model (current: " .. (cur and cur.ref or "none") .. ")",
+				title = T("Select model (current: {model})", { model = cur and cur.ref or T("none") }),
 				items = items,
 				selected = sel,
 				filter = filter,
 				preserve_selection = reopen_preserve or nil,
 				-- Tab: this model's parameters (reasoning effort), then switch to it;
 				-- Ctrl+S: switch for this session only (state.json's default stays)
-				keys = { { key = "tab", label = "parameters" }, { key = "ctrl+s", label = "this session only" } },
+				keys = {
+					{ key = "tab", label = T("parameters") },
+					{ key = "ctrl+s", label = T("this session only") },
+				},
 				on_open = function(sel_handle)
 					local sync_gen = 0
 					local function sync_picker()
@@ -232,11 +243,11 @@ return function(ctx, args)
 						return entry
 					end
 				end
-				ui.notify(("Model %s is no longer available"):format(chosen_id), "warning")
+				ui.notify(T("Model {model} is no longer available", { model = chosen_id }), "warning")
 				return nil
 			end
 			if list_updated then
-				ui.notify("Model list updated while selecting — please choose again", "warning")
+				ui.notify(T("Model list updated while selecting — please choose again"), "warning")
 				return nil
 			end
 			return models[i]
@@ -250,7 +261,7 @@ return function(ctx, args)
 		if key == "tab" then
 			local levels = E.levels(m, ctx:get("llm"))
 			if not levels then
-				ui.notify(m.ref .. " has no parameters to adjust (no reasoning effort)", "info")
+				ui.notify(T("{model} has no parameters to adjust (no reasoning effort)", { model = m.ref }), "info")
 				return
 			end
 			-- the level this model would run at: the one remembered for it, else the current one
@@ -259,17 +270,17 @@ return function(ctx, args)
 			local opts = {}
 			local at = 1
 			for k, e in ipairs(levels) do
-				opts[k] = { label = e, detail = e == now and "current" or nil }
+				opts[k] = { label = e, detail = e == now and T("current") or nil }
 				if e == now then
 					at = k
 				end
 			end
 			local j, reason, k2 = ui.select({
-				title = "Reasoning effort · " .. m.ref,
+				title = T("Reasoning effort · {model}", { model = m.ref }),
 				items = opts,
 				selected = at,
 				allow_search = false,
-				keys = { { key = "ctrl+s", label = "this session only" } },
+				keys = { { key = "ctrl+s", label = T("this session only") } },
 			})
 			if j then
 				local session = k2 == "ctrl+s"
@@ -277,7 +288,11 @@ return function(ctx, args)
 					ctx:get("llm"):set_model(m.ref, { save = not session })
 				end
 				E.set(ctx, levels[j], { session = session, quiet = true })
-				ui.notify(("Model: %s · effort %s%s"):format(m.ref, levels[j], session and " (this session)" or ""))
+				ui.notify(T("Model: {model} · effort {effort}{scope}", {
+					model = m.ref,
+					effort = levels[j],
+					scope = session and T(" (this session)") or "",
+				}))
 				return
 			elseif reason == "interrupted" or reason == "unavailable" then
 				return
@@ -289,14 +304,17 @@ return function(ctx, args)
 				-- picking a model of a provider without credentials logs in first
 				local ok, err = pcall(ctx:get("llm").login, ctx:get("llm"), m.provider)
 				if not ok then
-					ui.notify(("%s needs login: %s"):format(m.provider, tostring(err)), "error")
+					ui.notify(
+						T("{provider} needs login: {err}", { provider = m.provider, err = tostring(err) }),
+						"error"
+					)
 					return
 				end
 			end
 			local session = key == "ctrl+s"
 			ctx:get("llm"):set_model(m.ref, { save = not session })
 			if session then
-				ui.notify(("Model: %s (this session only)"):format(m.ref))
+				ui.notify(T("Model: {model} (this session only)", { model = m.ref }))
 			end
 			return
 		end

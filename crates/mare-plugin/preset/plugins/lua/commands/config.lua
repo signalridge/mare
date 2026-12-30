@@ -1,5 +1,6 @@
 -- /config: implementation of the command registered by plugins/commands.lua (the entry
 -- layer); loaded on the first /config. Runs in the commands plugin's env.
+local T = mare.i18n.bind("commands")
 --- the allowed values an option's description lists ("…: always|unfocused|never",
 --- "auto (OSC 11 …)|dark|light"), or nil
 ---@return string[]|nil
@@ -34,7 +35,7 @@ local function M_parse(def, text)
 	if def.type == "number" then
 		local n = tonumber(text)
 		if not n then
-			return nil, ("%q is not a number"):format(text)
+			return nil, T("{text} is not a number", { text = ("%q"):format(text) })
 		end
 		return n
 	elseif def.type == "boolean" then
@@ -49,18 +50,22 @@ local function M_parse(def, text)
 			["0"] = false,
 		})[string.lower(text)]
 		if b == nil then
-			return nil, ("%q is not true or false"):format(text)
+			return nil, T("{text} is not true or false", { text = ("%q"):format(text) })
 		end
 		return b
 	end
 	local choices = M_choices(def)
 	if choices and not table.find(choices, text) then
-		return nil, ("%q is not one of %s"):format(text, table.concat(choices, ", "))
+		return nil,
+			T("{text} is not one of {choices}", { text = ("%q"):format(text), choices = table.concat(choices, ", ") })
 	end
 	return text
 end
 
 return function(ctx, args)
+	local fmt = require("commands.fmt")
+	local connected = ui.connected and ui.connected()
+	local T = fmt.translator(connected)
 	local C = mare.config or {}
 	local sources = mare.config_sources()
 	-- Redact via the shared config helper before encoding, truncating, filtering, or building a preview.
@@ -91,7 +96,9 @@ return function(ctx, args)
 	end
 	---@type mare.Node[]
 	local lines = {
-		ui.Line({ ui.Span(("%-24s %-30s %s"):format("option", "value", "source")):hl("MareDim") }),
+		ui.Line({
+			ui.Span(fmt.pad_col(T("option"), 25, 1) .. fmt.pad_col(T("value"), 31, 1) .. T("source")):hl("MareDim"),
+		}),
 	}
 	local names = {}
 	for k in pairs(mare.options or {}) do
@@ -106,8 +113,8 @@ return function(ctx, args)
 				v = mare.options[k].default
 			end
 			lines[#lines + 1] = ui.Line({
-				ui.Span(("%-24s "):format(k)):hl("MareAccent"),
-				ui.Span(("%-30s "):format(show(k, v, mare.options[k], true))),
+				ui.Span(fmt.pad_col(k, 25, 1)):hl("MareAccent"),
+				ui.Span(fmt.pad_col(show(k, v, mare.options[k], true), 31, 1)),
 				ui.Span(src(k)):hl("MareMuted"),
 			})
 		end
@@ -143,13 +150,13 @@ return function(ctx, args)
 	end
 	if #pkeys > 0 then
 		lines[#lines + 1] = ui.Gap()
-		lines[#lines + 1] = ui.Line({ ui.Span("plugin opts"):hl("MareDim") })
+		lines[#lines + 1] = ui.Line({ ui.Span(T("plugin opts")):hl("MareDim") })
 		for _, k in ipairs(pkeys) do
 			if not filter or string.find(k, filter, 1, true) then
 				local v = pvalue(k)
 				lines[#lines + 1] = ui.Line({
-					ui.Span(("%-24s "):format(k)):hl("MareAccent"),
-					ui.Span(("%-30s "):format(show(k, v, nil, true))),
+					ui.Span(fmt.pad_col(k, 25, 1)):hl("MareAccent"),
+					ui.Span(fmt.pad_col(show(k, v, nil, true), 31, 1)),
 					ui.Span(src(k, described[k] and described[k].source)):hl("MareMuted"),
 				})
 			end
@@ -164,13 +171,13 @@ return function(ctx, args)
 	end
 	lines[#lines + 1] = ui.Gap()
 	lines[#lines + 1] = ui.Line({
-		ui.Span("layers: default < state.json < user init.lua < project < env MARE_* < cli"):hl("MareHint"),
+		ui.Span(T("layers: default < state.json < user init.lua < project < env MARE_* < cli")):hl("MareHint"),
 	})
-	if filter or not (ui.connected and ui.connected()) then
+	if filter or not connected then
 		local node = ui.Lines(lines)
-		local headless_client = (mare.mode == "rpc" or mare.mode == "acp") and not (ui.connected and ui.connected())
+		local headless_client = (mare.mode == "rpc" or mare.mode == "acp") and not connected
 		if not headless_client then
-			ui.overlay("Configuration", node)
+			ui.overlay(T("Configuration"), node)
 		end
 		return ui.render_text(node, 120)
 	end
@@ -178,20 +185,20 @@ return function(ctx, args)
 	-- right; Enter edits a string / number / boolean option for this session
 	local function preview(k, v, def, extra)
 		local meta = function(key, val)
-			return ui.Paragraph(ui.Line({ ui.Span(("%-8s"):format(key)):hl("MareDim"), ui.Span(val) }))
+			return ui.Paragraph(ui.Line({ ui.Span(fmt.pad_col(key, 8, 1)):hl("MareDim"), ui.Span(val) }))
 		end
 		local pv = {
 			ui.Line({ ui.Span(k):hl("MareTitle") }),
 			ui.Gap(1),
-			meta("value", show(k, v, def, false)),
-			meta("source", src(k, described[k] and described[k].source)),
+			meta(T("value"), show(k, v, def, false)),
+			meta(T("source"), src(k, described[k] and described[k].source)),
 		}
 		if def and def.default ~= nil then
-			pv[#pv + 1] = meta("default", show(k, def.default, def, false))
+			pv[#pv + 1] = meta(T("default"), show(k, def.default, def, false))
 		end
 		if def and def.type then
 			local t = type(def.type) == "table" and table.concat(def.type, " | ") or def.type
-			pv[#pv + 1] = meta("type", t)
+			pv[#pv + 1] = meta(T("type"), t)
 		end
 		if def and def.desc then
 			pv[#pv + 1] = ui.Gap(1)
@@ -216,7 +223,7 @@ return function(ctx, args)
 		opt_items[#opt_items + 1] = {
 			label = ("%-14s"):format(k),
 			detail = show(k, v, def, true),
-			preview = preview(k, v, def, editable and "Enter: change (saved to state.json)" or nil),
+			preview = preview(k, v, def, editable and T("Enter: change (saved to state.json)") or nil),
 		}
 	end
 	---@type mare.SelectItem[]
@@ -233,41 +240,41 @@ return function(ctx, args)
 		warn_items[#warn_items + 1] = { label = mare.text.redact(w) }
 	end
 	---@type {name: string, items: mare.SelectItem[], selected?: integer}[]
-	local tabs = { { name = "Options", items = opt_items } }
+	local tabs = { { name = T("Options"), items = opt_items } }
 	if #plug_items > 0 then
-		tabs[#tabs + 1] = { name = "Plugin opts", items = plug_items }
+		tabs[#tabs + 1] = { name = T("Plugin opts"), items = plug_items }
 	end
 	if #warn_items > 0 then
-		tabs[#tabs + 1] = { name = "Warnings (" .. #warn_items .. ")", items = warn_items }
+		tabs[#tabs + 1] = { name = T("Warnings ({n})", { n = #warn_items }), items = warn_items }
 	end
 	local proj = mare.project
 	if type(proj) == "table" and (proj.root or #(proj.ignored or {}) > 0 or #(proj.rejected or {}) > 0) then
 		---@type mare.SelectItem[]
 		local pitems = {}
-		local detail = proj.root or "none"
+		local detail = proj.root or T("none")
 		if proj.root and proj.start and proj.root ~= proj.start then
-			detail = detail .. " (started in " .. proj.start .. ")"
+			detail = T("{root} (started in {start})", { root = proj.root, start = proj.start })
 		elseif not proj.root and proj.start then
-			detail = "none (started in " .. proj.start .. ")"
+			detail = T("none (started in {start})", { start = proj.start })
 		end
-		pitems[#pitems + 1] = { label = "resource root", detail = detail }
+		pitems[#pitems + 1] = { label = T("resource root"), detail = detail }
 		for _, p in ipairs(proj.ignored or {}) do
 			pitems[#pitems + 1] = {
-				label = "ignored",
+				label = T("ignored"),
 				detail = p,
-				preview = "a nearer directory with .mare/ or .mcp.json is the resource root; only one layer is read",
+				preview = T("a nearer directory with .mare/ or .mcp.json is the resource root; only one layer is read"),
 			}
 		end
 		for _, p in ipairs(proj.rejected or {}) do
 			pitems[#pitems + 1] = {
-				label = "ignored symlink",
+				label = T("ignored symlink"),
 				detail = p,
-				preview = "points outside the resource root",
+				preview = T("points outside the resource root"),
 			}
 		end
-		tabs[#tabs + 1] = { name = "Project", items = pitems }
+		tabs[#tabs + 1] = { name = T("Project"), items = pitems }
 	end
-	local i, tab = ui.select({ title = "Configuration", tabs = tabs })
+	local i, tab = ui.select({ title = T("Configuration"), tabs = tabs })
 	if not i or tab ~= 1 then
 		return
 	end
@@ -301,15 +308,17 @@ return function(ctx, args)
 		end
 		val = choices[j]
 	else
-		local text =
-			ui.input({ title = k .. " (now: " .. show(k, cur, def, false) .. ")", placeholder = def.desc or "" })
+		local text = ui.input({
+			title = T("{key} (now: {val})", { key = k, val = show(k, cur, def, false) }),
+			placeholder = def.desc or "",
+		})
 		if text == nil or text == "" then
 			return
 		end
 		local err
 		val, err = M_parse(def, text)
 		if val == nil then
-			ui.notify(("%s: %s — not changed"):format(k, err), "warning")
+			ui.notify(T("{key}: {err} — not changed", { key = k, err = err }), "warning")
 			return
 		end
 	end
@@ -319,7 +328,7 @@ return function(ctx, args)
 		(mare.o --[[@as table]])[k] = val
 	end)
 	if not ok then
-		ui.notify(("%s: %s — not changed"):format(k, tostring(err)), "warning")
+		ui.notify(T("{key}: {err} — not changed", { key = k, err = tostring(err) }), "warning")
 		return
 	end
 	require("mare_lib").save_state(ctx, k, val, true)
@@ -327,15 +336,15 @@ return function(ctx, args)
 	local layer = s and s.layer
 	if layer and layer ~= "default" and layer ~= "state" and layer ~= "state.json" then
 		ui.notify(
-			("%s = %s (saved; %s sets it too and wins on the next start%s)"):format(
-				k,
-				show(k, val, def, false),
-				layer,
-				s.where and (": " .. s.where) or ""
-			),
+			T("{key} = {val} (saved; {layer} sets it too and wins on the next start{where})", {
+				key = k,
+				val = show(k, val, def, false),
+				layer = layer,
+				where = s.where and (": " .. s.where) or "",
+			}),
 			"warning"
 		)
 	else
-		ui.notify(("%s = %s (saved)"):format(k, show(k, val, def, false)), "info")
+		ui.notify(T("{key} = {val} (saved)", { key = k, val = show(k, val, def, false) }), "info")
 	end
 end

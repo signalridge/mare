@@ -160,7 +160,7 @@ return {
 	["confirm"] = "确认",
 	["copy"] = "复制",
 	["deny"] = "拒绝",
-	["don't ask again for {what}"] = "对{what}不再询问",
+	["don't ask again for {what}"] = "对 {what} 不再询问",
 	["don't load them this time; ask again next time"] = "这次不加载；下次再询问",
 	["drag"] = "拖动",
 	["edit"] = "编辑",
