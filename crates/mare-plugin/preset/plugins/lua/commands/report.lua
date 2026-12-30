@@ -21,6 +21,19 @@ local function is_name_byte(b)
 		or b >= 128 -- non-ASCII byte
 end
 
+local function is_home_boundary(text, pos)
+	local b = string.byte(text, pos)
+	if not b then
+		return true
+	end
+	if b == 46 then -- .
+		-- A trailing sentence period ends the path, while ".bak" continues a sibling name.
+		local next_b = string.byte(text, pos + 1)
+		return not next_b or not is_name_byte(next_b)
+	end
+	return not is_name_byte(b)
+end
+
 local function collapse_home(text, home)
 	if type(home) ~= "string" or home == "" then
 		return text
@@ -52,7 +65,7 @@ local function collapse_home(text, home)
 				out[#out + 1] = string.sub(text, init)
 				break
 			end
-			if not is_name_byte(string.byte(text, e + 1)) then
+			if is_home_boundary(text, e + 1) then
 				out[#out + 1] = string.sub(text, init, s - 1)
 				out[#out + 1] = "~"
 			else
@@ -143,6 +156,7 @@ local function collect_report(ctx, include_session)
 	local channel = mare.install and mare.install.channel and mare.install.channel() or "unknown"
 	local out = {
 		"# mare report",
+		"Bug report form: " .. BUG_REPORT_URL,
 		"created: " .. os.date("!%Y-%m-%dT%H:%M:%SZ"),
 		("mare %s (api %s) · %s/%s · install: %s · mode: %s"):format(
 			mare.version,
@@ -307,7 +321,11 @@ return function(ctx, args)
 		BUG_REPORT_URL
 	)
 	if ui.connected and ui.connected() then
-		ui.notify(receipt, "success")
+		local toast = ("Report saved to %s%s — check it before sharing. Bug report form link is at the top of the file."):format(
+			shown_path,
+			session_note
+		)
+		ui.notify(toast, "success")
 	end
 	return receipt
 end

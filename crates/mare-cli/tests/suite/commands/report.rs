@@ -47,7 +47,9 @@ async fn report_redacts_secrets_and_collapses_non_ascii_home() {
             format!(
                 "INFO {log_marker} api_key={key_secret} Authorization: Bearer {bearer_secret}\n\
                  INFO home_unix={home_unix}/proj sibling={sibling_unix}\n\
-                 INFO home_win={home_win}\\proj home_win_slash={home_win_slash}/proj sibling_win={sibling_win}\n"
+                 INFO cannot write {home_unix}. sibling_dot={home_unix}.bak/notes\n\
+                 INFO home_win={home_win}\\proj home_win_slash={home_win_slash}/proj sibling_win={sibling_win}\n\
+                 INFO cannot write {home_win}. sibling_win_dot={home_win}.bak\\notes\n"
             ),
         )
         .unwrap();
@@ -99,10 +101,20 @@ async fn report_redacts_secrets_and_collapses_non_ascii_home() {
         // Pass 1: Unix non-ASCII home with prefix sibling.
         exec(&h, &format!("mare.env.home = {}", lua_long_string(home_unix))).await;
         let receipt_unix: String = eval(&h, r#"return CM:run("/report").result or """#).await;
+        let toast_unix = notices(&h).await;
+        let form_url = "https://github.com/signalridge/mare/issues/new?template=bug-report.yml";
         assert!(receipt_unix.contains("Report saved to"), "expected receipt: {receipt_unix}");
+        assert!(receipt_unix.contains(form_url), "returned receipt must keep URL: {receipt_unix}");
         assert!(!receipt_unix.contains(home_unix), "receipt leaked home: {receipt_unix}");
+        assert!(toast_unix.contains("Report saved to"), "expected toast: {toast_unix}");
+        assert!(toast_unix.contains("top of the file"), "toast must point to top of file: {toast_unix}");
+        assert!(!toast_unix.contains(form_url), "toast must not embed long URL: {toast_unix}");
         let path_unix = find_single_report(&reports_dir);
         let body_unix = std::fs::read_to_string(&path_unix).unwrap();
+        assert!(
+            body_unix.starts_with(&format!("# mare report\nBug report form: {form_url}\n")),
+            "bug report form URL must sit right under title:\n{body_unix}"
+        );
 
         for secret in [key_secret, bearer_secret] {
             assert!(!body_unix.contains(secret), "secret leaked into report:\n{body_unix}");
@@ -110,6 +122,8 @@ async fn report_redacts_secrets_and_collapses_non_ascii_home() {
         assert!(!body_unix.contains(&format!("{home_unix}/")), "unix home leaked:\n{body_unix}");
         assert!(!body_unix.contains(r"\Users\İsmail\"), "backslash form of unix home leaked:\n{body_unix}");
         assert!(!body_unix.contains(r"\\Users\\İsmail\\"), "json-escaped form of unix home leaked:\n{body_unix}");
+        assert!(body_unix.contains("cannot write ~."), "home before period must collapse:\n{body_unix}");
+        assert!(body_unix.contains(&format!("{home_unix}.bak/notes")), "dot sibling must stay intact:\n{body_unix}");
         assert!(body_unix.contains(sibling_unix), "prefix sibling was damaged:\n{body_unix}");
         assert!(body_unix.contains(&format!("~/{table_marker}")), "home in table option not collapsed:\n{body_unix}");
         assert!(body_unix.contains(log_marker), "missing log marker:\n{body_unix}");
@@ -134,6 +148,11 @@ async fn report_redacts_secrets_and_collapses_non_ascii_home() {
         assert!(!body_win.contains(&format!(r"{home_win}\")), "raw windows home leaked:\n{body_win}");
         assert!(!body_win.contains(&format!("{home_win_slash}/")), "slash-flipped windows home leaked:\n{body_win}");
         assert!(!body_win.contains(&format!(r"{home_win_json}\\")), "json-escaped windows home leaked:\n{body_win}");
+        assert!(body_win.contains("cannot write ~."), "windows home before period must collapse:\n{body_win}");
+        assert!(
+            body_win.contains(&format!(r"{home_win}.bak\notes")),
+            "windows dot sibling must stay intact:\n{body_win}"
+        );
         assert!(body_win.contains(sibling_win), "windows prefix sibling was damaged:\n{body_win}");
         assert!(
             body_win.contains(&format!(r"~\\{table_marker}")),
@@ -219,7 +238,41 @@ async fn report_includes_conversation_only_on_opt_in_and_caps_blocks() {
         assert!(!diag_body.contains(user_marker), "diagnostics-only report leaked user text:\n{diag_body}");
         assert!(!diag_body.contains("## Recent messages"), "unexpected messages section:\n{diag_body}");
 
-        // `/report session` includes the conversation and cuts the 10 KB tool argument.
+        // `/report session` includes the conversation, cuts the 10 KB tool argument, and redacts
+        // a >2 KB PEM key block and a token crossing the 2 KB boundary BEFORE cutting.
+        let key_lines: String =
+            (1..=60).map(|i| format!("KEYBODYLINE{i:02}{}\n", "K".repeat(52))).collect();
+        let pem_block = format!(
+            "-----BEGIN RSA PRIVATE KEY-----\n{key_lines}-----END RSA PRIVATE KEY-----\n"
+        );
+        let crossing_prefix = "sk-ant-api03-cross";
+        let crossing_token = format!("{crossing_prefix}boundarysecret1234567890");
+        let crossing_text = format!("{} {crossing_token} tail", "p".repeat(2040));
+        global(&h, "PEM_RESULT", pem_block);
+        global(&h, "CROSS_RESULT", crossing_text);
+        exec(
+            &h,
+            r#"
+            local base = A:list_messages().data
+            local with_secrets = {}
+            for _, m in ipairs(base) do
+                with_secrets[#with_secrets + 1] = m
+            end
+            with_secrets[#with_secrets + 1] = {
+                role = "tool_result",
+                tool_name = "read",
+                content = { { type = "text", text = PEM_RESULT } },
+            }
+            with_secrets[#with_secrets + 1] = {
+                role = "tool_result",
+                tool_name = "read",
+                content = { { type = "text", text = CROSS_RESULT } },
+            }
+            A.list_messages = function() return { data = with_secrets } end
+            "#,
+        )
+        .await;
+
         std::fs::remove_file(&diag_path).unwrap();
         let receipt: String = eval(&h, r#"return CM:run("/report session").result or """#).await;
         assert!(receipt.contains("includes the last 10 messages"), "expected session note in receipt: {receipt}");
@@ -237,6 +290,22 @@ async fn report_includes_conversation_only_on_opt_in_and_caps_blocks() {
         assert!(
             !messages_part.contains(&"x".repeat(3000)),
             "10 KB tool argument was not capped at 2 KB:\n{messages_part}"
+        );
+        assert!(
+            !messages_part.contains("KEYBODYLINE"),
+            "PEM private key body leaked after cut:\n{messages_part}"
+        );
+        assert!(
+            !messages_part.contains("BEGIN RSA PRIVATE KEY"),
+            "PEM private key header leaked after cut:\n{messages_part}"
+        );
+        assert!(
+            !messages_part.contains(crossing_prefix),
+            "token crossing 2 KB boundary leaked after cut:\n{messages_part}"
+        );
+        assert!(
+            messages_part.contains("[REDACTED]"),
+            "redaction marker missing for redacted tool results:\n{messages_part}"
         );
         h.shutdown().await;
     })

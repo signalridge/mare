@@ -2,11 +2,15 @@
 local M = {}
 
 local function cut_block(s, max_bytes)
-	if not max_bytes or type(s) ~= "string" or #s <= max_bytes then
+	if not max_bytes or type(s) ~= "string" then
 		return s
 	end
-	local cut = mare.text.cut(s, max_bytes)
-	return ("%s… (%d bytes cut)"):format(cut, #s - #cut)
+	local safe = mare.text.redact(s)
+	if #safe <= max_bytes then
+		return safe
+	end
+	local cut = mare.text.cut(safe, max_bytes)
+	return ("%s… (%d bytes cut)"):format(cut, #safe - #cut)
 end
 
 ---@param messages table[]
@@ -28,12 +32,14 @@ function M.render(messages, opts)
 	local out = {}
 	for i = start, #filtered do
 		local m = filtered[i]
+		local is_tool_result = m.role ~= "user" and m.role ~= "assistant" and m.role ~= "custom"
 		local text = {}
 		for _, b in ipairs(m.content or {}) do
 			if b.type == "text" then
-				text[#text + 1] = cut_block(b.text, max_bytes)
+				text[#text + 1] = is_tool_result and b.text or cut_block(b.text, max_bytes)
 			elseif b.type == "tool_call" then
-				local args_json = cut_block(mare.json.encode(b.arguments or {}), max_bytes)
+				local encoded = mare.json.encode(b.arguments or {})
+				local args_json = is_tool_result and encoded or cut_block(encoded, max_bytes)
 				text[#text + 1] = ("`%s(%s)`"):format(b.name, args_json)
 			end
 		end
