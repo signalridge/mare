@@ -405,6 +405,7 @@ pub(super) async fn start_prepared(
         }
         prepared.set_resume_narrowing(narrowing);
     }
+    let has_parent_history = seed.is_some() || spec.get("messages").is_some_and(|v| !v.is_null());
     let _ = seed.take();
     // Materialize the child transcript off-reactor BEFORE emitting ChildEvent::Start or
     // spawning the child thread so listeners (`subagent/started`) and immediate cancellations
@@ -434,6 +435,25 @@ pub(super) async fn start_prepared(
         return Err(err);
     }
     let session_id = transcript.as_ref().map(|t| t.id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    if has_parent_history
+        && let Some(parent) = &parent_session
+        && let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade())
+        && let Some(spill) = host.service_table("spill")
+        && let Ok(share) = spill.get::<mlua::Function>("share")
+    {
+        let mut mv = mlua::MultiValue::new();
+        mv.push_back(mlua::Value::Table(spill));
+        mv.push_back(mlua::Value::String(lua.create_string(&parent.id)?));
+        mv.push_back(mlua::Value::String(lua.create_string(&session_id)?));
+        match mare_shared::exec_ctx::scoped_call(lua, None, share, mv) {
+            Ok(fut) => {
+                if let Err(err) = fut.await {
+                    warn_lua_or_tracing(lua, &format!("spill share failed for child {session_id}: {err}"));
+                }
+            }
+            Err(err) => warn_lua_or_tracing(lua, &format!("spill share failed for child {session_id}: {err}")),
+        }
+    }
     let child_bindings = lua.app_data_ref::<ChildBindings>().map(|b| b.clone());
     if let (Some(parent), Some(bindings)) = (&parent_session, &child_bindings) {
         let retained: std::collections::HashSet<String> =
