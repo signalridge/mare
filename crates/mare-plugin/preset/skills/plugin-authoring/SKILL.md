@@ -101,6 +101,6 @@ Omit `name` only when `init.lua` or package declarations also changed (full relo
 Only if the user wants to see that mare protects the live session against broken edits:
 
 1. Introduce a deliberate syntax error in `plugins/local_tagger.lua` (for example `return { name = "local_tagger", broken syntax !!!`).
-2. Call `plugins` with `{ "action": "reload", "name": "local_tagger" }`. The woken turn reports the load error (syntax errors abort before replacing the running plugin; an error inside `apply()` instead leaves the plugin inactive).
+2. Call `plugins` with `{ "action": "reload", "name": "local_tagger" }`. The woken turn reports the load error; both syntax errors and errors inside `apply()` keep the previous working version active (unless the previous version itself can no longer restart).
 3. Call `tag_text` again and confirm the **previous working version (v2)** is still active and returns `"v2:..."`.
 4. Restore valid Lua and call `plugins` with `{ "action": "reload", "name": "local_tagger" }` to resume iterating.
