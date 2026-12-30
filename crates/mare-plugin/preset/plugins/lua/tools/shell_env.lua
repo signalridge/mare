@@ -114,6 +114,9 @@ return function(D)
 		if me and me.socket then
 			env.MARE_PEER_SOCKET = me.socket
 		end
+		-- the detachable session this tool runs in: `mare bg attach` refuses to show a session
+		-- inside itself
+		env.MARE_DETACHED_PID = mare.env("MARE_DETACHED_PID")
 		for k, v in pairs((cfg.env or {}).set or {}) do
 			env[k] = v
 		end

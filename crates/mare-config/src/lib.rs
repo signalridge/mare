@@ -91,6 +91,12 @@ pub fn env_overrides() -> Vec<(String, Value)> {
         .copied()
         .filter_map(|name| {
             let v = std::env::var(format!("MARE_{}", name.to_uppercase())).ok()?;
+            // a switch, so `1` means on as for every other switch
+            if name == "detachable"
+                && let Some(on) = mare_shared::env::parse_env_bool(&v)
+            {
+                return Some((name.to_string(), Value::Bool(on)));
+            }
             Some((name.to_string(), parse_value(&v).ok()?))
         })
         .collect()

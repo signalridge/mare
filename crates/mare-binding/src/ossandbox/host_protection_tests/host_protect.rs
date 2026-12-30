@@ -42,6 +42,37 @@ fn host_token_ancestors_are_readable_while_token_dir_and_files_are_unreadable() 
     println!("HOST_TOKEN_ANCESTORS_VERIFIED");
 }
 
+/// The attach socket of a detachable session is hidden from confined processes while the session
+/// runs; once the last one is gone nothing is left that would make a policy need the protection.
+#[test]
+fn attach_sockets_are_protected_until_the_last_one_is_removed() {
+    use super::protected::{SecretStatus, host_protected, secret_status};
+    const CHILD: &str = "MARE_TEST_ATTACH_SOCKET_PROTECTED";
+    let Ok(ws_str) = std::env::var(CHILD) else {
+        run_with_mare_home_subprocess(
+            CHILD,
+            "attach_sockets_are_protected_until_the_last_one_is_removed",
+            "ATTACH_SOCKET_VERIFIED",
+        );
+        return;
+    };
+    let ws = std::path::Path::new(&ws_str);
+    let dir = mare_shared::paths::attach_dir();
+    let socket = dir.join("4242.sock");
+    let _server = crate::platform::bind_unix(&socket, 0o600).unwrap();
+    let present: Vec<_> =
+        host_protected().into_iter().filter(|e| secret_status(e) == SecretStatus::Present).map(|e| e.path).collect();
+    assert_eq!(present, std::slice::from_ref(&dir));
+
+    let p = make(&Lua::new(), ws, &[]).unwrap();
+    assert!(p.can_read(dir.parent().unwrap()), "the state directory stays readable");
+    assert!(!p.can_read(&dir) && !p.can_read(&socket) && !p.can_write(&socket));
+
+    std::fs::remove_file(&socket).unwrap();
+    assert!(host_protected().iter().all(|e| secret_status(e) == SecretStatus::Absent));
+    println!("ATTACH_SOCKET_VERIFIED");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn bwrap_masks_preexisting_host_token_and_temp_while_control_readable() {

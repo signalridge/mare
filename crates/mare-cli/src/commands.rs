@@ -168,6 +168,8 @@ pub(crate) async fn dispatch(
             let trusted = !cli.no_trust && (cli.trust || mare_config::trust::decision(cwd).unwrap_or(false));
             Ok(Some(mcp_cli(cwd, trusted, cli.approve_mcps, name, server).await?))
         }
+        // `detach::launch` ran it before the runtime started
+        Cmd::Bg { .. } => Ok(Some(0)),
         Cmd::Peer { action: PeerCmd::Send { to, text } } => Ok(Some(crate::peer::send_cli(to.as_deref(), text).await?)),
         Cmd::Rpc { action: RpcCmd::Schema } => {
             crate::signals::write_stdout_str(&crate::rpc::schema_text()?)?;

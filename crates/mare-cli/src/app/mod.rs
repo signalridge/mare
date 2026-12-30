@@ -99,6 +99,8 @@ enum AppMsg {
     },
     /// Settled outcome of a slash command submitted from the TUI (`sent_gen` tracks UI feedback).
     CommandOutcome(u64, serde_json::Value),
+    /// The terminal behind a detachable session was replaced or went away.
+    Terminal(crate::detach::TerminalEvent),
 }
 
 /// Why startup was blocked, which decides what lifts the block: a `-c` / `--resume` that found
@@ -311,6 +313,10 @@ struct App {
     last_win_console_bg: Option<[u8; 3]>,
     /// Post-`app/ready` `--strict-config` failure message (triggers clean exit code 2).
     startup_strict_error: Option<String>,
+    /// a detachable session without a terminal: nothing is drawn
+    detached: bool,
+    /// another terminal was attached while a program had it; drawn once that program is done
+    attach_pending: bool,
 }
 
 impl App {

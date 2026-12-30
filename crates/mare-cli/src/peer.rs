@@ -110,7 +110,7 @@ fn write_projected_self(proj: Option<&mare_shared::wire_projection::WireProjecto
 /// `GetNamedPipeClientProcessId`) where the platform reports it (a `from` in `peer.message` that
 /// disagrees with it is refused, rpc/inbound.rs); `None` = refused.
 #[cfg(unix)]
-fn admit_uid(peer_uid: u32, my_uid: u32, peer_pid: Option<i32>) -> Option<Option<u32>> {
+pub(crate) fn admit_uid(peer_uid: u32, my_uid: u32, peer_pid: Option<i32>) -> Option<Option<u32>> {
     if peer_uid == my_uid {
         Some(peer_pid.and_then(|p| u32::try_from(p).ok()))
     } else {

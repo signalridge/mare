@@ -1,0 +1,234 @@
+//! The attach protocol (v1, between a worker and a relay of the same user; not mare RPC).
+//!
+//! A frame is a 4-byte big-endian payload length, a 1-byte type and the payload: a JSON object
+//! for control frames (unknown fields are ignored), raw bytes for terminal data. A frame of an
+//! unknown type is skipped, so either side can be newer.
+
+use std::io;
+
+use mare_binding::platform::self_pty::PtySize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+pub(super) const VERSION: u32 = 1;
+/// The largest payload. A longer one means the stream is not this protocol.
+pub(super) const MAX_PAYLOAD: usize = 1 << 20;
+const HEADER: usize = 5;
+
+/// `hello` with this purpose takes the terminal.
+pub(super) const PURPOSE_ATTACH: &str = "attach";
+
+const HELLO: u8 = 0x01;
+const INPUT: u8 = 0x02;
+const RESIZE: u8 = 0x03;
+const WELCOME: u8 = 0x81;
+const OUTPUT: u8 = 0x82;
+const DETACHED: u8 = 0x84;
+const EXIT: u8 = 0x85;
+const REFUSED: u8 = 0x86;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Size {
+    pub(super) cols: u16,
+    pub(super) rows: u16,
+    pub(super) xpixel: u16,
+    pub(super) ypixel: u16,
+}
+
+impl From<Size> for PtySize {
+    fn from(s: Size) -> Self {
+        Self { cols: s.cols, rows: s.rows, xpixel: s.xpixel, ypixel: s.ypixel }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Hello {
+    pub(super) v: u32,
+    pub(super) purpose: String,
+    #[serde(flatten)]
+    pub(super) size: Size,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Welcome {
+    pub(super) v: u32,
+    pub(super) pid: u32,
+    /// the worker's mare version
+    pub(super) version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Detached {
+    pub(super) reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Exit {
+    pub(super) code: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Refused {
+    pub(super) reason: String,
+    /// the worker's mare version
+    #[serde(default)]
+    pub(super) version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Frame {
+    // relay to worker
+    Hello(Hello),
+    Input(Vec<u8>),
+    Resize(Size),
+    // worker to relay
+    Welcome(Welcome),
+    Output(Vec<u8>),
+    Detached(Detached),
+    Exit(Exit),
+    Refused(Refused),
+}
+
+/// A data frame around borrowed bytes (at most [`MAX_PAYLOAD`]).
+fn raw(kind: u8, payload: &[u8]) -> Vec<u8> {
+    debug_assert!(payload.len() <= MAX_PAYLOAD);
+    let mut b = Vec::with_capacity(HEADER + payload.len());
+    b.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    b.push(kind);
+    b.extend_from_slice(payload);
+    b
+}
+
+pub(super) fn output(bytes: &[u8]) -> Vec<u8> {
+    raw(OUTPUT, bytes)
+}
+
+pub(super) fn input(bytes: &[u8]) -> Vec<u8> {
+    raw(INPUT, bytes)
+}
+
+impl Frame {
+    pub(super) fn encode(&self) -> Vec<u8> {
+        fn control(kind: u8, payload: &impl Serialize) -> Vec<u8> {
+            raw(kind, &serde_json::to_vec(payload).expect("control payloads are plain JSON objects"))
+        }
+        match self {
+            Self::Hello(p) => control(HELLO, p),
+            Self::Input(b) => input(b),
+            Self::Resize(p) => control(RESIZE, p),
+            Self::Welcome(p) => control(WELCOME, p),
+            Self::Output(b) => output(b),
+            Self::Detached(p) => control(DETACHED, p),
+            Self::Exit(p) => control(EXIT, p),
+            Self::Refused(p) => control(REFUSED, p),
+        }
+    }
+
+    /// `None`: a type this version does not know.
+    fn decode(kind: u8, payload: &[u8]) -> io::Result<Option<Self>> {
+        fn control<T: DeserializeOwned>(payload: &[u8]) -> io::Result<T> {
+            serde_json::from_slice(payload).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        }
+        Ok(Some(match kind {
+            HELLO => Self::Hello(control(payload)?),
+            INPUT => Self::Input(payload.to_vec()),
+            RESIZE => Self::Resize(control(payload)?),
+            WELCOME => Self::Welcome(control(payload)?),
+            OUTPUT => Self::Output(payload.to_vec()),
+            DETACHED => Self::Detached(control(payload)?),
+            EXIT => Self::Exit(control(payload)?),
+            REFUSED => Self::Refused(control(payload)?),
+            _ => return Ok(None),
+        }))
+    }
+}
+
+/// Cuts a byte stream into frames.
+#[derive(Default)]
+pub(super) struct Decoder {
+    buf: Vec<u8>,
+}
+
+impl Decoder {
+    pub(super) fn feed(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
+
+    /// The next complete frame of a known type; `None` until more bytes arrive. An error means
+    /// the connection can't be used any more.
+    pub(super) fn next(&mut self) -> io::Result<Option<Frame>> {
+        loop {
+            let Some(header) = self.buf.first_chunk::<HEADER>() else { return Ok(None) };
+            let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+            let kind = header[4];
+            if len > MAX_PAYLOAD {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("a frame of {len} bytes is too long")));
+            }
+            if self.buf.len() < HEADER + len {
+                return Ok(None);
+            }
+            let frame = Frame::decode(kind, &self.buf[HEADER..HEADER + len]);
+            self.buf.drain(..HEADER + len);
+            if let Some(frame) = frame? {
+                return Ok(Some(frame));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_round_trip_split_anywhere_and_unknown_types_are_skipped() {
+        let size = Size { cols: 100, rows: 30, xpixel: 900, ypixel: 600 };
+        let frames = [
+            Frame::Hello(Hello { v: VERSION, purpose: PURPOSE_ATTACH.into(), size }),
+            Frame::Input(b"\x1b[A\x00\xff".to_vec()),
+            Frame::Resize(size),
+            Frame::Welcome(Welcome { v: VERSION, pid: 42, version: "1.2.3".into() }),
+            Frame::Output(vec![0xe2, 0x94]),
+            Frame::Detached(Detached { reason: "requested".into() }),
+            Frame::Exit(Exit { code: 130 }),
+            Frame::Refused(Refused { reason: "attached".into(), version: "1.2.3".into() }),
+        ];
+        let mut stream = Vec::new();
+        for f in &frames {
+            stream.extend(raw(0x7f, b"from a newer version"));
+            stream.extend(f.encode());
+        }
+        let mut decoder = Decoder::default();
+        let mut got = Vec::new();
+        for byte in stream {
+            decoder.feed(&[byte]);
+            while let Some(f) = decoder.next().unwrap() {
+                got.push(f);
+            }
+        }
+        assert_eq!(got, frames);
+    }
+
+    #[test]
+    fn the_wire_form_is_length_type_payload_and_unknown_fields_are_ignored() {
+        assert_eq!(input(b"ab"), b"\x00\x00\x00\x02\x02ab");
+        assert_eq!(Frame::Exit(Exit { code: 3 }).encode(), b"\x00\x00\x00\x0a\x85{\"code\":3}");
+        let mut decoder = Decoder::default();
+        decoder.feed(&raw(
+            HELLO,
+            br#"{"v":1,"purpose":"attach","cols":80,"rows":24,"xpixel":0,"ypixel":0,"takeover":true}"#,
+        ));
+        let size = Size { cols: 80, rows: 24, xpixel: 0, ypixel: 0 };
+        assert_eq!(decoder.next().unwrap(), Some(Frame::Hello(Hello { v: 1, purpose: PURPOSE_ATTACH.into(), size })));
+    }
+
+    #[test]
+    fn an_oversize_length_ends_the_stream_before_its_payload_arrives() {
+        let mut decoder = Decoder::default();
+        decoder.feed(&(MAX_PAYLOAD as u32 + 1).to_be_bytes());
+        assert_eq!(decoder.next().unwrap(), None);
+        decoder.feed(&[INPUT]);
+        assert_eq!(decoder.next().unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+}

@@ -21,6 +21,7 @@ mod custom_messages;
 mod daily_scenarios;
 mod debug_logging;
 mod deny_read;
+mod detach;
 mod event_registry;
 mod firstrun;
 mod frontends;

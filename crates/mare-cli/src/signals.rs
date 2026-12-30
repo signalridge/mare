@@ -207,6 +207,7 @@ pub fn finish_process(code: i32) -> ! {
     if FORCE_REQUESTED.load(Ordering::SeqCst) {
         force_exit_now(EXIT_CODE.load(Ordering::SeqCst));
     }
+    crate::detach::finish(code);
     mare_binding::platform::exit(code)
 }
 
@@ -230,6 +231,7 @@ pub fn force_exit_now(code: i32) -> ! {
         mare_tui::tty::leave_raw_best_effort();
     }
     let code = forced_exit_code(code);
+    crate::detach::force_finish(code);
     #[cfg(unix)]
     // SAFETY: _exit is async-signal-safe and deliberately skips destructors and stdio flushing.
     unsafe {

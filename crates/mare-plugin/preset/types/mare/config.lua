@@ -12,6 +12,7 @@
 ---@field cache_retention? "none"|"short"|"long" prompt cache retention tier: none|short|long (default short)
 ---@field char_widths? table display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … }
 ---@field copy? table /copy: { always_full = true } skips the code-block picker and copies the whole response
+---@field detachable? boolean run the interactive session in its own process, so it keeps running when the terminal closes; `mare bg attach` shows it again (Linux and macOS). CLI/env only: --set detachable=true or MARE_DETACHABLE=1 (the session is started before init.lua, so a value written in init.lua has no effect)
 ---@field editor? string editor for Ctrl+G (default $VISUAL / $EDITOR)
 ---@field effort? string invocation-only model effort override
 ---@field fallback_models? string[] up to 3 models (provider/id or alias) tried in order when the current one, after its own retries, is overloaded, out of quota or plan, missing, rate-limited, or fails with a server error, transport error or closed stream

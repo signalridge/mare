@@ -3,6 +3,13 @@
 
 return function()
 	return {
+		detachable = {
+			invocation_only = true,
+			invocation_note = "the session is started before init.lua",
+			type = "boolean",
+			default = false,
+			desc = "run the interactive session in its own process, so it keeps running when the terminal closes; `mare bg attach` shows it again (Linux and macOS). CLI/env only: --set detachable=true or MARE_DETACHABLE=1 (the session is started before init.lua, so a value written in init.lua has no effect)",
+		},
 		watchdog_ms = {
 			invocation_only = true,
 			invocation_note = "the watchdog starts before init.lua",

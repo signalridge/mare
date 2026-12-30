@@ -8,7 +8,10 @@ use super::startup::boot::{BootOutcome, boot_host};
 use super::startup::install_input::StartupInput;
 use super::term::caps::ProbeReply;
 use super::term::probe::{apply_probe_reply, init_terminal, start_probe};
-use super::term::term_guard::{TermGuard, suspend};
+use super::term::suspend::suspend_session;
+#[cfg(unix)]
+use super::term::suspend::suspend_while_handed_off;
+use super::term::term_guard::TermGuard;
 use super::*;
 
 #[cfg(unix)]
@@ -535,6 +538,7 @@ pub(in crate::app) fn handle_app_msg(app: &mut App, msg: AppMsg) {
             app.handle_clipboard_paste_ready(sequence, target, report_error, result);
         }
         AppMsg::CommandOutcome(sent_gen, outcome) => app.handle_command_outcome(sent_gen, outcome),
+        AppMsg::Terminal(event) => app.handle_terminal_event(&event),
     }
 }
 
@@ -584,53 +588,6 @@ async fn shutdown(app: &mut App, host: &Arc<Host>, guard: TermGuard) {
     }
 }
 
-#[cfg(unix)]
-fn suspend_with_default(app: &mut App, guard: &TermGuard) -> std::io::Result<()> {
-    // Tokio keeps its process-level signal handler registered even after its stream is dropped.
-    // Save the complete action, use the default for suspend's raise, then restore the handler.
-    // SAFETY: zero is a valid initial value for sigaction and both pointers below are valid.
-    let mut default: libc::sigaction = unsafe { std::mem::zeroed() };
-    let mut previous: libc::sigaction = unsafe { std::mem::zeroed() };
-    default.sa_sigaction = libc::SIG_DFL;
-    // SAFETY: default.sa_mask is initialized before installing the action.
-    if unsafe { libc::sigemptyset(&mut default.sa_mask) } != 0
-        || unsafe { libc::sigaction(libc::SIGTSTP, &default, &mut previous) } != 0
-    {
-        return Err(std::io::Error::last_os_error());
-    }
-    suspend(app, guard);
-    // SAFETY: previous was populated by the successful sigaction call above.
-    if unsafe { libc::sigaction(libc::SIGTSTP, &previous, std::ptr::null_mut()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn suspend_while_handed_off(app: &mut App) -> std::io::Result<()> {
-    // External editor already owns the tty (cooked mode, TUI modes off, input paused).
-    // Stop mare with default SIGTSTP so the whole foreground job suspends cleanly on Ctrl+Z,
-    // and keep tty ownership with the editor when resumed via `fg`.
-    let mut default: libc::sigaction = unsafe { std::mem::zeroed() };
-    let mut previous: libc::sigaction = unsafe { std::mem::zeroed() };
-    default.sa_sigaction = libc::SIG_DFL;
-    // SAFETY: default.sa_mask is initialized before installing the action.
-    if unsafe { libc::sigemptyset(&mut default.sa_mask) } != 0
-        || unsafe { libc::sigaction(libc::SIGTSTP, &default, &mut previous) } != 0
-    {
-        return Err(std::io::Error::last_os_error());
-    }
-    let resumed_fg = super::term::term_guard::suspend_until_foreground();
-    // SAFETY: previous was populated by the successful sigaction call above.
-    if unsafe { libc::sigaction(libc::SIGTSTP, &previous, std::ptr::null_mut()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    if !resumed_fg {
-        app.quit = true;
-    }
-    Ok(())
-}
-
 /// Single step of the production event loop: renders a pending frame when the schedule allows,
 /// then awaits the next terminal/command/animation event. Returns `true` when the loop should exit.
 pub(crate) async fn step_loop(
@@ -644,8 +601,11 @@ pub(crate) async fn step_loop(
 ) -> bool {
     let host = app.host.clone();
     let ui = app.ui.clone();
+    // nobody sees a frame while detached; the first one is drawn anyway, startup goes on after it
+    let unseen = app.detached && state.ready_sent;
     // frames wait while the startup probe or an external editor owns the terminal
     if state.dirty
+        && !unseen
         && state.bg_query.is_none()
         && app.external_editor.is_none()
         && state.sched.can_draw(loop_now(), state.urgent, mare_tui::out::busy())
@@ -686,15 +646,12 @@ pub(crate) async fn step_loop(
         if let Some(es) = state.events.as_mut() {
             es.pause();
         }
-        if let Some(guard) = guard {
-            #[cfg(unix)]
-            if let Err(error) = suspend_with_default(app, guard) {
-                tracing::error!(%error, "failed to suspend or restore SIGTSTP handler");
-                app.quit = true;
-                state.shutdown_code = Some(1);
-            }
-            #[cfg(not(unix))]
-            suspend(app, guard);
+        if let Some(guard) = guard
+            && let Err(error) = suspend_session(app, guard)
+        {
+            tracing::error!(%error, "failed to suspend or restore SIGTSTP handler");
+            app.quit = true;
+            state.shutdown_code = Some(1);
         }
         if let Some(es) = state.events.as_mut() {
             es.resume();
@@ -732,7 +689,7 @@ pub(crate) async fn step_loop(
         let _ = host.lua().gc_collect();
     }
     let editor_open = app.external_editor.is_some();
-    let animating = !editor_open && (app.animating() || !app.notices.is_empty());
+    let animating = !editor_open && !unseen && (app.animating() || !app.notices.is_empty());
     let anim_at = if animating {
         if !state.sched.has_anim_tick() {
             state.sched.anchor_anim_tick(now);
@@ -944,7 +901,7 @@ pub(crate) async fn step_loop(
         }
         // backpressure: the previous frame is still being written — wait for the writer
         _ = mare_tui::out::drained(), if !editor_open && state.dirty && writer_busy => {}
-        _ = tokio::time::sleep(redraw_in), if !editor_open && state.dirty && !writer_busy && state.bg_query.is_none() => {}
+        _ = tokio::time::sleep(redraw_in), if !editor_open && !unseen && state.dirty && !writer_busy && state.bg_query.is_none() => {}
     }
     false
 }

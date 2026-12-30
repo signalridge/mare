@@ -1326,7 +1326,7 @@
 ---@field width? integer
 ---@field [string] any
 
---- Interactive UI resumed after suspend.
+--- The terminal came back (after suspend, or a detachable session was attached again).
 --- `ui/resume` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@alias mare.event.ui__resume table
 

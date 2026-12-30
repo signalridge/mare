@@ -257,7 +257,8 @@ fn verify_private_dir_meta(
     Ok(())
 }
 
-fn ensure_private_dir(d: &Path) -> std::io::Result<()> {
+/// Make `d` a directory only this user can use (0700, not a symlink).
+pub fn ensure_private_dir(d: &Path) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind};
     match std::fs::symlink_metadata(d) {
         Ok(m) if m.file_type().is_symlink() => {

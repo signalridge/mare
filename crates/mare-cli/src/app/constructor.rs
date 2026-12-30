@@ -128,11 +128,18 @@ impl App {
             win_appearance_due: None,
             last_win_console_bg: None,
             startup_strict_error: None,
+            detached: false,
+            attach_pending: false,
         };
         app.renderer.height = h as usize;
         if let Some(text) = startup_hint {
             app.ui.record_notification(&text, "warning");
         }
+        if let Some(text) = crate::detach::take_notice() {
+            app.push_notice((text, "warning".into(), Instant::now()));
+        }
+        let tx = app.app_tx.clone();
+        crate::detach::watch(move |event| drop(tx.send(AppMsg::Terminal(event))));
         app
     }
 }
