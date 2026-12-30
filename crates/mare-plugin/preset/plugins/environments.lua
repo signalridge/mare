@@ -1,0 +1,308 @@
+-- environments: declared remote execution environments, session binding, background open,
+-- model context section, `/env`, and status segment.
+--
+-- Declarations and default selection come strictly from user config (never project config) or
+-- trusted plugins via `ctx.environments:declare(id, decl)`.
+-- Local-machine tools are hidden in bound sessions; target-aware tools run on the bound target
+-- through `tctx.target`.
+
+return {
+	name = "environments",
+	provide = { "environments" },
+	inject = { "bus", "task", "policy" },
+	flags = {
+		env = {
+			type = "string",
+			description = "Bind the new session to a declared remote environment.",
+		},
+		["env-cwd"] = {
+			type = "string",
+			description = "Override the bound environment's starting directory (requires --env).",
+		},
+	},
+	config_schema = {
+		default = {
+			type = "string",
+			desc = "Environment id used for new TUI and headless sessions without --env.",
+		},
+		connect_timeout_ms = {
+			type = "integer",
+			min = 1,
+			default = 30000,
+			desc = "Handshake deadline in milliseconds for opening remote environments.",
+		},
+		list = {
+			type = "map",
+			default = {},
+			desc = "Declared remote environments by id (ssh, docker or command).",
+		},
+		bound = {
+			type = "object",
+			desc = "Internal: binding inherited by a subagent from its parent session.",
+			fields = {
+				id = { type = "string" },
+				cwd = { type = "string" },
+				generation = { type = "string" },
+			},
+		},
+	},
+	apply = function(ctx, cfg)
+		local lib = require("mare_lib")
+		local state = {
+			ctx = ctx,
+			cfg = cfg,
+			svc = lib.followers(ctx, { "session", "tools", "context", "commands", "ui" }),
+			decls = nil, -- populated lazily by environments.declare
+			plugin_decls = {}, -- id -> decl from ctx.environments:declare
+			handles = {}, -- "id:generation" -> mare.Target
+			bound = nil, -- nil (local) | { id, cwd, generation, missing?, changed?, target?, kind?, bin? }
+			has_turn = false,
+			acp_env_error = nil,
+			reported_errors = {}, -- "id:generation:epoch:msg" -> true
+			config_loaded = false,
+			warnings = {},
+			snap = { status = "local" },
+			---@type mare.Token?
+			open_cancel = nil,
+			open_active = false,
+			open_waiters = {},
+			status_disposers = {},
+		}
+
+		local declare_mod, binding_mod, context_mod, commands_mod
+		local function ensure_declare()
+			if not declare_mod then
+				declare_mod = require("environments.declare")(state)
+			end
+			return declare_mod
+		end
+		local function ensure_binding()
+			if not binding_mod then
+				binding_mod = require("environments.binding")(state, ensure_declare)
+			end
+			return binding_mod
+		end
+		local function ensure_context()
+			if not context_mod then
+				context_mod = require("environments.context")(state, ensure_declare, ensure_binding)
+			end
+			return context_mod
+		end
+		local function ensure_commands()
+			if not commands_mod then
+				commands_mod = require("environments.commands")(state, ensure_declare, ensure_binding, ensure_context)
+			end
+			return commands_mod
+		end
+		state.ensure_context = ensure_context
+		state.ensure_binding = ensure_binding
+		state.ensure_declare = ensure_declare
+
+		local function has_any_env_config()
+			if type(cfg.list) == "table" and next(cfg.list) ~= nil then
+				return true
+			end
+			if type(cfg.default) == "string" and cfg.default ~= "" then
+				return true
+			end
+			if type(cfg.bound) == "table" and type(cfg.bound.id) == "string" then
+				return true
+			end
+			if mare.flags and (mare.flags.get("env") ~= nil or mare.flags.get("env-cwd") ~= nil) then
+				return true
+			end
+			if next(state.plugin_decls) ~= nil then
+				return true
+			end
+			local sources = mare.config_sources and mare.config_sources()
+			if type(sources) == "table" then
+				for k, src in pairs(sources) do
+					if
+						(k == "plugins.environments" or k:sub(1, 21) == "plugins.environments.")
+						and type(src) == "table"
+						and src.layer == "project"
+					then
+						return true
+					end
+				end
+			end
+			return false
+		end
+
+		local function has_binding_records()
+			local session = state.svc.session
+			if not (session and session.list_records) then
+				return false
+			end
+			local ok, page =
+				pcall(session.list_records, session, "environments/binding", { branch = "current", limit = 1 })
+			return ok and type(page) == "table" and type(page.data) == "table" and #page.data > 0
+		end
+
+		local function maybe_init_binding(reason, ev)
+			if not state.bound and not has_any_env_config() and not has_binding_records() then
+				return
+			end
+			ensure_binding().on_event(reason, ev)
+		end
+
+		-- Release all caller-owned target handles and status listeners on unload / reload.
+		ctx:effect(function()
+			return function()
+				local open_cancel = state.open_cancel
+				if open_cancel then
+					pcall(open_cancel.cancel, open_cancel)
+					state.open_cancel = nil
+				end
+				for _, dispose in pairs(state.status_disposers) do
+					pcall(dispose)
+				end
+				state.status_disposers = {}
+				for k, target in pairs(state.handles) do
+					pcall(target.close, target)
+					state.handles[k] = nil
+				end
+				if mare.config_set_warnings then
+					mare.config_set_warnings("environments", nil)
+				end
+			end
+		end, "environments handles")
+
+		-- Service implementation (`ctx.environments`).
+		local service = {}
+
+		function service.declare(_, caller, id, decl)
+			local remove = ensure_declare().register_plugin(id, decl, caller)
+			return lib.owned(caller, remove, "environment " .. tostring(id))
+		end
+
+		function service.list(_, _)
+			if not has_any_env_config() and not state.bound then
+				return mare.json.array()
+			end
+			return ensure_binding().list()
+		end
+
+		function service.current(_, _)
+			if not state.bound then
+				return {
+					env_id = "local",
+					cwd = mare.cwd,
+					fingerprint = "local",
+					target = mare.target.localhost(),
+					kind = "local",
+					status = "ready",
+				}
+			end
+			return ensure_binding().current()
+		end
+
+		function service.use(_, _, id, cwd)
+			return ensure_binding().use(id, cwd)
+		end
+
+		function service.resolve(_, _, id)
+			if (id == nil or id == "local") and not state.bound then
+				return mare.target.localhost()
+			end
+			if id == "local" then
+				return mare.target.localhost()
+			end
+			return ensure_context().resolve(id)
+		end
+
+		function service.child_binding(_, _)
+			local b = state.bound
+			if not b then
+				return nil
+			end
+			return { env_id = b.id, cwd = b.cwd, fingerprint = b.generation }
+		end
+
+		function service.snapshot(_, _)
+			if not state.bound then
+				return { status = "local" }
+			end
+			return ensure_context().snapshot()
+		end
+
+		lib.service(ctx, "environments", service)
+
+		-- Session lifecycle events.
+		ctx:on("session/loaded", function(ev)
+			maybe_init_binding("loaded", ev)
+		end)
+		ctx:on("session/new", function(ev)
+			maybe_init_binding("new", ev)
+		end)
+		ctx:on("session/changed", function(ev)
+			local reason = type(ev) == "table" and ev.reason or nil
+			if reason == "new" or reason == "fork" or reason == "resume" then
+				maybe_init_binding(reason, ev)
+			end
+		end)
+		ctx:on("turn/started", function()
+			state.has_turn = true
+		end)
+
+		-- On ACP, refuse `--env` / `--env-cwd` in request/ready too (in addition to ACP session/new).
+		ctx.policy:voter("request/ready", function()
+			if state.acp_env_error then
+				return { decision = "deny", reason = state.acp_env_error }
+			end
+			return { decision = "allow" }
+		end)
+
+		-- Re-evaluate binding immediately on plugin apply (handles `/reload`, child VMs, and
+		-- sessions that are already loaded before this plugin finishes starting).
+		ctx:inject({ "session" }, function()
+			if state.cfg.bound or has_any_env_config() or has_binding_records() then
+				ensure_binding().init()
+			end
+		end)
+
+		-- Context section (order 10000, runtime = true): hidden when unbound (local).
+		lib.prompt_section(ctx, {
+			name = "environments",
+			runtime = true,
+			order = 10000,
+			interpolate = false,
+			text = function()
+				if not state.bound then
+					return nil
+				end
+				return ensure_context().section_text()
+			end,
+		})
+
+		-- `/env` command, registered while the optional `commands` service is up.
+		ctx:inject({ "commands" }, function(sub)
+			sub.commands:register("env", {
+				acp_args = false,
+				args = "[list|status|use <id> [cwd]|reconnect]",
+				auto_execute = true,
+				description = "Show or switch the remote execution environment",
+				run = function(args)
+					return ensure_commands().run(args)
+				end,
+			})
+		end)
+
+		-- Status bar segment: hidden when unbound (local).
+		ctx:inject({ "ui" }, function(sub)
+			sub.ui:status("environments", {
+				align = "right",
+				order = 50,
+				render = function()
+					local b = state.bound
+					if not b then
+						return nil
+					end
+					local status = state.snap and state.snap.status or "idle"
+					local hl = (status == "ready" and not b.missing and not b.changed) and "MareMuted" or "MareWarning"
+					return ui.Line({ ui.Span(b.id):hl(hl) })
+				end,
+			})
+		end)
+	end,
+}
