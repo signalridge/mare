@@ -30,6 +30,7 @@ NON_CARGO_CONSUMERS = (
     "scripts",
     "docs_site",
     "docs_gen",
+    "sdk",
     "nix",
     "trivy",
     "release_dry_run",
@@ -570,6 +571,8 @@ def _classify_mare_cli(path: str, state: _PlanState) -> bool:
     if path.startswith(DOCS_GEN_CLI_PREFIXES):
         state.consumers["docs_site"] = True
         state.consumers["docs_gen"] = True
+    if path.startswith("crates/mare-cli/src/rpc/"):
+        state.consumers["sdk"] = True
 
     if path == "crates/mare-cli/src/sandbox_cmd.rs":
         _add_shared_sandbox_scopes(state)
@@ -722,6 +725,7 @@ def _classify_crate_file(path: str, state: _PlanState, graph: WorkspaceGraph) ->
         state.consumers["rust_lint"] = True
         state.consumers["docs_site"] = True
         state.consumers["docs_gen"] = True
+        state.consumers["sdk"] = True
         state.broad_linux = True
         state.broad_platforms = True
         state.run_doctests = True
@@ -870,6 +874,16 @@ def _classify_non_crate_file(path: str, state: _PlanState) -> bool:
         state.consumers["scripts"] = True
         state.consumers["lua"] = True
         state.scopes.add("lua_public_api")
+        return True
+
+    if path.startswith("sdk/"):
+        state.consumers["sdk"] = True
+        state.consumers["scripts"] = True
+        return True
+
+    if path in ("scripts/gen_sdk.py", "scripts/test_gen_sdk.py"):
+        state.consumers["scripts"] = True
+        state.consumers["sdk"] = True
         return True
 
     if path in DOCS_GEN_SCRIPTS:
@@ -1252,6 +1266,8 @@ def _finalize_plan(
         expected_jobs.append("nix")
     if state.consumers["docs_site"]:
         expected_jobs.append("docs")
+    if state.consumers["sdk"]:
+        expected_jobs.append("sdk")
     if state.consumers["trivy"]:
         expected_jobs.append("security")
     if state.consumers["release_dry_run"]:
@@ -1662,6 +1678,18 @@ class CiPlanSelfTests(unittest.TestCase):
             compute_plan(files=["scripts/ci_plan.py"], graph=self.graph),
         ):
             self._assert_fail_wide_workspace_outputs(case)
+
+    def test_sdk_job_selection(self):
+        for path in (
+            "sdk/python/src/mare_sdk/sync.py",
+            "sdk/typescript/src/client.ts",
+            "scripts/gen_sdk.py",
+            "crates/mare-protocol/src/lib.rs",
+            "crates/mare-cli/src/rpc/dispatch.rs",
+        ):
+            plan = compute_plan(files=[path], graph=self.graph)
+            self.assertTrue(plan["consumers"]["sdk"], path)
+            self.assertIn("sdk", plan["expected_jobs"], path)
 
     def test_check_summary_blocking_and_mergeable_cases(self):
         expected = json.dumps(["start", "plan", "title", "lint", "test-linux", "test-windows"])
