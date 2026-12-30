@@ -634,6 +634,63 @@ async fn oauth_start_never_offers_flex_or_api_cost_scale() {
     .await
 }
 
+/// When `refresh_catalog` is the first call to discover `auth_mode`, a fresh `models.dev` reply
+/// in that same refresh still updates static seed models (no short-circuit skipping it).
+#[tokio::test]
+async fn first_refresh_applies_fresh_models_dev_to_static_seeds() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_auth_file(&env, json!({ "version": 1, "openai": { "type": "api_key", "key": "sk-test" } }));
+        let server = api_key_server(vec![], &[]).await;
+        let fresh_md = json!({
+            "openai": {
+                "npm": "@ai-sdk/openai",
+                "models": {
+                    "gpt-6.1-terra": {
+                        "name": "Fresh Terra",
+                        "cost": { "input": 9, "output": 19 },
+                    },
+                },
+            },
+        });
+        server.route("/models.dev.json", vec![Resp::status(200, fresh_md.to_string())]);
+        let h = env
+            .host()
+            .no_session()
+            .config(json!({
+                "model": TERRA,
+                "plugins": {
+                    "llm": {
+                        "catalog_refresh_ms": 0,
+                        "models_dev_url": format!("{}/models.dev.json", server.base),
+                    },
+                    "provider-openai": { "base_url": format!("{}/v1", server.base), "transport": "http" },
+                },
+            }))
+            .build_exposed()
+            .await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        // Calling refresh_models before capabilities/resolve ensures this refresh is the first
+        // to discover auth_mode == "api_key" (so md_static_changed is true).
+        let (input_cost, name, speed): (f64, String, String) = eval(
+            &h,
+            r#"LLM:refresh_models("openai", { force = true })
+               local m = assert(LLM:resolve("openai/gpt-6.1-terra"))
+               local sp = "none"
+               for _, p in ipairs(LLM:capabilities(m.ref).parameters) do
+                 if p.parameter_id == "speed" then sp = table.concat(p.values, ",") .. "=" .. tostring(p.default) end
+               end
+               return m.cost.input, m.name, sp"#,
+        )
+        .await;
+        assert!((input_cost - 9.0).abs() < 1e-9, "expected fresh models.dev input cost 9, got {input_cost}");
+        assert_eq!(name, "Fresh Terra");
+        assert_eq!(speed, "standard,flex=standard");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Logging in from an API key to ChatGPT OAuth and logging back out updates `speed` immediately
 /// for models already cached in the running process.
 #[tokio::test]

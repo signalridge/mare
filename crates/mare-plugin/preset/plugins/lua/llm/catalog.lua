@@ -1131,14 +1131,10 @@ return function(D)
 			by_scope[scope] = seq
 			pending_catalog[name] = nil
 			active_scopes[name] = scope
-			local static_md_changed = md_static_changed
-				or (p._builtin_seeds ~= false and type(md) == "table" and rehydrate_static_from_models_dev(
-					name,
-					p,
-					md,
-					not md_fresh
-				))
-				or false
+			local fresh_md_changed = p._builtin_seeds ~= false
+				and type(md) == "table"
+				and rehydrate_static_from_models_dev(name, p, md, not md_fresh)
+			local static_md_changed = md_static_changed or fresh_md_changed or false
 			local added, removed, changed = add_listed(p, list, true, md)
 			if static_md_changed or added > 0 or removed > 0 or changed > 0 then
 				hydrated_gen[name] = (hydrated_gen[name] or 0) + 1
