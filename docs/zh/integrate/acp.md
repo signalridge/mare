@@ -96,7 +96,7 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 | `max_turn_requests` | 达到 `agent.max_turns` 上限。 |
 | `refusal` | provider 拒绝或过滤了回复。 |
 
-provider 错误和持久化失败会作为 JSON-RPC 内部错误返回，绝不会作为成功的 `end_turn`。未知的会话 id 会返回 JSON-RPC 错误 `-32002`（Resource not found）。对当前服务端已激活或被其他 mare 进程锁定的会话调用 `session/load`、`session/resume` 或 `session/delete` 时，会返回 JSON-RPC 错误 `-32602`（`Invalid params`），并在 `error.data` 中附带结构化字段：`{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`。
+provider 错误和持久化失败会作为 JSON-RPC 内部错误返回，绝不会作为成功的 `end_turn`。例外是 provider 凭据缺失或被拒绝，此时返回 `-32000`（Authentication required），原因在 `error.data` 中：`session/prompt` 会返回它；当会话的模型没有凭据，或没有配置模型且没有任何 provider 已登录时，`session/new`、`session/load`、`session/resume` 和 `session/fork` 也会返回它。未知的会话 id 会返回 JSON-RPC 错误 `-32002`（Resource not found）。对当前服务端已激活或被其他 mare 进程锁定的会话调用 `session/load`、`session/resume` 或 `session/delete` 时，会返回 JSON-RPC 错误 `-32602`（`Invalid params`），并在 `error.data` 中附带结构化字段：`{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`。
 
 ### 流式更新
 

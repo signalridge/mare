@@ -96,7 +96,7 @@ TUI と同じく、切り替えるとそのセッションで与えた承認は�
 | `max_turn_requests` | `agent.max_turns` に達した。 |
 | `refusal` | プロバイダーが応答を拒否またはフィルターした。 |
 
-プロバイダーのエラーと永続化の失敗は、成功した `end_turn` ではなく、JSON-RPC の内部エラーとして返されます。未知のセッション ID は JSON-RPC エラー `-32002`（Resource not found）になります。すでにこのサーバーでアクティブなセッション、または別の mare プロセスにロックされているセッションに対して `session/load`、`session/resume`、または `session/delete` を呼び出すと、JSON-RPC エラー `-32602`（`Invalid params`）とともに構造化された `error.data`（`{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`）が返されます。
+プロバイダーのエラーと永続化の失敗は、成功した `end_turn` ではなく、JSON-RPC の内部エラーとして返されます。例外はプロバイダーの認証情報がないか拒否された場合で、理由を `error.data` に入れた `-32000`（Authentication required）が返されます。`session/prompt` のほか、セッションのモデルに認証情報がない場合、またはモデルが設定されておらずどのプロバイダーにもログインしていない場合は、`session/new`、`session/load`、`session/resume`、`session/fork` もこのエラーを返します。未知のセッション ID は JSON-RPC エラー `-32002`（Resource not found）になります。すでにこのサーバーでアクティブなセッション、または別の mare プロセスにロックされているセッションに対して `session/load`、`session/resume`、または `session/delete` を呼び出すと、JSON-RPC エラー `-32602`（`Invalid params`）とともに構造化された `error.data`（`{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`）が返されます。
 
 ### ストリーミング更新
 

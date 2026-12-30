@@ -96,7 +96,7 @@ A turn ends with one of these stop reasons:
 | `max_turn_requests` | The turn reached `agent.max_turns`. |
 | `refusal` | The provider refused or filtered the response. |
 
-A provider error or persistence failure is returned as a JSON-RPC internal error, never as a successful `end_turn`. An unknown session id returns JSON-RPC error `-32002` (Resource not found). Calling `session/load`, `session/resume` or `session/delete` for a session that is already active in this server or locked by another mare process returns JSON-RPC error `-32602` (`Invalid params`) with structured `error.data`: `{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`.
+A provider error or persistence failure is returned as a JSON-RPC internal error, never as a successful `end_turn`. The exception is a missing or rejected provider credential, which returns `-32000` (Authentication required) with the reason in `error.data`: from `session/prompt`, and from `session/new`, `session/load`, `session/resume` and `session/fork` when the session's model has no credentials, or no model is configured and no provider is logged in. An unknown session id returns JSON-RPC error `-32002` (Resource not found). Calling `session/load`, `session/resume` or `session/delete` for a session that is already active in this server or locked by another mare process returns JSON-RPC error `-32602` (`Invalid params`) with structured `error.data`: `{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`.
 
 ### Streaming updates
 
