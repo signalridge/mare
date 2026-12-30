@@ -387,9 +387,26 @@ return function(D)
 		end
 		local envs = known_envs[name] or {}
 		local slash = require("llm.readiness").slash_frontend()
-		local login = slash and ("/login " .. name) or ("`mare login " .. name .. "`")
+		local login
+		if slash then
+			login = "/login " .. name
+		else
+			local login_spec_mod = require("llm.login_spec")
+			local run, methods = login_spec_mod.spec(providers[name])
+			local interactive = login_spec_mod.has_method(methods, "oauth")
+				or login_spec_mod.has_method(methods, "device")
+			if run and not interactive then
+				login = ("`printenv %s | mare login %s --with-api-key`"):format(envs[1] or "API_KEY", name)
+			else
+				login = ("`mare login %s`"):format(name)
+			end
+		end
 		if #envs > 0 then
-			return ("run %s or set %s"):format(login, table.concat(envs, " / "))
+			local env_hint = table.concat(envs, " / ")
+			if not slash and mare.mode == "acp" then
+				env_hint = env_hint .. " and restart the agent server"
+			end
+			return ("run %s or set %s"):format(login, env_hint)
 		end
 		return "run " .. login
 	end
