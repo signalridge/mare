@@ -151,22 +151,80 @@ export class Session {
       promptParams.effort = options.effort;
     }
 
-    const promptAbort = new AbortController();
     let aborted = false;
+    let abortTimedOut = false;
+    let promptSettled = false;
+    let abortTimer: ReturnType<typeof setTimeout> | undefined;
+    let resolveAbortTimeout: (() => void) | undefined;
+
+    const promptPromise = this.host.connection.request(
+      "agent.prompt",
+      promptParams,
+    ) as Promise<AgentPromptResult>;
+
+    // Keep the request pending if aborted mid-flight so we learn the turn_id and
+    // cancel it even if the bounded abort wait expires before the reply arrives.
+    promptPromise.then(
+      (res) => {
+        if (
+          abortTimedOut &&
+          res.turn_id &&
+          this.host.supports("agent.cancel") &&
+          !this.host.connection.isClosed
+        ) {
+          void sendBestEffortCancel(this.host.connection, this.id, res.turn_id);
+        }
+      },
+      () => undefined,
+    );
+
+    const abortTimeoutPromise = new Promise<"timeout">((resolve) => {
+      resolveAbortTimeout = () => resolve("timeout");
+    });
+
     const onPromptAbort = (): void => {
+      if (promptSettled) return;
       aborted = true;
-      promptAbort.abort();
+      if (abortTimer === undefined) {
+        abortTimer = setTimeout(() => {
+          abortTimedOut = true;
+          resolveAbortTimeout?.();
+        }, CANCEL_WAIT_TIMEOUT_MS);
+        abortTimer.unref();
+      }
     };
     signal?.addEventListener("abort", onPromptAbort, { once: true });
 
     let promptResult: AgentPromptResult;
     try {
-      promptResult = (await this.host.connection.request("agent.prompt", promptParams, {
-        signal: promptAbort.signal,
-      })) as AgentPromptResult;
-    } catch (err) {
-      throw attachRequestId(err, requestId);
+      const outcome = await Promise.race([
+        promptPromise.then(
+          (value) => ({ kind: "ok" as const, value }),
+          (err: unknown) => ({ kind: "err" as const, err }),
+        ),
+        abortTimeoutPromise.then(() => ({ kind: "timeout" as const })),
+      ]);
+      promptSettled = true;
+      if (abortTimer !== undefined) {
+        clearTimeout(abortTimer);
+        abortTimer = undefined;
+      }
+      if (outcome.kind === "timeout") {
+        throw new AbortError("turn aborted", requestId);
+      }
+      if (outcome.kind === "err") {
+        if (aborted || signal?.aborted) {
+          throw new AbortError("turn aborted", requestId);
+        }
+        throw attachRequestId(outcome.err, requestId);
+      }
+      promptResult = outcome.value;
     } finally {
+      promptSettled = true;
+      if (abortTimer !== undefined) {
+        clearTimeout(abortTimer);
+        abortTimer = undefined;
+      }
       signal?.removeEventListener("abort", onPromptAbort);
     }
 

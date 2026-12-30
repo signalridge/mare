@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { describe, it } from "node:test";
+import { promisify } from "node:util";
 import {
   IncompatibleServerError,
   Mare,
@@ -12,6 +14,8 @@ import {
   type PublicEvent,
 } from "../src/index.js";
 import { FakeServer } from "./fake-server.js";
+
+const execFileAsync = promisify(execFile);
 
 function assertExhaustivePublicEvent(ev: PublicEvent): string {
   switch (ev.type) {
@@ -355,5 +359,43 @@ describe("Mare client core", () => {
       server.received.filter((m) => !m.method && m.id === cancelled.id).length,
       0,
     );
+  });
+
+  it("isolates throwing notification listeners so later handlers and frames still run", async () => {
+    const clientUrl = new URL("../src/index.js", import.meta.url).href;
+    const fakeUrl = new URL("./fake-server.js", import.meta.url).href;
+    const script = `
+      import assert from "node:assert/strict";
+      import { Mare } from ${JSON.stringify(clientUrl)};
+      import { FakeServer } from ${JSON.stringify(fakeUrl)};
+      const caught = [];
+      process.on("uncaughtException", (err) => {
+        if (err.message === "boom-from-handler") {
+          caught.push(err.message);
+          return;
+        }
+        console.error(err);
+        process.exit(1);
+      });
+      try {
+        const server = new FakeServer();
+        const mare = await Mare.fromTransport(server);
+        const secondSeen = [];
+        mare.on("event", () => { throw new Error("boom-from-handler"); });
+        mare.on("event", (ev) => secondSeen.push(ev.seq));
+        server.emitNotification("event", { type: "turn/started", seq: 1, data: { turn_id: "t1" } });
+        server.emitNotification("event", { type: "turn/completed", seq: 2, data: { turn_id: "t1" } });
+        const list = await mare.call("session.list", {});
+        assert.deepEqual(list.data, []);
+        await new Promise((r) => setImmediate(r));
+        assert.deepEqual(secondSeen, [1, 2]);
+        assert.deepEqual(caught, ["boom-from-handler", "boom-from-handler"]);
+        await mare.close();
+      } catch (err) {
+        console.error(err);
+        process.exit(1);
+      }
+    `;
+    await execFileAsync(process.execPath, ["--input-type=module", "-e", script]);
   });
 });

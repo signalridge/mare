@@ -221,14 +221,90 @@ describe("Session, run, and approvals", () => {
     const s = await mare.startSession();
 
     const ac = new AbortController();
-    const runPromise = s.run("race", { signal: ac.signal });
+    const runPromise = s.run("race", { signal: ac.signal, requestId: "race-1" });
     await promptInFlight;
     ac.abort();
     releasePrompt?.({ status: "started", turn_id: "turn-race" });
 
-    await assert.rejects(runPromise, AbortError);
-    const cancelNotif = server.received.find((m) => m.method === "$/cancel_request");
-    assert.ok(cancelNotif !== undefined);
+    await assert.rejects(
+      runPromise,
+      (err: unknown) => {
+        assert.ok(err instanceof AbortError);
+        assert.equal(err.requestId, "race-1");
+        return true;
+      },
+    );
+    assert.equal(
+      server.received.filter((m) => m.method === "$/cancel_request").length,
+      0,
+    );
+    const cancelReq = server.received.find((m) => m.method === "agent.cancel");
+    assert.deepEqual(cancelReq?.params, { session_id: s.id, turn_id: "turn-race" });
+  });
+
+  it("lets AbortError win if agent.prompt fails after abort, and still cancels late replies after timeout", async () => {
+    let releasePrompt: ((v: unknown) => void) | undefined;
+    let rejectPrompt: ((e: unknown) => void) | undefined;
+    let promptSeen: (() => void) | undefined;
+    let waitForPrompt = new Promise<void>((resolve) => {
+      promptSeen = resolve;
+    });
+
+    const server = new FakeServer((req) => {
+      if (req.method === "agent.prompt") {
+        promptSeen?.();
+        return new Promise((resolve, reject) => {
+          releasePrompt = resolve;
+          rejectPrompt = reject;
+        });
+      }
+      return server.defaultHandle(req);
+    });
+
+    await using mare = await Mare.fromTransport(server);
+    const s = await mare.startSession();
+
+    // 1. Reply is an error after abort -> AbortError wins.
+    const ac1 = new AbortController();
+    const p1 = s.run("fail-after-abort", { signal: ac1.signal, requestId: "abort-err-1" });
+    await waitForPrompt;
+    ac1.abort();
+    rejectPrompt?.(Object.assign(new Error("late failure"), { rpcCode: -32000, dataCode: "internal" }));
+    await assert.rejects(
+      p1,
+      (err: unknown) => {
+        assert.ok(err instanceof AbortError);
+        assert.equal(err.requestId, "abort-err-1");
+        return true;
+      },
+    );
+
+    // 2. Reply arrives after the bounded abort wait -> still cancels the turn while open.
+    waitForPrompt = new Promise<void>((resolve) => {
+      promptSeen = resolve;
+    });
+    const ac2 = new AbortController();
+    const p2 = s.run("late-reply", { signal: ac2.signal, requestId: "abort-late-1" });
+    await waitForPrompt;
+    ac2.abort();
+    await assert.rejects(
+      p2,
+      (err: unknown) => {
+        assert.ok(err instanceof AbortError);
+        assert.equal(err.requestId, "abort-late-1");
+        return true;
+      },
+    );
+    releasePrompt?.({ status: "started", turn_id: "turn-late" });
+    const deadline = Date.now() + 1000;
+    while (
+      !server.received.some((m) => m.method === "agent.cancel") &&
+      Date.now() < deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const cancelReq = server.received.find((m) => m.method === "agent.cancel");
+    assert.deepEqual(cancelReq?.params, { session_id: s.id, turn_id: "turn-late" });
   });
 
   it("routes approvals by session_id, answers concurrently, and flips capabilities when added per session", async () => {

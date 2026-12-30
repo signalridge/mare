@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { Mare, UsageError, type ApprovalRequestParams } from "../src/index.js";
+import { promisify } from "node:util";
+import { AbortError, Mare, UsageError, type ApprovalRequestParams } from "../src/index.js";
+
+const execFileAsync = promisify(execFile);
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // Compiled tests run from sdk/typescript/dist-test/test/.
@@ -201,5 +205,92 @@ describe("mare binary integration (faux model)", () => {
         assert.equal(seen[1]?.session_id, session.id);
       },
     );
+  });
+
+  it("aborts a slow turn while agent.prompt is still in flight and leaves session idle", async () => {
+    const slowTurns = Array.from({ length: 10 }, () => ({ text: "x".repeat(400), delay_ms: 100 }));
+    await withFauxEnv(slowTurns, async ({ mareBin, home, cwd, env }) => {
+      await using mare = await Mare.spawn({
+        mareBin,
+        home,
+        cwd,
+        env,
+        model: "faux/echo",
+        persist: false,
+        args: ["--clean"],
+      });
+
+      const session = await mare.startSession({ name: "it-abort-early" });
+      const ac = new AbortController();
+      const runPromise = session.run("go", { signal: ac.signal, requestId: "it-abort-req" });
+      setImmediate(() => ac.abort());
+
+      await assert.rejects(
+        runPromise,
+        (err: unknown) => {
+          assert.ok(err instanceof AbortError);
+          assert.equal(err.requestId, "it-abort-req");
+          return true;
+        },
+      );
+
+      const deadline = Date.now() + 3000;
+      let busy = true;
+      while (Date.now() < deadline) {
+        const state = await mare.call("agent.get", { session_id: session.id });
+        if (!state.busy) {
+          busy = false;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.equal(busy, false);
+    });
+  });
+
+  it("keeps the connection healthy when an event listener throws", async () => {
+    const sdkUrl = new URL("../src/index.js", import.meta.url).href;
+    await withFauxEnv([{ text: "still works" }], async ({ mareBin, home, cwd, env }) => {
+      const driver = `
+        import assert from "node:assert/strict";
+        import { Mare } from ${JSON.stringify(sdkUrl)};
+        const caught = [];
+        process.on("uncaughtException", (err) => {
+          if (err.message === "user handler bug") {
+            caught.push(err.message);
+            return;
+          }
+          console.error(err);
+          process.exit(1);
+        });
+        try {
+          const mare = await Mare.spawn({
+            mareBin: ${JSON.stringify(mareBin)},
+            home: ${JSON.stringify(home)},
+            cwd: ${JSON.stringify(cwd)},
+            model: "faux/echo",
+            persist: false,
+            args: ["--clean"],
+          });
+          try {
+            mare.on("event", () => { throw new Error("user handler bug"); });
+            const session = await mare.startSession({ name: "it-throwing-listener" });
+            const result = await session.run("go");
+            assert.equal(result.status, "completed");
+            assert.equal(result.text, "still works");
+            await new Promise((r) => setImmediate(r));
+            assert.ok(caught.includes("user handler bug"));
+          } finally {
+            await mare.close();
+          }
+        } catch (err) {
+          console.error(err);
+          process.exit(1);
+        }
+      `;
+      await execFileAsync(process.execPath, ["--input-type=module", "-e", driver], {
+        env: env as NodeJS.ProcessEnv,
+      });
+    });
   });
 });

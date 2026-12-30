@@ -340,7 +340,13 @@ export class JsonRpcConnection {
     const handlers = this.notificationHandlers.get(method);
     if (!handlers) return;
     for (const handler of [...handlers]) {
-      handler(params);
+      try {
+        handler(params);
+      } catch (err) {
+        queueMicrotask(() => {
+          throw err;
+        });
+      }
     }
   }
 

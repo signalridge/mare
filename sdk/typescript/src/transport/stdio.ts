@@ -6,6 +6,7 @@ import type { Transport, TransportCloseInfo } from "./types.js";
 const STDERR_TAIL_BYTES = 64 * 1024;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 1000;
 const DEFAULT_KILL_TIMEOUT_MS = 1000;
+const EXIT_WAIT_ON_EOF_MS = 500;
 
 export interface StdioLaunchOptions {
   mareBin?: string;
@@ -108,6 +109,8 @@ export class StdioTransport implements Transport {
   private stdoutClosed = false;
   private stdinClosed = false;
   private exited = false;
+  private childClosed = false;
+  private closeScheduled = false;
   private closeEmitted = false;
   private exitCode: number | null = null;
   private exitSignal: NodeJS.Signals | null = null;
@@ -115,12 +118,17 @@ export class StdioTransport implements Transport {
   private closePromise: Promise<void> | undefined;
   private readonly exitPromise: Promise<void>;
   private resolveExit!: () => void;
+  private readonly childClosePromise: Promise<void>;
+  private resolveChildClose!: () => void;
 
   constructor(options: StdioLaunchOptions = {}) {
     this.shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
     this.killTimeoutMs = options.killTimeoutMs ?? DEFAULT_KILL_TIMEOUT_MS;
     this.exitPromise = new Promise<void>((resolve) => {
       this.resolveExit = resolve;
+    });
+    this.childClosePromise = new Promise<void>((resolve) => {
+      this.resolveChildClose = resolve;
     });
 
     const command = resolveMareBin(options.mareBin);
@@ -149,18 +157,18 @@ export class StdioTransport implements Transport {
     });
     this.child.stdout.on("error", (err: Error) => {
       this.stdoutClosed = true;
-      this.emitClose({ error: err });
+      this.scheduleClose({ error: err });
     });
     this.child.stdout.on("end", () => {
       this.flushRemainder();
       this.stdoutClosed = true;
-      this.emitClose({ reason: "stdout closed" });
+      this.scheduleClose({ reason: "stdout closed" });
     });
     this.child.stdout.on("close", () => {
       if (!this.stdoutClosed) {
         this.flushRemainder();
         this.stdoutClosed = true;
-        this.emitClose({ reason: "stdout closed" });
+        this.scheduleClose({ reason: "stdout closed" });
       }
     });
 
@@ -169,7 +177,9 @@ export class StdioTransport implements Transport {
       this.stdinClosed = true;
       this.stdoutClosed = true;
       this.exited = true;
+      this.childClosed = true;
       this.resolveExit();
+      this.resolveChildClose();
       this.emitClose({ error: err });
     });
     this.child.once("exit", (code, signal) => {
@@ -186,6 +196,8 @@ export class StdioTransport implements Transport {
         this.exited = true;
         this.resolveExit();
       }
+      this.childClosed = true;
+      this.resolveChildClose();
       this.flushRemainder();
       this.stdoutClosed = true;
       this.emitClose({ reason: "process exited" });
@@ -194,14 +206,6 @@ export class StdioTransport implements Transport {
 
   get pid(): number | undefined {
     return this.child.pid;
-  }
-
-  get lastExitCode(): number | null {
-    return this.exitCode;
-  }
-
-  get lastSignal(): NodeJS.Signals | null {
-    return this.exitSignal;
   }
 
   send(line: string): void {
@@ -247,7 +251,8 @@ export class StdioTransport implements Transport {
   }
 
   private onStdoutChunk(chunk: Buffer): void {
-    let data = this.lineRemainder.length === 0 ? chunk : Buffer.concat([this.lineRemainder, chunk]);
+    const data = this.lineRemainder.length === 0 ? chunk : Buffer.concat([this.lineRemainder, chunk]);
+    const lines: string[] = [];
     let start = 0;
     while (true) {
       const idx = data.indexOf(0x0a, start);
@@ -257,12 +262,14 @@ export class StdioTransport implements Transport {
         end -= 1;
       }
       if (end > start) {
-        const line = data.subarray(start, end).toString("utf8");
-        this.emitMessage(line);
+        lines.push(data.subarray(start, end).toString("utf8"));
       }
       start = idx + 1;
     }
     this.lineRemainder = start < data.length ? Buffer.from(data.subarray(start)) : Buffer.alloc(0);
+    for (const line of lines) {
+      this.emitMessage(line);
+    }
   }
 
   private flushRemainder(): void {
@@ -278,8 +285,14 @@ export class StdioTransport implements Transport {
   }
 
   private emitMessage(line: string): void {
-    for (const listener of this.messageListeners) {
-      listener(line);
+    for (const listener of [...this.messageListeners]) {
+      try {
+        listener(line);
+      } catch (err) {
+        queueMicrotask(() => {
+          throw err;
+        });
+      }
     }
   }
 
@@ -292,6 +305,23 @@ export class StdioTransport implements Transport {
       stderrTail: tail.length > 0 ? tail : undefined,
       error: overrides?.error ?? this.spawnError,
     };
+  }
+
+  private scheduleClose(overrides?: Partial<TransportCloseInfo>): void {
+    if (this.closeEmitted || this.closeScheduled) return;
+    this.closeScheduled = true;
+    if (this.childClosed) {
+      this.emitClose(overrides);
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.emitClose(overrides);
+    }, EXIT_WAIT_ON_EOF_MS);
+    timer.unref();
+    this.childClosePromise.then(() => {
+      clearTimeout(timer);
+      this.emitClose(overrides);
+    });
   }
 
   private emitClose(overrides?: Partial<TransportCloseInfo>): void {

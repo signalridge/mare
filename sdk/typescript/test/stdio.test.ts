@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { promisify } from "node:util";
 import { StdioTransport, TransportClosedError } from "../src/index.js";
+
+const execFileAsync = promisify(execFile);
 
 function withScript(code: string, fn: (scriptPath: string) => Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "mare-sdk-stdio-"));
@@ -126,12 +130,12 @@ describe("StdioTransport", () => {
           killTimeoutMs: 500,
         });
         await waitForLine(transport, "ready");
-        let stderr = "";
-        transport.onClose((info) => {
-          stderr = info.stderrTail ?? "";
+        const closed = new Promise<{ stderrTail?: string }>((resolve) => {
+          transport.onClose((info) => resolve(info));
         });
         await transport.close();
-        assert.ok(stderr.includes("got-sigterm"));
+        const info = await closed;
+        assert.ok((info.stderrTail ?? "").includes("got-sigterm"));
       },
     );
 
@@ -150,14 +154,92 @@ describe("StdioTransport", () => {
           killTimeoutMs: 250,
         });
         await waitForLine(transport, "ready");
-        let stderr = "";
-        transport.onClose((info) => {
-          stderr = info.stderrTail ?? "";
+        const closed = new Promise<{ stderrTail?: string; signal?: NodeJS.Signals | null; exitCode?: number | null }>((resolve) => {
+          transport.onClose((info) => resolve(info));
         });
         await transport.close();
-        assert.ok(stderr.includes("ignored-sigterm"));
-        assert.equal(transport.lastSignal, "SIGKILL");
+        const info = await closed;
+        assert.ok((info.stderrTail ?? "").includes("ignored-sigterm"));
+        assert.equal(info.signal, "SIGKILL");
+        assert.equal(info.exitCode, null);
       },
     );
+  });
+
+  it("reports exitCode on EOF and bounds close wait if child stays alive after closing stdout", async () => {
+    await withScript(
+      `process.stderr.write('bad-exit'); process.exit(42);`,
+      async (scriptPath) => {
+        const transport = new StdioTransport({ mareBin: scriptPath });
+        const closed = await new Promise<{ exitCode?: number | null; signal?: NodeJS.Signals | null; stderrTail?: string }>((resolve) => {
+          transport.onClose((info) => resolve(info));
+        });
+        assert.equal(closed.exitCode, 42);
+        assert.equal(closed.signal, null);
+        assert.equal(closed.stderrTail, "bad-exit");
+        await transport.close();
+      },
+    );
+
+    await withScript(
+      `process.stdout.end(); setInterval(() => {}, 1000);`,
+      async (scriptPath) => {
+        const transport = new StdioTransport({
+          mareBin: scriptPath,
+          shutdownTimeoutMs: 100,
+          killTimeoutMs: 250,
+        });
+        const closed = await new Promise<{ exitCode?: number | null; reason?: string }>((resolve) => {
+          transport.onClose((info) => resolve(info));
+        });
+        assert.equal(closed.reason, "stdout closed");
+        assert.equal(closed.exitCode, null);
+        assert.throws(() => transport.send('{"after":true}'), TransportClosedError);
+        await transport.close();
+      },
+    );
+  });
+
+  it("keeps line framing intact when a message listener throws across chunks", async () => {
+    const childScript = `
+      process.stdout.write('{"seq":1}\\n{"se');
+      setTimeout(() => {
+        process.stdout.write('q":2}\\n{"seq":3}\\n');
+        process.exit(0);
+      }, 30);
+    `;
+    const sdkUrl = new URL("../src/index.js", import.meta.url).href;
+    await withScript(childScript, async (scriptPath) => {
+      const driver = `
+        import assert from "node:assert/strict";
+        import { StdioTransport } from ${JSON.stringify(sdkUrl)};
+        const caught = [];
+        process.on("uncaughtException", (err) => {
+          if (err.message === "listener-boom") {
+            caught.push(err.message);
+            return;
+          }
+          console.error(err);
+          process.exit(1);
+        });
+        try {
+          const seen = [];
+          const transport = new StdioTransport({ mareBin: ${JSON.stringify(scriptPath)} });
+          transport.onMessage((line) => {
+            seen.push(line);
+            if (line === '{"seq":1}') throw new Error("listener-boom");
+          });
+          await new Promise((resolve) => transport.onClose(() => resolve()));
+          await new Promise((r) => setImmediate(r));
+          assert.deepEqual(seen, ['{"seq":1}', '{"seq":2}', '{"seq":3}']);
+          assert.deepEqual(caught, ["listener-boom"]);
+          await transport.close();
+        } catch (err) {
+          console.error(err);
+          process.exit(1);
+        }
+      `;
+      await execFileAsync(process.execPath, ["--input-type=module", "-e", driver]);
+    });
   });
 });
