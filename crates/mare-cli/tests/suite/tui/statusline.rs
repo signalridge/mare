@@ -2442,6 +2442,40 @@ async fn statusline_external_and_git_trailing_rerun_and_pr_cache() {
             git_release_tx:send(true)
             wait_for(function() return git_status_calls == 2 and S_git.changed == 2 end, "git trailing rerun")
             assert(gh_calls == 1, "branches without a PR must keep per-branch cache without spamming gh; gh_calls=" .. tostring(gh_calls))
+
+            -- Disposing statusline.git cancels its token so in-flight/follow-up git/gh probes stop cleanly.
+            local git_cleanup = nil
+            local seen_tok = nil
+            local eff_ctx = {
+                llm = fake_ctx.llm,
+                get = fake_ctx.get,
+                spawn = fake_ctx.spawn,
+                ui = fake_ctx.ui,
+                effect = function(_, fn) git_cleanup = fn() end,
+            }
+            local gh_after_cancel = 0
+            mare.proc.run = function(opts)
+                if opts.cmd == "git" then
+                    seen_tok = opts.cancel
+                    return { code = 1, stdout = "", timed_out = true }
+                elseif opts.cmd == "gh" then
+                    gh_after_cancel = gh_after_cancel + 1
+                    return { code = 0, stdout = "{}", timed_out = false }
+                end
+                return { code = 1, stdout = "", timed_out = false }
+            end
+            local run_git2 = git.create(eff_ctx, { changed_files = true, pr = true, git_timeout_ms = 5000, pr_timeout_ms = 5000 }, { branch = "feat-cancel" })
+            assert(type(git_cleanup) == "function", "git.create must register a ctx:effect cleanup")
+            run_git2()
+            wait_for(function() return seen_tok ~= nil end, "git probe passes cancel token")
+            git_cleanup()
+            assert(seen_tok:is_cancelled(), "git cleanup must cancel in-flight token")
+            mare.task.sleep(20)
+            assert(gh_after_cancel == 0, "cancelled git probe must not proceed to gh")
+            seen_tok = nil
+            run_git2()
+            mare.task.sleep(20)
+            assert(seen_tok == nil and gh_after_cancel == 0, "cancelled git probe must not spawn git or gh")
             return true
             "#,
         )
