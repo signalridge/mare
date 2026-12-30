@@ -49,6 +49,7 @@ pub use startup::flags::discover_cli_flags;
 pub use startup::session_identity::{RuntimeSet, SessionCallGuard};
 pub use startup::trust::TrustChoice;
 pub use ui_shell::{UiAttachment, UiShellState};
+pub use ui_wait::UiWaitGuard;
 pub use web_registry::{
     AssetResolve, PanelConflictDiagnostic, ProvenanceInfo, ProvenanceStatus, WebAssetsChange, WebListenerInfo,
     WebPanelInfo, WebPanelsChange, WebRegistry, WebRouteRequest, WebRouteResponse, WebServerAssetInfo,

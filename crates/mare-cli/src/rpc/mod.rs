@@ -30,6 +30,8 @@ use mare_shared::lua::{json_to_lua, lua_to_json};
 
 mod access;
 mod approval_relay;
+#[cfg(test)]
+mod approval_wait_tests;
 mod capabilities;
 mod conn;
 mod conn_callbacks;
