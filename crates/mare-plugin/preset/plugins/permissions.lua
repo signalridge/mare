@@ -135,6 +135,11 @@ return {
 						desc = "File operation to match.",
 					},
 					cwd = { type = "string", on_invalid = "fail", desc = "Working directory glob to match." },
+					env = {
+						type = "string",
+						on_invalid = "fail",
+						desc = "Environment id this rule applies to (`local` or a declared remote id).",
+					},
 					deny_args = {
 						type = "list",
 						items = { type = "string", on_invalid = "fail" },

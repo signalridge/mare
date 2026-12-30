@@ -199,7 +199,7 @@
 ---@field preset? "read-only"|"auto"|"full-access"|string Sandbox and approval preset (a built-in one or a name from `presets`).
 ---@field presets? table<string, any> Extra presets by name.
 ---@field readable? string[] Extra readable roots for the `auto` preset.
----@field rules? ({ argv?: string[], cwd?: string, decision?: "allow"|"prompt"|"forbidden", deny_args?: string[], description?: string, expires?: string, justification?: string, name?: string, op?: "read"|"write"|"create"|"delete", path?: string, scope?: string, tool?: string })[] Permission rules.
+---@field rules? ({ argv?: string[], cwd?: string, decision?: "allow"|"prompt"|"forbidden", deny_args?: string[], description?: string, env?: string, expires?: string, justification?: string, name?: string, op?: "read"|"write"|"create"|"delete", path?: string, scope?: string, tool?: string })[] Permission rules.
 ---@field rules_file? string File of persisted rules ("always allow"); default <state>/permissions.json.
 ---@field sensitive? { disable?: ("env"|"ssh_private_keys"|"netrc"|"git_credentials"|"npmrc"|"pypirc"|"ssh_dir"|"aws_dir"|"azure_dir"|"gnupg_dir"|"kube_dir"|"docker_dir"|"gcloud_dir"|"gh_dir"|"gcp_dir"|"mare_auth"|"mare_mcp_oauth"|"mare_host_token")[], enabled?: boolean, patterns?: string[] } Credential path reminders.
 ---@field suggest_after? integer Consecutive approvals of the same kind before suggesting a wider preset.
