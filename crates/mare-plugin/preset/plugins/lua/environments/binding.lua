@@ -211,6 +211,17 @@ return function(state, ensure_declare)
 		return last
 	end
 
+	local function settle_flag()
+		state.flag_open = false
+		clear_env_error()
+	end
+
+	local function wants_startup_resume()
+		return not state.session_started
+			and mare.args ~= nil
+			and (mare.args["continue"] == true or mare.args.resume ~= nil)
+	end
+
 	local function bind_from_flags_or_default(persist)
 		local declare = ensure_declare()
 		declare.load_config()
@@ -235,7 +246,7 @@ return function(state, ensure_declare)
 				return
 			end
 			if env_flag == "local" then
-				clear_env_error()
+				settle_flag()
 				clear_binding()
 				if persist then
 					persist_binding(nil)
@@ -260,11 +271,11 @@ return function(state, ensure_declare)
 				set_env_error(("Environment %q is not declared."):format(env_flag))
 				return
 			end
-			clear_env_error()
+			settle_flag()
 			apply_remote_binding(env_flag, cwd, nil, { persist = persist })
 			return
 		end
-		clear_env_error()
+		settle_flag()
 		if origin == nil or not origin_allows_binding(origin) then
 			clear_binding()
 			return
@@ -326,34 +337,29 @@ return function(state, ensure_declare)
 		local env_flag = mare.flags and mare.flags.get("env") or nil
 		local cwd_flag = mare.flags and mare.flags.get("env-cwd") or nil
 		if cwd_flag ~= nil and env_flag == nil then
-			state.startup_refused = true
 			set_env_error(session_origin() == "acp" and ACP_REFUSAL or "--env-cwd requires --env")
 			return false
 		end
 		if env_flag == nil then
-			clear_env_error()
+			settle_flag()
 			return true
 		end
 		local origin = session_origin()
 		if origin == "acp" then
-			state.startup_refused = true
 			set_env_error(ACP_REFUSAL)
 			return false
 		end
 		if origin ~= nil and not origin_allows_binding(origin) then
-			state.startup_refused = true
 			set_env_error(("--env cannot be used with %s sessions"):format(origin))
 			return false
 		end
 		if cwd_flag ~= nil and not ensure_declare().is_abs_posix(cwd_flag) then
-			state.startup_refused = true
 			set_env_error(("--env-cwd %q must be an absolute POSIX path"):format(tostring(cwd_flag)))
 			return false
 		end
 		local existing_id = rec and rec.id or "local"
 		local has_turns = session_has_messages(info)
 		if (rec or has_turns) and env_flag ~= existing_id then
-			state.startup_refused = true
 			set_env_error(
 				("Cannot use --env %s on a resumed session bound to %s (start without --env, or /new)."):format(
 					env_flag,
@@ -362,8 +368,7 @@ return function(state, ensure_declare)
 			)
 			return false
 		end
-		state.startup_refused = false
-		clear_env_error()
+		settle_flag()
 		return true
 	end
 
@@ -372,16 +377,33 @@ return function(state, ensure_declare)
 		declare.load_config()
 		if mare.mode == "child" then
 			if bind_child_from_config() then
+				state.flag_open = false
 				return
 			end
 		end
 		local rec = latest_binding_record()
 		local info = session_info()
 		local has_msgs = session_has_messages(info)
+		-- During a full `/reload`, this plugin restarts with an empty placeholder session before
+		-- session/startup restores `carried_session_id`. Wait for that restore instead of binding
+		-- (and settling the flag) on the placeholder.
+		if
+			state.carried_session_id ~= nil
+			and info ~= nil
+			and info.session_id ~= state.carried_session_id
+			and not rec
+			and not has_msgs
+		then
+			return
+		end
+		if info and info.session_id then
+			state.last_session_id = info.session_id
+		end
 		if rec then
-			if state.startup_resume_pending then
-				state.startup_resume_pending = false
-				state.startup_session_id = info and info.session_id or nil
+			if
+				state.flag_open
+				and (not state.session_started or (info and info.session_id == state.carried_session_id))
+			then
 				check_flag_against_existing(rec, info)
 			end
 			apply_record(rec, { persist = false, defer_missing = not state.startup_done })
@@ -389,25 +411,23 @@ return function(state, ensure_declare)
 		end
 		if has_msgs then
 			state.has_turn = true
-			if state.startup_resume_pending then
-				state.startup_resume_pending = false
-				state.startup_session_id = info and info.session_id or nil
+			if
+				state.flag_open
+				and (not state.session_started or (info and info.session_id == state.carried_session_id))
+			then
 				check_flag_against_existing(nil, info)
-			elseif not state.startup_done then
-				state.startup_session_id = info and info.session_id or nil
-				check_flag_against_existing(nil, info)
-			else
-				state.startup_refused = false
-				clear_env_error()
 			end
 			clear_binding()
 			return
 		end
-		if state.startup_resume_pending then
-			-- Wait for the startup -r / -c session to load before binding or validating --env.
+		-- On a fresh start with `-r` / `-c`, wait for session/started or the startup resume
+		-- so a cancelled picker or missing session keeps the flag/default open instead of going local.
+		if wants_startup_resume() then
 			return
 		end
-		if not state.startup_done then
+		if state.flag_open then
+			bind_from_flags_or_default(info ~= nil)
+		elseif not state.startup_done then
 			bind_from_flags_or_default(info ~= nil)
 		else
 			clear_binding()
@@ -415,37 +435,74 @@ return function(state, ensure_declare)
 	end
 
 	local function on_event(reason, _ev)
-		if reason == "loaded" or reason == "resume" then
+		if reason == "started" then
+			local info = session_info()
+			if info and info.session_id then
+				state.last_session_id = info.session_id
+			end
+			local rec = latest_binding_record()
+			local has_msgs = session_has_messages(info)
+			state.has_turn = has_msgs
+			state.session_started = true
+			state.carried_session_id = nil
+			if mare.mode == "child" and bind_child_from_config() then
+				state.flag_open = false
+				return
+			end
+			if state.flag_open then
+				if rec or has_msgs then
+					check_flag_against_existing(rec, info)
+					if rec then
+						apply_record(rec, { persist = false, defer_missing = not state.startup_done })
+					else
+						clear_binding()
+					end
+				else
+					-- Cancelled picker, `-r <text>` Esc, `--session-id`, or plain start: bind flag now.
+					bind_from_flags_or_default(info ~= nil)
+				end
+			elseif not rec and not has_msgs and not state.bound then
+				-- No `--env` flag, e.g. `default = "dev"` after a cancelled picker.
+				bind_from_flags_or_default(info ~= nil)
+			end
+		elseif reason == "loaded" or reason == "resume" then
 			local info = session_info()
 			local sid = info and info.session_id or nil
+			if sid then
+				state.last_session_id = sid
+			end
 			state.has_turn = session_has_messages(info)
 			if mare.mode == "child" and bind_child_from_config() then
+				state.flag_open = false
 				return
 			end
 			local rec = latest_binding_record()
-			if state.startup_resume_pending then
-				-- Startup `-r` / `-c`: validate `--env` against this session once.
-				state.startup_resume_pending = false
-				state.startup_session_id = sid
-				check_flag_against_existing(rec, info)
+			local same_reloaded = sid ~= nil and sid == state.carried_session_id
+			if reason == "loaded" and same_reloaded then
+				state.carried_session_id = nil
+			elseif not same_reloaded and state.carried_session_id ~= nil and reason == "resume" then
+				state.carried_session_id = nil
+			end
+			if
+				state.flag_open
+				and (
+					not state.session_started
+					or same_reloaded
+					or (reason == "loaded" and state.carried_session_id ~= nil)
+				)
+			then
+				-- Startup `-r` / `-c` session, full `/reload` placeholder, or `/reload` restoring the same session.
+				if not state.session_started or same_reloaded then
+					check_flag_against_existing(rec, info)
+				end
 				if rec then
 					apply_record(rec, { persist = false, defer_missing = not state.startup_done })
 				else
 					clear_binding()
 				end
-			elseif state.startup_refused and sid ~= nil and sid == state.startup_session_id then
-				-- Follow-up event for the same refused startup session: keep refusal and do not re-notify.
-				if rec then
-					apply_record(rec, { persist = false, defer_missing = not state.startup_done })
-				else
-					clear_binding()
-				end
-			elseif reason == "loaded" and not state.startup_done and not state.has_turn and not rec then
-				bind_from_flags_or_default(info ~= nil)
 			else
-				-- Later `/resume` or switch: --env only governed startup; follow this session's record.
-				state.startup_refused = false
-				clear_env_error()
+				-- Later user `/resume` or switch: settle the flag and follow this session's record.
+				settle_flag()
 				if rec then
 					apply_record(rec, { persist = false, defer_missing = false })
 				else
@@ -453,8 +510,9 @@ return function(state, ensure_declare)
 				end
 			end
 		elseif reason == "fork" then
-			state.startup_refused = false
-			clear_env_error()
+			if state.session_started then
+				settle_flag()
+			end
 			local rec = latest_binding_record()
 			if rec then
 				apply_record(rec, { persist = false, defer_missing = not state.startup_done })
@@ -465,15 +523,14 @@ return function(state, ensure_declare)
 			end
 		elseif reason == "new" then
 			state.has_turn = false
-			local was_refused = state.startup_refused
-			state.startup_refused = false
-			clear_env_error()
-			if was_refused then
-				-- `/new` after a refused startup (`-r <local> --env dev`) opens a session bound to the flag.
-				state.startup_session_id = nil
+			state.carried_session_id = nil
+			if state.flag_open then
+				-- `/new` while the flag is still open (after refusal or blocked `-c`) binds to the flag.
+				clear_env_error()
 				bind_from_flags_or_default(true)
 			elseif state.bound then
 				-- `/new` keeps the current binding (and persists it into the new session).
+				clear_env_error()
 				if state.bound.missing then
 					apply_remote_binding(state.bound.id, state.bound.cwd, state.bound.generation, { persist = true })
 				else
@@ -487,6 +544,7 @@ return function(state, ensure_declare)
 				end
 			else
 				-- `/new` keeps local too: do not jump back to --env or default.
+				clear_env_error()
 				persist_binding(nil)
 			end
 		end
@@ -496,7 +554,7 @@ return function(state, ensure_declare)
 		if change == "added" then
 			if state.pending_flag_id == id then
 				local cwd, persist = state.pending_flag_cwd, state.pending_flag_persist
-				clear_env_error()
+				settle_flag()
 				apply_remote_binding(id, cwd, nil, { persist = persist })
 			elseif state.bound and state.bound.id == id and state.bound.missing then
 				apply_remote_binding(id, state.bound.cwd, nil, { persist = false })
@@ -522,7 +580,7 @@ return function(state, ensure_declare)
 			local id = state.pending_flag_id
 			local cwd, persist = state.pending_flag_cwd, state.pending_flag_persist
 			if ensure_declare().get(id) then
-				clear_env_error()
+				settle_flag()
 				apply_remote_binding(id, cwd, nil, { persist = persist })
 			else
 				state.pending_flag_id = nil
@@ -620,7 +678,7 @@ return function(state, ensure_declare)
 			return nil, ("Cannot bind environment in a %s session."):format(origin)
 		end
 		if id == "local" then
-			clear_env_error()
+			settle_flag()
 			clear_binding()
 			persist_binding(nil)
 			return true
@@ -633,7 +691,7 @@ return function(state, ensure_declare)
 		if cwd ~= nil and not declare.is_abs_posix(cwd) then
 			return nil, ("cwd must be an absolute POSIX path: %s"):format(tostring(cwd))
 		end
-		clear_env_error()
+		settle_flag()
 		apply_remote_binding(id, cwd, nil, { persist = true })
 		return true
 	end

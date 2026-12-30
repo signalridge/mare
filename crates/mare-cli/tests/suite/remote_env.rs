@@ -1772,3 +1772,295 @@ async fn new_after_env_use_local_stays_local() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn startup_flag_matrix_via_real_session_startup() {
+    local(async {
+        let env = TestEnv::new().await;
+        let remote_dir = tempfile::tempdir().unwrap();
+        std::fs::write(env.cwd.join("f.txt"), "LOCAL_MATRIX_FILE").unwrap();
+        std::fs::write(remote_dir.path().join("f.txt"), "REMOTE_MATRIX_FILE").unwrap();
+
+        let base_cfg = |default_id: Option<&str>| {
+            let mut env_cfg = json!({
+                "list": {
+                    "dev": {
+                        "command": exec_server_cmd(None),
+                        "cwd": remote_dir.path().to_string_lossy(),
+                    }
+                }
+            });
+            if let Some(d) = default_id {
+                env_cfg["default"] = json!(d);
+            }
+            json!({
+                "model": "faux/echo",
+                "plugins": {
+                    "environments": env_cfg,
+                    "permissions": { "preset": "full-access" }
+                }
+            })
+        };
+
+        // Helper: create a persisted local session with one message.
+        let h_loc = new_host(&env, Mode::Tui, base_cfg(None), json!({}), false).await;
+        let local_info = eval_json(
+            &h_loc,
+            r#"
+            local S = C.cordis:get("session")
+            S:persist_message({ message = { role = "user", content = { { type = "text", text = "hi local" } } }, durable = true })
+            mare.task.sleep(100)
+            return S:info()
+            "#,
+        )
+        .await;
+        let local_path = local_info["path"].as_str().unwrap().to_string();
+        h_loc.shutdown().await;
+
+        let read_lua = r#"
+            local T = C.cordis:get("tools")
+            local S = C.cordis:get("session")
+            local approve_all = {
+                approve = function() return { decision = "allow" } end,
+                on_state = function(call, st, info)
+                    S:record_tool_state({
+                        tool_call_id = call.id,
+                        name = call.name,
+                        state = st,
+                        side_effect = info and info.side_effect or "read",
+                        idempotent = true,
+                        durable = st == "started",
+                    })
+                    return true
+                end,
+            }
+            return T:execute({ id = "rm1", name = "read", arguments = { path = "f.txt" } }, approve_all)
+        "#;
+
+        // Rows 1, 2, 3, and 7: real session/startup via `app/ready` with picker cancelled (Esc).
+        let cases: &[(&str, Value, Option<&str>, bool)] = &[
+            ("r_empty_esc", json!({ "flags": { "env": "dev" }, "resume": "" }), None, false),
+            ("r_nosuch_esc", json!({ "flags": { "env": "dev" }, "resume": "nosuchid" }), None, false),
+            ("r_empty_esc_new", json!({ "flags": { "env": "dev" }, "resume": "" }), None, true),
+            ("default_r_empty_esc", json!({ "resume": "" }), Some("dev"), false),
+        ];
+        for (label, args, def_id, do_new) in cases {
+            let h = new_host(&env, Mode::Tui, base_cfg(*def_id), args.clone(), false).await;
+            let res = eval_json(
+                &h,
+                &format!(
+                    r#"
+                    local orig_conn, orig_sel = mare.ui.connected, mare.ui.select
+                    mare.ui.connected = function() return true end
+                    mare.ui.select = function() return nil end
+                    C.cordis:emit("app/ready", {{}})
+                    mare.task.sleep(200)
+                    mare.ui.connected, mare.ui.select = orig_conn, orig_sel
+                    if {do_new} then
+                        C.cordis:get("session"):create()
+                        mare.task.sleep(100)
+                    end
+                    local E = C.cordis:get("environments")
+                    local P = C.cordis:get("policy")
+                    local ready = P:decide("request/ready", {{ {{}} }})
+                    local rr = (function() {read_lua} end)()
+                    return {{ env_id = E:current().env_id, ready = ready.decision, text = rr.content }}
+                    "#,
+                    do_new = if *do_new { "true" } else { "false" },
+                    read_lua = read_lua,
+                ),
+            )
+            .await;
+            assert_eq!(res["env_id"], "dev", "case {label}: must bind to dev: {res}");
+            assert_eq!(res["ready"], "allow", "case {label}: prompt must be allowed: {res}");
+            assert!(
+                res["text"].as_str().unwrap_or("").contains("REMOTE_MATRIX_FILE"),
+                "case {label}: must read remote file, never local: {res}"
+            );
+            h.shutdown().await;
+        }
+
+        // Row 4: `-c --env dev` with no session in a fresh directory -> prompt refused before /new;
+        //        then `/new` opens a session bound to `dev`.
+        let empty_cwd = tempfile::tempdir().unwrap();
+        let h_c = Host::new(HostOptions {
+            cwd: empty_cwd.path().to_path_buf(),
+            mode: Mode::Tui,
+            config: base_cfg(None),
+            load_init: true,
+            project_trusted: false,
+            args: json!({ "flags": { "env": "dev" }, "continue": true }),
+            no_user_plugins: true,
+        })
+        .await
+        .unwrap();
+        expose(&h_c);
+        let rc = eval_json(
+            &h_c,
+            &format!(
+                r#"
+                C.cordis:emit("app/ready", {{}})
+                mare.task.sleep(200)
+                local P = C.cordis:get("policy")
+                local E = C.cordis:get("environments")
+                local S = C.cordis:get("session")
+                local before_ready = P:decide("request/ready", {{ {{}} }})
+                local before_err = S:info().resume_error
+                S:create()
+                mare.task.sleep(150)
+                local after_ready = P:decide("request/ready", {{ {{}} }})
+                local after_id = E:current().env_id
+                local rr = (function() {read_lua} end)()
+                return {{
+                    before_err = before_err,
+                    before_ready = before_ready.decision,
+                    before_reason = before_ready.reason,
+                    after_ready = after_ready.decision,
+                    after_id = after_id,
+                    text = rr.content,
+                }}
+                "#,
+                read_lua = read_lua,
+            ),
+        )
+        .await;
+        assert!(rc["before_err"].is_string(), "row 4: -c with no session must set resume_error: {rc}");
+        assert_eq!(rc["before_ready"], "deny", "row 4: safety net must refuse prompt before /new: {rc}");
+        assert_eq!(rc["after_ready"], "allow", "row 4: /new must settle flag to dev: {rc}");
+        assert_eq!(rc["after_id"], "dev", "row 4: /new must bind to dev: {rc}");
+        assert!(
+            rc["text"].as_str().unwrap_or("").contains("REMOTE_MATRIX_FILE"),
+            "row 4: /new must read remote file: {rc}"
+        );
+        h_c.shutdown().await;
+        drop(empty_cwd);
+
+        // Row 5: `-r <local> --env dev` -> refused -> `/reload` -> STILL refused; `/new` -> binds `dev`.
+        let h_rl = new_host(
+            &env,
+            Mode::Tui,
+            base_cfg(None),
+            json!({ "flags": { "env": "dev" }, "resume": local_path }),
+            false,
+        )
+        .await;
+        let rl = eval_json(
+            &h_rl,
+            &format!(
+                r#"
+                C.cordis:emit("app/ready", {{}})
+                mare.task.sleep(200)
+                local before = C.cordis:get("policy"):decide("request/ready", {{ {{}} }})
+                local done = false
+                local off = C.cordis:on("reload/completed", function() done = true end)
+                C.cordis:get("commands"):run("/reload")
+                for _ = 1, 100 do
+                    if done then break end
+                    mare.task.sleep(50)
+                end
+                off()
+                assert(done, "row 5: /reload did not complete")
+                mare.task.sleep(200)
+                local after_reload = C.cordis:get("policy"):decide("request/ready", {{ {{}} }})
+                local env_after_reload = C.cordis:get("environments"):current().env_id
+                C.cordis:get("commands"):run("/reload config")
+                mare.task.sleep(200)
+                local after_cfg_reload = C.cordis:get("policy"):decide("request/ready", {{ {{}} }})
+                C.cordis:get("session"):create()
+                mare.task.sleep(150)
+                local after_new = C.cordis:get("policy"):decide("request/ready", {{ {{}} }})
+                local env_after_new = C.cordis:get("environments"):current().env_id
+                local rr = (function() {read_lua} end)()
+                return {{
+                    before = before.decision,
+                    after_reload = after_reload.decision,
+                    after_reload_reason = after_reload.reason,
+                    after_cfg_reload = after_cfg_reload.decision,
+                    env_after_reload = env_after_reload,
+                    after_new = after_new.decision,
+                    env_after_new = env_after_new,
+                    text = rr.content,
+                }}
+                "#,
+                read_lua = read_lua,
+            ),
+        )
+        .await;
+        assert_eq!(rl["before"], "deny", "row 5: startup -r local --env dev must refuse: {rl}");
+        assert_eq!(rl["after_reload"], "deny", "row 5: refusal must persist across /reload: {rl}");
+        assert_eq!(rl["after_cfg_reload"], "deny", "row 5: refusal must persist across /reload config: {rl}");
+        assert_eq!(rl["after_new"], "allow", "row 5: /new after refusal+reload must allow: {rl}");
+        assert_eq!(rl["env_after_new"], "dev", "row 5: /new after refusal+reload must bind dev: {rl}");
+        assert!(
+            rl["text"].as_str().unwrap_or("").contains("REMOTE_MATRIX_FILE"),
+            "row 5: /new must read remote file: {rl}"
+        );
+        h_rl.shutdown().await;
+
+        // Row 6: `--env dev` -> `/resume <local>` -> `/reload` -> stays local and allowed.
+        // Row 6b: `-r "" --env dev` (picker Esc) -> `/resume <local>` -> `/reload` -> stays local
+        // and allowed (requires `CARRY`, since `wants_startup_resume()` would otherwise re-open the flag).
+        let reload_ok_cases: &[(&str, Value, bool)] = &[
+            ("plain_resume_local_reload", json!({ "flags": { "env": "dev" } }), false),
+            ("r_esc_resume_local_reload", json!({ "flags": { "env": "dev" }, "resume": "" }), true),
+        ];
+        for (label, args, cancel_picker) in reload_ok_cases {
+            let h_ok = new_host(&env, Mode::Tui, base_cfg(None), args.clone(), false).await;
+            let ok = eval_json(
+                &h_ok,
+                &format!(
+                    r#"
+                    local orig_conn, orig_sel = mare.ui.connected, mare.ui.select
+                    if {cancel_picker} then
+                        mare.ui.connected = function() return true end
+                        mare.ui.select = function() return nil end
+                    end
+                    C.cordis:emit("app/ready", {{}})
+                    mare.task.sleep(200)
+                    mare.ui.connected, mare.ui.select = orig_conn, orig_sel
+                    C.cordis:get("session"):switch({{ kind = "load", path = {local_path:?} }})
+                    mare.task.sleep(150)
+                    local before_reload_id = C.cordis:get("environments"):current().env_id
+                    local before_reload = C.cordis:get("policy"):decide("request/ready", {{ {{}} }})
+                    local done = false
+                    local off = C.cordis:on("reload/completed", function() done = true end)
+                    C.cordis:get("commands"):run("/reload")
+                    for _ = 1, 100 do
+                        if done then break end
+                        mare.task.sleep(50)
+                    end
+                    off()
+                    assert(done, "{label}: /reload did not complete")
+                    mare.task.sleep(200)
+                    local after_reload_id = C.cordis:get("environments"):current().env_id
+                    local after_reload = C.cordis:get("policy"):decide("request/ready", {{ {{}} }})
+                    local rr = (function() {read_lua} end)()
+                    return {{
+                        before_reload_id = before_reload_id,
+                        before_reload = before_reload.decision,
+                        after_reload_id = after_reload_id,
+                        after_reload = after_reload.decision,
+                        after_reload_reason = after_reload.reason,
+                        text = rr.content,
+                    }}
+                    "#,
+                    label = label,
+                    cancel_picker = if *cancel_picker { "true" } else { "false" },
+                    local_path = local_path,
+                    read_lua = read_lua,
+                ),
+            )
+            .await;
+            assert_eq!(ok["before_reload_id"], "local", "{label}: resumed local must be local: {ok}");
+            assert_eq!(ok["before_reload"], "allow", "{label}: resumed local must allow prompts: {ok}");
+            assert_eq!(ok["after_reload_id"], "local", "{label}: /reload must stay local: {ok}");
+            assert_eq!(ok["after_reload"], "allow", "{label}: /reload must keep local allowed: {ok}");
+            assert!(
+                ok["text"].as_str().unwrap_or("").contains("LOCAL_MATRIX_FILE"),
+                "{label}: resumed local after /reload must read local file: {ok}"
+            );
+            h_ok.shutdown().await;
+        }
+    })
+    .await;
+}

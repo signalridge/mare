@@ -9,7 +9,7 @@
 return {
 	name = "environments",
 	provide = { "environments" },
-	inject = { "bus", "task", "policy" },
+	inject = { "bus", "task", "policy", "kernel" },
 	flags = {
 		env = {
 			type = "string",
@@ -48,6 +48,17 @@ return {
 	},
 	apply = function(ctx, cfg)
 		local lib = require("mare_lib")
+		local kernel = ctx.kernel
+		local function reload_generation()
+			return kernel and kernel.reload_generation and kernel:reload_generation() or 0
+		end
+		local CARRY = "environments.carry"
+		local carried = mare.g[CARRY]
+		mare.g[CARRY] = nil
+		if type(carried) ~= "table" or carried.generation ~= reload_generation() then
+			carried = nil
+		end
+		local has_flag = mare.flags ~= nil and (mare.flags.get("env") ~= nil or mare.flags.get("env-cwd") ~= nil)
 		local state = {
 			ctx = ctx,
 			cfg = cfg,
@@ -57,16 +68,18 @@ return {
 			handles = {}, -- "id:generation" -> mare.Target
 			bound = nil, -- nil (local) | { id, cwd, generation, missing?, changed?, target?, kind?, bin? }
 			has_turn = false,
-			env_error = nil,
+			-- Single startup-flag rule: open until settled by (a) startup binding matching the flag,
+			-- (b) a later user /resume, switch, or fork, or (c) /env use <id|local>.
+			-- Carried across /reload and /reload config so refusals and settled local resumes persist.
+			flag_open = carried and (carried.flag_open == true) or (not carried and has_flag) or false,
+			env_error = carried and carried.env_error or nil,
+			session_started = carried and (carried.session_started == true) or false,
+			carried_session_id = carried and carried.carried_session_id or nil,
+			last_session_id = carried and carried.carried_session_id or nil,
 			startup_done = (mare.app and mare.app.ready and mare.app.ready()) == true,
-			startup_resume_pending = ((mare.app and mare.app.ready and mare.app.ready()) ~= true)
-				and mare.args ~= nil
-				and (mare.args["continue"] == true or mare.args.resume ~= nil),
-			startup_session_id = nil,
-			startup_refused = false,
-			pending_flag_id = nil,
-			pending_flag_cwd = nil,
-			pending_flag_persist = false,
+			pending_flag_id = carried and carried.pending_flag_id or nil,
+			pending_flag_cwd = carried and carried.pending_flag_cwd or nil,
+			pending_flag_persist = carried and carried.pending_flag_persist or false,
 			reported_errors = {}, -- "id:generation:epoch:msg" -> true
 			config_loaded = false,
 			warnings = {},
@@ -148,16 +161,19 @@ return {
 			return ok and type(page) == "table" and type(page.data) == "table" and #page.data > 0
 		end
 
-		local function maybe_init_binding(reason, ev)
-			if not state.bound and not has_any_env_config() and not has_binding_records() then
-				return
-			end
-			ensure_binding().on_event(reason, ev)
-		end
-
-		-- Release all caller-owned target handles and status listeners on unload / reload.
+		-- Release caller-owned target handles/status listeners and carry flag state across reload.
 		ctx:effect(function()
 			return function()
+				mare.g[CARRY] = {
+					generation = reload_generation(),
+					flag_open = state.flag_open,
+					env_error = state.env_error,
+					session_started = state.session_started,
+					carried_session_id = state.last_session_id,
+					pending_flag_id = state.pending_flag_id,
+					pending_flag_cwd = state.pending_flag_cwd,
+					pending_flag_persist = state.pending_flag_persist,
+				}
 				local open_cancel = state.open_cancel
 				if open_cancel then
 					pcall(open_cancel.cancel, open_cancel)
@@ -237,9 +253,25 @@ return {
 
 		lib.service(ctx, "environments", service)
 
+		local function maybe_init_binding(reason, ev)
+			if
+				not state.bound
+				and not state.flag_open
+				and state.env_error == nil
+				and not has_any_env_config()
+				and not has_binding_records()
+			then
+				return
+			end
+			ensure_binding().on_event(reason, ev)
+		end
+
 		-- Session lifecycle events.
 		ctx:on("session/loaded", function(ev)
 			maybe_init_binding("loaded", ev)
+		end)
+		ctx:on("session/started", function(ev)
+			maybe_init_binding("started", ev)
 		end)
 		ctx:on("session/new", function(ev)
 			maybe_init_binding("new", ev)
@@ -254,10 +286,36 @@ return {
 			state.has_turn = true
 		end)
 
-		-- Refuse requests whenever a requested --env / --env-cwd flag could not be honoured.
+		-- Safety net: refuse every prompt while a requested --env / --env-cwd flag is unsatisfied.
 		ctx.policy:voter("request/ready", function()
 			if state.env_error then
 				return { decision = "deny", reason = state.env_error }
+			end
+			if state.flag_open then
+				local want = mare.flags and mare.flags.get("env") or nil
+				local cwd_flag = mare.flags and mare.flags.get("env-cwd") or nil
+				if want == nil and cwd_flag ~= nil then
+					return { decision = "deny", reason = "--env-cwd requires --env" }
+				end
+				local cur_id = state.bound and state.bound.id or "local"
+				if want == "local" then
+					if cur_id ~= "local" then
+						return {
+							decision = "deny",
+							reason = ("Session is bound to %s, not local (--env local)."):format(cur_id),
+						}
+					end
+				elseif want ~= nil and cur_id ~= want then
+					return {
+						decision = "deny",
+						reason = ("Session is not bound to --env %s (start without --env, or /new)."):format(want),
+					}
+				elseif want ~= nil and state.bound and state.bound.missing then
+					return {
+						decision = "deny",
+						reason = ("Environment %q is not declared."):format(want),
+					}
+				end
 			end
 			return { decision = "allow" }
 		end)
@@ -265,7 +323,13 @@ return {
 		-- Re-evaluate binding immediately on plugin apply (handles `/reload`, child VMs, and
 		-- sessions that are already loaded before this plugin finishes starting).
 		ctx:inject({ "session" }, function()
-			if state.cfg.bound or has_any_env_config() or has_binding_records() then
+			if
+				state.cfg.bound
+				or state.flag_open
+				or state.env_error ~= nil
+				or has_any_env_config()
+				or has_binding_records()
+			then
 				ensure_binding().init()
 			end
 		end)
