@@ -37,7 +37,7 @@ return {
 					hidden = "boolean",
 					listed = "boolean",
 					max_output_default = "boolean",
-					service_tiers = "{id: string, name?: string, description?: string}[]",
+					service_tiers = "{id: string, name?: string, description?: string, cost_scale?: number}[]",
 					default_service_tier = "string",
 					effort_map = "table<string, any>",
 					max_request_body_bytes = "integer",

@@ -144,13 +144,30 @@ effort パラメーターのないモデルでは、その旨が報告され、�
 
 サブエージェントは、そのモデルが親の速度を提供していればその速度で、そうでなければ標準速度で動作します。親のモデルに選べる速度がない場合、サブエージェントは自身のモデルの既定の速度を使います。
 
-API キーを使う場合や、プロバイダーが一覧に載せていない速度を使う場合は、モデルのエントリーに速度を記述します。`id` が `service_tier` として送信されます。このエントリーはプロバイダーのモデル一覧にある速度を置き換えるため、Fast (`priority`) も含め、残したい速度をすべて記述してください。たとえば、時間がかかってもよい無人実行では次のようにします。
+OpenAI API キー使用時のみ (ChatGPT ログインや認証情報読み取り前には適用されません)、OpenAI の Flex 料金表にあるモデルとその日付付きスナップショットに対して Flex (`flex`、`cost_scale = 0.5`) が自動的に提供されます: `gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-5.6-sol`、`gpt-5.6-terra`、`gpt-5.6-luna`、`gpt-5.5`、`gpt-5.5-pro`、`gpt-5.4`、`gpt-5.4-pro`、`gpt-5.4-mini`、`gpt-5.2`、`gpt-5.1`。既定では選択されません。OpenAI は `gpt-6.2-astra`、`gpt-6.2-sol` および今後のモデルでは Flex を利用できないとしており、それ以外のモデルには `service_tiers` の手動設定が必要です。API キーモデルの Fast (`priority`) は、モデルのメタデータに記載されている場合にのみ提供されます。
+
+時間がかかってもよい無人実行で Flex を選ぶには:
 
 ```lua
 mare.setup {
   models = {
     ["openai/gpt-6.1-terra"] = {
-      service_tiers = { { id = "flex", name = "Flex" } },
+      params = { speed = "flex" },
+    },
+  },
+}
+```
+
+ほかのプロバイダーを使う場合や、プロバイダーが一覧に載せていない速度 (`priority` を含む) を追加する場合は、モデルのエントリーに速度を記述します。`id` が `service_tier` として送信され、省略可能な `cost_scale` が推定費用に掛けられます (`cost_scale > 1` の選択肢には `/model` と `/doctor` で `*` が付きます)。このエントリーはプロバイダーの速度を置き換えるため、Flex や Fast (`priority`) も含め、残したい速度をすべて記述してください:
+
+```lua
+mare.setup {
+  models = {
+    ["openai/gpt-6.1-terra"] = {
+      service_tiers = {
+        { id = "flex", name = "Flex", cost_scale = 0.5 },
+        { id = "priority", name = "Fast", cost_scale = 2 },
+      },
       params = { speed = "flex" },
     },
   },

@@ -10,7 +10,7 @@ Run `/usage` (alias `/cost`) inside a session to see:
 
 - Request count (including how many were side requests outside the main conversation).
 - Input, output, cache read, and cache write token totals.
-- Estimated dollar cost using provider metadata or per-model `cost` overrides in `mare.setup { models = ... }` (subscription requests such as ChatGPT OAuth show as `subscription, not billed`).
+- Estimated dollar cost using provider metadata or per-model `cost` overrides in `mare.setup { models = ... }` (subscription requests such as ChatGPT OAuth show as `subscription, not billed`). When a response reports a `service_tier`, estimated costs are multiplied by that tier's `cost_scale` from the model's `service_tiers` (on OpenAI API keys: `flex` is `0.5`, `priority`/`fast` is `2` for `gpt-5.x`/`gpt-6.x`, `2.5` for `gpt-5.5` and its snapshots, `1.75` for `gpt-4.1`/`gpt-4.1-mini`, and `1.7` for `gpt-4o`); provider-reported actual costs and subscriptions are unchanged.
 - Latest provider quota windows (`5h`, `weekly`, credits, and reset countdowns) reported via response headers.
 
 Totals belong to the session. Starting a new session resets counters to zero, and resuming or forking a session recounts usage from the saved JSONL entries.

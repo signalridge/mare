@@ -32,7 +32,7 @@
 ---@field reasoning? boolean
 ---@field route? string
 ---@field route_error? string
----@field service_tiers? {id: string, name?: string, description?: string}[]
+---@field service_tiers? {id: string, name?: string, description?: string, cost_scale?: number}[]
 ---@field tool_update? "addition_only"
 ---@field truncation? {mode: "tokens"|"bytes", limit: integer}
 ---@field unavailable? string|boolean

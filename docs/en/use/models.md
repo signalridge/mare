@@ -144,13 +144,30 @@ Some models can answer faster for a higher price. On a ChatGPT login, the model 
 
 A subagent runs at its parent's speed when its model offers it, and at the standard speed otherwise. When the parent's model has no speeds to choose from, the subagent uses its own model's default.
 
-With an API key, or for a speed your provider does not list, name the speeds in the model's entry; `id` is sent as `service_tier`. The entry replaces the speeds from the provider's model list, so include every speed you want to keep, Fast (`priority`) too. For unattended runs that may take longer, for example:
+With an OpenAI API key only (never on a ChatGPT login or before credentials are read), Flex (`flex`, `cost_scale = 0.5`) is offered automatically for the models listed in OpenAI's Flex pricing table (and their dated snapshots): `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5`, `gpt-5.5-pro`, `gpt-5.4`, `gpt-5.4-pro`, `gpt-5.4-mini`, `gpt-5.2`, and `gpt-5.1`. It is never selected by default. OpenAI states that Flex is unavailable on `gpt-6.2-astra`, `gpt-6.2-sol`, and future models; all other models need your own `service_tiers` entry. Fast (`priority`) is offered on API-key models only when the model's metadata lists it.
+
+To choose Flex for unattended runs that may take longer:
 
 ```lua
 mare.setup {
   models = {
     ["openai/gpt-6.1-terra"] = {
-      service_tiers = { { id = "flex", name = "Flex" } },
+      params = { speed = "flex" },
+    },
+  },
+}
+```
+
+For another provider, or to add a speed the provider does not list (including `priority`), name the speeds in the model's entry; `id` is sent as `service_tier` and optional `cost_scale` multiplies estimated costs (options with `cost_scale > 1` are marked with `*` in `/model` and `/doctor`). The entry replaces the provider's speeds, so include every speed you want to keep, Flex or Fast (`priority`) too:
+
+```lua
+mare.setup {
+  models = {
+    ["openai/gpt-6.1-terra"] = {
+      service_tiers = {
+        { id = "flex", name = "Flex", cost_scale = 0.5 },
+        { id = "priority", name = "Fast", cost_scale = 2 },
+      },
       params = { speed = "flex" },
     },
   },

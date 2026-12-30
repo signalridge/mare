@@ -144,13 +144,30 @@ mare -e high "refactor this module"
 
 子代理的模型提供父代理当前的速度时，子代理以该速度运行，否则以标准速度运行。父代理的模型没有可选速度时，子代理使用自己模型的默认速度。
 
-使用 API key，或要使用 provider 没有列出的速度时，在模型条目中写明这些速度；`id` 会作为 `service_tier` 发送。这个条目会取代 provider 模型列表中的速度，因此要写上所有想保留的速度，包括 Fast（`priority`）。例如，用于可以慢一些的无人值守运行：
+仅在使用 OpenAI API key 时（绝不用于 ChatGPT 登录或在凭据读取之前），mare 会为 OpenAI Flex 价格表中列出的模型及其带日期快照自动提供 Flex（`flex`，`cost_scale = 0.5`）：`gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-5.6-sol`、`gpt-5.6-terra`、`gpt-5.6-luna`、`gpt-5.5`、`gpt-5.5-pro`、`gpt-5.4`、`gpt-5.4-pro`、`gpt-5.4-mini`、`gpt-5.2` 和 `gpt-5.1`。它绝不会被默认选中。OpenAI 说明 Flex 在 `gpt-6.2-astra`、`gpt-6.2-sol` 及未来模型上不可用；其他模型需要你在 `service_tiers` 中自行声明。API key 模型上的 Fast（`priority`）仅在模型元数据列出时才提供。
+
+在可以慢一些的无人值守运行中选择 Flex：
 
 ```lua
 mare.setup {
   models = {
     ["openai/gpt-6.1-terra"] = {
-      service_tiers = { { id = "flex", name = "Flex" } },
+      params = { speed = "flex" },
+    },
+  },
+}
+```
+
+对于其他 provider，或要添加 provider 没有列出的速度（包括 `priority`），在模型条目中写明这些速度；`id` 会作为 `service_tier` 发送，可选的 `cost_scale` 会乘到估算费用上（`cost_scale > 1` 的选项在 `/model` 和 `/doctor` 中标有 `*`）。这个条目会取代 provider 的速度列表，因此要写上所有想保留的速度，包括 Flex 或 Fast（`priority`）：
+
+```lua
+mare.setup {
+  models = {
+    ["openai/gpt-6.1-terra"] = {
+      service_tiers = {
+        { id = "flex", name = "Flex", cost_scale = 0.5 },
+        { id = "priority", name = "Fast", cost_scale = 2 },
+      },
       params = { speed = "flex" },
     },
   },
