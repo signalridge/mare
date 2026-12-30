@@ -610,7 +610,8 @@ function ui.completion.collect(ev) end
 ---@return table[]
 function ui.completion.list() end
 --- Frontend display switch: "show_reasoning" (full reasoning instead of "Thought for N s"),
---- "expand_all" (the Ctrl+O compact/expanded view).
+--- "expand_all" (the Ctrl+O compact/expanded view), "reduce_motion" (static frames instead of
+--- animations).
 ---@param name string
 ---@param value boolean
 function ui.flag(name, value) end
@@ -990,8 +991,9 @@ function ui.focused() end
 --- keyboard, cursor position) + the `terminal_caps` option + `ui/caps` listeners. `width_method`
 --- is the width rule ("unicode" = grapheme clusters, "wcwidth" = code point by code point; set it
 --- through `terminal_caps` or `MARE_WIDTH_METHOD`); `emoji_wide = false` switches `icons = "auto"`
---- to the ASCII set. `alternate_screen` is true while the TUI runs fullscreen.
----@return {alternate_screen: boolean, sync: boolean, scroll_region: boolean, position_known: boolean, truecolor: boolean, grapheme: boolean, kitty_keyboard: boolean, probed: boolean, term: string, term_program: string, multiplexer: ""|"tmux"|"zellij"|"screen", images: "kitty"|"iterm2"|"sixel"|"none", hyperlinks: boolean, xtversion: string, da1: integer[], cell_px?: integer[], emoji_wide: boolean, terminal: string, width_method: "unicode"|"wcwidth", line_oriented?: boolean}
+--- to the ASCII set. `alternate_screen` is true while the TUI runs fullscreen. `screen_reader` and
+--- `prefers_reduced_motion` are OS accessibility facts when known (absent = unknown).
+---@return {alternate_screen: boolean, sync: boolean, scroll_region: boolean, position_known: boolean, truecolor: boolean, grapheme: boolean, kitty_keyboard: boolean, probed: boolean, term: string, term_program: string, multiplexer: ""|"tmux"|"zellij"|"screen", images: "kitty"|"iterm2"|"sixel"|"none", hyperlinks: boolean, xtversion: string, da1: integer[], cell_px?: integer[], emoji_wide: boolean, terminal: string, width_method: "unicode"|"wcwidth", line_oriented?: boolean, screen_reader?: boolean, prefers_reduced_motion?: boolean}
 function ui.caps() end
 --- Frames that took longer than 16ms, newest last (128 kept): {at_ms, ms, what}.
 ---@return {at_ms: integer, ms: number, what: string}[]

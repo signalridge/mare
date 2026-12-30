@@ -16,6 +16,9 @@ use std::io;
 
 use tokio::io::{AsyncRead, AsyncWrite};
 
+mod a11y;
+#[cfg(windows)]
+mod a11y_windows;
 pub(crate) mod cmdline;
 mod ipc;
 mod notify;
@@ -37,6 +40,7 @@ mod term;
 #[path = "job_win.rs"]
 mod win;
 
+pub use a11y::{A11yPrefs, probe_a11y};
 #[cfg(unix)]
 pub use ipc::bind_unix;
 pub use notify::notify_native;

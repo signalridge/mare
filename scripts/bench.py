@@ -376,10 +376,10 @@ def bench_reload(home, cwd):
         if not read_until(fd, INPUT_BOX, 10)[0]: raise RuntimeError("reload benchmark did not draw the input box")
         session_id = wait_ready(lambda: check_idle(home, pid), fd).get("session", {}).get("session_id")
         if not session_id: raise RuntimeError("reload benchmark did not report active session_id")
-        current = wait_ready(lambda: rpc(home, pid, "options.get", {"session_id": session_id, "keys": ["reduce_motion"]})["reduce_motion"], fd)
+        current = wait_ready(lambda: rpc(home, pid, "options.get", {"session_id": session_id, "keys": ["news"]})["news"], fd)
         if not isinstance(current, bool): raise TypeError("reload benchmark did not reach a readable configuration")
         for i in range(RUNS):
-            desired = not current; Path(init).write_text(config + f"mare.setup {{ reduce_motion = {str(desired).lower()} }}\n")
+            desired = not current; Path(init).write_text(config + f"mare.setup {{ news = {str(desired).lower()} }}\n")
             try:
                 os.write(fd, b"/reload")
                 if not read_until(fd, b"/reload", 5, plain=True)[0]: raise RuntimeError("reload command did not appear")
@@ -388,7 +388,7 @@ def bench_reload(home, cwd):
                     drain(fd, 0.02); lines = log.read_text().splitlines(keepends=True) if log.exists() else []
                     if len(lines) > i and lines[i].endswith("\n"): break
                 if len(lines) <= i or not lines[i].endswith("\n") or int(lines[i]) <= 0: raise RuntimeError("reload completion barrier was not observed")
-                actual = rpc(home, pid, "options.get", {"session_id": session_id, "keys": ["reduce_motion"]})["reduce_motion"]
+                actual = rpc(home, pid, "options.get", {"session_id": session_id, "keys": ["news"]})["news"]
                 if actual is not desired: raise RuntimeError("reload did not apply the changed configuration")
                 times.append((time.monotonic() - start) * 1000); cpus.append(cpu_ms(pid) - before); current = actual
             except (OSError, RuntimeError, KeyError, ValueError) as exc: failures.append(str(exc)); break

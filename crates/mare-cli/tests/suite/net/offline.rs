@@ -249,6 +249,10 @@ async fn acp_and_pty_children_enforce_offline_guard_by_default() {
         pty_env.push(("HOME".into(), env.home.path().as_os_str().into()));
         pty_env.push(("TERM".into(), "xterm-256color".into()));
         pty_env.push(("MARE_NO_TERM_PROBE".into(), "1".into()));
+        pty_env.push((
+            "MARE_TERMINAL_CAPS".into(),
+            r#"[{"caps":{"screen_reader":false,"prefers_reduced_motion":false}}]"#.into(),
+        ));
         pty_env.push(("MARE_PTY_MARKER".into(), "1".into()));
         let prog = mare_pty_program(&mut pty_env);
         let args = ["-p", "--model", "faux/echo", "--no-session", "--yolo", "hi"]

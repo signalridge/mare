@@ -524,13 +524,11 @@ pub(in crate::app) fn handle_app_msg(app: &mut App, msg: AppMsg) {
     match msg {
         AppMsg::StartupReady => app.startup_ready(),
         AppMsg::StartupFailed(error, kind) => app.startup_failed(error, kind),
-        AppMsg::StartupStrictError(message) => {
-            app.startup_strict_error = Some(message);
-            app.quit = true;
-        }
+        AppMsg::StartupStrictError(message) => app.startup_strict_error(message),
         AppMsg::StartupRecovered => app.startup_recovered(),
         AppMsg::SetEditor(text) => app.apply_set_editor(text),
         AppMsg::Caps(seq, caps) => app.handle_caps_result(seq, caps),
+        AppMsg::A11y(prefs) => app.apply_a11y(prefs),
         AppMsg::CommitReady(id, lines) => app.commit_ready(id, lines),
         AppMsg::Completions(seq, items, hint) => app.apply_completions(seq, items, hint),
         AppMsg::CopyResult { chars, bytes, result } => app.handle_copy_result(chars, bytes, result),
@@ -1402,6 +1400,7 @@ mod suspend_pty_tests {
             .env("MARE_HOME", home)
             .env("MARE_TEST_OFFLINE", "1")
             .env("MARE_NO_TERM_PROBE", "1")
+            .env("MARE_TERMINAL_CAPS", r#"[{"caps":{"screen_reader":false,"prefers_reduced_motion":false}}]"#)
             .env("TERM", "xterm-256color")
             // A distinct process group in the parent's session is not orphaned, so SIGTSTP can stop it.
             .process_group(0)

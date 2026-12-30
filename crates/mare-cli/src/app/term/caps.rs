@@ -62,6 +62,12 @@ impl App {
             "da1": probe.da1.clone(),
             "cell_px": probe.cell_px.map(|(w, h)| serde_json::json!([w, h])).unwrap_or(serde_json::Value::Null),
         });
+        if let Some(b) = self.a11y.screen_reader {
+            caps["screen_reader"] = serde_json::json!(b);
+        }
+        if let Some(b) = self.a11y.prefers_reduced_motion {
+            caps["prefers_reduced_motion"] = serde_json::json!(b);
+        }
         // `terminal_caps = { { match = { TERM_PROGRAM = "…" }, caps = { sync = false } }, … }`
         if let Some(entries) = self.host.kernel.config().get("terminal_caps").and_then(|v| v.as_array().cloned()) {
             for e in entries {
@@ -77,6 +83,7 @@ impl App {
         }
         self.apply_caps(caps.clone());
         self.caps_queue.seq = self.caps_queue.seq.wrapping_add(1);
+        self.caps_published = true;
         if self.host.kernel.listener_count("ui/caps") > 0 {
             let seq = self.caps_queue.seq;
             if self.caps_queue.running {

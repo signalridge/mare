@@ -141,6 +141,12 @@ impl App {
         }
     }
 
+    /// Record a post-`app/ready` `--strict-config` failure and request a clean exit.
+    pub(in crate::app) fn startup_strict_error(&mut self, message: String) {
+        self.startup_strict_error = Some(message);
+        self.quit = true;
+    }
+
     /// Startup failed: prompts are refused (slash commands still run) until what failed is
     /// fixed; the command-line prompt goes into the input box instead of being sent.
     pub(in crate::app) fn startup_failed(&mut self, error: String, kind: StartupFailure) {

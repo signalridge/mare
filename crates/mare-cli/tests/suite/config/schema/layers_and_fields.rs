@@ -366,33 +366,28 @@ async fn a_union_matches_one_form_and_a_refused_apply_fails_the_write() {
 }
 
 /// Core options and plugin options go through one validator, so an
-/// invalid core value is reported and the default stays — it is not applied anyway (a string
-/// `reduce_motion` was truthy, so motion was reduced although the value was refused in words).
+/// invalid core value is reported and the default stays — it is not applied anyway.
 /// Same entry points: init.lua, the command line layer.
 #[tokio::test]
 async fn an_invalid_core_value_is_reported_and_keeps_the_default() {
     local(async {
-        let (_env, h) = probe_host("mare.setup { reduce_motion = 'oops', border = 42, editor = 'vi' }").await;
-        let (motion, border, editor): (String, String, String) =
-            eval(&h, "return tostring(mare.o.reduce_motion), mare.o.border, mare.o.editor").await;
-        assert_eq!(motion, "false", "the default stays");
+        let (_env, h) = probe_host("mare.setup { news = 'oops', border = 42, editor = 'vi' }").await;
+        let (news, border, editor): (String, String, String) =
+            eval(&h, "return tostring(mare.o.news), mare.o.border, mare.o.editor").await;
+        assert_eq!(news, "true", "the default stays");
         assert_eq!(border, "rounded");
         assert_eq!(editor, "vi", "a valid sibling is taken");
         let w: String = eval(&h, "return table.concat(mare.config_warnings(), '\\n')").await;
-        assert!(w.contains("option `reduce_motion` expects a boolean, got string"), "{w}");
+        assert!(w.contains("option `news` expects a boolean, got string"), "{w}");
         assert!(
             w.contains("option `border`: `42` is not one of rounded, single, plain, double, thick, hidden, none"),
             "{w}"
         );
         let check = mare_shared::lua::core::config::check_config_fn(h.lua()).unwrap();
-        let _: mlua::Value = check
-            .call((mare_shared::lua::json_to_lua(h.lua(), &json!({ "reduce_motion": "again" })).unwrap(), "cli"))
-            .unwrap();
+        let _: mlua::Value =
+            check.call((mare_shared::lua::json_to_lua(h.lua(), &json!({ "news": "again" })).unwrap(), "cli")).unwrap();
         let checked_val: mlua::Value = check
-            .call((
-                mare_shared::lua::json_to_lua(h.lua(), &json!({ "reduce_motion": "again", "editor": "ed" })).unwrap(),
-                "cli",
-            ))
+            .call((mare_shared::lua::json_to_lua(h.lua(), &json!({ "news": "again", "editor": "ed" })).unwrap(), "cli"))
             .unwrap();
         let checked = mare_shared::lua::lua_to_json(h.lua(), checked_val).unwrap().to_string();
         assert_eq!(checked, r#"{"editor":"ed"}"#, "the command line layer drops it the same way");
@@ -417,21 +412,21 @@ async fn config_clear_removes_one_layer_and_lets_the_one_below_show() {
         std::fs::write(env.config_dir().join("plugins/live.lua"), LIVE).unwrap();
         std::fs::write(
             env.config_dir().join("init.lua"),
-            "mare.setup { model = 'faux/echo', reduce_motion = true, border = 'single' }\n\
+            "mare.setup { model = 'faux/echo', news = false, border = 'single' }\n\
              mare.plugin('live', { rate = 3, boot = 'z' })\n\
-             mare.config_clear('reduce_motion')\n\
+             mare.config_clear('news')\n\
              mare.config_clear('plugins.live.boot')\n\
              mare.config_clear('never_set')\n",
         )
         .unwrap();
         let h = env.host().user_config(false).no_session().build().await;
         expose(&h);
-        let (motion, src, boot): (String, bool, String) = eval(
+        let (news, src, boot): (String, bool, String) = eval(
             &h,
-            "return tostring(mare.o.reduce_motion), mare.config_sources()['reduce_motion'] ~= nil, C.cordis:get('live'):read('boot')",
+            "return tostring(mare.o.news), mare.config_sources()['news'] ~= nil, C.cordis:get('live'):read('boot')",
         )
         .await;
-        assert_eq!((motion.as_str(), src, boot.as_str()), ("false", false, "a"), "cleared in the file: defaults");
+        assert_eq!((news.as_str(), src, boot.as_str()), ("true", false, "a"), "cleared in the file: defaults");
 
         exec(&h, "CHANGED = {} C.cordis:on('option/changed', function(e) CHANGED[#CHANGED + 1] = e.name .. '=' .. tostring(e.value) end)").await;
         exec(&h, "mare.plugin('live', { rate = 5 }); mare.o.border = 'double'").await;
@@ -471,7 +466,7 @@ async fn config_lists_every_declared_option_with_its_default() {
             r#"
             local d = mare.config_describe()
             local pick = {}
-            for _, k in ipairs({ 'plugins.probe.count', 'plugins.probe.mode', 'plugins.probe.nested.flag', 'reduce_motion' }) do
+            for _, k in ipairs({ 'plugins.probe.count', 'plugins.probe.mode', 'plugins.probe.nested.flag', 'news' }) do
               local e = d[k]
               pick[k] = e and { default = e.default, description = e.description, type = e.type } or 'missing'
             end
@@ -485,10 +480,18 @@ async fn config_lists_every_declared_option_with_its_default() {
         )
         .await;
         let d: Value = serde_json::from_str(&described).unwrap();
-        assert_eq!(d["plugins.probe.count"], json!({ "default": 1, "description": "how many", "type": "integer" }), "{d}");
+        assert_eq!(
+            d["plugins.probe.count"],
+            json!({ "default": 1, "description": "how many", "type": "integer" }),
+            "{d}"
+        );
         assert_eq!(d["plugins.probe.mode"]["default"], "fast", "{d}");
-        assert_eq!(d["plugins.probe.nested.flag"], json!({ "default": false, "description": "a flag", "type": "boolean" }), "{d}");
-        assert_eq!(d["reduce_motion"]["default"], false, "{d}");
+        assert_eq!(
+            d["plugins.probe.nested.flag"],
+            json!({ "default": false, "description": "a flag", "type": "boolean" }),
+            "{d}"
+        );
+        assert_eq!(d["news"]["default"], true, "{d}");
         for leaf in ["plugins.probe.count", "plugins.probe.nested.flag", "plugins.probe.nested.label"] {
             assert!(view.contains(leaf), "/config lists the unset {leaf}: {view}");
         }

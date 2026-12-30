@@ -120,6 +120,8 @@ impl App {
             layout,
             tasks_dock_clip: None,
             probe_state: Default::default(),
+            a11y: Default::default(),
+            caps_published: false,
             tty_cell_px: None,
             probed_cell_px: None,
             probe_complete: false,
