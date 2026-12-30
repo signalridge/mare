@@ -64,6 +64,7 @@ pub const CONFIG_API_UI_LAYOUT: &str = include_str!("../preset/config_api_ui_lay
 /// Appearance option entries (`border`, `icons`, `spinner`, `markdown`, `flavor*`) merged into the
 /// option registry by [`CONFIG_API`].
 pub const CONFIG_API_APPEARANCE: &str = include_str!("../preset/config_api_appearance.lua");
+pub const CONFIG_API_INVOCATION: &str = include_str!("../preset/config_api_invocation.lua");
 
 /// Option and plugin validation submodule invoked directly by [`CONFIG_API`].
 pub const CONFIG_API_VALIDATE: &str = include_str!("../preset/config_api_validate.lua");
@@ -352,6 +353,7 @@ mod tests {
             .lines()
             .skip(1)
             .chain(CONFIG_API_APPEARANCE.lines())
+            .chain(CONFIG_API_INVOCATION.lines())
             .filter_map(|l| l.strip_prefix("\t\t")?.split_once(" = {").map(|(k, _)| k))
             .filter(|k| !k.is_empty() && k.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
             .collect();
