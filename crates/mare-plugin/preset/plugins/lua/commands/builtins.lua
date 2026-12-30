@@ -126,6 +126,20 @@ local function register_core(ctx, commands, stacks, registry)
 	alias("quit", "exit")
 	alias("q", "exit")
 
+	if mare.ui.detachable and mare.ui.detachable() then
+		commands:register("detach", {
+			description = "Move this session to the background (reattach with mare bg attach)",
+			availability = "tui",
+			acp_args = false,
+			run = function()
+				local ok, err = mare.ui.detach_terminal()
+				if not ok then
+					error("Could not detach: " .. tostring(err), 0)
+				end
+			end,
+		})
+	end
+
 	-- /permissions = /permission. Registered now, not on app/ready (a reload
 	-- of commands gets no replay of it): hidden from listings like every alias, it reaches
 	-- /permission when the permissions plugin has one, and a plugin's own /permissions shadows it

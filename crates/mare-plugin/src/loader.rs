@@ -35,6 +35,7 @@ macro_rules! builtins {
             "proc",
             "terminal",
             "jobs",
+            "exit",
             "fs",
             "web",
             "webserver",

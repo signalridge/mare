@@ -22,6 +22,7 @@ mod daily_scenarios;
 mod debug_logging;
 mod deny_read;
 mod detach;
+mod detach_quit;
 mod event_registry;
 mod exec_server;
 mod firstrun;
