@@ -88,7 +88,7 @@ return function(D)
 		end
 	end
 
-	---@param S { usage: table, last_text: string, final_text: string, run_error: any, structured: any, termination_reason: any, stop_reason: any, truncated: boolean, error_kind: any, turns: integer, requested: boolean, initial_admitted: boolean, skip_turn_aborted: boolean, overflow_rounds: integer, image_rounds: integer, token: mare.Token, compiled_output_schema: any, input_ready_voters_seen: boolean, no_images: any, unadmitted: any, interrupt: fun() }
+	---@param S { usage: table, last_text: string, final_text: string, run_error: any, structured: any, termination_reason: any, stop_reason: any, truncated: boolean, error_kind: any, turns: integer, requested: boolean, initial_admitted: boolean, skip_turn_aborted: boolean, overflow_rounds: integer, image_rounds: integer, media_refusal_rounds: integer, token: mare.Token, compiled_output_schema: any, input_ready_voters_seen: boolean, no_images: any, unadmitted: any, interrupt: fun() }
 	---@return mare.LlmRequest|nil, { base?: table, tools?: table, narrow?: function, prepare_fallback?: function }|nil
 	local function build_request(S, opts, tool_cache, reservation, effective_tools, explicit_declarations)
 		local active_tools = effective_tools ~= nil and effective_tools or opts.tools
@@ -469,7 +469,7 @@ return function(D)
 		return sink, flush, is_message_started, get_id, reset_id
 	end
 
-	---@param S { usage: table, last_text: string, final_text: string, run_error: any, structured: any, termination_reason: any, stop_reason: any, truncated: boolean, error_kind: any, turns: integer, requested: boolean, initial_admitted: boolean, skip_turn_aborted: boolean, overflow_rounds: integer, image_rounds: integer, token: mare.Token, compiled_output_schema: any, input_ready_voters_seen: boolean, no_images: any, unadmitted: any, interrupt: fun() }
+	---@param S { usage: table, last_text: string, final_text: string, run_error: any, structured: any, termination_reason: any, stop_reason: any, truncated: boolean, error_kind: any, turns: integer, requested: boolean, initial_admitted: boolean, skip_turn_aborted: boolean, overflow_rounds: integer, image_rounds: integer, media_refusal_rounds: integer, token: mare.Token, compiled_output_schema: any, input_ready_voters_seen: boolean, no_images: any, unadmitted: any, interrupt: fun() }
 	---@param req mare.LlmRequest
 	---@return mare.Message, string
 	local function execute_request(S, req, sink, flush, reset_id, decl_holder)
@@ -524,8 +524,11 @@ return function(D)
 		return msg, rid
 	end
 
-	local function try_recover_response(S, msg)
+	local function try_recover_response(S, msg, req)
 		if media_request.try_image_recovery(S, msg) == "retry" then
+			return "retry"
+		end
+		if media_request.try_media_recovery(S, msg, req) == "retry" then
 			return "retry"
 		end
 		-- context overflow or oversized payload: drop the failed reply, run the staged
@@ -555,9 +558,10 @@ return function(D)
 					tostring(msg.error)
 				)
 			end
-		elseif msg.stop_reason ~= "error" then
+		elseif msg.stop_reason ~= "error" and msg.stop_reason ~= "aborted" then
 			S.overflow_rounds = 0
 			S.image_rounds = 0
+			S.media_refusal_rounds = 0
 		end
 		return "proceed"
 	end

@@ -14,6 +14,21 @@ function M.is_media_block(b)
 	return type(b) == "table" and MEDIA_KINDS[b.type] == true
 end
 
+--- Occurrence key for budget drops and refusal records: `spill_id` when present so a new
+--- `read` of the same file gets a fresh occurrence, falling back to `sha256` otherwise.
+function M.block_key(b)
+	if type(b) ~= "table" then
+		return nil
+	end
+	if type(b.spill_id) == "string" and b.spill_id ~= "" then
+		return b.spill_id
+	end
+	if type(b.sha256) == "string" and b.sha256 ~= "" then
+		return b.sha256
+	end
+	return nil
+end
+
 function M.format_size(bytes)
 	local n = tonumber(bytes) or 0
 	if n >= 1024 * 1024 then
@@ -86,15 +101,18 @@ function M.placeholder(b, reason)
 	return { type = "text", text = ("[%s omitted: %s]"):format(head, reason) }
 end
 
-local function omit_reason_text(val)
+local function omit_reason_text(val, b)
 	if val == "budget" or val == true then
-		return "omitted to keep the request within the media size limit"
+		if type(b) == "table" and type(b.path) == "string" and b.path ~= "" then
+			return "to keep the request within the media size limit; read the file again if you still need it"
+		end
+		return "to keep the request within the media size limit"
 	elseif val == "refused" then
 		return "the provider refused it"
 	elseif type(val) == "string" and val ~= "" then
 		return val
 	end
-	return "omitted from this request"
+	return "from this request"
 end
 
 local function is_sha256_hex(s)
@@ -177,8 +195,11 @@ function M.hydrate_block(b, model, opts)
 		return M.placeholder(b, "media is only sent on agent turns")
 	end
 	local omit = opts.media_omit
-	if type(omit) == "table" and type(b.sha256) == "string" and omit[b.sha256] then
-		return M.placeholder(b, omit_reason_text(omit[b.sha256]))
+	if type(omit) == "table" then
+		local key = M.block_key(b)
+		if key and omit[key] then
+			return M.placeholder(b, omit_reason_text(omit[key], b))
+		end
 	end
 	if not M.model_accepts_kind(model, kind) then
 		return M.placeholder(b, ("the model (%s) does not take %s input"):format(model_label(model), kind))

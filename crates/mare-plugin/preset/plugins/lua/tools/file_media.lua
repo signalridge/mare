@@ -80,6 +80,29 @@ local function header_mismatch(bytes, ext)
 	return nil
 end
 
+local function rejected_reason(session, provider, kind, sha256)
+	if not session or not session.list_records or type(provider) ~= "string" or provider == "" then
+		return nil
+	end
+	local ok, recs = pcall(require("mare_lib").all_records, session, "media/rejected-v1", { branch = "current" })
+	if not ok or type(recs) ~= "table" then
+		return nil
+	end
+	for i = #recs, 1, -1 do
+		local rec = recs[i]
+		if
+			type(rec) == "table"
+			and rec.provider == provider
+			and rec.kind == kind
+			and type(rec.sha256) == "string"
+			and rec.sha256:lower() == sha256
+		then
+			return type(rec.reason) == "string" and rec.reason or ""
+		end
+	end
+	return nil
+end
+
 return function(D, tools, rel)
 	local function resolve_model(t)
 		if t and type(t.model) == "table" then
@@ -224,6 +247,20 @@ return function(D, tools, rel)
 			}
 		end
 		tools.observe(tools, D.ctx, path)
+		local sha256 = mare.crypto.sha256(bytes)
+		local refused = rejected_reason(session, model and model.provider, kind, sha256)
+		if refused ~= nil then
+			local detail = refused ~= "" and (" (" .. refused .. ")") or ""
+			return {
+				content = ("Cannot read %s: provider %s previously refused this %s file%s."):format(
+					a.path,
+					tostring(model and model.provider or "unknown"),
+					kind,
+					detail
+				),
+				is_error = true,
+			}
+		end
 		local name = path:match("([^/\\]+)$") or a.path
 		local saved, serr = spill:save_bytes(session_id, bytes, { suggested_name = name })
 		if not saved or type(saved.spill_id) ~= "string" then
@@ -232,7 +269,6 @@ return function(D, tools, rel)
 				is_error = true,
 			}
 		end
-		local sha256 = mare.crypto.sha256(bytes)
 		local label = kind == "video" and "Video" or "Audio"
 		return {
 			content = {
