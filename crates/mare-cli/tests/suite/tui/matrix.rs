@@ -69,6 +69,7 @@ const INFO_AND_PICKER_COMMANDS: &[&str] = &[
     "/logout",
     "/add-dir",
     "/debug",
+    "/report",
     "/context",
     "/plugins",
     "/news",
@@ -363,6 +364,7 @@ fn command_settled(cmd: &str, state: SessionState, snap: &CommandSnapshot, t: &m
             }
         }
         "/export" => has_notice_matching("Exported to") || has_notice_matching("Nothing to export"),
+        "/report" => has_notice_matching("Report saved to"),
         "/clone" => {
             if state == SessionState::MidStream {
                 busy_refused

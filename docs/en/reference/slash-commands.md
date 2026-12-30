@@ -48,6 +48,7 @@ Slash commands registered by the built-in plugins. Packages and your own plugins
 | `/plugins [tree\|list]` | Manage plugins or show the runtime tree |  |
 | `/profile` | Startup timeline and plugin load times |  |
 | `/reload [plugin\|config]` | Reload plugins (/reload [plugin]) or the configuration (/reload config) |  |
+| `/report [session]` | Write a redacted bug report file (/report [session]) |  |
 | `/resume [id\|all\|search <text>]` | Resume a session (/resume all · /resume search &lt;text&gt;) | `/sessions` |
 | `/retry` | Regenerate the last answer (the old one stays on its branch: /tree) |  |
 | `/review [sha\|commit\|base\|changes\|instructions]` | Review code in a read-only session (/review [sha\|base &lt;branch&gt;\|&lt;instructions&gt;]) |  |

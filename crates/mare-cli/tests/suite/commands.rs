@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::common::*;
 
+mod report;
 mod usage;
 mod usage_agent_attempts;
 mod usage_descendants;

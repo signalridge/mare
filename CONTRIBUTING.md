@@ -66,7 +66,7 @@ A fix for a user-reported bug includes a daily scenario in `crates/mare-cli/test
 
 ## Bug reports
 
-Bug reports use the issue form (`.github/ISSUE_TEMPLATE/bug-report.yml`); when an issue lacks its version, platform, model or `mare doctor --json` details, ask the reporter for them.
+Bug reports use the issue form (`.github/ISSUE_TEMPLATE/bug-report.yml`); when an issue lacks its diagnostics, ask the reporter for a `/report` file (or version, platform, model and `mare doctor --json` if mare does not start).
 
 ## Release automation
 

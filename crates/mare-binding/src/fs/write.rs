@@ -634,6 +634,11 @@ fn write_file_inner(
         }
         let mut oo = std::fs::OpenOptions::new();
         oo.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(m) = mode {
+            use std::os::unix::fs::OpenOptionsExt;
+            oo.mode(m);
+        }
         oo.open(path)?.write_all(data)?;
         return Ok(physical);
     }
