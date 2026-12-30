@@ -115,6 +115,8 @@ Options:
           Start the TUI, quit once it is ready, and print how long each startup stage took
       --no-alt-screen
           Disable the alternate screen buffer and run the TUI in inline scrollback mode
+      --bg
+          Start a detachable session in the background and print its name and attach command (Linux and macOS)
   -C, --cwd <CWD>
           Working directory
   -h, --help
