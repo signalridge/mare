@@ -32,7 +32,10 @@ use mare_shared::ui::Mode;
 use crate::cli::{BgCmd, Cli, Cmd};
 
 #[cfg(unix)]
-pub(crate) use serve::{detach, init_session, is_worker, name, observe_host, set_name, watch};
+pub(crate) use serve::{
+    detach, fail_background_startup, init_session, is_background, is_worker, mark_startup_ready, name, observe_host,
+    set_name, watch,
+};
 
 /// Set by the launcher for the worker, which removes it: the terminal size to start with.
 const WORKER_ENV: &str = "MARE_DETACH_WORKER";
@@ -66,6 +69,26 @@ fn socket_path(pid: u32) -> std::path::PathBuf {
 #[cfg(unix)]
 fn bg_out_path(pid: u32) -> std::path::PathBuf {
     serve::bg_out_path_in(&mare_shared::paths::log_dir(), pid)
+}
+
+/// Quote `arg` for a POSIX shell when it is empty or contains anything outside plain safe
+/// characters.
+#[cfg(any(unix, test))]
+pub(super) fn shell_quote(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b':' | b'@' | b'-'))
+    {
+        return arg.to_string();
+    }
+    format!("'{}'", arg.replace('\'', "'\\''"))
+}
+
+/// The exact `mare bg attach …` command for `label`, safe to run in a POSIX shell. Adds `--` when
+/// `label` starts with `-` so clap does not treat it as an option.
+#[cfg(any(unix, test))]
+pub(super) fn attach_command(label: &str) -> String {
+    let quoted = shell_quote(label);
+    if label.starts_with('-') { format!("mare bg attach -- {quoted}") } else { format!("mare bg attach {quoted}") }
 }
 
 /// In a worker, take the terminal and wait for the relay that started it; `false` in every other
@@ -189,7 +212,8 @@ fn launch_bg(cli: &Cli) -> i32 {
         eprintln!("mare: cannot start a background session: {reason}");
         return 1;
     }
-    match launch::run_bg() {
+    let has_prompt = cli.prompt.iter().any(|s| !s.is_empty());
+    match launch::run_bg(has_prompt) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("mare: cannot start a background session: {e}");
@@ -258,6 +282,16 @@ mod unsupported {
         false
     }
 
+    pub(crate) fn is_background() -> bool {
+        false
+    }
+
+    pub(crate) fn mark_startup_ready() {}
+
+    pub(crate) fn fail_background_startup(_: &str) -> bool {
+        false
+    }
+
     pub(crate) fn init_session(_: &std::path::Path, _: Option<&str>) -> Option<String> {
         None
     }
@@ -277,4 +311,23 @@ mod unsupported {
 #[cfg(not(unix))]
 use unsupported::{bg, launch_bg, start};
 #[cfg(not(unix))]
-pub(crate) use unsupported::{detach, init_session, is_worker, name, observe_host, set_name, watch};
+pub(crate) use unsupported::{
+    detach, fail_background_startup, init_session, is_background, is_worker, mark_startup_ready, name, observe_host,
+    set_name, watch,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::{attach_command, shell_quote};
+
+    #[test]
+    fn attach_command_quotes_special_and_dash_names_for_posix_sh() {
+        assert_eq!(shell_quote("demo-1a2b"), "demo-1a2b");
+        assert_eq!(attach_command("demo-1a2b"), "mare bg attach demo-1a2b");
+        assert_eq!(attach_command("my proj"), "mare bg attach 'my proj'");
+        assert_eq!(attach_command("it's a proj"), "mare bg attach 'it'\\''s a proj'");
+        assert_eq!(attach_command("-flag"), "mare bg attach -- -flag");
+        assert_eq!(attach_command("-my 'proj'"), "mare bg attach -- '-my '\\''proj'\\'''");
+        assert_eq!(attach_command(""), "mare bg attach ''");
+    }
+}

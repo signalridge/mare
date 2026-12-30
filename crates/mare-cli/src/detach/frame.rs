@@ -21,6 +21,9 @@ pub(super) const PURPOSE_ATTACH: &str = "attach";
 pub(super) const PURPOSE_QUERY: &str = "query";
 /// `hello` with this purpose asks the worker to shut down gracefully (SIGTERM in the worker).
 pub(super) const PURPOSE_STOP: &str = "stop";
+/// `hello` with this purpose asks a `--bg` worker for its startup and initial-prompt status
+/// without polluting [`Info`] (`mare bg list --json`).
+pub(super) const PURPOSE_BG_STATUS: &str = "bg_status";
 
 const HELLO: u8 = 0x01;
 const INPUT: u8 = 0x02;
@@ -31,6 +34,7 @@ const INFO: u8 = 0x83;
 const DETACHED: u8 = 0x84;
 const EXIT: u8 = 0x85;
 const REFUSED: u8 = 0x86;
+const BG_STATUS: u8 = 0x87;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -104,6 +108,17 @@ pub(super) struct Refused {
     pub(super) version: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct BgStatus {
+    #[serde(default)]
+    pub(super) name: Option<String>,
+    pub(super) pid: u32,
+    pub(super) startup_ready: bool,
+    pub(super) prompt_started: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) startup_error: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Frame {
     // relay to worker
@@ -114,6 +129,7 @@ pub(super) enum Frame {
     Welcome(Welcome),
     Output(Vec<u8>),
     Info(Info),
+    BgStatus(BgStatus),
     Detached(Detached),
     Exit(Exit),
     Refused(Refused),
@@ -149,6 +165,7 @@ impl Frame {
             Self::Welcome(p) => control(WELCOME, p),
             Self::Output(b) => output(b),
             Self::Info(p) => control(INFO, p),
+            Self::BgStatus(p) => control(BG_STATUS, p),
             Self::Detached(p) => control(DETACHED, p),
             Self::Exit(p) => control(EXIT, p),
             Self::Refused(p) => control(REFUSED, p),
@@ -167,6 +184,7 @@ impl Frame {
             WELCOME => Self::Welcome(control(payload)?),
             OUTPUT => Self::Output(payload.to_vec()),
             INFO => Self::Info(control(payload)?),
+            BG_STATUS => Self::BgStatus(control(payload)?),
             DETACHED => Self::Detached(control(payload)?),
             EXIT => Self::Exit(control(payload)?),
             REFUSED => Self::Refused(control(payload)?),
@@ -237,6 +255,13 @@ mod tests {
                 attached: true,
                 started_at_ms: 1700000000000,
                 version: "1.2.3".into(),
+            }),
+            Frame::BgStatus(BgStatus {
+                name: Some("proj-1a2b".into()),
+                pid: 42,
+                startup_ready: true,
+                prompt_started: false,
+                startup_error: Some("unknown model: x".into()),
             }),
             Frame::Detached(Detached { reason: "taken_over".into() }),
             Frame::Exit(Exit { code: 130 }),

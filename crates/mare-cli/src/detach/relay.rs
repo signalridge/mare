@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex};
 
 use mare_tui::tty;
 
-use super::frame::{self, Decoder, Frame, Hello, Info, PURPOSE_ATTACH, PURPOSE_QUERY, PURPOSE_STOP, Size};
+use super::frame::{
+    self, BgStatus, Decoder, Frame, Hello, Info, PURPOSE_ATTACH, PURPOSE_BG_STATUS, PURPOSE_QUERY, PURPOSE_STOP, Size,
+};
 
 const CHUNK: usize = 16 * 1024;
 /// `mare bg attach`: there is no such session, or this terminal can't be used.
@@ -126,6 +128,82 @@ pub(super) fn query_socket(path: &Path, pid: u32) -> io::Result<Option<Info>> {
             Ok(n) => decoder.feed(&buf[..n]),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Query a worker's `--bg` startup/prompt status from `path` (does not touch the worker's terminal
+/// or Lua). Returns `Ok(None)` when the socket disappeared or was stale and pruned.
+pub(super) fn bg_status_socket(path: &Path, pid: u32) -> io::Result<Option<BgStatus>> {
+    let mut stream = match connect_socket(path, pid) {
+        Ok(stream) => stream,
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let deadline = std::time::Instant::now() + QUERY_TIMEOUT;
+    stream.set_write_timeout(Some(QUERY_TIMEOUT))?;
+    let hello = Frame::Hello(Hello {
+        v: frame::VERSION,
+        purpose: PURPOSE_BG_STATUS.into(),
+        size: Size::default(),
+        takeover: false,
+    })
+    .encode();
+    stream.write_all(&hello)?;
+    let mut decoder = Decoder::default();
+    let mut buf = [0u8; 4096];
+    loop {
+        if let Some(frame) = decoder.next()? {
+            return match frame {
+                Frame::BgStatus(st) => Ok(Some(st)),
+                Frame::Refused(r) => {
+                    Err(io::Error::other(format!("refused ({}) [worker version {}]", r.reason, r.version)))
+                }
+                _ => continue,
+            };
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "status query timed out"));
+        }
+        stream.set_read_timeout(Some(left))?;
+        match stream.read(&mut buf) {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "closed before replying")),
+            Ok(n) => decoder.feed(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Ask worker `pid` to stop gracefully over its attach socket without printing status lines.
+pub(super) fn stop_socket_quiet(pid: u32, timeout: std::time::Duration) -> bool {
+    let Ok(mut stream) = connect(pid) else { return false };
+    let deadline = std::time::Instant::now() + timeout;
+    let hello =
+        Frame::Hello(Hello { v: frame::VERSION, purpose: PURPOSE_STOP.into(), size: Size::default(), takeover: false })
+            .encode();
+    if stream.set_write_timeout(Some(timeout)).and_then(|()| stream.write_all(&hello)).is_err() {
+        return false;
+    }
+    let mut decoder = Decoder::default();
+    let mut buf = [0u8; 4096];
+    loop {
+        match decoder.next() {
+            Ok(Some(Frame::Exit(_))) => return true,
+            Ok(Some(_)) => continue,
+            Ok(None) => {}
+            Err(_) => return false,
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            return false;
+        }
+        match stream.read(&mut buf) {
+            Ok(0) => return !still_running(pid),
+            Ok(n) => decoder.feed(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return false,
         }
     }
 }
@@ -283,7 +361,7 @@ pub(super) fn run(stream: UnixStream, pid: u32) -> i32 {
     // the terminal may be gone: a message that can't be written is no error
     let mut err = io::stderr();
     let label = welcome_name.unwrap_or_else(|| pid.to_string());
-    let reattach = format!("mare bg attach {label}");
+    let reattach = super::attach_command(&label);
     match end {
         End::Exit(code) => code,
         End::Refused { reason, version } => {

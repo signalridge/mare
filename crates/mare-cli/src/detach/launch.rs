@@ -7,12 +7,13 @@ use std::time::{Duration, Instant};
 
 use mare_binding::platform::self_pty;
 
-use super::frame::{Info, Size};
+use super::frame::{BgStatus, Size};
 use super::relay;
 
 /// How long the worker may take from owning its terminal to accepting the first attach.
 const SOCKET_WAIT: Duration = Duration::from_secs(10);
 const SOCKET_POLL: Duration = Duration::from_millis(20);
+const STOP_AFTER_REFUSAL_WAIT: Duration = Duration::from_secs(5);
 const BG_DEFAULT_COLS: u16 = 120;
 const BG_DEFAULT_ROWS: u16 = 40;
 
@@ -101,15 +102,33 @@ fn report_bg_exit(pid: u32, status: std::process::ExitStatus) {
     }
 }
 
-fn print_bg_started(info: &Info) {
-    let label = info.name.as_deref().map(str::to_string).unwrap_or_else(|| info.pid.to_string());
+fn print_bg_started(status: &BgStatus) {
+    let label = status.name.as_deref().map(str::to_string).unwrap_or_else(|| status.pid.to_string());
     println!("{label}");
-    println!("mare bg attach {label}");
+    println!("{}", super::attach_command(&label));
 }
 
-/// Start a detachable worker without attaching, wait until it is ready (or fails to start), print
-/// its name and attach command, and exit.
-pub(super) fn run_bg() -> io::Result<i32> {
+fn stop_and_reap(worker: &mut Child) {
+    let pid = worker.id();
+    let stopped = relay::stop_socket_quiet(pid, STOP_AFTER_REFUSAL_WAIT);
+    let end = Instant::now() + STOP_AFTER_REFUSAL_WAIT;
+    while Instant::now() < end {
+        if matches!(worker.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        // sleep-ok: waits for the child we just asked to stop to exit
+        std::thread::sleep(SOCKET_POLL);
+    }
+    if !stopped || matches!(worker.try_wait(), Ok(None)) {
+        let _ = worker.kill();
+        let _ = worker.wait();
+    }
+}
+
+/// Start a detachable worker without attaching, wait until it is ready (and, when a prompt was
+/// given, until the prompt has started or been refused), print its name and attach command, and
+/// exit.
+pub(super) fn run_bg(has_prompt: bool) -> io::Result<i32> {
     let spec = WorkerSpec { background: true, size: relay::terminal_size_or(BG_DEFAULT_COLS, BG_DEFAULT_ROWS) };
     let args = crate::cli::strip_bg_flag(std::env::args_os().skip(1));
     let mut worker = spawn_worker(spec, args)?;
@@ -117,28 +136,33 @@ pub(super) fn run_bg() -> io::Result<i32> {
     let sock = super::socket_path(pid);
 
     let deadline = Instant::now() + SOCKET_WAIT;
-    let mut last_info: Option<Info> = None;
+    let mut last_status: Option<BgStatus> = None;
     let mut last_err: Option<io::Error> = None;
     loop {
         if let Some(status) = worker.try_wait()? {
             report_bg_exit(pid, status);
             return Ok(1);
         }
-        match relay::query_socket(&sock, pid) {
-            Ok(Some(info)) => {
-                if info.status != "starting" && info.name.is_some() {
-                    print_bg_started(&info);
+        match relay::bg_status_socket(&sock, pid) {
+            Ok(Some(st)) => {
+                if let Some(err) = st.startup_error {
+                    stop_and_reap(&mut worker);
+                    eprintln!("mare: {err}");
+                    return Ok(1);
+                }
+                if st.startup_ready && st.name.is_some() && (!has_prompt || st.prompt_started) {
+                    print_bg_started(&st);
                     return Ok(0);
                 }
-                last_info = Some(info);
+                last_status = Some(st);
                 last_err = None;
             }
             Ok(None) => {}
             Err(e) => last_err = Some(e),
         }
         if Instant::now() >= deadline {
-            if let Some(info) = last_info {
-                print_bg_started(&info);
+            if let Some(st) = last_status {
+                print_bg_started(&st);
                 return Ok(0);
             }
             // The worker never answered on its attach socket, so nobody could find or stop it via

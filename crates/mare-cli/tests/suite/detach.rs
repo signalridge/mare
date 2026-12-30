@@ -892,3 +892,102 @@ fn pty_bg_failed_start_writes_log_and_names_it() {
     let stop = d.run_bg(&["bg", "stop", "bg-nosess"]);
     assert!(stop.status.success(), "stderr={}", String::from_utf8_lossy(&stop.stderr));
 }
+
+/// A session name with a space and quote keeps line 1 bare on stdout and quotes line 2 for POSIX
+/// `sh` so running the printed command verbatim via `sh -c` attaches to the worker.
+#[test]
+fn pty_bg_quotes_attach_command_for_shell() {
+    use std::os::unix::fs::symlink;
+    let Some(d) = Detachable::new("pty_bg_quotes_attach_command_for_shell") else { return };
+    let work = tempfile::tempdir().unwrap();
+    let work_str = work.path().to_string_lossy().into_owned();
+    let name = "my 'proj'";
+    write_user_init(d.path(), "mare.setup { model = \"faux/echo\", plugins = { onboarding = { plugins = false } } }\n");
+    let out = run_bg_cmd(d.path(), None, &["--bg", "-C", &work_str, "--set", &format!("peer.name={name}")], &[], None);
+    assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "stdout={stdout:?}");
+    assert_eq!(lines[0], name, "line 1 must stay bare name");
+    let attach_line = lines[1];
+    assert_eq!(attach_line, "mare bg attach 'my '\\''proj'\\'''");
+
+    // Put `mare` on PATH and run the exact printed line via `sh -c`.
+    let bin_dir = d.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let mare = mare_pty_program(&mut Vec::new()).to_string();
+    symlink(&mare, bin_dir.join("mare")).unwrap();
+    let path_env = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default());
+
+    let mut p = d
+        .cmd()
+        .no_init()
+        .env("PATH", &path_env)
+        .shell_wrap("sh", vec!["-c".into(), attach_line.to_string()])
+        .no_term_probe()
+        .pty(COLS, ROWS);
+    p.wait_screen("the session via printed attach command", |s| s.contains(READY));
+    p.send(b"\x1a");
+    assert_eq!(p.wait_exit_code(15), Some(0));
+    assert!(p.text().contains(attach_line), "detach hint should reuse quoted command: {:?}", tail(&p.text(), 400));
+
+    let stop = d.run_bg(&["bg", "stop", name]);
+    assert!(stop.status.success(), "stderr={}", String::from_utf8_lossy(&stop.stderr));
+}
+
+/// `--bg` exits 1 with the exact reason and leaves no worker behind when `--resume` matches no
+/// session or multiple sessions, or when a prompt is refused (unknown model or no model logged in).
+/// Without a prompt, missing login still starts cleanly so the user can attach and log in.
+#[test]
+fn pty_bg_refuses_unmatched_resume_and_unsent_prompt() {
+    let Some(d) = Detachable::new("pty_bg_refuses_unmatched_resume_and_unsent_prompt") else { return };
+    let work = tempfile::tempdir().unwrap();
+    let work_str = work.path().to_string_lossy().into_owned();
+    let script = json!([{ "text": "SEED_OK" }]);
+    let script_lit = serde_json::to_string(&script.to_string()).unwrap();
+    write_user_init(
+        d.path(),
+        &format!(
+            "mare.setup {{ model = \"faux/echo\", plugins = {{ onboarding = {{ plugins = false }}, [\"provider-faux\"] = {{ script_json = {script_lit} }} }} }}\n"
+        ),
+    );
+
+    // 1. `--resume` with no matching session exits 1 with the reason and leaves no worker.
+    let no_match = run_bg_cmd(d.path(), None, &["--bg", "-C", &work_str, "-r", "nosuchid", "go on"], &[], None);
+    assert_eq!(no_match.status.code(), Some(1), "stderr={}", String::from_utf8_lossy(&no_match.stderr));
+    let stderr = String::from_utf8_lossy(&no_match.stderr);
+    assert!(stderr.contains("nosuchid") && stderr.contains("no session matches"), "stderr={stderr:?}");
+    assert!(d.sockets().is_empty(), "no worker should remain after resume miss: {:?}", d.sockets());
+
+    // 2. `--resume` matching multiple sessions exits 1 with the reason and leaves no worker.
+    for id in ["ambig001-aaaa", "ambig001-bbbb"] {
+        let seed = run_bg_cmd(d.path(), None, &["-C", &work_str, "-p", "--session-id", id, "seed"], &[], None);
+        assert!(seed.status.success(), "seed {id} failed: {}", String::from_utf8_lossy(&seed.stderr));
+    }
+    let multi = run_bg_cmd(d.path(), None, &["--bg", "-C", &work_str, "-r", "ambig001"], &[], None);
+    assert_eq!(multi.status.code(), Some(1), "stderr={}", String::from_utf8_lossy(&multi.stderr));
+    let stderr = String::from_utf8_lossy(&multi.stderr);
+    assert!(stderr.contains("ambig001") && stderr.contains("matches 2 sessions"), "stderr={stderr:?}");
+    assert!(d.sockets().is_empty(), "no worker should remain after ambiguous resume: {:?}", d.sockets());
+
+    // 3. Prompt refused for an unknown model exits 1 with the exact reason and leaves no worker.
+    let bad_model = run_bg_cmd(d.path(), None, &["--bg", "-C", &work_str, "--model", "nosuch/x", "go"], &[], None);
+    assert_eq!(bad_model.status.code(), Some(1), "stderr={}", String::from_utf8_lossy(&bad_model.stderr));
+    let stderr = String::from_utf8_lossy(&bad_model.stderr);
+    assert!(stderr.contains("unknown model: nosuch/x"), "stderr={stderr:?}");
+    assert!(d.sockets().is_empty(), "no worker should remain after refused prompt: {:?}", d.sockets());
+
+    // 4. With no model configured: a prompt exits 1 with the reason; no prompt starts cleanly.
+    write_user_init(d.path(), "mare.setup { plugins = { onboarding = { plugins = false } } }\n");
+    let no_auth_prompt = run_bg_cmd(d.path(), None, &["--bg", "-C", &work_str, "go"], &[], None);
+    assert_eq!(no_auth_prompt.status.code(), Some(1), "stderr={}", String::from_utf8_lossy(&no_auth_prompt.stderr));
+    let stderr = String::from_utf8_lossy(&no_auth_prompt.stderr);
+    assert!(stderr.contains("no model"), "stderr={stderr:?}");
+    assert!(d.sockets().is_empty(), "no worker should remain after no-model refusal: {:?}", d.sockets());
+
+    let no_auth_idle =
+        run_bg_cmd(d.path(), None, &["--bg", "-C", &work_str, "--set", "peer.name=bg-nomodel"], &[], None);
+    assert!(no_auth_idle.status.success(), "stderr={}", String::from_utf8_lossy(&no_auth_idle.stderr));
+    let stop = d.run_bg(&["bg", "stop", "bg-nomodel"]);
+    assert!(stop.status.success(), "stderr={}", String::from_utf8_lossy(&stop.stderr));
+}

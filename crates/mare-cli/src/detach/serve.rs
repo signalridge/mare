@@ -21,7 +21,8 @@ use serde_json::Value as J;
 use super::TerminalEvent;
 use super::connection::{Connection, is_retry, peer_uid};
 use super::frame::{
-    self, Detached, Exit, Frame, Hello, Info, PURPOSE_ATTACH, PURPOSE_QUERY, PURPOSE_STOP, Refused, Welcome,
+    self, BgStatus, Detached, Exit, Frame, Hello, Info, PURPOSE_ATTACH, PURPOSE_BG_STATUS, PURPOSE_QUERY, PURPOSE_STOP,
+    Refused, Welcome,
 };
 use super::launch::WorkerSpec;
 
@@ -77,7 +78,7 @@ fn prune_bg_out_in(log_dir: &Path, keep: usize) {
 
 #[derive(Default)]
 struct PreAttachBuffer {
-    bytes: Vec<u8>,
+    bytes: std::collections::VecDeque<u8>,
     truncated: bool,
 }
 
@@ -88,27 +89,36 @@ impl PreAttachBuffer {
         }
         if data.len() >= PRE_ATTACH_MAX {
             self.bytes.clear();
-            self.bytes.extend_from_slice(&data[data.len() - PRE_ATTACH_MAX..]);
-            self.truncated = true;
-        } else if self.bytes.len() + data.len() > PRE_ATTACH_MAX {
-            let drop_n = self.bytes.len() + data.len() - PRE_ATTACH_MAX;
-            self.bytes.drain(..drop_n);
-            self.bytes.extend_from_slice(data);
+            self.bytes.extend(&data[data.len() - PRE_ATTACH_MAX..]);
             self.truncated = true;
         } else {
-            self.bytes.extend_from_slice(data);
+            let total = self.bytes.len() + data.len();
+            if total > PRE_ATTACH_MAX {
+                self.bytes.drain(..total - PRE_ATTACH_MAX);
+                self.truncated = true;
+            }
+            self.bytes.extend(data);
         }
     }
 
     fn finish_bytes(&self) -> Vec<u8> {
+        let (front, back) = self.bytes.as_slices();
         if !self.truncated {
-            return self.bytes.clone();
+            let mut out = Vec::with_capacity(self.bytes.len());
+            out.extend_from_slice(front);
+            out.extend_from_slice(back);
+            return out;
         }
         let tail_max = PRE_ATTACH_MAX.saturating_sub(TRUNCATED_NOTICE.len());
-        let start = self.bytes.len().saturating_sub(tail_max);
-        let mut out = Vec::with_capacity(TRUNCATED_NOTICE.len() + (self.bytes.len() - start));
+        let skip = self.bytes.len().saturating_sub(tail_max);
+        let mut out = Vec::with_capacity(TRUNCATED_NOTICE.len() + (self.bytes.len() - skip));
         out.extend_from_slice(TRUNCATED_NOTICE);
-        out.extend_from_slice(&self.bytes[start..]);
+        if skip < front.len() {
+            out.extend_from_slice(&front[skip..]);
+            out.extend_from_slice(back);
+        } else {
+            out.extend_from_slice(&back[skip - front.len()..]);
+        }
         out
     }
 
@@ -139,7 +149,7 @@ enum Request {
     Finish { code: i32, within: Duration, done: Sender<()> },
 }
 
-/// Snapshot served to `query` on the attach thread without touching Lua.
+/// Snapshot served to `query` and `bg_status` on the attach thread without touching Lua.
 struct AttachInfo {
     name: Option<String>,
     cwd: String,
@@ -147,6 +157,19 @@ struct AttachInfo {
     title: Option<String>,
     status: String,
     started_at_ms: u64,
+    background: bool,
+    ever_attached: bool,
+    startup_ready: bool,
+    prompt_started: bool,
+    startup_error: Option<String>,
+}
+
+fn event_error_text(payload: &J) -> Option<String> {
+    let err = payload.get("error")?;
+    err.as_str()
+        .map(str::to_string)
+        .or_else(|| err.get("message").and_then(J::as_str).map(str::to_string))
+        .filter(|s| !s.is_empty())
 }
 
 impl AttachInfo {
@@ -161,6 +184,16 @@ impl AttachInfo {
             attached,
             started_at_ms: self.started_at_ms,
             version: env!("CARGO_PKG_VERSION").into(),
+        }
+    }
+
+    fn to_bg_status(&self) -> BgStatus {
+        BgStatus {
+            name: self.name.clone(),
+            pid: std::process::id(),
+            startup_ready: self.startup_ready,
+            prompt_started: self.prompt_started,
+            startup_error: self.startup_error.clone(),
         }
     }
 
@@ -199,6 +232,20 @@ impl AttachInfo {
                 let title = payload.get("name").and_then(J::as_str).filter(|s| !s.is_empty()).map(str::to_string);
                 self.title = title;
             }
+            "step/started" => {
+                self.prompt_started = true;
+            }
+            "turn/completed" => {
+                let not_sent = payload.get("not_sent").and_then(J::as_bool) == Some(true);
+                if not_sent {
+                    if self.background && !self.ever_attached && !self.prompt_started && self.startup_error.is_none() {
+                        self.startup_error =
+                            Some(event_error_text(payload).unwrap_or_else(|| "prompt was not sent".into()));
+                    }
+                } else {
+                    self.prompt_started = true;
+                }
+            }
             _ => {}
         }
     }
@@ -208,12 +255,40 @@ struct Handle {
     requests: Mutex<Sender<Request>>,
     wake: UnixStream,
     info: Arc<Mutex<AttachInfo>>,
+    background: bool,
 }
 
 static WORKER: OnceLock<Handle> = OnceLock::new();
 
 pub(crate) fn is_worker() -> bool {
     WORKER.get().is_some()
+}
+
+pub(crate) fn is_background() -> bool {
+    WORKER.get().is_some_and(|w| w.background)
+}
+
+pub(crate) fn mark_startup_ready() {
+    if let Some(worker) = WORKER.get() {
+        worker.info.lock().unwrap_or_else(|e| e.into_inner()).startup_ready = true;
+    }
+}
+
+/// Record a fatal startup error on an unattached `--bg` worker so its launcher exits 1 with the
+/// reason and stops the worker. Returns `true` when recorded.
+pub(crate) fn fail_background_startup(error: &str) -> bool {
+    let Some(worker) = WORKER.get() else { return false };
+    if !worker.background {
+        return false;
+    }
+    let mut info = worker.info.lock().unwrap_or_else(|e| e.into_inner());
+    if info.ever_attached {
+        return false;
+    }
+    if info.startup_error.is_none() {
+        info.startup_error = Some(error.to_string());
+    }
+    true
 }
 
 /// Record the real working directory (after `-C`) and choose an initial session name before
@@ -258,8 +333,17 @@ pub(crate) fn observe_host(host: &Arc<Host>) {
         *host.ui.detach_name.write().unwrap() = snap.name.clone();
     }
     let mut cursor = host.kernel.open_cursor(Arc::new(|e| {
-        matches!(e, "status/changed" | "session/started" | "session/new" | "session/loaded" | "session/named")
-            .then_some(true)
+        matches!(
+            e,
+            "status/changed"
+                | "session/started"
+                | "session/new"
+                | "session/loaded"
+                | "session/named"
+                | "step/started"
+                | "turn/completed"
+        )
+        .then_some(true)
     }));
     let tracked = host.clone();
     tokio::task::spawn_local(async move {
@@ -343,6 +427,11 @@ pub(super) fn start(spec: &WorkerSpec) -> anyhow::Result<()> {
         title: None,
         status: "starting".into(),
         started_at_ms: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
+        background: spec.background,
+        ever_attached: false,
+        startup_ready: false,
+        prompt_started: false,
+        startup_error: None,
     }));
     let server = Server {
         listener,
@@ -363,7 +452,7 @@ pub(super) fn start(spec: &WorkerSpec) -> anyhow::Result<()> {
         info: info.clone(),
     };
     std::thread::Builder::new().name("mare-attach".into()).spawn(move || server.run())?;
-    let _ = WORKER.set(Handle { requests: Mutex::new(requests), wake, info });
+    let _ = WORKER.set(Handle { requests: Mutex::new(requests), wake, info, background: spec.background });
 
     // A foreground launch starts its TUI once the real terminal is behind the pseudo-terminal:
     // the capability probe is then answered within its time limit, and startup messages have a
@@ -515,6 +604,12 @@ impl Server {
                 connection.flush(DETACH_FLUSH);
                 return;
             }
+            PURPOSE_BG_STATUS => {
+                let status = self.info.lock().unwrap_or_else(|e| e.into_inner()).to_bg_status();
+                connection.out = Frame::BgStatus(status).encode();
+                connection.flush(DETACH_FLUSH);
+                return;
+            }
             PURPOSE_STOP => {
                 self.stoppers.push(connection);
                 if !self.stopping {
@@ -547,6 +642,7 @@ impl Server {
         // First attach discards the pre-attach buffer: `<log>/bg-<pid>.out` is only written when
         // a background worker exits before anyone ever attached.
         self.pre_attach = None;
+        self.info.lock().unwrap_or_else(|e| e.into_inner()).ever_attached = true;
         // what the TUI drew for nobody is not for this terminal
         let mut dropped = 0;
         while dropped < LAST_OUTPUT_MAX
@@ -737,6 +833,17 @@ mod tests {
         assert!(data.len() <= PRE_ATTACH_MAX, "len={}", data.len());
         assert!(data.starts_with(TRUNCATED_NOTICE));
         assert!(data.ends_with(b"TAIL_ERROR\n"));
+
+        // Verify wrapped VecDeque slices (skip inside front vs skip past front into back).
+        let mut wrapped = PreAttachBuffer::default();
+        wrapped.push(&vec![b'x'; PRE_ATTACH_MAX / 2]);
+        wrapped.push(&vec![b'y'; PRE_ATTACH_MAX / 2]);
+        wrapped.push(b"WRAPPED_END");
+        let wdata = wrapped.finish_bytes();
+        assert!(wdata.len() <= PRE_ATTACH_MAX, "len={}", wdata.len());
+        assert!(wdata.starts_with(TRUNCATED_NOTICE));
+        assert!(wdata.ends_with(b"WRAPPED_END"));
+        assert!(wdata[TRUNCATED_NOTICE.len()..].starts_with(b"x"));
     }
 
     #[test]

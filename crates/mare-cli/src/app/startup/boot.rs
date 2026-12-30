@@ -24,9 +24,13 @@ pub(in crate::app) async fn boot_host(
     mut interrupt: Pin<&mut impl Future<Output = ()>>,
 ) -> Result<BootOutcome> {
     let (w, h, margin) = (term.width, term.height, term.margin);
+    let mut opts = opts;
     if crate::detach::is_worker() {
         let configured = opts.config.pointer("/peer/name").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
         *ui.detach_name.write().unwrap() = crate::detach::init_session(&opts.cwd, configured);
+        if crate::detach::is_background() {
+            opts.args["resume_picker"] = serde_json::json!(false);
+        }
     }
     // project trust still undecided: the overlay comes after the first frame
     let (waiting_tx, mut waiting_rx) = oneshot::channel();
