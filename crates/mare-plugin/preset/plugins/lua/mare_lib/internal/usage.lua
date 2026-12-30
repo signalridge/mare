@@ -105,6 +105,24 @@ return function(M)
 		}
 	end
 
+	--- Cost multiplier for `u.service_tier` from `model.service_tiers`, or 1 when absent,
+	--- standard, or unmatched.
+	local function service_tier_scale(model, tier)
+		if type(tier) ~= "string" or tier == "" or tier == "default" or tier == "standard" then
+			return 1
+		end
+		local tiers = type(model) == "table" and model.service_tiers or nil
+		if type(tiers) ~= "table" then
+			return 1
+		end
+		for _, entry in ipairs(tiers) do
+			if type(entry) == "table" and entry.id == tier then
+				return valid_cost(entry.cost_scale) and entry.cost_scale or 1
+			end
+		end
+		return 1
+	end
+
 	--- Compute one request's USD cost and source (`"actual"` | `"estimated"` | `"subscription"` | `"unknown"`).
 	--- Returns `0, "subscription"` for subscription requests, or `nil, "unknown"` when usage is empty,
 	--- inconsistent, or pricing is missing for non-zero tokens.
@@ -158,7 +176,9 @@ return function(M)
 			+ (u.cache_read or 0) * (c.cache_read or (c.input or 0) * 0.1)
 			+ short_tokens * (short_rate or 0)
 			+ long_tokens * (long_rate or 0)
-		) / 1e6,
+		)
+			/ 1e6
+			* service_tier_scale(model, u.service_tier),
 			"estimated"
 	end
 

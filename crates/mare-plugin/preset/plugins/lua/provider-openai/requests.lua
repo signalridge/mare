@@ -39,6 +39,9 @@ return function(D)
 	local ensure_codex_models = lib.lazy(function()
 		return require("provider-openai.codex_models")
 	end)
+	local ensure_service_tiers = lib.lazy(function()
+		return require("provider-openai.service_tiers")
+	end)
 
 	local function decode_openai_models(name)
 		return function(raw)
@@ -244,10 +247,19 @@ return function(D)
 		}
 	end
 
+	local known_oauth = nil
 	local function use_oauth()
 		local cred = llm:active_credential("openai", { "OPENAI_API_KEY" })
-		return cred ~= nil and cred.kind == "oauth"
+		known_oauth = cred ~= nil and cred.kind == "oauth"
+		return known_oauth
 	end
+	local function clear_oauth(e)
+		if type(e) == "table" and e.provider == "openai" then
+			known_oauth = nil
+		end
+	end
+	ctx:on("llm/login", clear_oauth)
+	ctx:on("llm/logout", clear_oauth)
 
 	local function merge_cfg_headers(base)
 		local h = {}
@@ -442,15 +454,6 @@ return function(D)
 		return req.session_id
 	end
 
-	local function is_openai_host(url)
-		local host = type(url) == "string" and url:match("^https?://([^/:]+)") or nil
-		if type(host) ~= "string" then
-			return false
-		end
-		host = host:lower()
-		return host == "api.openai.com" or host == "chatgpt.com"
-	end
-
 	local function is_explicit_cache_model(model)
 		local id = type(model) == "table" and type(model.id) == "string" and model.id:lower() or ""
 		if id:match("^gpt%-5%.[6-9]") or id:match("^gpt%-6") or id:match("^gpt%-7") then
@@ -498,7 +501,7 @@ return function(D)
 			)
 		local retention, read_only, supports_long, source =
 			lib.resolve_cache_retention(req, model, prov_cfg, plugin_cfg, route_cfg, prov.global_config)
-		local is_openai_endpoint = (prov.official_openai == true) or is_openai_host(url)
+		local is_openai_endpoint = (prov.official_openai == true) or ensure_service_tiers().is_openai_host(url)
 		local explicit_mode =
 			lib.resolve_cache_cap("supports_explicit_prompt_cache_mode", nil, model, prov_cfg, route_cfg, plugin_cfg)
 		if explicit_mode == nil and is_openai_endpoint then
@@ -952,13 +955,7 @@ return function(D)
 			supports_in_memory_cache_retention = "boolean",
 		},
 		enrich_model = function(m, entry, mark)
-			if m.needs_reasoning_placeholder == nil and type(entry) == "table" then
-				local il = entry.interleaved
-				if il == "reasoning_content" or (type(il) == "table" and il.field == "reasoning_content") then
-					m.needs_reasoning_placeholder = true
-					mark("needs_reasoning_placeholder")
-				end
-			end
+			ensure_service_tiers().enrich(m, entry, mark, known_oauth)
 		end,
 	})
 	M.stream = llm:wire("openai-responses")
@@ -1236,6 +1233,7 @@ return function(D)
 		end,
 		auth_mode = function()
 			local cred = llm:active_credential("openai", { "OPENAI_API_KEY" })
+			known_oauth = cred ~= nil and cred.kind == "oauth"
 			if not cred then
 				return nil
 			end

@@ -240,7 +240,7 @@ function mare.tools.disable(names) end
 --- `service_tiers` lists the speeds the model offers and `default_service_tier` names the one it
 --- uses until the user chooses (its `speed` parameter); a wire declares both in its `model_fields`,
 --- as `openai-responses` does.
----@field service_tiers? {id: string, name?: string, description?: string}[]
+---@field service_tiers? {id: string, name?: string, description?: string, cost_scale?: number}[]
 ---@field default_service_tier? string
 --- Wire plugins may declare additional model fields via `WireSpec.model_fields`.
 --- this model's parameters: a definition (mare.ParamDef) adds or changes one, a plain value is

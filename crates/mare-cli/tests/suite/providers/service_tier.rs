@@ -247,3 +247,270 @@ async fn a_sub_agent_follows_its_parents_speed() {
     })
     .await
 }
+
+/// An API-key Responses server answering with `(service_tier, input_tokens, output_tokens)` in order.
+async fn api_key_server(models: Vec<Value>, replies: &[(Option<&str>, u64, u64)]) -> MockServer {
+    let server = MockServer::start().await;
+    server.route("/v1/models", vec![Resp::status(200, json!({ "data": models }).to_string())]);
+    let resps = replies
+        .iter()
+        .map(|(tier, inp, out)| {
+            Resp::sse(
+                responses_event(json!({ "type": "response.output_item.done", "item": {
+                    "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": "ok" }] } }))
+                    + &responses_event(json!({ "type": "response.completed", "response": {
+                        "service_tier": tier, "usage": { "input_tokens": inp, "output_tokens": out } } })),
+            )
+        })
+        .collect();
+    server.route("/v1/responses", resps);
+    server
+}
+
+async fn api_key_host(host: HostBuilder, server: &MockServer, model: &str) -> Arc<Host> {
+    let h = host
+        .builtins(&["usage"])
+        .config(json!({
+            "model": model,
+            "plugins": {
+                "llm": { "catalog_refresh_ms": 0, "retry_base_ms": 1 },
+                "provider-openai": { "base_url": format!("{}/v1", server.base), "transport": "http" },
+            },
+        }))
+        .build_exposed()
+        .await;
+    global(&h, "LLM", h.service_table("llm").unwrap());
+    global(&h, "USAGE", h.service_table("usage").unwrap());
+    exec(
+        &h,
+        r#"
+        mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, openai = { type = "api_key", key = "sk-test" } }), { mode = 384 })
+        function SPEED()
+          local params = LLM:capabilities(LLM:current().ref).parameters
+          for _, p in ipairs(params) do
+            if p.parameter_id == "speed" then return table.concat(p.values, ",") .. "=" .. tostring(p.default) end
+          end
+          return "none"
+        end"#,
+    )
+    .await;
+    h
+}
+
+/// On an OpenAI API key, Flex is offered without catalog support on supported models, omitted on
+/// `gpt-6.2+` (where OpenAI states Flex is unavailable), never selected by default, and Priority
+/// stays unadvertised unless model metadata lists it (A-Q1). Third-party `openai-responses`
+/// providers do not get Flex injected. Port of Codex `protocol/src/openai_models.rs:2647`
+/// `service_tier_for_request_preserves_flex_without_catalog_support`.
+#[tokio::test]
+async fn api_key_offers_flex_without_catalog_and_keeps_priority_advertised_only() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = api_key_server(vec![], &[(Some("default"), 10, 5)]).await;
+        let h = api_key_host(
+            env.host().no_session().config(json!({
+                "providers": {
+                    "custom-oai": {
+                        "wire_api": "responses",
+                        "base_url": format!("{}/v1", server.base),
+                        "api_key": "sk-other",
+                        "models": [{ "id": "gpt-6.1-terra", "name": "Custom Terra" }],
+                    },
+                },
+            })),
+            &server,
+            TERRA,
+        )
+        .await;
+        assert_eq!(eval::<String>(&h, "return SPEED()").await, "standard,flex=standard");
+        prompt(&h).await;
+        exec(&h, "assert(LLM:set_param('speed', 'flex', { save = false }) == 'flex')").await;
+        prompt(&h).await;
+        exec(&h, "assert(LLM:set_param('speed', 'priority', { save = false }) == 'standard')").await;
+        prompt(&h).await;
+        exec(&h, "assert(LLM:set_param('speed', 'standard', { save = false }) == 'standard')").await;
+        prompt(&h).await;
+        assert_eq!(sent(&server), [Value::Null, json!("flex"), Value::Null, Value::Null]);
+
+        // gpt-6-luna supports Flex; gpt-6.2-sol and gpt-6.3-astra do not.
+        exec(&h, "assert(LLM:set_model('openai/gpt-6-luna', { save = false }))").await;
+        assert_eq!(eval::<String>(&h, "return SPEED()").await, "standard,flex=standard");
+        for model in ["openai/gpt-6.2-sol", "openai/gpt-6.3-astra", "custom-oai/gpt-6.1-terra"] {
+            exec(&h, &format!("assert(LLM:set_model('{model}', {{ save = false }}))")).await;
+            assert_eq!(eval::<String>(&h, "return SPEED()").await, "none", "{model}");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `mare_lib.usage_cost` multiplies estimated costs (including context-tier rates) by the matching
+/// `model.service_tiers[].cost_scale`, leaves actual and subscription costs unchanged, and falls
+/// back to 1x when absent, standard, or unmatched. `explain_params` marks tiers with
+/// `cost_scale > 1` as costing more, and `provider-openai.service_tiers` fills missing
+/// `cost_scale` values on advertised tiers without mutating its input.
+#[tokio::test]
+async fn usage_cost_multiplies_estimated_cost_by_service_tier_scale() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = api_key_server(vec![], &[]).await;
+        let h = api_key_host(env.host().no_session(), &server, TERRA).await;
+        exec(
+            &h,
+            r#"
+            local lib = require("mare_lib")
+            local m = {
+              cost = {
+                input = 2, output = 10,
+                tiers = { { size = 200000, input = 4, output = 15 } },
+              },
+              service_tiers = {
+                { id = "flex", name = "Flex", cost_scale = 0.5 },
+                { id = "priority", name = "Fast", cost_scale = 2 },
+                { id = "free", name = "Free", cost_scale = 0 },
+                { id = "unpriced", name = "Unpriced" },
+              },
+            }
+            local function approx(a, b, label)
+              assert(math.abs(a - b) < 1e-9, string.format("%s: expected %.9f, got %.9f", label, b, a))
+            end
+            local base = { input = 100000, output = 100000 } -- 0.2 + 1.0 = 1.2
+            local c, src = lib.usage_cost(m, base, false)
+            approx(c, 1.2, "absent")
+            assert(src == "estimated")
+            approx((lib.usage_cost(m, { input = 100000, output = 100000, service_tier = "default" }, false)), 1.2, "default")
+            approx((lib.usage_cost(m, { input = 100000, output = 100000, service_tier = "standard" }, false)), 1.2, "standard")
+            approx((lib.usage_cost(m, { input = 100000, output = 100000, service_tier = "auto" }, false)), 1.2, "unmatched")
+            approx((lib.usage_cost(m, { input = 100000, output = 100000, service_tier = "unpriced" }, false)), 1.2, "unpriced")
+            approx((lib.usage_cost(m, { input = 100000, output = 100000, service_tier = "flex" }, false)), 0.6, "flex")
+            approx((lib.usage_cost(m, { input = 100000, output = 100000, service_tier = "priority" }, false)), 2.4, "priority")
+            approx((lib.usage_cost(m, { input = 100000, output = 100000, service_tier = "free" }, false)), 0.0, "free")
+            -- Long context tier (4 + 15 => 1.2 + 1.5 = 2.7) * flex (0.5) = 1.35
+            approx((lib.usage_cost(m, { input = 300000, output = 100000, service_tier = "flex" }, false)), 1.35, "long+flex")
+            -- Actual provider cost and subscription are unaffected by service_tier.
+            local ac, asrc = lib.usage_cost(m, { input = 100000, output = 100000, service_tier = "priority", cost = 0.42 }, false)
+            approx(ac, 0.42, "actual")
+            assert(asrc == "actual")
+            local sc, ssrc = lib.usage_cost(m, { input = 100000, output = 100000, service_tier = "priority" }, true)
+            assert(sc == 0 and ssrc == "subscription")
+            local uc, usrc = lib.usage_cost(m, { input = 100000, output = 100000, service_tier = "priority", cost_unknown = true }, false)
+            assert(uc == nil and usrc == "unknown")
+            -- explain_params marks only options with cost_scale > 1.
+            local exp = LLM:explain_params("openai/gpt-6.1-terra")
+            for _, row in ipairs(exp.rows) do
+              if row.param == "speed" then
+                assert(not row.cost.flex, "flex must not be marked as costing more")
+                assert(not row.cost.standard, "standard must not be marked as costing more")
+              end
+            end
+            -- provider-openai.service_tiers fills missing cost_scale on advertised tiers.
+            local st = require("provider-openai.service_tiers")
+            local orig = { { id = "priority", name = "Fast" } }
+            local m54 = { id = "gpt-5.4", provider = "openai", service_tiers = orig }
+            st.enrich(m54, {}, function() end, false)
+            assert(orig[1].cost_scale == nil, "must not mutate input tier table")
+            assert(m54.service_tiers[1].cost_scale == 2 and m54.service_tiers[2].id == "flex" and m54.service_tiers[2].cost_scale == 0.5)
+            local m55 = { id = "gpt-5.5", provider = "openai", service_tiers = { { id = "priority", name = "Fast" } } }
+            st.enrich(m55, {}, function() end, false)
+            assert(m55.service_tiers[1].cost_scale == 2.5)
+            local moauth = { id = "gpt-5.4", provider = "openai", service_tiers = orig }
+            st.enrich(moauth, {}, function() end, true)
+            assert(moauth.service_tiers == orig and orig[1].cost_scale == nil, "oauth must skip api-key enrichment")"#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// On an API-key endpoint, `/usage` and `turn/completed` / `usage/changed` (headless cost) follow
+/// the tier the response reports — including `"fast"` echoed for `"priority"` (pi
+/// `packages/ai/test/openai-responses-compat.test.ts:491-500`), `gpt-5.5` at 2.5x, and a Flex
+/// request served at `"default"` priced at 1x rather than 0.5x.
+#[tokio::test]
+async fn api_key_usage_and_headless_cost_follow_the_response_service_tier() {
+    local(async {
+        let env = TestEnv::new().await;
+        // 100k in + 100k out:
+        // gpt-6.1-terra (enriched Flex, no override): base 1*0.1 + 5*0.1 = 0.60
+        //   flex->flex (0.5x) = 0.30, flex->default (1x) = 0.60
+        // gpt-5.4 (advertised Priority): base 2.5*0.1 + 15*0.1 = 1.75
+        //   priority->fast (2x) = 3.50
+        // gpt-5.5 (advertised Priority): base 5*0.1 + 30*0.1 = 3.50
+        //   priority->priority (2.5x) = 8.75
+        // total = 13.15
+        let replies = [
+            (Some("flex"), 100_000, 100_000),
+            (Some("default"), 100_000, 100_000),
+            (Some("fast"), 100_000, 100_000),
+            (Some("priority"), 100_000, 100_000),
+        ];
+        let models = vec![json!({ "id": "gpt-6.1-terra" }), json!({ "id": "gpt-5.4" }), json!({ "id": "gpt-5.5" })];
+        let server = api_key_server(models, &replies).await;
+        let h = api_key_host(
+            env.host().no_session().config(json!({
+                "models": {
+                    "openai/gpt-5.4": {
+                        "service_tiers": [
+                            { "id": "flex", "name": "Flex", "cost_scale": 0.5 },
+                            { "id": "priority", "name": "Fast", "cost_scale": 2 },
+                        ],
+                    },
+                    "openai/gpt-5.5": {
+                        "service_tiers": [
+                            { "id": "priority", "name": "Fast", "cost_scale": 2.5 },
+                        ],
+                    },
+                },
+            })),
+            &server,
+            TERRA,
+        )
+        .await;
+        exec(
+            &h,
+            r#"
+            LLM:refresh_catalog({ name = "openai", force = true })
+            END_COSTS = {}
+            CHANGED_COST = nil
+            C.cordis:on("turn/completed", function(ev)
+              END_COSTS[#END_COSTS + 1] = ev.usage and ev.usage.cost
+            end)
+            C.cordis:on("usage/changed", function(ev)
+              CHANGED_COST = ev.cost
+            end)
+            local exp = LLM:explain_params("openai/gpt-5.4")
+            local found_speed = false
+            for _, row in ipairs(exp.rows) do
+              if row.param == "speed" then
+                found_speed = true
+                assert(row.cost.priority == true, "priority must be marked as costing more")
+                assert(not row.cost.flex, "flex must not be marked as costing more")
+              end
+            end
+            assert(found_speed, "missing speed row")"#,
+        )
+        .await;
+        exec(&h, "assert(LLM:set_param('speed', 'flex', { save = false }) == 'flex')").await;
+        prompt(&h).await;
+        prompt(&h).await;
+        exec(&h, "assert(LLM:set_model('openai/gpt-5.4', { save = false }))").await;
+        exec(&h, "assert(LLM:set_param('speed', 'priority', { save = false }) == 'priority')").await;
+        prompt(&h).await;
+        exec(&h, "assert(LLM:set_model('openai/gpt-5.5', { save = false }))").await;
+        exec(&h, "assert(LLM:set_param('speed', 'priority', { save = false }) == 'priority')").await;
+        prompt(&h).await;
+        let (end_costs, changed_cost, total_cost, cost_text): (Vec<f64>, f64, f64, String) =
+            eval(&h, "return END_COSTS, CHANGED_COST, USAGE:totals().cost, USAGE:cost_text()").await;
+        let expected = [0.30, 0.60, 3.50, 8.75];
+        assert_eq!(end_costs.len(), expected.len(), "{end_costs:?}");
+        for (got, exp) in end_costs.iter().zip(expected) {
+            assert!((got - exp).abs() < 1e-6, "expected {exp}, got {got} in {end_costs:?}");
+        }
+        assert!((total_cost - 13.15).abs() < 1e-6, "expected total 13.15, got {total_cost}");
+        assert!((changed_cost - 13.15).abs() < 1e-6, "expected usage/changed 13.15, got {changed_cost}");
+        assert_eq!(cost_text, "$13.1500");
+        h.shutdown().await;
+    })
+    .await
+}

@@ -9,7 +9,12 @@ return function(E)
 		local options, default = { { value = "standard", name = "Standard" } }, "standard"
 		for _, tier in ipairs(type(model.service_tiers) == "table" and model.service_tiers or {}) do
 			if type(tier) == "table" and type(tier.id) == "string" then
-				options[#options + 1] = { value = tier.id, name = tier.name, tooltip = tier.description }
+				options[#options + 1] = {
+					value = tier.id,
+					name = tier.name,
+					tooltip = tier.description,
+					cost = type(tier.cost_scale) == "number" and tier.cost_scale > 1 or nil,
+				}
 				if tier.id == model.default_service_tier then
 					default = tier.id
 				end
