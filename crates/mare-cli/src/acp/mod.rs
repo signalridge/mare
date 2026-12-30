@@ -60,7 +60,7 @@ use helpers::{
 };
 use mare_shared::wire_projection::WireProjector;
 use outcome::map_turn_result;
-use startup::check_started_host;
+use startup::{check_started_host, require_ready};
 use sync::ConfigSync;
 use turns::{
     AcpSessionAliases, ForwarderTarget, PROMPT_DRAIN_TIMEOUT, SessionForwarders, TurnCancels, wait_for_queued_input,

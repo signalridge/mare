@@ -23,22 +23,45 @@ impl Compat {
             }
             None => (String::new(), "{}"),
         };
-        std::fs::create_dir_all(home.path().join("config")).unwrap();
-        std::fs::write(
-            home.path().join("config/init.lua"),
-            format!(
+        Self::configured(
+            home,
+            &format!(
                 "mare.setup {{ {model} plugins = {{ llm = {{ retry_base_ms = 1 }} }}, providers = {{ compat = {{
                    wire = 'openai-chat', base_url = 'http://127.0.0.1:{port}/v1', api_key_env = 'FIXTURE_KEY',
                    list_models = false, models = {models} }} }} }}"
             ),
         )
-        .unwrap();
+    }
+
+    /// A `MARE_HOME` with `init` as its config, and a workspace.
+    fn configured(home: tempfile::TempDir, init: &str) -> Self {
+        std::fs::create_dir_all(home.path().join("config")).unwrap();
+        std::fs::write(home.path().join("config/init.lua"), init).unwrap();
         Self { home, ws: tempfile::tempdir().unwrap() }
+    }
+
+    /// No configured model and no key anywhere: only the built-in keyless providers, `ollama` at
+    /// `ollama_url` and `lmstudio` at a closed port.
+    fn keyless(ollama_url: &str) -> Self {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        Self::configured(
+            tempfile::tempdir().unwrap(),
+            &format!(
+                "mare.setup {{ providers = {{ ollama = {{ base_url = '{ollama_url}' }},
+                   lmstudio = {{ base_url = 'http://127.0.0.1:{port}/v1' }} }} }}"
+            ),
+        )
     }
 
     fn cmd(&self, args: &[&str]) -> std::process::Command {
         let mut cmd = mare_cmd();
         cmd.args(args).current_dir(self.ws.path()).env("MARE_HOME", self.home.path()).env_remove("FIXTURE_KEY");
+        // a provider key from the developer's shell would count as logged in
+        for (name, _) in std::env::vars_os() {
+            if name.to_str().is_some_and(|n| n.ends_with("_API_KEY")) {
+                cmd.env_remove(name);
+            }
+        }
         cmd
     }
 
@@ -164,5 +187,68 @@ fn acp_login_and_logout_clear_and_set_the_gate() {
     log_in();
     let sent = prompt(&mut rpc, &opened);
     assert_eq!(sent["error"]["code"], -32603, "sent, and the endpoint is closed: {sent}");
+    rpc.kill_and_wait();
+}
+
+/// A keyless local provider names its models only in its listing, which is still on its way when
+/// the session's host is ready: the session opens once the list has arrived.
+#[tokio::test(flavor = "multi_thread")]
+async fn acp_session_open_waits_for_a_keyless_providers_model_list() {
+    let server = MockServer::start().await;
+    let listing = Resp::status(200, json!({ "data": [{ "id": "local-model" }] }).to_string());
+    server.route("/v1/models", vec![listing.chunked(vec![1], 700)]);
+    let local = Compat::keyless(&format!("{}/v1", server.base));
+    let mut rpc = local.serve(&[], None);
+    let opened = local.open(&mut rpc);
+    assert!(opened["result"]["sessionId"].is_string(), "{opened}");
+    rpc.kill_and_wait();
+}
+
+/// With nothing logged in and no local endpoint answering, a session does not open.
+#[test]
+fn acp_session_without_a_model_or_a_login_is_auth_required() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let local = Compat::keyless(&format!("http://127.0.0.1:{port}/v1"));
+    let mut rpc = local.serve(&[], None);
+    let refused = local.open(&mut rpc);
+    assert_eq!(refused["error"]["code"], AUTH_REQUIRED, "{refused}");
+    let why = refused["error"]["data"].as_str().unwrap_or_default();
+    assert!(why.contains("no model configured"), "{refused}");
+    rpc.kill_and_wait();
+}
+
+/// A refused fork of an open session leaves no new session behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn acp_refused_fork_of_an_open_session_saves_nothing() {
+    let server = MockServer::start().await;
+    let reply = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    server.route("/v1/chat/completions", vec![Resp::sse(reply)]);
+    let compat = Compat::configured(
+        tempfile::tempdir().unwrap(),
+        &format!(
+            "mare.setup {{ model = 'compat/chat', providers = {{ compat = {{
+               wire = 'openai-chat', base_url = '{}/v1', api_key_env = 'FIXTURE_KEY', list_models = false,
+               models = {{ {{ model_id = 'chat', context_window = 128000, max_output = 8192 }} }} }} }} }}",
+            server.base
+        ),
+    );
+    compat.run(&["login", "compat", "--with-api-key"], "test-key-0123456789\n");
+    let mut rpc = compat.serve(&[], None);
+    let opened = compat.open(&mut rpc);
+    let answered = prompt(&mut rpc, &opened);
+    assert_eq!(answered["result"]["stopReason"], "end_turn", "{answered}");
+    let saved = |rpc: &mut RpcClient| {
+        let listed = call(rpc, "session/list", json!({ "cwd": compat.ws.path() }));
+        listed["result"]["sessions"].as_array().unwrap_or_else(|| panic!("{listed}")).len()
+    };
+    let before = saved(&mut rpc);
+
+    compat.run(&["logout", "compat"], "");
+    let params = json!({ "sessionId": opened["result"]["sessionId"], "cwd": compat.ws.path(), "mcpServers": [] });
+    assert_asks_to_log_in(&call(&mut rpc, "session/fork", params));
+    assert_eq!(saved(&mut rpc), before);
     rpc.kill_and_wait();
 }

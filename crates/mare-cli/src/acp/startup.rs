@@ -4,8 +4,10 @@ use std::sync::Arc;
 
 use mare_host::Host;
 use mlua::{MultiValue, Value};
+use serde_json::{Value as J, json};
 
 use super::AcpErr;
+use crate::rpc::call_service;
 
 /// The startup checks every ACP session host passes before the client gets its id: config
 /// errors and warnings, headless trust settling, (for a host opened from `resumed`'s file)
@@ -51,18 +53,30 @@ pub(super) async fn check_started_host(
 /// A session that a login is needed for does not open: the editor gets `auth_required` here
 /// instead of on the first prompt. Any other reason for not being ready, and a host whose `llm`
 /// service gives no answer, open the session; the prompt reports it.
-async fn require_ready(host: &Host) -> Result<(), AcpErr> {
-    let Ok(values) = host.call_service("llm", "ready", MultiValue::new()).await else {
-        return Ok(());
-    };
-    let mut values = values.into_iter();
-    let (ready, reason, kind) = (values.next(), values.next(), values.next());
-    match (ready, reason, kind) {
+pub(super) async fn require_ready(host: &Host) -> Result<(), AcpErr> {
+    let mut refusal = login_refusal(host).await;
+    // A keyless endpoint (ollama, lmstudio) offers its models only once its list has been read,
+    // which app/ready has only started: with no model yet, wait for the lists and ask again.
+    if refusal.is_some() && matches!(call_service(host, "llm", "current", vec![]).await, Ok(J::Null)) {
+        let opts = json!({ "configured": true, "min_age_ms": 0, "timeout_ms": 5000 });
+        let _ = call_service(host, "llm", "refresh_catalog", vec![opts]).await;
+        refusal = login_refusal(host).await;
+    }
+    match refusal {
+        Some(reason) => Err(AcpErr::AuthRequired(reason).with_projector(host)),
+        None => Ok(()),
+    }
+}
+
+/// Why `llm.ready` refuses, when logging in would fix it.
+async fn login_refusal(host: &Host) -> Option<String> {
+    let mut values = host.call_service("llm", "ready", MultiValue::new()).await.ok()?.into_iter();
+    match (values.next(), values.next(), values.next()) {
         (Some(Value::Boolean(false)), Some(Value::String(reason)), Some(Value::String(kind)))
             if kind.as_bytes() == b"auth" =>
         {
-            Err(AcpErr::AuthRequired(reason.to_string_lossy()).with_projector(host))
+            Some(reason.to_string_lossy())
         }
-        _ => Ok(()),
+        _ => None,
     }
 }
