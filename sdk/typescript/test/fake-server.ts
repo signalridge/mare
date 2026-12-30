@@ -41,10 +41,19 @@ export class FakeServer implements Transport {
     "connection.set_capabilities",
     "session.create",
     "session.load",
+    "session.fork",
     "session.list",
+    "session.archive",
+    "session.unarchive",
+    "session.delete",
+    "session.close",
+    "options.set",
+    "permissions.set",
     "agent.prompt",
+    "agent.steer",
     "agent.wait",
     "agent.cancel",
+    "agent.delete_queued",
   ];
   startupSession: Record<string, unknown> | undefined;
   lastInitParams: Record<string, unknown> | undefined;
@@ -111,8 +120,41 @@ export class FakeServer implements Transport {
         };
       case "session.list":
         return { data: [] };
+      case "session.fork":
+        return {
+          session_id: "sess-fork-1",
+          session_epoch: "epoch-fork-1",
+          cwd: "/tmp/fake",
+          loaded: true,
+          created_at_ms: 1,
+          updated_at_ms: 1,
+        };
+      case "session.archive":
+      case "session.unarchive":
+      case "session.delete":
+      case "options.set":
+      case "agent.delete_queued":
+        return {};
+      case "session.close":
+        return { closed: true };
+      case "permissions.set":
+        return {
+          label: String(req.params?.name ?? "read-only"),
+          partial: false,
+          policy_revision: 1,
+          preset: String(req.params?.name ?? "read-only"),
+          capabilities: {
+            read: true,
+            write: false,
+            exec: false,
+            network: false,
+            unconfined: false,
+          },
+        };
       case "agent.prompt":
         return { status: "started", turn_id: "turn-1" };
+      case "agent.steer":
+        return { input_id: "steer-1" };
       case "agent.wait":
         return {
           turn_id: String(req.params?.turn_id ?? "turn-1"),
