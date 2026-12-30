@@ -22,8 +22,19 @@ from ._protocol_gen import (
     SessionCloseResult,
 )
 from ._turn_router import SessionTurnRouter
-from .errors import MareRpcError, TransportClosedError, UnsupportedError, attach_request_id
-from .registrations import HookHandler, Registration, ToolExposure, ToolHandler, ToolSideEffect
+from .errors import (
+    MareRpcError,
+    TransportClosedError,
+    UnsupportedError,
+    attach_request_id,
+)
+from .registrations import (
+    HookHandler,
+    Registration,
+    ToolExposure,
+    ToolHandler,
+    ToolSideEffect,
+)
 from .turn import SessionEvent, TurnHandle
 
 ApprovalHandler = Callable[[ApprovalRequestParams, CallbackContext], Any]

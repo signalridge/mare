@@ -156,8 +156,8 @@ def _validate_positive_ms(value: int | float, name: str) -> float:
 
 def _import_websockets() -> tuple[Any, Any]:
     try:
-        from websockets.asyncio import client as ws_client
         from websockets import exceptions as ws_exceptions
+        from websockets.asyncio import client as ws_client
     except ImportError as exc:
         raise ImportError(_WS_INSTALL_HINT) from exc
     return ws_client, ws_exceptions
