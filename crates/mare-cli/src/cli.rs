@@ -533,7 +533,7 @@ const LONG_VERSION: &str = concat!(
 #[path = "cli_prescan.rs"]
 mod prescan;
 pub(crate) use prescan::pre_scan_args;
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 pub(crate) use prescan::strip_bg_flag;
 
 pub(crate) struct ParsedCli {
