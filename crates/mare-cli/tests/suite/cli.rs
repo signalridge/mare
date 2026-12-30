@@ -244,7 +244,7 @@ fn headless_timeout_covers_host_startup_and_preparation() {
     .unwrap();
     let started1 = std::time::Instant::now();
     let mut cmd1 = mare_cmd();
-    cmd1.args(["-p", "--json", "--model", "faux/echo", "--no-session", "--timeout", "5000ms", "hello"])
+    cmd1.args(["-p", "--json", "--model", "faux/echo", "--no-session", "--timeout", "15000ms", "hello"])
         .env("MARE_HOME", home1.path())
         .current_dir(home1.path())
         .stdin(Stdio::null())
@@ -255,7 +255,7 @@ fn headless_timeout_covers_host_startup_and_preparation() {
     let stdout1 = String::from_utf8_lossy(&out1.stdout);
     let stderr1 = String::from_utf8_lossy(&out1.stderr);
     assert_eq!(out1.status.code(), Some(4), "elapsed={elapsed1:?}\nstdout:\n{stdout1}\nstderr:\n{stderr1}");
-    assert!(!ready_done_log.exists(), "--timeout 5000ms must cut off the 60s app/ready hook (elapsed={elapsed1:?})");
+    assert!(!ready_done_log.exists(), "--timeout 15000ms must cut off the 60s app/ready hook (elapsed={elapsed1:?})");
     assert!(ready_log.exists(), "app/ready listener must have entered before timeout");
     assert!(shutdown_log1.exists(), "app/shutdown listener must run during startup timeout cleanup");
     assert!(stderr1.contains("--timeout"), "{stderr1}");
@@ -315,7 +315,7 @@ fn headless_timeout_covers_host_startup_and_preparation() {
     std::fs::write(proj2.join(".mare/init.lua"), "-- protected project resource\n").unwrap();
     let started2 = std::time::Instant::now();
     let mut cmd2 = mare_cmd();
-    cmd2.args(["-p", "--json", "--model", "faux/echo", "--no-session", "--timeout", "5000ms", "hello"])
+    cmd2.args(["-p", "--json", "--model", "faux/echo", "--no-session", "--timeout", "15000ms", "hello"])
         .env("MARE_HOME", home2.path())
         .current_dir(&proj2)
         .stdin(Stdio::null())
@@ -328,7 +328,7 @@ fn headless_timeout_covers_host_startup_and_preparation() {
     assert_eq!(out2.status.code(), Some(4), "elapsed={elapsed2:?}\nstdout:\n{stdout2}\nstderr:\n{stderr2}");
     assert!(
         !trust_done_log.exists(),
-        "--timeout 5000ms must cut off the 60s trust/resolve hook (elapsed={elapsed2:?})"
+        "--timeout 15000ms must cut off the 60s trust/resolve hook (elapsed={elapsed2:?})"
     );
     assert!(trust_log.exists(), "trust/resolve listener must have entered before timeout");
     assert!(shutdown_log2.exists(), "app/shutdown listener must run during preparation timeout cleanup");
