@@ -145,7 +145,7 @@ return {
 			---@type table|nil
 			background = nil, -- the summary being written or held ahead of the threshold (lua/compact/background.lua)
 			background_failures = 0, -- background summaries that failed since the last compaction, model switch or session reset
-			---@type { focus: string|nil, requested_turn: string|nil }|nil
+			---@type { focus: string|nil }|nil
 			pending_manual = nil, -- /compact requested during a turn, run at the next step boundary or turn end
 			overhead_epoch = 0,
 			overhead_cache = nil,
@@ -355,7 +355,7 @@ return {
 				if S.background and S.background.status == "running" then
 					S.discard_background(true)
 				end
-			elseif reason == "completed" and S.pending_manual and not S.busy then
+			elseif S.pending_manual and not S.busy then
 				local pending = S.pending_manual
 				local claim = mare.task.token()
 				-- Claim synchronously before yielding so wake_pending holds queued follow-ups.
@@ -363,19 +363,9 @@ return {
 				S.token = claim
 				S.pending_manual = nil
 				ctx.bus:emit("compact/queued", { queued = false })
-				local _, call_run = get_service()
+				local hooks = get_hooks()
 				ctx:spawn(function()
-					local ok, res = pcall(call_run, pending.focus, {
-						reason = "manual",
-						in_turn = true,
-						claimed = claim,
-					})
-					if ok and type(res) == "table" and res.status == "nothing_to_compact" and mare.ui.connected() then
-						ui.notify("Compaction skipped: nothing to compact", "warning")
-					end
-					if mare.ui.connected() then
-						mare.ui.working(nil)
-					end
+					hooks.run_queued(pending.focus, claim)
 				end)
 			elseif
 				reason == "completed"
@@ -572,7 +562,10 @@ return {
 					local mark = ascii and "  > " or "  ↳ "
 					local note = "  (queued · /compact --cancel)"
 					local label = pending.focus and ("/compact " .. pending.focus:gsub("%s+", " ")) or "/compact"
-					local body = mare.text.trunc_width(label, math.max(10, width - #mark - #note))
+					local body = mare.text.trunc_width(
+						label,
+						math.max(10, width - mare.text.width(mark) - mare.text.width(note))
+					)
 					return ui.Line({
 						ui.Span(mark):hl("MareDim"),
 						ui.Span(body):hl("MareMuted"),

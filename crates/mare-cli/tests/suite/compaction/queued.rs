@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 const MODEL: &str = r###"
     REQS, STEPS, EVENTS, QUEUED_EVENTS, COMPACT_EVENTS, ORDER = {}, {}, {}, {}, {}, {}
-    HOLD_REQ, RELEASE_REQ, HOLD_COMPACT, SUMMARY = nil, nil, nil, "## Summary\nQUEUED-SUMMARY"
+    HOLD_REQ, RELEASE_REQ, HOLD_COMPACT, FAIL_SUMMARY, SUMMARY = nil, nil, nil, false, "## Summary\nQUEUED-SUMMARY"
     L:provider("faux").stream = function(req, sink)
         local messages = require("mare_lib").copy_deep(req.messages)
         for _, m in ipairs(messages) do m.turn_id = nil end
@@ -19,6 +19,9 @@ const MODEL: &str = r###"
         if req.purpose == "compact" then
             if HOLD_COMPACT then
                 mare.task.select(function() HOLD_COMPACT:wait() end, function() req.cancel:wait() end)
+            end
+            if FAIL_SUMMARY then
+                return { role = "assistant", stop_reason = "error", error = "summary boom", content = {} }
             end
             return {
                 role = "assistant",
@@ -34,6 +37,9 @@ const MODEL: &str = r###"
             if req.cancel:is_cancelled() then
                 return { role = "assistant", stop_reason = "aborted", content = {} }
             end
+        end
+        if step.error then
+            return { role = "assistant", stop_reason = "error", error = step.error, content = {} }
         end
         if step.tool then
             return {
@@ -450,6 +456,291 @@ async fn queued_compact_widget_renders_above_editor_in_tui() {
         })
         .await;
         assert_eq!(eval::<i64>(&t.vt.host, "return #SUMMARIES()").await, 0);
+    })
+    .await
+}
+
+/// A queued `/compact` still runs via the turn-end claim hand-off when the turn ends with `error`,
+/// clearing `compact/queued` and leaving nothing pending for the next turn.
+#[tokio::test]
+async fn queued_compact_runs_when_turn_ends_with_error() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = setup(&env, true).await;
+        set_steps(
+            &h,
+            json!([
+                { "hold": true, "error": "provider failed" },
+                { "text": "next turn ok" }
+            ]),
+        )
+        .await;
+
+        let queue = async {
+            wait_until(WAIT_SECS, "turn held", || eval::<bool>(&h, "return HOLD_REQ == true")).await;
+            exec(&h, r#"assert(CMD:run("/compact keep error-focus").result.status == "queued")"#).await;
+            exec(&h, "RELEASE_REQ:cancel()").await;
+        };
+        let (res, ()) = tokio::join!(h.prompt("START-TURN", json!({})), queue);
+        assert_eq!(res.unwrap()["termination_reason"], "error");
+
+        wait_until(WAIT_SECS, "compaction settled", || eval::<bool>(&h, "return #COMPACT_EVENTS == 1")).await;
+        let (all_focus, q_ev): (bool, String) = eval(
+            &h,
+            r#"local s = SUMMARIES()
+            local ok = #s > 0
+            for _, r in ipairs(s) do
+                if not mare.json.encode(r.messages):find("keep error-focus", 1, true) then ok = false end
+            end
+            return ok, mare.json.encode(QUEUED_EVENTS)"#,
+        )
+        .await;
+        assert!(all_focus, "turn-end compaction after error must carry focus");
+        assert!(q_ev.contains(r#""queued":false"#), "compact/queued must clear: {q_ev}");
+
+        let before = eval::<i64>(&h, "return #COMPACT_EVENTS").await;
+        let next = h.prompt("NEXT-TURN", json!({})).await.unwrap();
+        assert_eq!(next["text"], "next turn ok");
+        assert_eq!(eval::<i64>(&h, "return #COMPACT_EVENTS").await, before, "nothing stays pending after error");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A queued `/compact` still runs via the turn-end claim hand-off when the turn hits `turn_limit`,
+/// clearing `compact/queued` and leaving nothing pending for the next turn.
+#[tokio::test]
+async fn queued_compact_runs_when_turn_ends_with_turn_limit() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "commands", "usage"])
+            .faux(json!([]))
+            .config(json!({
+                "plugins": {
+                    "agent": { "max_turns": 1 },
+                    "compact": {
+                        "auto": false,
+                        "keep_recent_tokens": 1,
+                        "recent_user_tokens": 0,
+                        "stages": ["local"]
+                    }
+                }
+            }))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "CMD", h.service_table("commands").unwrap());
+        exec(&h, MODEL).await;
+        exec(&h, "RELEASE_REQ = mare.task.token()").await;
+        exec(&h, &long_history(3)).await;
+        set_steps(&h, json!([{ "hold": true, "tool": "call-limit" }, { "text": "next turn ok" }])).await;
+
+        let queue = async {
+            wait_until(WAIT_SECS, "turn held", || eval::<bool>(&h, "return HOLD_REQ == true")).await;
+            exec(&h, r#"assert(CMD:run("/compact keep limit-focus").result.status == "queued")"#).await;
+            exec(&h, "RELEASE_REQ:cancel()").await;
+        };
+        let (res, ()) = tokio::join!(h.prompt("START-TURN", json!({})), queue);
+        assert_eq!(res.unwrap()["termination_reason"], "turn_limit");
+
+        wait_until(WAIT_SECS, "compaction settled", || eval::<bool>(&h, "return #COMPACT_EVENTS == 1")).await;
+        let (all_focus, q_ev): (bool, String) = eval(
+            &h,
+            r#"local s = SUMMARIES()
+            local ok = #s > 0
+            for _, r in ipairs(s) do
+                if not mare.json.encode(r.messages):find("keep limit-focus", 1, true) then ok = false end
+            end
+            return ok, mare.json.encode(QUEUED_EVENTS)"#,
+        )
+        .await;
+        assert!(all_focus, "turn-end compaction after turn_limit must carry focus");
+        assert!(q_ev.contains(r#""queued":false"#), "compact/queued must clear: {q_ev}");
+
+        let before = eval::<i64>(&h, "return #COMPACT_EVENTS").await;
+        let next = h.prompt("NEXT-TURN", json!({})).await.unwrap();
+        assert_eq!(next["text"], "next turn ok");
+        assert_eq!(eval::<i64>(&h, "return #COMPACT_EVENTS").await, before, "nothing stays pending after turn_limit");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// If a turn ended while `S.busy` was already set (leaving `S.pending_manual` behind), an idle
+/// `/compact` clears the leftover queued request before running so it never runs twice.
+#[tokio::test]
+async fn idle_compact_replaces_leftover_queued_compact() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "commands", "usage"])
+            .faux(json!([]))
+            .config(json!({
+                "plugins": {
+                    "compact": {
+                        "auto": false,
+                        "keep_recent_tokens": 1,
+                        "recent_user_tokens": 0,
+                        "stages": ["hold", "local"]
+                    }
+                }
+            }))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "CMD", h.service_table("commands").unwrap());
+        exec(&h, MODEL).await;
+        exec(&h, "RELEASE_REQ = mare.task.token(); HOLD_STAGE = mare.task.token(); STAGE_ENTERED = false").await;
+        exec(
+            &h,
+            r#"K:register_stage("hold", function(st)
+                if st.reason == "overflow" then
+                    STAGE_ENTERED = true
+                    HOLD_STAGE:wait()
+                    st.stop = "overflow stopped"
+                    return false, "overflow stopped"
+                end
+                return false, "no old tool output to prune"
+            end)"#,
+        )
+        .await;
+        exec(&h, &long_history(3)).await;
+        set_steps(
+            &h,
+            json!([
+                { "hold": true, "text": "first done" },
+                { "text": "next turn ok" }
+            ]),
+        )
+        .await;
+
+        let queue_and_hold = async {
+            wait_until(WAIT_SECS, "turn held", || eval::<bool>(&h, "return HOLD_REQ == true")).await;
+            exec(&h, r#"assert(CMD:run("/compact keep OLD-LEFTOVER").result.status == "queued")"#).await;
+            // Hold S.busy during turn/completed via an overflow compaction stage.
+            exec(&h, r#"mare.task.spawn(function() C.cordis.bus:waterfall("compact/overflow", {}) end)"#).await;
+            wait_until(WAIT_SECS, "hold stage entered", || eval::<bool>(&h, "return STAGE_ENTERED == true")).await;
+            exec(&h, "RELEASE_REQ:cancel()").await;
+        };
+        let (res, ()) = tokio::join!(h.prompt("START-TURN", json!({})), queue_and_hold);
+        assert_eq!(res.unwrap()["text"], "first done");
+
+        // Release the overflow compaction so mare is idle with OLD-LEFTOVER still pending.
+        exec(&h, "HOLD_STAGE:cancel()").await;
+        wait_until(WAIT_SECS, "overflow compaction settled", || {
+            eval::<bool>(&h, "return K:busy() == false and #COMPACT_EVENTS == 1")
+        })
+        .await;
+
+        // Now run /compact idle with a new focus: it must clear OLD-LEFTOVER and run once.
+        exec(&h, "OVERFLOW_SUMS = #SUMMARIES()").await;
+        exec(&h, r#"CMD:run("/compact keep NEW-IDLE")"#).await;
+        wait_until(WAIT_SECS, "idle compaction settled", || eval::<bool>(&h, "return #COMPACT_EVENTS == 2")).await;
+        let (all_new, has_old, q_ev): (bool, bool, String) = eval(
+            &h,
+            r#"local s = SUMMARIES()
+            local all_new, has_old = #s > OVERFLOW_SUMS, false
+            for i = OVERFLOW_SUMS + 1, #s do
+                local encoded = mare.json.encode(s[i].messages)
+                if not encoded:find("NEW-IDLE", 1, true) then all_new = false end
+                if encoded:find("OLD-LEFTOVER", 1, true) then has_old = true end
+            end
+            return all_new, has_old, mare.json.encode(QUEUED_EVENTS)"#,
+        )
+        .await;
+        assert!(all_new && !has_old, "idle /compact must replace leftover OLD-LEFTOVER with NEW-IDLE");
+        assert!(q_ev.contains(r#""queued":false"#), "compact/queued must clear: {q_ev}");
+
+        // Next turn must NOT trigger the discarded OLD-LEFTOVER request.
+        let next = h.prompt("NEXT-TURN", json!({})).await.unwrap();
+        assert_eq!(next["text"], "next turn ok");
+        assert_eq!(eval::<i64>(&h, "return #COMPACT_EVENTS").await, 2, "OLD-LEFTOVER must never run");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Step-boundary queued compaction reports `nothing_to_compact` exactly once (no duplicate
+/// `Compaction failed:`) and reports summary failures once.
+#[tokio::test]
+async fn step_boundary_queued_compact_notifies_nothing_to_compact_and_failure_once() {
+    local(async {
+        for fail_case in [false, true] {
+            let env = TestEnv::new().await;
+            let stages = if fail_case { json!(["local"]) } else { json!(["prune"]) };
+            let h = env
+                .host()
+                .builtins(&["compact", "commands", "usage"])
+                .faux(json!([]))
+                .config(json!({
+                    "plugins": {
+                        "compact": {
+                            "auto": false,
+                            "keep_recent_tokens": 1,
+                            "recent_user_tokens": 0,
+                            "stages": stages
+                        }
+                    }
+                }))
+                .build()
+                .await;
+            expose(&h);
+            global(&h, "L", h.service_table("llm").unwrap());
+            global(&h, "CMD", h.service_table("commands").unwrap());
+            exec(&h, MODEL).await;
+            exec(
+                &h,
+                r#"NOTIFIES = {}
+                mare.ui.connected = function() return true end
+                mare.ui.notify = function(msg, level)
+                    NOTIFIES[#NOTIFIES + 1] = { msg = tostring(msg), level = tostring(level) }
+                end
+                RELEASE_REQ = mare.task.token()"#,
+            )
+            .await;
+            if fail_case {
+                exec(&h, "FAIL_SUMMARY = true").await;
+                exec(&h, &long_history(3)).await;
+            }
+            set_steps(
+                &h,
+                json!([
+                    { "hold": true, "tool": "call-1" },
+                    { "text": "after step" }
+                ]),
+            )
+            .await;
+
+            let queue = async {
+                wait_until(WAIT_SECS, "turn held", || eval::<bool>(&h, "return HOLD_REQ == true")).await;
+                exec(&h, r#"assert(CMD:run("/compact").result.status == "queued")"#).await;
+                exec(&h, "RELEASE_REQ:cancel()").await;
+            };
+            let (res, ()) = tokio::join!(h.prompt("START-TURN", json!({})), queue);
+            assert_eq!(res.unwrap()["text"], "after step");
+
+            let notes: String = eval(&h, "return mare.json.encode(NOTIFIES)").await;
+            let parsed: Vec<serde_json::Value> = serde_json::from_str(&notes).unwrap();
+            let compact_notes: Vec<&serde_json::Value> =
+                parsed.iter().filter(|n| n["msg"].as_str().is_some_and(|m| m.contains("Compaction"))).collect();
+            assert_eq!(compact_notes.len(), 1, "fail_case={fail_case}: expected 1 notice, got {notes}");
+            let msg = compact_notes[0]["msg"].as_str().unwrap();
+            if fail_case {
+                assert!(
+                    msg.contains("Compaction failed:") && msg.contains("summary boom"),
+                    "expected failure notice: {notes}"
+                );
+            } else {
+                assert_eq!(msg, "Compaction skipped: nothing to compact", "{notes}");
+            }
+            h.shutdown().await;
+        }
     })
     .await
 }

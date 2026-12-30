@@ -112,7 +112,7 @@ local function make_model_admission(ctx, S, metrics, run_compact)
 end
 
 ---@param ctx mare.Ctx
-local function make_prepare_request(ctx, cfg, S, metrics, run_compact, start_background)
+local function make_prepare_request(ctx, cfg, S, metrics, run_compact, start_background, run_manual_with_notices)
 	-- Only the prepared request can account for additions made by request/build and tool binding.
 	---@param req mare.LlmRequest
 	---@param history mare.Message[]
@@ -180,11 +180,13 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact, start_bac
 			end
 			local _guard <close> = prepared_cleanup
 			local version = S.version
-			local called, res = pcall(run_compact, pending.focus, {
-				reason = "manual",
-				in_turn = true,
-				cancel = req.cancel,
-			})
+			local called, res = run_manual_with_notices(function()
+				return run_compact(pending.focus, {
+					reason = "manual",
+					in_turn = true,
+					cancel = req.cancel,
+				})
+			end)
 			local after_canonical = repair_tool_order(ctx.agent:messages())
 			local changed = S.version ~= version
 				or (
@@ -330,7 +332,6 @@ end
 
 function M.create(ctx, cfg, S, metrics, compact, run_compact, start_background)
 	local on_model_changing = make_model_admission(ctx, S, metrics, run_compact)
-	local prepare_request = make_prepare_request(ctx, cfg, S, metrics, run_compact, start_background)
 
 	local function on_overflow(req)
 		local called, res = pcall(run_compact, nil, {
@@ -342,6 +343,38 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact, start_background)
 
 	local manual_cmd_depth = 0
 	local deferred_cmd_error = nil
+	local deferred_cmd_notified = false
+
+	local function run_manual_with_notices(fn)
+		local prev_err, prev_notified = deferred_cmd_error, deferred_cmd_notified
+		deferred_cmd_error, deferred_cmd_notified = nil, false
+		manual_cmd_depth = manual_cmd_depth + 1
+		local ok, res = pcall(fn)
+		manual_cmd_depth = manual_cmd_depth - 1
+		local pending_err, already_notified = deferred_cmd_error, deferred_cmd_notified
+		deferred_cmd_error, deferred_cmd_notified = prev_err, prev_notified
+		if mare.ui.connected() then
+			if not ok then
+				local kind = type(res) == "table" and res.data and res.data.kind or nil
+				if kind ~= "cancelled" and not already_notified then
+					if pending_err then
+						ui.notify("Compaction failed: " .. pending_err, "error")
+					else
+						local msg = type(res) == "table" and res.message or res
+						ui.notify("Compaction skipped: " .. tostring(msg), "warning")
+					end
+				end
+			elseif type(res) == "table" and res.status == "nothing_to_compact" then
+				ui.notify("Compaction skipped: nothing to compact", "warning")
+			elseif pending_err and not already_notified then
+				ui.notify("Compaction failed: " .. pending_err, "error")
+			end
+		end
+		return ok, res
+	end
+
+	local prepare_request =
+		make_prepare_request(ctx, cfg, S, metrics, run_compact, start_background, run_manual_with_notices)
 
 	local function on_completed(ev)
 		if ev.reason ~= "auto" and ev.status == "completed" then
@@ -365,9 +398,14 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact, start_background)
 			local msg = require("mare_lib").error_message(ev.error) or tostring(ev.error)
 			if ev.changed then
 				ui.notify("Compaction incomplete: " .. msg, "warning")
+				if manual_cmd_depth > 0 then
+					deferred_cmd_notified = true
+				end
 			elseif manual_cmd_depth > 0 then
 				if not suppressed then
 					deferred_cmd_error = msg
+				else
+					deferred_cmd_notified = true
 				end
 			elseif not suppressed then
 				ui.notify("Compaction failed: " .. msg, "error")
@@ -418,9 +456,14 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact, start_background)
 			return false, "already compacting"
 		end
 		if ctx.agent:activity().busy then
-			S.pending_manual = { focus = focus, requested_turn = S.active_turn_id }
+			S.pending_manual = { focus = focus }
 			ctx.bus:emit("compact/queued", { queued = true, focus = focus })
 			return { status = "queued", focus = focus }
+		end
+		-- If a previous turn ended while S.busy was set, clear the leftover queued request so it
+		-- cannot run a second time on the next turn.
+		if S.pending_manual then
+			S.clear_pending_manual()
 		end
 		local session = S.svc.session
 		local owner = session and session.info and session:info().session_id or nil
@@ -431,25 +474,26 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact, start_background)
 			then
 				return
 			end
-			deferred_cmd_error = nil
-			manual_cmd_depth = manual_cmd_depth + 1
-			local ok, res = pcall(compact.run, compact, ctx, focus)
-			manual_cmd_depth = manual_cmd_depth - 1
-			local pending_err = deferred_cmd_error
-			deferred_cmd_error = nil
-			if not ok then
-				local kind = type(res) == "table" and res.data and res.data.kind or nil
-				if kind ~= "cancelled" then
-					local msg = type(res) == "table" and res.message or res
-					ui.notify("Compaction skipped: " .. tostring(msg), "warning")
-				end
-			elseif type(res) == "table" and res.status == "nothing_to_compact" then
-				ui.notify("Compaction skipped: nothing to compact", "warning")
-			elseif pending_err then
-				ui.notify("Compaction failed: " .. pending_err, "error")
+			run_manual_with_notices(function()
+				return compact.run(compact, ctx, focus)
+			end)
+			if mare.ui.connected() then
+				mare.ui.working(nil)
 			end
-			mare.ui.working(nil)
 		end)
+	end
+
+	local function run_queued(focus, claim)
+		run_manual_with_notices(function()
+			return run_compact(focus, {
+				reason = "manual",
+				in_turn = true,
+				claimed = claim,
+			})
+		end)
+		if mare.ui.connected() then
+			mare.ui.working(nil)
+		end
 	end
 
 	local function on_turn_completed()
@@ -520,6 +564,7 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact, start_background)
 		on_overflow = on_overflow,
 		on_completed = on_completed,
 		run_command = run_command,
+		run_queued = run_queued,
 	}
 end
 
