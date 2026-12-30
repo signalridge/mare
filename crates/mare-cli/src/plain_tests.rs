@@ -637,16 +637,26 @@ async fn plain_initial_prompt_waits_for_app_ready_resume_picker_and_skips_on_res
                 .unwrap();
 
             let (mut in_tx, in_rx) = tokio::io::duplex(256);
+            let mut out = LiveOut::default();
+            let out_probe = out.clone();
             let h_probe = host.clone();
             tokio::task::spawn_local(async move {
-                // Hold the resume picker open for 200ms so any concurrent h.submit race fires first.
+                // Wait until the resume picker has actually rendered instead of racing a fixed sleep.
+                let picker_deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                while std::time::Instant::now() < picker_deadline {
+                    if out_probe.text().contains("Resume session") {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                // Hold the resume picker open briefly so any concurrent h.submit race fires first.
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 let _ = h_probe.lua().load("mare.g.picker_answered = true").exec();
                 use tokio::io::AsyncWriteExt;
                 let _ = in_tx.write_all(b"1\n").await;
                 let _ = in_tx.flush().await;
                 // Wait for the initial prompt's turn to complete, then send EOF.
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
                 while std::time::Instant::now() < deadline {
                     let count: i64 = h_probe.lua().load("return mare.g.req_count or 0").eval().unwrap_or(0);
                     if count > 0 {
@@ -658,7 +668,6 @@ async fn plain_initial_prompt_waits_for_app_ready_resume_picker_and_skips_on_res
                 drop(in_tx);
             });
 
-            let mut out = Vec::new();
             let _ = drive(
                 host.clone(),
                 ui,
@@ -670,7 +679,7 @@ async fn plain_initial_prompt_waits_for_app_ready_resume_picker_and_skips_on_res
             )
             .await;
 
-            let rendered = String::from_utf8_lossy(&out);
+            let rendered = out.text();
             assert!(rendered.contains("Resume session"), "resume picker must open in plain mode:\n{rendered}");
             let req_before_pick: bool = host.lua().load("return mare.g.req_before_pick == true").eval().unwrap();
             let req_count: i64 = host.lua().load("return mare.g.req_count or 0").eval().unwrap();

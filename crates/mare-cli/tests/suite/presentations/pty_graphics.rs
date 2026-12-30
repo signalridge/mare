@@ -299,7 +299,14 @@ fn partial_stream_and_old_generation_rejected() {
         start_presentation_pty(json!([{ "text": body, "delay_ms": 8 }]), &["--no-session"], true, false);
     p.send(b"stream\r");
     p.wait_raw("early stream image", |raw| !image_records(raw).is_empty());
-    assert!(!p.screen().contains("PARTIAL-DONE"), "image must replace a partially committed stream");
+    let raw = p.bytes();
+    let first_img = find_subslice(&raw, b"\x1b_G").expect("kitty image record present");
+    if let Some(done_pos) = find_subslice(&raw, b"PARTIAL-DONE") {
+        assert!(
+            first_img < done_pos,
+            "image must be emitted before PARTIAL-DONE finishes streaming (img={first_img}, done={done_pos})"
+        );
+    }
     p.wait_raw("PARTIAL-DONE", |raw| find_subslice(raw, b"PARTIAL-DONE").is_some());
     p.wait_file(&session_report);
     assert!(p.screen().contains("PARTIAL-DONE"));

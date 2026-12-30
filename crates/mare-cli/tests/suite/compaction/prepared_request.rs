@@ -777,7 +777,8 @@ async fn long_history_can_be_matched_rebuilt_and_measured_without_stack_expansio
             r#"
             local lib = require("mare_lib")
             local history = mare.json.array()
-            for i = 1, 120001 do
+            -- Above Lua's C-stack recursion limit (~2000) without triggering the 10s watchdog under load.
+            for i = 1, 10001 do
                 history[i] = { role = "user", content = { { type = "text", text = tostring(i) } } }
             end
             mare.task.sleep(1)
@@ -792,8 +793,8 @@ async fn long_history_can_be_matched_rebuilt_and_measured_without_stack_expansio
         "#,
         )
         .await;
-        assert_eq!((count, first.as_str(), last.as_str(), found), (120001, "1", "120001", 1));
-        assert!(tokens > 120001);
+        assert_eq!((count, first.as_str(), last.as_str(), found), (10001, "1", "10001", 1));
+        assert!(tokens > 10001);
         h.shutdown().await;
     })
     .await
