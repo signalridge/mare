@@ -1,6 +1,7 @@
 -- session.rewind: abandoned-branch summaries, /undo's rewind helpers and
 -- session:rewind_conversation (only with the commands plugin);
 -- part of the `session` plugin (plugins/session.lua), loaded at the start of its apply.
+local T = mare.i18n.bind("session")
 return function(D)
 	local ctx, S, session = D.ctx, D.S, D.session
 	local new_id = D.store.new_id
@@ -27,7 +28,7 @@ return function(D)
 			prompt = prompt .. "\n\nAdditional instructions from the user: " .. opts.instructions
 		end
 		if mare.ui.connected() then
-			mare.ui.working("Summarizing abandoned branch")
+			mare.ui.working(T("Summarizing abandoned branch"))
 		end
 		local K = D.follow.compact()
 		local summary, ferr
@@ -44,9 +45,15 @@ return function(D)
 						)
 					if mare.ui.connected() then
 						ui.notify(
-							("Branch summary: the %d oldest message unit(s) didn't fit the summary budget"):format(
-								res.dropped
-							),
+							res.dropped == 1
+									and T(
+										"Branch summary: the {n} oldest message unit didn't fit the summary budget",
+										{ n = res.dropped }
+									)
+								or T(
+									"Branch summary: the {n} oldest message units didn't fit the summary budget",
+									{ n = res.dropped }
+								),
 							"info"
 						)
 					end
@@ -108,7 +115,7 @@ return function(D)
 		end
 		if not summary then
 			local msg = tostring(ferr or "branch summary failed")
-			ui.notify("Branch summary failed: " .. msg, "warning")
+			ui.notify(T("Branch summary failed: {err}", { err = msg }), "warning")
 			return nil, msg
 		end
 		if summary == "" then
@@ -233,7 +240,7 @@ return function(D)
 		local text, opts = build_editor_prompt(e)
 		local ok, err = session.set_leaf(session, ctx, e.parent_entry_id)
 		if not ok then
-			ui.notify("Not rewound: " .. tostring(err), "warning")
+			ui.notify(T("Not rewound: {err}", { err = tostring(err) }), "warning")
 			return false
 		end
 		ui.set_editor(text, opts)
