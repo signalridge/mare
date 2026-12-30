@@ -19,7 +19,7 @@ The `subagent` plugin lets the model spawn independent child sessions with their
 
 By default, `subagent` starts the child in the background. When it finishes, mare delivers a one-line completion summary (`[subagent <id> finished: <status>...]`) to the parent, attaching a `<subagent-output agent="…">` block only when the child produced output or error text. Set `wait = true` to block on the result inline. `subagent_resume` behaves the same way.
 
-A background subagent belongs to the mare process that started it. If that process exits or crashes before the subagent finishes, resuming the session marks it `interrupted`: `subagent_list` and `subagent_wait` report that status, and the model gets one notice naming the subagent and its transcript so it can start the work again.
+A background subagent belongs to the mare process that started it. Closing the terminal ends that process too, unless the session is [detachable](background.md). If the process exits or crashes before the subagent finishes, resuming the session marks it `interrupted`: `subagent_list` and `subagent_wait` report that status, and the model gets one notice naming the subagent and its transcript so it can start the work again.
 
 What a subagent spends is added to the parent session's cost when it ends; see [Subagent spend](usage-and-compaction.md#subagent-spend).
 

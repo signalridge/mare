@@ -110,6 +110,21 @@ fn parse_escape_event_extracts_late_probe_replies() {
     assert_eq!(parse_escape_event(&cell_ev).and_then(|e| e.probe.cell_px), Some((10, 20)));
 }
 
+/// Replies to an in-band query say as much as those to the startup probe: the sixel attribute, the
+/// terminal's name and true color come in sequences the event parser has no content for.
+#[test]
+fn live_input_keeps_device_attributes_and_control_string_replies() {
+    let mut decoder = crate::live_input::LiveDecoder::default();
+    let mut events = Vec::new();
+    decoder.feed(b"\x1bP>|foot(1.2", false, &mut events);
+    decoder.feed(b"6.0)\x1b\\\x1bP1+r524742\x1b\\\x1b[?62;4c", false, &mut events);
+    let replies: Vec<_> = events.iter().filter_map(parse_escape_event).collect();
+    assert_eq!(replies.len(), events.len(), "{events:?}");
+    assert_eq!(replies[0].probe.xtversion.as_deref(), Some("foot(1.26.0)"));
+    assert_eq!(replies[1].probe.truecolor, Some(true));
+    assert_eq!((&replies[2].probe.da1, replies[2].saw_da1), (&vec![62, 4], true));
+}
+
 #[test]
 fn the_probe_is_complete_once_the_da1_fence_arrived() {
     assert!(!probe_complete(b"\x1b]11;rgb:0000/0000/0000\x1b\\\x1b[?1u"));

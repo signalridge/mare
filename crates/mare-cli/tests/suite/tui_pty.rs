@@ -236,7 +236,7 @@ fn conpty_wrapped_box_rows_still_satisfy_config_refusal_restored() {
     assert!(config_refusal_restored(&screen(&raw)), "rendered screen:\n{}", screen(&raw));
 }
 
-fn walk(dir: &Path) -> Vec<PathBuf> {
+pub(super) fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut out = vec![];
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {

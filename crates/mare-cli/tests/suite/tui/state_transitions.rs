@@ -1415,6 +1415,126 @@ async fn resize_cell_px_survives_subsequent_inband_probe_update() {
     .await
 }
 
+/// `ui/caps` waterfall runs must be serialized in order: a stale result from an earlier update
+/// must not overwrite a newer update, piled-up updates coalesce into the newest one, raw caps
+/// take effect immediately, and a listener error must not stall later updates.
+#[tokio::test]
+async fn ui_caps_waterfall_runs_in_order_and_drops_stale_results() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.wait_startup_settled().await;
+        exec(
+            &t.vt.host,
+            r#"
+            local r1_tx, r1_rx = mare.task.channel()
+            _G.CAPS_REL1 = r1_tx
+            _G.CAPS_CALLS = 0
+            _G.CAPS_DONE = 0
+            _G.CAPS_ACTIVE = 0
+            _G.CAPS_MAX_ACTIVE = 0
+            _G.CAPS_SEEN = {}
+            _G.CAPS_FAIL_ONCE = false
+            mare.on("ui/caps", function(c)
+                _G.CAPS_CALLS = _G.CAPS_CALLS + 1
+                local idx = _G.CAPS_CALLS
+                _G.CAPS_ACTIVE = _G.CAPS_ACTIVE + 1
+                if _G.CAPS_ACTIVE > _G.CAPS_MAX_ACTIVE then
+                    _G.CAPS_MAX_ACTIVE = _G.CAPS_ACTIVE
+                end
+                _G.CAPS_SEEN[idx] = { sync = c.sync, da1 = c.da1 }
+                if idx == 1 then
+                    r1_rx:recv()
+                elseif _G.CAPS_FAIL_ONCE then
+                    _G.CAPS_FAIL_ONCE = false
+                    _G.CAPS_ACTIVE = _G.CAPS_ACTIVE - 1
+                    _G.CAPS_DONE = _G.CAPS_DONE + 1
+                    error("boom")
+                end
+                _G.CAPS_ACTIVE = _G.CAPS_ACTIVE - 1
+                _G.CAPS_DONE = _G.CAPS_DONE + 1
+                c.test_seq = idx
+                return c
+            end)
+            "#,
+        )
+        .await;
+
+        t.vt.reset_loop_state();
+        let t0 = tokio::time::Instant::now().into_std();
+        // Update #1: sync stays true, da1 = [62, 4]. Listener pauses on CAPS_REL1.
+        t.vt.send_tty_event_at(Event::Reply(b"\x1b[?62;4c".to_vec()), t0);
+        let deadline = Instant::now() + TRANSITION_WAIT;
+        while eval::<i64>(&t.vt.host, "return _G.CAPS_CALLS").await < 1 {
+            assert!(Instant::now() < deadline, "timed out waiting for ui/caps call #1");
+            t.vt.run_production_loop_for(Duration::from_millis(5)).await;
+        }
+
+        // Updates #2 and #3 arrive while call #1 is held.
+        let t1 = tokio::time::Instant::now().into_std();
+        t.vt.send_tty_event_at(Event::Reply(b"\x1b[?2026;0$y".to_vec()), t1);
+        t.vt.send_tty_event_at(Event::Reply(b"\x1b[?1;2c".to_vec()), t1 + Duration::from_millis(1));
+        t.vt.run_production_loop_for(Duration::from_millis(50)).await;
+
+        // Raw caps from update #3 take effect immediately even while call #1 is still blocked.
+        let mid: serde_json::Value =
+            serde_json::from_str(&eval::<String>(&t.vt.host, "return mare.json.encode(mare.ui.caps())").await).unwrap();
+        assert_eq!(mid["sync"], false, "newer sync=false must apply immediately: {mid}");
+        assert_eq!(mid["da1"], json!([1, 2]), "newer da1 must apply immediately: {mid}");
+
+        // Release call #1 after updates #2 and #3 have been delivered.
+        exec(&t.vt.host, "_G.CAPS_REL1:send(true)").await;
+        let deadline = Instant::now() + TRANSITION_WAIT;
+        while eval::<i64>(&t.vt.host, "return _G.CAPS_DONE").await < 2 {
+            assert!(Instant::now() < deadline, "timed out waiting for ui/caps calls to finish");
+            t.vt.run_production_loop_for(Duration::from_millis(5)).await;
+        }
+        // Let any remaining AppMsg::Caps drain.
+        t.vt.run_production_loop_for(Duration::from_millis(30)).await;
+
+        let out: serde_json::Value = serde_json::from_str(
+            &eval::<String>(
+                &t.vt.host,
+                "return mare.json.encode({ caps = mare.ui.caps(), calls = _G.CAPS_CALLS, max_active = _G.CAPS_MAX_ACTIVE, seen = _G.CAPS_SEEN })",
+            )
+            .await,
+        )
+        .unwrap();
+        assert_eq!(out["caps"]["sync"], false, "stale call #1 must not restore sync=true: {out}");
+        assert_eq!(out["caps"]["da1"], json!([1, 2]), "stale call #1 must not restore old da1: {out}");
+        assert_eq!(out["caps"]["test_seq"], 2, "newest coalesced waterfall result must win: {out}");
+        assert_eq!(out["max_active"], 1, "ui/caps listeners must run for one update at a time: {out}");
+        assert_eq!(out["calls"], 2, "updates piled up while call #1 ran must coalesce to the newest: {out}");
+        assert_eq!(out["seen"][1]["sync"], false, "second listener call must see the newest sync: {out}");
+        assert_eq!(out["seen"][1]["da1"], json!([1, 2]), "second listener call must see the newest da1: {out}");
+
+        // A failing listener must not stop later updates from running and applying.
+        exec(&t.vt.host, "_G.CAPS_FAIL_ONCE = true").await;
+        let t2 = tokio::time::Instant::now().into_std();
+        t.vt.send_tty_event_at(Event::Reply(b"\x1b[?62;22c".to_vec()), t2);
+        let deadline = Instant::now() + TRANSITION_WAIT;
+        while eval::<i64>(&t.vt.host, "return _G.CAPS_DONE").await < 3 {
+            assert!(Instant::now() < deadline, "timed out waiting for failing ui/caps call");
+            t.vt.run_production_loop_for(Duration::from_millis(5)).await;
+        }
+        t.vt.run_production_loop_for(Duration::from_millis(20)).await;
+
+        let t3 = tokio::time::Instant::now().into_std();
+        t.vt.send_tty_event_at(Event::Reply(b"\x1b[?62;9c".to_vec()), t3);
+        let deadline = Instant::now() + TRANSITION_WAIT;
+        while eval::<i64>(&t.vt.host, "return _G.CAPS_DONE").await < 4 {
+            assert!(Instant::now() < deadline, "timed out waiting for ui/caps call after failure");
+            t.vt.run_production_loop_for(Duration::from_millis(5)).await;
+        }
+        t.vt.run_production_loop_for(Duration::from_millis(20)).await;
+
+        let after_err: serde_json::Value =
+            serde_json::from_str(&eval::<String>(&t.vt.host, "return mare.json.encode(mare.ui.caps())").await).unwrap();
+        assert_eq!(after_err["da1"], json!([62, 9]), "update after listener error must apply: {after_err}");
+        assert_eq!(after_err["test_seq"], 4, "listener must run for update after failure: {after_err}");
+    })
+    .await
+}
+
 /// An `AppMsg::SetEditor` arriving while an async external editor is open must defer into
 /// `pending_editor_cmds` and apply after the editor exits instead of being clobbered, and
 /// `reacquire_terminal` while the transcript overlay is open must clear the overlay frame rather

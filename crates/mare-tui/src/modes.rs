@@ -247,6 +247,23 @@ pub fn force_leave(timeout: std::time::Duration) {
     }
 }
 
+/// Another terminal took the place of the one mare turned its modes on in: nothing mare pushed
+/// exists there, and whether it knows the kitty protocol is not known yet. Nothing is written, so
+/// what the new terminal's own programs set stays as it is; [`resume`] turns the modes on again.
+pub fn terminal_replaced() {
+    KITTY_SUPPORTED.store(false, Ordering::SeqCst);
+    if handed_off() {
+        // `leave` already took our modes off the old terminal
+        return;
+    }
+    if KITTY_PUSHED.swap(false, Ordering::SeqCst) {
+        crate::kitty_marker::popped();
+    }
+    ALT_KITTY_PUSHED.store(false, Ordering::SeqCst);
+    MODIFY_OTHER_KEYS_PUSHED.store(false, Ordering::SeqCst);
+    WAS_IN_ALT.store(IN_ALT.swap(false, Ordering::SeqCst), Ordering::SeqCst);
+}
+
 /// Back from a handoff: every mode as before (kitty re-pushed if the terminal supports it,
 /// or `modifyOtherKeys` re-enabled in tmux fallback, plus alternate screen if active).
 pub fn resume() {

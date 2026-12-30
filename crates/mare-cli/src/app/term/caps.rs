@@ -9,6 +9,17 @@ pub(super) const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 #[cfg(unix)]
 const PROBE_FLUSH_TIMEOUT: Duration = Duration::from_millis(100);
 
+/// Serializes `ui/caps` waterfall runs so listeners handle one update at a time in order,
+/// newer updates supersede in-flight results, and piled-up updates coalesce to the newest.
+#[derive(Default)]
+pub(in crate::app) struct CapsQueue {
+    /// Incremented for every published update; only a matching result may be applied.
+    seq: u64,
+    running: bool,
+    /// The newest update waiting for the current waterfall to finish.
+    pending: Option<(u64, serde_json::Value)>,
+}
+
 impl App {
     /// Terminal capabilities: static table + probe answers + the user's `terminal_caps` entries,
     /// stored for `mare.ui.caps()` and passed through the `ui/caps` waterfall.
@@ -65,18 +76,48 @@ impl App {
             }
         }
         self.apply_caps(caps.clone());
+        self.caps_queue.seq = self.caps_queue.seq.wrapping_add(1);
         if self.host.kernel.listener_count("ui/caps") > 0 {
-            let (h, tx) = (self.host.clone(), self.app_tx.clone());
-            tokio::task::spawn_local(async move {
-                let lua = h.lua();
-                let Ok(v) = mare_shared::lua::json_to_lua(lua, &caps) else { return };
-                let out = h.kernel.waterfall("ui/caps", v, mlua::MultiValue::new()).await;
-                if let Ok(j) = mare_shared::lua::lua_to_json(lua, out)
-                    && j.is_object()
-                {
-                    let _ = tx.send(AppMsg::Caps(j));
+            let seq = self.caps_queue.seq;
+            if self.caps_queue.running {
+                self.caps_queue.pending = Some((seq, caps));
+            } else {
+                self.spawn_caps_waterfall(seq, caps);
+            }
+        } else {
+            self.caps_queue.pending = None;
+        }
+    }
+
+    fn spawn_caps_waterfall(&mut self, seq: u64, caps: serde_json::Value) {
+        self.caps_queue.running = true;
+        let (h, tx) = (self.host.clone(), self.app_tx.clone());
+        tokio::task::spawn_local(async move {
+            let lua = h.lua();
+            let result = match mare_shared::lua::json_to_lua(lua, &caps) {
+                Ok(v) => {
+                    let out = h.kernel.waterfall("ui/caps", v, mlua::MultiValue::new()).await;
+                    mare_shared::lua::lua_to_json(lua, out).ok().filter(serde_json::Value::is_object)
                 }
-            });
+                Err(_) => None,
+            };
+            // Always send even on conversion or listener failure so the next pending update runs.
+            let _ = tx.send(AppMsg::Caps(seq, result));
+        });
+    }
+
+    pub(in crate::app) fn handle_caps_result(&mut self, seq: u64, caps: Option<serde_json::Value>) {
+        self.caps_queue.running = false;
+        if seq == self.caps_queue.seq
+            && let Some(caps) = caps
+        {
+            self.apply_caps(caps);
+        }
+        if !self.caps_queue.running
+            && let Some((next_seq, next_caps)) = self.caps_queue.pending.take()
+            && self.host.kernel.listener_count("ui/caps") > 0
+        {
+            self.spawn_caps_waterfall(next_seq, next_caps);
         }
     }
 
