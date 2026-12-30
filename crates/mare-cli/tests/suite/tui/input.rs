@@ -2439,18 +2439,13 @@ async fn repro_248_file_completion_stays_active_after_accepting_quoted_dir() {
         t.key(KeyCode::Tab, Modifiers::NONE);
         t.step().await;
         let after_accept = t.vt.editor_text();
+        assert_eq!(after_accept, r#"@"my dir/""#, "accepting quoted dir leaves cursor before closing quote");
         // Continue typing `ch` to complete `child.txt` inside `my dir/`.
         t.vt.type_str("ch");
-        for _ in 0..8 {
-            t.step().await;
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(
-            t.screen().contains("child.txt"),
-            "file completion lost quoted directory context after accepting {after_accept:?}; editor={:?}, screen:\n{}",
-            t.vt.editor_text(),
-            t.screen()
-        );
+        // Wait for the reply computed for `ch`: the directory popup opened by Tab already lists
+        // `child.txt` alongside `@"my dir/"`, so wait until the directory item is replaced.
+        t.until("child file completion inside quoted dir", |s| s.contains("child.txt") && !s.contains(r#"@"my dir/""#))
+            .await;
         // Accepting the child completion replaces the quoted token cleanly without leaving a stray quote.
         t.key(KeyCode::Tab, Modifiers::NONE);
         t.step().await;
@@ -3668,8 +3663,10 @@ async fn at_completion_handles_paths_with_double_and_both_quotes_and_renders_cle
             "accepting directory quotes path and leaves cursor inside quotes"
         );
         t.vt.type_str("a");
+        // Wait for the reply computed for `a`: the directory popup opened by Tab already lists the
+        // file alongside `@"emoji 🚀 dir/"`, so wait until the directory item is replaced.
         t.until("dq file inside dir switches completion to single quotes", |s| {
-            s.contains("emoji 🚀 dir/a \"dq\" (x).ts")
+            s.contains("emoji 🚀 dir/a \"dq\" (x).ts") && !s.contains(r#"@"emoji 🚀 dir/""#)
         })
         .await;
         t.key(KeyCode::Tab, Modifiers::NONE);
