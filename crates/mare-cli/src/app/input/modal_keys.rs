@@ -83,6 +83,9 @@ impl App {
 
     fn handle_help_key(&mut self, key: KeyEvent) -> bool {
         let ks = key_to_string(&key);
+        if self.key_selects_action(&["help"], &ks, "detach") {
+            return self.dispatch_bindings_stops(&["help"], &ks, false);
+        }
         let modified_text = super::keys::modified_text_char(&key).is_some();
         if modified_text
             && (self.dispatch_bindings_stops(&["text"], &ks, false)

@@ -171,7 +171,45 @@ fn surface_queries_blocks_widgets_status_overlay_and_transcript() {
     assert!(rx.try_recv().is_ok());
 
     *shared.detach_name.write().unwrap() = Some("proj-1a2b".into());
-    lua.load(r#"assert(mare.ui.detachable() == "proj-1a2b")"#).exec().unwrap();
+    lua.load(
+        r#"
+        assert(mare.ui.detachable() == "proj-1a2b")
+        assert(mare.ui.attach_command() == "mare bg attach proj-1a2b")
+        local ok, err = mare.ui.detach_terminal()
+        assert(ok == false and err == "not attached", tostring(ok) .. "," .. tostring(err))
+    "#,
+    )
+    .exec()
+    .unwrap();
+    shared.detach_attached.store(true, Ordering::Release);
+    lua.load(
+        r#"
+        local ok, err = mare.ui.detach_terminal()
+        assert(ok == true and err == nil, tostring(ok) .. "," .. tostring(err))
+    "#,
+    )
+    .exec()
+    .unwrap();
+    let mut saw_detach = false;
+    while let Ok(cmd) = rx.try_recv() {
+        if matches!(cmd, UiCmd::DetachTerminal) {
+            saw_detach = true;
+        }
+    }
+    assert!(saw_detach, "detach_terminal must emit UiCmd::DetachTerminal");
+    *shared.detach_name.write().unwrap() = Some("-my 'proj'".into());
+    lua.load(r#"assert(mare.ui.attach_command() == [[mare bg attach -- '-my '\''proj'\''']])"#).exec().unwrap();
+    *shared.detach_name.write().unwrap() = None;
+    shared.detach_attached.store(false, Ordering::Release);
+    lua.load(
+        r#"
+        assert(mare.ui.attach_command() == nil)
+        local ok, err = mare.ui.detach_terminal()
+        assert(ok == false and err == "not detachable", tostring(ok) .. "," .. tostring(err))
+    "#,
+    )
+    .exec()
+    .unwrap();
 
     // Focused + notify_os only_unfocused + headless fallback branches
     shared.focus_known.store(true, Ordering::Relaxed);

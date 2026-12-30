@@ -13,10 +13,12 @@ impl App {
         match event {
             TerminalEvent::Detached => {
                 self.detached = true;
+                self.ui.detach_attached.store(false, std::sync::atomic::Ordering::Release);
                 self.attach_pending = false;
             }
             TerminalEvent::Attached => {
                 self.detached = false;
+                self.ui.detach_attached.store(true, std::sync::atomic::Ordering::Release);
                 // before the check: an editor's return must not turn on what only the old
                 // terminal knew
                 mare_tui::modes::terminal_replaced();
@@ -63,5 +65,6 @@ impl App {
         mare_tui::out::wait_idle(LAST_FRAME_WAIT);
         crate::detach::detach();
         self.detached = true;
+        self.ui.detach_attached.store(false, std::sync::atomic::Ordering::Release);
     }
 }

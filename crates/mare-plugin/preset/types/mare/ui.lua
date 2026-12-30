@@ -657,13 +657,21 @@ function ui.clear() end
 ---@param opts? {force?: boolean}
 function ui.exit(opts) end
 --- While on, a user's exit (quit keys, /exit) emits `app/exit-requested` instead of quitting;
---- the guard's owner calls `ui.exit{ force = true }` once confirmed (the jobs plugin does this
---- while background jobs, subagents or workflow runs are running).
+--- the guard's owner calls `ui.exit{ force = true }` once confirmed (the exit plugin does this
+--- for the whole process).
 ---@param on boolean
 function ui.exit_guard(on) end
 --- The name `mare bg attach` uses for this session in a detachable worker, or nil otherwise.
 ---@return string|nil
 function ui.detachable() end
+--- The exact shell-quoted `mare bg attach` command for this session in a detachable worker, or nil otherwise.
+---@return string|nil
+function ui.attach_command() end
+--- Release the terminal of a detachable session; the session keeps running.
+--- Returns `true`, or `false` and `"not detachable"` / `"not attached"`.
+---@return boolean ok
+---@return string|nil err
+function ui.detach_terminal() end
 ---@param node mare.Node
 ---@param width? integer
 ---@return string

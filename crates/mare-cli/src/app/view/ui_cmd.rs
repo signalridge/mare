@@ -154,6 +154,11 @@ impl App {
             UiCmd::Exit => self.request_quit(),
             UiCmd::ExitForce => self.quit = true,
             UiCmd::ExitGuard { on } => self.exit_guard = on,
+            UiCmd::DetachTerminal => {
+                if crate::detach::is_worker() && !self.detached {
+                    self.detach_terminal();
+                }
+            }
             UiCmd::Layout(cfg) => {
                 self.layout = cfg;
                 self.tasks_dock_clip = None;

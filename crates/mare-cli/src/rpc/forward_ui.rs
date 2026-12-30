@@ -1,13 +1,11 @@
 //! `mare.ui.*` forwarded to the host while connected, restored on disconnect.
 
+use mare_binding::ui_wire::encode_node_or_string_json;
+use mare_shared::cancel::cancel_or_pending;
 use mlua::LuaSerdeExt;
 use std::cell::Cell;
 
-use mare_binding::ui_wire::encode_node_or_string_json;
-use mare_shared::cancel::cancel_or_pending;
-
 use super::*;
-
 mod editor_config;
 
 #[derive(Default)]
@@ -1407,6 +1405,7 @@ mod tests {
             | UiCmd::Exit
             | UiCmd::ExitForce
             | UiCmd::ExitGuard { .. }
+            | UiCmd::DetachTerminal
             | UiCmd::Layout(_) => RpcUiBoundary::LocalTuiOnly,
         }
     }
@@ -1432,6 +1431,7 @@ mod tests {
             RpcUiBoundary::SessionProjection("ui/print")
         );
         assert_eq!(classify_ui_cmd(&UiCmd::ThemeChanged), RpcUiBoundary::LocalTuiOnly);
+        assert_eq!(classify_ui_cmd(&UiCmd::DetachTerminal), RpcUiBoundary::LocalTuiOnly);
         for key in ["confirm", "questions", "select", "input", "editor"] {
             assert!(FORWARDED_UI_KEYS.contains(&key), "{key}");
         }
