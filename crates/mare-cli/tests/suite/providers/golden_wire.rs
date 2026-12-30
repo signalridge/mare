@@ -1226,11 +1226,12 @@ mare.provider("tuned-ant", {{
     .await
 }
 
-/// Issue #90: China-region and global presets (`kimi`, `kimi-cn`, `kimi-code`, `kimi-code-global`,
-/// `minimax`, `minimax-cn`, `zai`, `zhipu-cn`, and `xai`) register as independent built-in providers with
-/// distinct endpoints and `models_dev` IDs, preserving `kimi-code`'s existing `.com` endpoint and
-/// hydrating offline from the merged bundled `models_dev.json.gz` snapshot (retaining both
-/// regional providers and `reasoning_options` effort metadata).
+/// Issue #90: China-region, coding-plan, and global presets (`kimi`, `kimi-cn`, `kimi-code`,
+/// `kimi-code-global`, `minimax`, `minimax-cn`, `zai`, `zhipu-cn`, `zai-coding-plan`,
+/// `zhipuai-coding-plan`, and `xai`) register as independent built-in providers with distinct
+/// endpoints and `models_dev` IDs, preserving `kimi-code`'s existing `.com` endpoint and hydrating
+/// offline from the merged bundled `models_dev.json.gz` snapshot (retaining regional/plan
+/// providers and `reasoning_options` effort metadata).
 #[tokio::test]
 async fn china_region_presets_register_independently_with_bundled_models_dev_hydration() {
     local(async {
@@ -1248,7 +1249,7 @@ async fn china_region_presets_register_independently_with_bundled_models_dev_hyd
             &h,
             r#"
             local out = {}
-            local cases = { "kimi", "kimi-cn", "kimi-code", "kimi-code-global", "minimax", "minimax-cn", "zai", "zhipu-cn", "xai" }
+            local cases = { "kimi", "kimi-cn", "kimi-code", "kimi-code-global", "minimax", "minimax-cn", "zai", "zhipu-cn", "zai-coding-plan", "zhipuai-coding-plan", "xai" }
             for _, pid in ipairs(cases) do
               local p = assert(LLM:provider(pid), "missing preset " .. pid)
               local ref = pid .. "/" .. tostring(p.default_model)
@@ -1313,6 +1314,16 @@ async fn china_region_presets_register_independently_with_bundled_models_dev_hyd
             ),
             ("zai", "zai", "https://api.z.ai/api/paas/v4", false, "glm-5.4", 1_000_000, 131_072),
             ("zhipu-cn", "zhipuai", "https://open.bigmodel.cn/api/paas/v4", true, "glm-5.4", 1_000_000, 131_072),
+            ("zai-coding-plan", "zai-coding-plan", "https://api.z.ai/api/coding/paas/v4", false, "glm-5.4", 1_000_000, 131_072),
+            (
+                "zhipuai-coding-plan",
+                "zhipuai-coding-plan",
+                "https://open.bigmodel.cn/api/coding/paas/v4",
+                true,
+                "glm-5.4",
+                1_000_000,
+                131_072,
+            ),
             // models.dev lists xAI output == context, which is no output limit: the fallback applies
             ("xai", "xai", "https://api.x.ai/v1", true, "grok-4.7", 500_000, 16_384),
         ];

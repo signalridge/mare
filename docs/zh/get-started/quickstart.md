@@ -14,7 +14,8 @@ mare 需要一个模型 provider。下面列出常用的内置 provider，完整
 | `opencode-go` | API 密钥 | `OPENCODE_API_KEY` |
 | `deepseek` | API 密钥 | `DEEPSEEK_API_KEY` |
 | `kimi` | API 密钥 | `MOONSHOT_API_KEY` |
-| `kimi-code` | API 密钥 | `KIMI_API_KEY` |
+| `kimi-code` | API 密钥（订阅计划） | `KIMI_API_KEY` |
+| `zai-coding-plan` | API 密钥（订阅计划） | `ZAI_API_KEY` |
 | `xai` | API 密钥 | `XAI_API_KEY` |
 | `openrouter` | API 密钥 | `OPENROUTER_API_KEY` |
 | `ollama` | 本地服务（`http://localhost:11434/v1`），默认无需密钥 | — |

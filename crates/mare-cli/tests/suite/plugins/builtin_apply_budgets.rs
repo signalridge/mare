@@ -47,7 +47,7 @@ const BUILTIN_APPLY_REQUIRE_CAPS: &[(&str, u32)] = &[
     ("provider-anthropic", 0),
     ("provider-google", 0),
     ("provider-openai", 2),
-    ("provider-openai-compat", 1),
+    ("provider-openai-compat", 2),
     ("provider-opencode-go", 1),
     ("query", 0),
     ("query-disk", 0),

@@ -1263,3 +1263,87 @@ async fn google_stream_retains_prompt_and_cache_usage_across_sparse_final_usage_
     })
     .await
 }
+
+/// Coding-plan presets (`plan = true`) mark stream responses with `subscription = true` so
+/// `llm/usage` carries `subscription = true` and `usage:cost_text()` returns
+/// `"subscription, not billed"`, while a non-plan sibling (`zai`) stays priced.
+#[tokio::test]
+async fn coding_plan_presets_mark_usage_as_subscription_while_siblings_stay_priced() {
+    local(async {
+        let server = MockServer::start().await;
+        let base = &server.base;
+        let with_usage = compat_events(&[
+            compat_text("ok"),
+            compat_stop(),
+            json!({ "choices": [], "usage": { "prompt_tokens": 100_000, "completion_tokens": 10_000 } }),
+        ]);
+
+        let cases = [
+            ("zai-coding-plan", "glm-5.4", true),
+            ("zhipuai-coding-plan", "glm-5.4", true),
+            ("kimi-code", "kimi-for-coding", true),
+            ("zai", "glm-5.4", false),
+        ];
+        for (pid, _, _) in cases {
+            server.route(&format!("/{pid}"), vec![Resp::sse(with_usage.clone())]);
+        }
+
+        for (pid, model, expect_plan) in cases {
+            let mut env = TestEnv::new().await;
+            env.set_var("ZAI_API_KEY", "test-zai");
+            env.set_var("ZHIPU_API_KEY", "test-zhipu");
+            env.set_var("KIMI_API_KEY", "test-kimi");
+            let h = env
+                .host()
+                .builtins(&["usage"])
+                .config(json!({
+                    "providers": {
+                        pid: { "base_url": format!("{base}/{pid}") },
+                    },
+                    "plugins": { "llm": { "retries": 0 } },
+                }))
+                .no_session()
+                .build()
+                .await;
+            expose(&h);
+            global(&h, "LLM", h.service_table("llm").unwrap());
+            global(&h, "USAGE", h.service_table("usage").unwrap());
+            exec(
+                &h,
+                r#"
+                USAGE_EVENTS = {}
+                C.cordis:on("llm/usage", function(ev)
+                    USAGE_EVENTS[#USAGE_EVENTS + 1] = ev
+                end)
+                "#,
+            )
+            .await;
+
+            let msg = ask(&h, &format!("{pid}/{model}")).await;
+            assert_eq!(text_of(&msg), "ok", "{pid}: {msg}");
+            if expect_plan {
+                assert_eq!(msg["subscription"], true, "{pid}: message must carry subscription=true: {msg}");
+            } else {
+                assert_ne!(msg["subscription"], true, "{pid}: non-plan message must not be marked subscription: {msg}");
+            }
+
+            let (sub_count, sub_flag, cost_text): (i64, bool, String) = eval(
+                &h,
+                "return #USAGE_EVENTS, (USAGE_EVENTS[1] and USAGE_EVENTS[1].subscription == true) or false, USAGE:cost_text()",
+            )
+            .await;
+            assert_eq!(sub_count, 1, "{pid}: expected one llm/usage event");
+            assert_eq!(sub_flag, expect_plan, "{pid}: unexpected llm/usage subscription flag");
+            if expect_plan {
+                assert_eq!(cost_text, "subscription, not billed", "{pid}: unexpected cost_text");
+            } else {
+                assert!(
+                    cost_text.starts_with('$') && !cost_text.contains("subscription"),
+                    "{pid}: non-plan sibling must remain priced, got {cost_text:?}"
+                );
+            }
+            h.shutdown().await;
+        }
+    })
+    .await
+}

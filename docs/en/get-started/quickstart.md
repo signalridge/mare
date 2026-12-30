@@ -14,7 +14,8 @@ mare needs one model provider. Common built-in providers are listed below; see [
 | `opencode-go` | API key | `OPENCODE_API_KEY` |
 | `deepseek` | API key | `DEEPSEEK_API_KEY` |
 | `kimi` | API key | `MOONSHOT_API_KEY` |
-| `kimi-code` | API key | `KIMI_API_KEY` |
+| `kimi-code` | API key (coding plan) | `KIMI_API_KEY` |
+| `zai-coding-plan` | API key (coding plan) | `ZAI_API_KEY` |
 | `xai` | API key | `XAI_API_KEY` |
 | `openrouter` | API key | `OPENROUTER_API_KEY` |
 | `ollama` | Local server (`http://localhost:11434/v1`); no key required by default | — |
