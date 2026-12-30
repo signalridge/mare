@@ -389,7 +389,7 @@ return function(D, projection)
 						schema = schema_fingerprint,
 						access = access.evaluate(def, frozen.arguments, call_cwd(def, frozen.arguments), remote_target),
 						command = current_command,
-						target = target_pin and target_mod.pin(target_mod.active_binding(D.svc.environments)) or nil,
+						target = target_pin and target_mod.active_pin(D.svc.environments) or nil,
 					}
 					return snapshot_hash(cur) == snap.hash
 						and registry[call.name] == def
@@ -789,22 +789,17 @@ return function(D, projection)
 						then
 							a.decision, a.amendment = "allow", nil
 						end
-						-- No reusable approval or persistent rule is recorded for a snapshot whose
-						-- path identity, declaration or policy changed during the answer.
 						if
 							granted(a.decision)
 							and not snapshot_current(a.decision == "allow_amend" and a.amendment or nil)
 						then
 							req_opts.resolved = true
-							emit_approval_resolved(
-								approval_id,
-								frozen,
-								{ call = frozen, decision = "deny", source = "policy" }
-							)
-							ctx.bus:emit("tool/snapshot-void", {
-								call = { id = frozen.id, name = frozen.name },
-								reason = "the call changed before it ran",
-							})
+							local ev = { call = frozen, decision = "deny", source = "policy" }
+							emit_approval_resolved(approval_id, frozen, ev)
+							local ref = target_mod.env_changed_or_void(ctx, frozen, target_pin, D.svc.environments)
+							if ref then
+								return "return", ref, frozen
+							end
 							return "retry"
 						end
 						local approval_event = {
@@ -980,11 +975,10 @@ return function(D, projection)
 					},
 						frozen
 				end
-				-- something changed while voting / waiting for approval: start over from the rewrite
-				ctx.bus:emit(
-					"tool/snapshot-void",
-					{ call = { id = frozen.id, name = frozen.name }, reason = "the call changed before it ran" }
-				)
+				local ref = target_mod.env_changed_or_void(ctx, frozen, target_pin, D.svc.environments)
+				if ref then
+					return ref, frozen
+				end
 			end
 			::retry::
 		end

@@ -27,15 +27,21 @@ return function(D)
 			return ("\\x%02x"):format(string.byte(ch))
 		end))
 	end
+	local function env_binding()
+		local envs = D.svc and D.svc.environments
+		return envs and envs.child_binding and envs:child_binding() or nil
+	end
 	local function shell_preview(a, call_cwd)
 		local cmd = type(a) == "table" and type(a.command) == "string" and a.command or ""
+		local b = env_binding()
 		local cwd = (type(call_cwd) == "string" and call_cwd ~= "") and call_cwd or resolve_workdir(a)
+		local display_cwd = (b and type(cwd) == "string" and cwd ~= "") and (b.env_id .. ":" .. cwd) or cwd
 		local items = {}
-		if type(cwd) == "string" and cwd ~= "" then
+		if type(display_cwd) == "string" and display_cwd ~= "" then
 			items[#items + 1] = ui.Paragraph(
 				ui.Line({
 					ui.Span("cwd: "):hl("MareMuted"),
-					ui.Span(visible_control(cwd)):hl("MareTitle"),
+					ui.Span(visible_control(display_cwd)):hl("MareTitle"),
 				}),
 				{ hard_wrap = true }
 			)
@@ -48,7 +54,7 @@ return function(D)
 			return nil
 		end
 		local node = ui.Lines(items)
-		if type(cwd) == "string" and cwd ~= "" then
+		if type(display_cwd) == "string" and display_cwd ~= "" then
 			node.includes_cwd = true
 		end
 		return node
@@ -246,16 +252,18 @@ return function(D)
 				param_order = { "description", "command", "workdir", "timeout_ms", "run_in_background", "tty", "stdin" },
 				side_effect = "external",
 				idempotent = false,
+				target = { "proc" },
 				command_tool = true,
 				command = { shell = "bash", arg = "command" },
 				snippet = "Execute shell commands (rg, fd, builds, tests, git, etc.)",
 				guidelines = function()
+					local b = env_binding()
 					local g = {
 						"Use bash for running builds, tests, or git, and for searching files with rg or fd unless a"
 							.. " dedicated file-search tool (such as grep or find) is listed; use read and ls instead"
 							.. " of cat, sed, or raw ls. If you already know a file path, call read directly.",
 					}
-					if jobs_active then
+					if jobs_active and not b then
 						g[#g + 1] = "Use run_in_background for long-running commands (servers, watchers, long builds);"
 							.. " you are notified when they finish. Do not busy-wait with shell sleep to poll background"
 							.. " jobs; use job_output with wait = true or until when blocked."
@@ -263,6 +271,23 @@ return function(D)
 					return g
 				end,
 				description = function()
+					local b = env_binding()
+					if b then
+						local head = ("Execute a bash command on remote environment %s (not sandboxed yet). "):format(
+							b.env_id
+						)
+						return head
+							.. "Each call starts a new shell in the environment's working directory; cd and variables do not carry over — use workdir."
+							.. " Before destructive commands (rm, mv, overwrite), verify the concrete target path and guard variables (e.g. ${VAR:?})."
+							.. " Returns stdout and stderr, truncated to "
+							.. MAX_LINES
+							.. " lines or 50KB (head and tail kept). Optional timeout_ms (default "
+							.. cfg.bash_timeout_ms
+							.. ", max "
+							.. cfg.bash_max_timeout_ms
+							.. "); a command still running then is terminated."
+							.. " run_in_background, stdin, tty, timeout-to-background and persistent shell are not available on a remote environment yet."
+					end
 					local state = "Each call starts a new shell in the session's starting directory; cd and"
 						.. " variables do not carry over — use workdir."
 					if cfg.shell_session == "persistent" then
@@ -308,6 +333,9 @@ return function(D)
 					return ("Bash(%s)"):format(c)
 				end,
 				execute = function(a, t)
+					if t and t.target and not t.target:is_local() then
+						return D.bash_run.bash_remote(with_workdir(a, t.cwd), t)
+					end
 					return bash_with_cwd(a, t, function(a2, t2)
 						local J = D.svc.jobs
 						if J then

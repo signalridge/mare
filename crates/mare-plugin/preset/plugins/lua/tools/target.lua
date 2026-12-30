@@ -76,14 +76,17 @@ function M.unsupported_error(tool_name, binding)
 end
 
 --- Build a target pin `{id, generation, cwd}` for snapshot hashing and approval re-checks.
-function M.pin(binding)
+function M.pin(binding, envs)
 	if binding == nil then
 		return nil
 	end
+	local cur = (envs and envs.current) and envs:current() or nil
 	return {
 		id = binding.env_id,
 		generation = binding.fingerprint,
 		cwd = binding.cwd,
+		missing = (cur and cur.missing == true) or nil,
+		changed = (cur and cur.changed == true) or nil,
 	}
 end
 
@@ -95,7 +98,54 @@ function M.same_pin(a, b)
 	if type(a) ~= "table" or type(b) ~= "table" then
 		return false
 	end
-	return a.id == b.id and a.generation == b.generation and a.cwd == b.cwd
+	return a.id == b.id
+		and a.generation == b.generation
+		and a.cwd == b.cwd
+		and (a.missing == true) == (b.missing == true)
+		and (a.changed == true) == (b.changed == true)
+end
+
+--- Return a target pin for the currently active binding in `envs`, or nil when local.
+function M.active_pin(envs)
+	return M.pin(M.active_binding(envs), envs)
+end
+
+--- Return an ENV_CHANGED (or ENV_NOT_DECLARED) refusal when the active binding drifted from `target_pin`.
+function M.check_pin_changed(target_pin, envs)
+	if not target_pin then
+		return nil
+	end
+	local cur_pin = M.active_pin(envs)
+	if M.same_pin(target_pin, cur_pin) then
+		return nil
+	end
+	if cur_pin and cur_pin.missing == true then
+		return {
+			content = M.format_env_error(target_pin.id, nil, "ENV_NOT_DECLARED"),
+			is_error = true,
+			error_code = "ENV_NOT_DECLARED",
+			refused = true,
+		}
+	end
+	return {
+		content = M.format_env_error(target_pin.id, nil, "ENV_CHANGED"),
+		is_error = true,
+		error_code = "ENV_CHANGED",
+		refused = true,
+	}
+end
+
+--- Return an ENV_CHANGED (or ENV_NOT_DECLARED) refusal when drifted; otherwise emit `tool/snapshot-void`.
+function M.env_changed_or_void(ctx, frozen, target_pin, envs)
+	local refusal = M.check_pin_changed(target_pin, envs)
+	if refusal then
+		return refusal
+	end
+	ctx.bus:emit("tool/snapshot-void", {
+		call = { id = frozen.id, name = frozen.name },
+		reason = "the call changed before it ran",
+	})
+	return nil
 end
 
 --- Resolve the effective working directory for a tool call.
@@ -202,7 +252,7 @@ function M.prepare_guard(envs, def, call_name, info, cancel)
 			info.unconfined = true
 			info.environment = binding.env_id
 		end
-		return nil, target, M.pin(binding)
+		return nil, target, M.pin(binding, envs)
 	end
 	return nil, nil, nil
 end

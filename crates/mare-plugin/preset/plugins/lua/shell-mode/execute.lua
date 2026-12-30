@@ -69,12 +69,13 @@ return function(ctx, cfg, running, mark_end, retained)
 		end
 	end
 
-	local function show(cmd, out, code, private, owner, is_current)
+	local function show(cmd, out, code, private, owner, is_current, env_id)
 		if not U.connected() then
 			io.stderr:write(out, "\n")
 			return true
 		end
-		-- Shell mode: the command shows as "! cmd", output hangs below it
+		-- Shell mode: the command shows as "! cmd" (or "! [env] cmd" remotely), output hangs below it
+		local prefix = env_id and ((private and "!! [%s] " or "! [%s] "):format(env_id)) or (private and "!! " or "! ")
 		local text = string.gsub(out, "%s+$", "")
 		local empty_fail = text == "" and code ~= nil and code ~= 0
 		if text == "" then
@@ -82,7 +83,7 @@ return function(ctx, cfg, running, mark_end, retained)
 		end
 		local head = ui.Paragraph(
 			ui.Line({
-				ui.Span(private and "!! " or "! "):hl(code == 0 and "MareAccent" or "MareError"),
+				ui.Span(prefix):hl(code == 0 and "MareAccent" or "MareError"),
 				ui.Span(cmd):hl("MareToolName"),
 				ui.Span((not empty_fail and code ~= nil and code > 0) and (" (exit %d)"):format(code) or "")
 					:hl("MareError"),
@@ -138,11 +139,101 @@ return function(ctx, cfg, running, mark_end, retained)
 		return true
 	end
 
+	local function format_remote_err(id, err, code)
+		if code == "ENV_LOST" then
+			return ("The connection to %s dropped while this call was running, so it may or may not have taken effect. Check its result on %s before repeating it."):format(
+				id,
+				id
+			)
+		elseif code == "ENV_NOT_DECLARED" then
+			return ("This session is bound to %s, which is no longer configured. Tell the user."):format(id)
+		elseif code == "ENV_CHANGED" then
+			return ("%s's configuration changed. Run the command again."):format(id)
+		elseif code == "ENV_EXECUTOR_MISSING" then
+			return ("mare could not be started on %s (%s)."):format(id, tostring(err or "executor missing"))
+		end
+		return ("Could not reach %s: %s. The command did not run."):format(id, tostring(err or "connection failed"))
+	end
+
 	-- `tok` is registered by the caller before "Running …" is shown: an Esc as soon as that
 	-- line appears must find the command abortable (and be consumed, not half a double-Esc)
 	---@param cmd string
 	---@param tok mare.Token
-	local function run(cmd, tok)
+	local function run(cmd, tok, env_svc, env_binding)
+		if env_binding then
+			local id = env_binding.env_id
+			local function finish(msg, code)
+				running[tok] = nil
+				mark_end()
+				return msg, code
+			end
+			if tok:is_cancelled() then
+				return finish("[command aborted]", -1)
+			end
+			if not (env_svc and env_svc.resolve) then
+				return finish(format_remote_err(id, nil, "ENV_NOT_DECLARED"), -1)
+			end
+			local target, rerr, rcode = env_svc:resolve(nil, tok)
+			if not target then
+				if rcode == "CANCELLED" or tok:is_cancelled() then
+					return finish("[command aborted]", -1)
+				end
+				return finish(tostring(rerr or format_remote_err(id, rerr, rcode)), -1)
+			end
+			local sh, serr, scode = target.proc.shell({ login = true })
+			if not sh then
+				if type(scode) == "string" and scode:sub(1, 4) == "ENV_" then
+					return finish(format_remote_err(id, serr, scode), -1)
+				end
+				return finish(("No shell available on %s: %s"):format(id, tostring(serr or "unknown error")), -1)
+			end
+			local args = {}
+			for i, v in ipairs(sh.args or {}) do
+				args[i] = v
+			end
+			args[#args + 1] = "--"
+			args[#args + 1] = cmd
+			local remote_env = {
+				TERM = "dumb",
+				PAGER = "cat",
+				GIT_PAGER = "cat",
+				GH_PAGER = "cat",
+				NO_COLOR = "1",
+				MARE_CWD = env_binding.cwd,
+			}
+			local okr, r, err, code = pcall(target.proc.run, {
+				cmd = sh.path,
+				args = args,
+				cwd = env_binding.cwd,
+				stderr = "merge",
+				timeout_ms = cfg.timeout_ms,
+				env = remote_env,
+				cancel = tok,
+			})
+			running[tok] = nil
+			mark_end()
+			if not okr then
+				return tostring(r), -1
+			end
+			if not r then
+				if type(code) == "string" and code:sub(1, 4) == "ENV_" then
+					return format_remote_err(id, err, code), -1
+				end
+				return ("Could not run command on %s: %s"):format(id, tostring(err or "unknown error")), -1
+			end
+			local out = mare.text.sanitize(r.stdout or "")
+			if r.timed_out then
+				out = out .. "\n[command timed out]"
+			elseif r.cancelled then
+				out = out .. "\n[command aborted]"
+			elseif r.code == nil and r.signal ~= nil then
+				out = out .. ("\n[command killed by signal %d]"):format(r.signal)
+			end
+			if r.stop_unconfirmed then
+				out = out .. "\n[stop_unconfirmed: the remote process tree could not be confirmed stopped]"
+			end
+			return out, r.code or -1
+		end
 		local ok, prog, args, input, senv = pcall(ctx.tools.shell_command, ctx.tools, cmd)
 		if not ok then
 			running[tok] = nil

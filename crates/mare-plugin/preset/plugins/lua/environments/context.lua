@@ -297,7 +297,7 @@ return function(state, ensure_declare, _ensure_binding)
 			)
 			return table.concat(lines, "\n")
 		end
-		lines[#lines + 1] = ("Files read by target-aware tools in this session live on %s, not on the user's machine."):format(
+		lines[#lines + 1] = ("Files and commands run by target-aware tools in this session live on %s, not on the user's machine."):format(
 			b.id
 		)
 		local target_tools = target_aware_tool_names()
@@ -305,7 +305,7 @@ return function(state, ensure_declare, _ensure_binding)
 			lines[#lines + 1] = ("These tools act on %s: %s."):format(b.id, table.concat(target_tools, ", "))
 		end
 		lines[#lines + 1] = "Local-machine tools are hidden in this session."
-		lines[#lines + 1] = ("Web, MCP, @path, /add-dir, instructions and skills still use the user's machine today; !cmd is disabled while bound to %s."):format(
+		lines[#lines + 1] = ("Web, MCP, @path, /add-dir, instructions and skills still use the user's machine today; bash and !cmd run on %s without a sandbox (foreground only)."):format(
 			b.id
 		)
 		lines[#lines + 1] = ("Working directory on %s: %s"):format(b.id, b.cwd)

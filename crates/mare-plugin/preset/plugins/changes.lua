@@ -25,7 +25,7 @@ return {
 	apply = function(ctx, cfg)
 		ctx:on("pipeline/tool-dispatching", function(ev)
 			local name = ev and ev.call and ev.call.name
-			if name == "bash" or name == "powershell" or name == "shell" then
+			if (name == "bash" or name == "powershell" or name == "shell") and ev.call.target == nil then
 				mare.snapshot.mark_shell()
 			end
 		end)
