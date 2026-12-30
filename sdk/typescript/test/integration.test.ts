@@ -1,0 +1,205 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { Mare, UsageError, type ApprovalRequestParams } from "../src/index.js";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+// Compiled tests run from sdk/typescript/dist-test/test/.
+const DEFAULT_MARE_BIN = resolve(
+  HERE,
+  "../../../../target/debug",
+  process.platform === "win32" ? "mare.exe" : "mare",
+);
+
+function resolveTestMareBin(): string {
+  const bin = process.env.MARE_BIN || DEFAULT_MARE_BIN;
+  if (!existsSync(bin)) {
+    throw new Error(
+      `mare binary not found at ${bin}; build it with 'cargo build -p mare-cli --bin mare' or set MARE_BIN`,
+    );
+  }
+  return bin;
+}
+
+function makeTempDir(prefix: string): string {
+  const base = process.env.MARE_TMPDIR || process.env.TMPDIR || tmpdir();
+  return mkdtempSync(join(base, prefix));
+}
+
+async function withFauxEnv(
+  turns: unknown[],
+  fn: (ctx: { mareBin: string; home: string; cwd: string; env: Record<string, string | undefined> }) => Promise<void>,
+): Promise<void> {
+  const dir = makeTempDir("mare-sdk-it-");
+  const home = join(dir, "home");
+  const cwd = join(dir, "work");
+  const scriptPath = join(dir, "faux.json");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  writeFileSync(scriptPath, JSON.stringify(turns), "utf8");
+
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    MARE_HOME: home,
+    MARE_TEST_OFFLINE: "1",
+    MARE_FAUX_SCRIPT: scriptPath,
+  };
+  try {
+    await fn({ mareBin: resolveTestMareBin(), home, cwd, env });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe("mare binary integration (faux model)", () => {
+  it("spawns mare, runs a text prompt, and reserves events.subscribe", async () => {
+    await withFauxEnv([{ text: "pong from faux" }], async ({ mareBin, home, cwd, env }) => {
+      await using mare = await Mare.spawn({
+        mareBin,
+        home,
+        cwd,
+        env,
+        model: "faux/echo",
+        persist: false,
+        args: ["--clean"],
+      });
+
+      assert.equal(mare.supports("agent.prompt"), true);
+      await assert.rejects(mare.call("events.subscribe", {}), UsageError);
+
+      const sessions = await mare.call("session.list", {});
+      assert.ok(Array.isArray(sessions.data));
+
+      const session = await mare.startSession({ name: "it-text" });
+      const result = await session.run("ping");
+      assert.equal(result.status, "completed");
+      assert.equal(result.text, "pong from faux");
+    });
+  });
+
+  it("returns structured and parsed output on valid JSON and skips parse on invalid_output", async () => {
+    const schema = {
+      type: "object",
+      required: ["answer"],
+      properties: { answer: { type: "number" } },
+      additionalProperties: false,
+    };
+
+    await withFauxEnv(
+      [{ text: '{"answer": 42}' }, { text: '{"answer": "wrong-type"}' }],
+      async ({ mareBin, home, cwd, env }) => {
+        await using mare = await Mare.spawn({
+          mareBin,
+          home,
+          cwd,
+          env,
+          model: "faux/echo",
+          persist: false,
+          args: ["--clean"],
+        });
+
+        const session = await mare.startSession({ name: "it-structured" });
+        let parseCalls = 0;
+
+        const ok = await session.run("give 42", {
+          outputSchema: schema,
+          parse: (v) => {
+            parseCalls += 1;
+            return (v as { answer: number }).answer;
+          },
+        });
+        assert.equal(ok.status, "completed");
+        assert.deepEqual(ok.structured, { answer: 42 });
+        assert.equal(ok.parsed, 42);
+        assert.equal(parseCalls, 1);
+
+        const bad = await session.run("give wrong", {
+          outputSchema: schema,
+          parse: () => {
+            parseCalls += 1;
+            return -1;
+          },
+        });
+        assert.equal(bad.status, "failed");
+        assert.equal(bad.error_kind, "invalid_output");
+        assert.equal(bad.parsed, undefined);
+        assert.equal(parseCalls, 1);
+      },
+    );
+  });
+
+  it("routes approval.request to onApproval for allow and deny round trips", async () => {
+    const seen: ApprovalRequestParams[] = [];
+    let allowedMarker = "";
+    let deniedMarker = "";
+    await withFauxEnv(
+      [
+        {
+          tool_calls: [
+            {
+              name: "bash",
+              arguments: {
+                command: "touch allowed.txt",
+                sandbox_permissions: "all",
+                justification: "test allow approval",
+              },
+            },
+          ],
+        },
+        { text: "after allow" },
+        {
+          tool_calls: [
+            {
+              name: "bash",
+              arguments: {
+                command: "touch denied.txt",
+                sandbox_permissions: "all",
+                justification: "test deny approval",
+              },
+            },
+          ],
+        },
+        { text: "after deny" },
+      ],
+      async ({ mareBin, home, cwd, env }) => {
+        allowedMarker = join(cwd, "allowed.txt");
+        deniedMarker = join(cwd, "denied.txt");
+        let nextDecision: "allow" | "deny" = "allow";
+        await using mare = await Mare.spawn({
+          mareBin,
+          home,
+          cwd,
+          env,
+          model: "faux/echo",
+          permission: "read-only",
+          approvalPolicy: "ask",
+          persist: false,
+          args: ["--clean"],
+          onApproval: async (req) => {
+            seen.push(req);
+            return { decision: nextDecision };
+          },
+        });
+
+        const session = await mare.startSession({ name: "it-approval" });
+        const allowed = await session.run("run allow");
+        assert.equal(allowed.status, "completed");
+        assert.equal(allowed.text, "after allow");
+        assert.equal(existsSync(allowedMarker), true);
+
+        nextDecision = "deny";
+        const denied = await session.run("run deny");
+        assert.equal(denied.status, "completed");
+        assert.equal(denied.text, "after deny");
+        assert.equal(existsSync(deniedMarker), false);
+
+        assert.equal(seen.length, 2);
+        assert.equal(seen[0]?.session_id, session.id);
+        assert.equal(seen[1]?.session_id, session.id);
+      },
+    );
+  });
+});
