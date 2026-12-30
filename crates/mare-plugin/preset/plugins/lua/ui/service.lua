@@ -713,6 +713,8 @@ return function(D)
 		"exit",
 		"exit_guard",
 		"detachable",
+		"attach_command",
+		"detach_terminal",
 		"render_text",
 		"working",
 		"width",

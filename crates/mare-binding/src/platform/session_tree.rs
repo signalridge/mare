@@ -18,6 +18,13 @@ enum Member {
     Unknown,
 }
 
+/// Whether a `/proc/<pid>/stat` process state indicates a terminated process (`Z` zombie or
+/// `X`/`x` EXIT_DEAD while being reaped).
+#[cfg(target_os = "linux")]
+pub(crate) fn is_dead_proc_state(state: char) -> bool {
+    matches!(state, 'Z' | 'X' | 'x')
+}
+
 /// Parse a record only if it is complete: it names `pid`, ends with the kernel's trailing
 /// newline, and carries every field. A command name may itself contain `)` and spaces, so
 /// a truncated read can look like a well-formed zombie; completeness is what rules that out.
@@ -33,7 +40,7 @@ fn parse_stat(pid: i32, stat: &[u8]) -> Option<Member> {
     if fields.len() < STAT_FIELDS_AFTER_COMM {
         return None;
     }
-    if fields[0] == "Z" {
+    if fields[0].len() == 1 && fields[0].chars().next().is_some_and(is_dead_proc_state) {
         return Some(Member::Zombie);
     }
     Some(Member::Ids { pgid: fields[2].parse().ok()?, sid: fields[3].parse().ok()? })

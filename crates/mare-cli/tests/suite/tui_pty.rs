@@ -489,8 +489,12 @@ fn ctrl_l_during_transcript_overlay_redraws_overlay_without_corrupting_main_scro
         main_history.contains("TOP-SCROLLBACK-LINE") && main_history.contains("BOTTOM-ANSWER-LINE"),
         "main screen scrollback must remain intact after alt-screen Ctrl+L:\n{main_history}"
     );
+    // Wait until the turn is idle so Ctrl+D quits instead of showing "Ctrl+C to stop".
+    p.wait_screen("the turn settled back to idle", |s| {
+        s.contains("BOTTOM-ANSWER-LINE") && s.contains("Ask mare anything")
+    });
     p.send(b"\x04");
-    p.wait_exit(15);
+    p.wait_exit(WAIT_SECS);
 }
 
 /// `--strict-config` refuses to start in TUI mode (both full PTY TUI and `TERM=dumb` plain TUI)

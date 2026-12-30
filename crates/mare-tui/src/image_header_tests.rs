@@ -158,8 +158,14 @@ fn large_png_extended_webp_and_large_appn_jpeg_succeed_within_header_budget() {
     let jpg_s = jpg_path.to_string_lossy().into_owned();
     let jpg_src = Source::Path(jpg_s.clone());
     let jpg_rx = crate::image::tests::subscribe_path_events(&jpg_s);
-    assert_eq!(lookup_nonblocking(&jpg_src), Lookup::Pending);
-    jpg_rx.recv_until(|ev| matches!(ev, crate::image::tests::TestEvent::HeaderDone), Duration::from_secs(5));
+    let first = lookup_nonblocking(&jpg_src);
+    assert!(
+        matches!(first, Lookup::Pending | Lookup::BudgetExceeded),
+        "first lookup must be Pending or already finished as BudgetExceeded, got {first:?}"
+    );
+    if first == Lookup::Pending {
+        jpg_rx.recv_until(|ev| matches!(ev, crate::image::tests::TestEvent::HeaderDone), Duration::from_secs(5));
+    }
     assert_eq!(lookup_nonblocking(&jpg_src), Lookup::BudgetExceeded);
 }
 

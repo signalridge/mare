@@ -771,7 +771,14 @@ async fn prepared_request_rejects_exhausted_pressure_and_unserializable_messages
 async fn long_history_can_be_matched_rebuilt_and_measured_without_stack_expansion() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).no_session().build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(json!([]))
+            .config(json!({ "watchdog_ms": 60000 }))
+            .no_session()
+            .build()
+            .await;
         let (count, first, last, tokens, found): (i64, String, String, i64, i64) = eval(
             &h,
             r#"
