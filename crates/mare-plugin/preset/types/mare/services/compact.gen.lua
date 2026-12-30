@@ -9,7 +9,7 @@ local M = {}
 ---@return boolean
 function M:busy() end
 
---- Stop a running compaction.
+--- Stop a running compaction, or drop a queued one (Lua-only; RPC callers use `commands.run` with `/compact --cancel` or `agent.cancel`).
 ---@return table
 function M:cancel() end
 
@@ -37,10 +37,10 @@ function M:prepare_request(request, history) end
 ---@return fun() dispose releases this registration
 function M:register_stage(name, fn, opts) end
 
---- Compact the session's context now (`reason`: manual by default); `instructions` adds a focus to the summary. Returns `{status, tokens_before, tokens_after}` (or `{status = "summarized", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). A failure raises `compact.not_compacted`.
+--- Compact the session's context now (`reason`: manual by default); `instructions` adds a focus to the summary. `when_busy`: `"reject"` (default) raises `compact.not_compacted` when a turn is running; `"queue"` stores a single pending manual request per session (shared with `/compact`: a later request replaces the earlier focus and runs once) and returns `{status = "queued", tokens_before, tokens_after}` immediately — that is the whole reply; follow `compact/queued` and `compact/completed` to learn how it ended. If a compaction is already running, `compact.run` still raises `compact.not_compacted`. Returns `{status, tokens_before, tokens_after}` (or `{status = "summarized", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). A failure raises `compact.not_compacted`.
 ---@param instructions? string
----@param opts? {messages?: table<string, any>[], reason?: "manual", summarize_only?: boolean, cancel?: (fun(): mare.Token|nil)}
----@return {dropped?: integer, status: "compacted"|"nothing_to_compact"|"unchanged"|"summarized", summary?: string, tokens_after: integer, tokens_before: integer}
+---@param opts? {messages?: table<string, any>[], reason?: "manual", summarize_only?: boolean, when_busy?: "reject"|"queue", cancel?: (fun(): mare.Token|nil)}
+---@return {dropped?: integer, status: "compacted"|"nothing_to_compact"|"unchanged"|"summarized"|"queued", summary?: string, tokens_after: integer, tokens_before: integer}
 function M:run(instructions, opts) end
 
 --- Tokens at which auto compaction triggers for a model (default: current); nil when `auto` is off or budgets are invalid.

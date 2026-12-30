@@ -1764,7 +1764,7 @@
     }
   },
   "compact.run": {
-    "description": "Compact the session's context now (`reason`: manual by default); `instructions` adds a focus to the summary. Returns `{status, tokens_before, tokens_after}` (or `{status = \"summarized\", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). A failure raises `compact.not_compacted`.",
+    "description": "Compact the session's context now (`reason`: manual by default); `instructions` adds a focus to the summary. `when_busy`: `\"reject\"` (default) raises `compact.not_compacted` when a turn is running; `\"queue\"` stores a single pending manual request per session (shared with `/compact`: a later request replaces the earlier focus and runs once) and returns `{status = \"queued\", tokens_before, tokens_after}` immediately — that is the whole reply; follow `compact/queued` and `compact/completed` to learn how it ended. If a compaction is already running, `compact.run` still raises `compact.not_compacted`. Returns `{status, tokens_before, tokens_after}` (or `{status = \"summarized\", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). A failure raises `compact.not_compacted`.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -1786,6 +1786,13 @@
         },
         "summarize_only": {
           "type": "boolean"
+        },
+        "when_busy": {
+          "enum": [
+            "reject",
+            "queue"
+          ],
+          "type": "string"
         },
         "session_id": {
           "type": "string"
@@ -1810,7 +1817,8 @@
             "compacted",
             "nothing_to_compact",
             "unchanged",
-            "summarized"
+            "summarized",
+            "queued"
           ],
           "type": "string"
         },

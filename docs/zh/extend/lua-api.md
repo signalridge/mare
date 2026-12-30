@@ -137,12 +137,12 @@
 | | |
 |---|---|
 | `ctx.compact:busy()` | Whether compaction or a branch summary is currently running. |
-| `ctx.compact:cancel()` | Stop a running compaction. |
+| `ctx.compact:cancel()` | Stop a running compaction, or drop a queued one (Lua-only; RPC callers use `commands.run` with `/compact --cancel` or `agent.cancel`). |
 | `ctx.compact:measure(opts)` | Current usage: the larger of the local estimate and provider-reported usage, a per-source breakdown table when `{ by_source = true }`, or a basis summary `{ tokens, estimated, includes_overhead, usage_estimated }` when `{ basis = true }`. |
 | `ctx.compact:offload_images(opts)` | The offload stage on its own, for a provider's image_limit error. |
 | `ctx.compact:prepare_request(request, history)` | Measure a prepared request and compact its uniquely mapped session history when needed. The budget uses the protocol-independent request and the output cap from its resolved parameter mappings; later `provider/request` changes to the output cap are not included. |
 | `ctx.compact:register_stage(name, fn, opts)` | Add a stage or replace a built-in one; order comes from the `stages` option. Withdrawn when the caller is disposed or the returned disposer is called. |
-| `ctx.compact:run(instructions, opts)` | Compact the session's context now (`reason`: manual by default); `instructions` adds a focus to the summary. Returns `{status, tokens_before, tokens_after}` (or `{status = "summarized", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). A failure raises `compact.not_compacted`. |
+| `ctx.compact:run(instructions, opts)` | Compact the session's context now (`reason`: manual by default); `instructions` adds a focus to the summary. `when_busy`: `"reject"` (default) raises `compact.not_compacted` when a turn is running; `"queue"` stores a single pending manual request per session (shared with `/compact`: a later request replaces the earlier focus and runs once) and returns `{status = "queued", tokens_before, tokens_after}` immediately — that is the whole reply; follow `compact/queued` and `compact/completed` to learn how it ended. If a compaction is already running, `compact.run` still raises `compact.not_compacted`. Returns `{status, tokens_before, tokens_after}` (or `{status = "summarized", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). A failure raises `compact.not_compacted`. |
 | `ctx.compact:threshold(model)` | Tokens at which auto compaction triggers for a model (default: current); nil when `auto` is off or budgets are invalid. |
 
 ## ctx.context

@@ -440,6 +440,7 @@ Parameters for `baseline.read`.
 | `messages` | `object[]` |  |  |
 | `reason` | `"manual"` |  |  |
 | `summarize_only` | `boolean` |  |  |
+| `when_busy` | `"reject" \| "queue"` |  |  |
 | `session_id` | `string` | はい |  |
 | `expected_epoch` | `string` |  |  |
 
@@ -448,7 +449,7 @@ Parameters for `baseline.read`.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `dropped` | `integer` |  |  |
-| `status` | `"compacted" \| "nothing_to_compact" \| "unchanged" \| "summarized"` | はい |  |
+| `status` | `"compacted" \| "nothing_to_compact" \| "unchanged" \| "summarized" \| "queued"` | はい |  |
 | `summary` | `string` |  |  |
 | `tokens_after` | `integer` | はい |  |
 | `tokens_before` | `integer` | はい |  |

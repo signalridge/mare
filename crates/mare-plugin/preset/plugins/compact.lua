@@ -174,6 +174,10 @@ return {
 				job.token:cancel()
 			end
 		end
+		function S.queue_pending_manual(focus)
+			S.pending_manual = { focus = focus }
+			ctx.bus:emit("compact/queued", { queued = true, focus = focus })
+		end
 		function S.clear_pending_manual()
 			local pending = S.pending_manual
 			if not pending then
@@ -718,6 +722,9 @@ return {
 		compact.cancel = function(_, _)
 			if S.token then
 				S.token:cancel()
+			end
+			if S.pending_manual then
+				S.clear_pending_manual()
 			end
 		end
 		compact.busy = function(_, _)

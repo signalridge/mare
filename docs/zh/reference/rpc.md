@@ -440,6 +440,7 @@ Parameters for `baseline.read`.
 | `messages` | `object[]` |  |  |
 | `reason` | `"manual"` |  |  |
 | `summarize_only` | `boolean` |  |  |
+| `when_busy` | `"reject" \| "queue"` |  |  |
 | `session_id` | `string` | 是 |  |
 | `expected_epoch` | `string` |  |  |
 
@@ -448,7 +449,7 @@ Parameters for `baseline.read`.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `dropped` | `integer` |  |  |
-| `status` | `"compacted" \| "nothing_to_compact" \| "unchanged" \| "summarized"` | 是 |  |
+| `status` | `"compacted" \| "nothing_to_compact" \| "unchanged" \| "summarized" \| "queued"` | 是 |  |
 | `summary` | `string` |  |  |
 | `tokens_after` | `integer` | 是 |  |
 | `tokens_before` | `integer` | 是 |  |

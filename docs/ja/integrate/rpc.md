@@ -123,7 +123,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 | グループ | メソッド |
 |---|---|
 | セッション | `session.create`、`session.load` `{session_id?, path?}`、`session.get` `{session_id}`、`session.fork` `{session_id, before_item_id?}`、`session.list`、`session.list_items` `{session_id}`、`session.add_record`、`session.list_records`、`session.archive`、`session.unarchive`、`session.delete`、`session.rewind`、`session.search`、`session.snapshot`、`session.close` |
-| プロンプト | `agent.prompt` `{session_id, input}`、`agent.wait` `{session_id, turn_id?}`、`agent.steer` `{session_id, input}`、`agent.cancel` `{session_id}`、`agent.continue` `{session_id}`、`agent.get` `{session_id}`、`agent.list_messages` `{session_id}`、`agent.list_queue` / `agent.update_queued` / `agent.delete_queued`、`compact.run` `{session_id, instructions?}` |
+| プロンプト | `agent.prompt` `{session_id, input}`、`agent.wait` `{session_id, turn_id?}`、`agent.steer` `{session_id, input}`、`agent.cancel` `{session_id}`、`agent.continue` `{session_id}`、`agent.get` `{session_id}`、`agent.list_messages` `{session_id}`、`agent.list_queue` / `agent.update_queued` / `agent.delete_queued`、`compact.run` `{session_id, instructions?, when_busy?}` |
 | 状態 | `state.snapshot`、`state.compare_exchange`、`status.get`、`llm.list_models`、`flags.list`、`flags.get`、`workspace.get` `{cwd}`、`workspace.set_trust` `{cwd, trusted, save?}`、`permissions.get` `{session_id}`、`permissions.list` `{session_id}`、`permissions.set` `{session_id, name, confirm?}`、`commands.run` `{line, input?, session_id?}` |
 | オプション | `options.get` `{session_id, keys?, describe?}`、`options.set` `{session_id, values}`、`config.describe` `{keys?}` |
 | 拡張 | `events.list`、`events.subscribe` `{session_id?, scope?, session_epoch?, last_seq?, include?, exclude?}`、`baseline.read`、`tools.register` `{name, description, parameters, callbacks: ["execute"], side_effect?, scope?, session_id?, ...}`、`hooks.subscribe` `{event, session_id?, scope?, callbacks: ["handle"], ...}` |
@@ -135,6 +135,8 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 ### プロンプト
 
 `agent.prompt` は `{session_id, input, when_busy?, request_id?, output_schema?}` を受け取り、`{status, turn_id?, input_id?, duplicate?}` を返します。`input` は文字列またはコンテンツ配列です。ビジー時は既定でキューに入り、`when_busy: "reject"` で拒否できます。ターンの合間にコンパクションが実行されている間も同じです。プロンプトは `queued` を返し、コンパクションの終了またはキャンセル後に実行されます。`when_busy: "reject"` は `busy` を返し、`output_schema` はキューに入る他のプロンプトと同じく指定できません。`agent.continue` は引き続き `busy` を返します。`agent.wait {session_id, turn_id}` で結果を取得するか、`event` 通知で追跡します。実行中の入力には `agent.steer`、中断には `agent.cancel` を使います。`request_id` はセッション内の冪等な再試行に使えます。
+
+`compact.run` は `{session_id, instructions?, when_busy?}` を受け取ります。ターンの実行中は、既定の `when_busy: "reject"` が `compact.not_compacted` を返します。`when_busy: "queue"` は `/compact` と共有する単一の待機スロットに保存し (後からキューに入ったリクエストは以前の focus を置き換えて 1 回だけ実行)、完全な応答として `{status: "queued", tokens_before, tokens_after}` を即座に返します。最終結果は `compact/queued` と `compact/completed` で確認してください。待機中のリクエストの取り消しには `commands.run {line: "/compact --cancel"}` または `agent.cancel` を使います (`compact.cancel` は Lua 専用です)。すでにコンパクションが実行中の場合は引き続き `compact.not_compacted` を返します。
 
 #### 安全な再送（`agent.prompt` と `agent.steer`）
 

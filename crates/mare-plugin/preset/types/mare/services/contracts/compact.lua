@@ -10,7 +10,7 @@ local structured_error = object({
 local run_result = object({
 	status = {
 		type = "string",
-		enum = { "compacted", "nothing_to_compact", "unchanged", "summarized" },
+		enum = { "compacted", "nothing_to_compact", "unchanged", "summarized", "queued" },
 	},
 	tokens_before = integer,
 	tokens_after = integer,
@@ -64,7 +64,13 @@ return {
 			},
 			run = {
 				doc = "Compact the session's context now (`reason`: manual by default); "
-					.. "`instructions` adds a focus to the summary. Returns `{status, tokens_before, tokens_after}` "
+					.. "`instructions` adds a focus to the summary. "
+					.. '`when_busy`: `"reject"` (default) raises `compact.not_compacted` when a turn is running; '
+					.. '`"queue"` stores a single pending manual request per session (shared with `/compact`: a later request replaces the earlier focus and runs once) '
+					.. 'and returns `{status = "queued", tokens_before, tokens_after}` immediately — that is the whole reply; '
+					.. "follow `compact/queued` and `compact/completed` to learn how it ended. "
+					.. "If a compaction is already running, `compact.run` still raises `compact.not_compacted`. "
+					.. "Returns `{status, tokens_before, tokens_after}` "
 					.. '(or `{status = "summarized", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). '
 					.. "A failure raises `compact.not_compacted`.",
 				expose = "both",
@@ -73,6 +79,7 @@ return {
 				params = object({
 					instructions = string,
 					reason = { type = "string", enum = { "manual" } },
+					when_busy = { type = "string", enum = { "reject", "queue" } },
 					summarize_only = boolean,
 					messages = { type = "array", items = { type = "object", additionalProperties = true } },
 				}),
@@ -100,7 +107,7 @@ return {
 				result = { oneOf = { integer, measure_basis, measure_by_source } },
 			},
 			cancel = {
-				doc = "Stop a running compaction.",
+				doc = "Stop a running compaction, or drop a queued one (Lua-only; RPC callers use `commands.run` with `/compact --cancel` or `agent.cancel`).",
 				lua_unchecked = true,
 				params = object({}),
 				order = {},

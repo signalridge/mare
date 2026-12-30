@@ -157,3 +157,201 @@ fn rpc_compact_run_replaces_compact_and_returns_structured_status() {
 
     c.shutdown_and_wait();
 }
+
+/// Wire test for B3: `compact.run` rejects while a turn is busy by default, queues with
+/// `when_busy = "queue"` (sharing the single slot with `/compact`, last writer wins), and both
+/// `/compact --cancel` and Lua `ctx.compact:cancel()` withdraw the queued request.
+#[test]
+fn rpc_compact_run_when_busy_queues_replaces_and_cancels() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    let plugins = config.join("plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        config.join("init.lua"),
+        r#"mare.setup {
+            public_events = { "probe/*" },
+            plugins = {
+                compact = {
+                    auto = false,
+                    keep_recent_tokens = 1,
+                    recent_user_tokens = 0,
+                    stages = { "local" },
+                },
+            },
+        }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        plugins.join("compact-queue-probe.lua"),
+        r###"return {
+            name = "compact-queue-probe",
+            inject = { "llm", "bus", "compact", "commands" },
+            contracts = {
+                probe = {
+                    owner = "compact-queue-probe",
+                    events = {
+                        ["held"] = { doc = "probe", mode = "emit", expose = "both", delivery = "required", ignorable = false, data = { type = "object", additionalProperties = true }, example = {} },
+                        ["summary"] = { doc = "probe", mode = "emit", expose = "both", delivery = "required", ignorable = false, data = { type = "object", additionalProperties = true }, example = {} },
+                    },
+                },
+            },
+            apply = function(ctx)
+                local gate, summary_count, held_seen = nil, 0, {}
+                local provider = ctx.llm:provider("faux")
+                provider.stream = function(req)
+                    if req.purpose == "compact" then
+                        summary_count = summary_count + 1
+                        local last = req.messages[#req.messages]
+                        local text = ""
+                        for _, b in ipairs(last and last.content or {}) do
+                            if type(b) == "table" and type(b.text) == "string" then text = text .. b.text end
+                        end
+                        ctx.bus:emit("probe/summary", { instruction = text })
+                        return {
+                            role = "assistant",
+                            stop_reason = "stop",
+                            content = { { type = "text", text = "## Summary\nRPC-QUEUED-SUMMARY" } },
+                            usage = { input = 100, output = 20, cache_read = 0, cache_write = 0 },
+                        }
+                    end
+                    local hold_id = nil
+                    for _, m in ipairs(req.messages or {}) do
+                        for _, b in ipairs(m.content or {}) do
+                            if type(b) == "table" and type(b.text) == "string" then
+                                for id in b.text:gmatch("HOLD%-TURN%-%d+") do
+                                    if not held_seen[id] then
+                                        hold_id = id
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    if hold_id then
+                        held_seen[hold_id] = true
+                        gate = mare.task.token()
+                        ctx.bus:emit("probe/held", { id = hold_id })
+                        mare.task.select(function() gate:wait() end, function() req.cancel:wait() end)
+                    end
+                    return {
+                        role = "assistant",
+                        stop_reason = "stop",
+                        content = { { type = "text", text = "turn reply " .. string.rep("words ", 250) } },
+                        usage = { input = 100, output = 20, cache_read = 0, cache_write = 0 },
+                    }
+                end
+                ctx.commands:register("probe-release", { run = function() if gate then gate:cancel() end end })
+                ctx.commands:register("probe-lua-cancel", { run = function() ctx.compact:cancel() end })
+                ctx.commands:register("probe-count", { run = function() return summary_count end })
+            end,
+        }"###,
+    )
+    .unwrap();
+
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc.call("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }));
+    let session_id = init["session"]["session_id"].as_str().unwrap().to_owned();
+    rpc.call(
+        "events.subscribe",
+        json!({
+            "scope": "all",
+            "include": ["probe/held", "probe/summary", "compact/queued", "compact/completed", "turn/completed"],
+        }),
+    );
+
+    // Build enough history for manual local compaction to run.
+    let seed = rpc
+        .call("agent.prompt", json!({ "session_id": session_id, "input": "SEED ".to_owned() + &"word ".repeat(300) }));
+    rpc.call("agent.wait", json!({ "session_id": session_id, "turn_id": seed["turn_id"] }));
+    let _ = rpc.wait_event("turn/completed");
+
+    // 1. Default rejects while busy; when_busy = "queue" queues; /compact and RPC share one slot.
+    let p1 = rpc.call("agent.prompt", json!({ "session_id": session_id, "input": "HOLD-TURN-1" }));
+    let _ = rpc.wait_event("probe/held");
+
+    let rejected = rpc.call_err("compact.run", json!({ "session_id": session_id }));
+    assert_eq!(rejected["data"]["code"], "compact.not_compacted", "default must reject while busy: {rejected}");
+    assert!(rejected["message"].as_str().unwrap_or("").contains("agent is busy"), "{rejected}");
+
+    let q1 =
+        rpc.call("compact.run", json!({ "session_id": session_id, "instructions": "RPC-FIRST", "when_busy": "queue" }));
+    assert_eq!(q1["status"], "queued", "{q1}");
+    assert!(q1["tokens_before"].is_i64() && q1["tokens_after"].is_i64(), "{q1}");
+    let ev1 = rpc.wait_event("compact/queued");
+    assert_eq!(ev1["data"]["queued"], true, "{ev1}");
+    assert_eq!(ev1["data"]["focus"], "RPC-FIRST", "{ev1}");
+
+    let cmd_q = rpc.call("commands.run", json!({ "session_id": session_id, "line": "/compact USER-MIDDLE" }));
+    assert_eq!(cmd_q["result"]["status"], "queued", "{cmd_q}");
+    let ev2 = rpc.wait_event("compact/queued");
+    assert_eq!(ev2["data"]["focus"], "USER-MIDDLE", "{ev2}");
+
+    let q2 =
+        rpc.call("compact.run", json!({ "session_id": session_id, "instructions": "RPC-FINAL", "when_busy": "queue" }));
+    assert_eq!(q2["status"], "queued", "{q2}");
+    let ev3 = rpc.wait_event("compact/queued");
+    assert_eq!(ev3["data"]["focus"], "RPC-FINAL", "{ev3}");
+
+    rpc.call("commands.run", json!({ "session_id": session_id, "line": "/probe-release" }));
+    let cleared1 = rpc.wait_event("compact/queued");
+    assert_eq!(cleared1["data"]["queued"], false, "{cleared1}");
+    let sum = rpc.wait_event("probe/summary");
+    let inst = sum["data"]["instruction"].as_str().unwrap_or("");
+    assert!(inst.contains("RPC-FINAL"), "latest focus must win: {inst}");
+    assert!(!inst.contains("RPC-FIRST") && !inst.contains("USER-MIDDLE"), "earlier focuses replaced: {inst}");
+    let done = rpc.wait_event("compact/completed");
+    assert_eq!(done["data"]["status"], "completed", "{done}");
+    assert_eq!(done["data"]["reason"], "manual", "{done}");
+    rpc.call("agent.wait", json!({ "session_id": session_id, "turn_id": p1["turn_id"] }));
+    let _ = rpc.wait_event("turn/completed");
+    let count_after_first = rpc.call("commands.run", json!({ "session_id": session_id, "line": "/probe-count" }));
+    assert!(count_after_first["result"].as_i64().unwrap_or(0) >= 1, "{count_after_first}");
+
+    // 2. RPC commands.run "/compact --cancel" drops a queued RPC request.
+    let p2 = rpc.call("agent.prompt", json!({ "session_id": session_id, "input": "HOLD-TURN-2" }));
+    let _ = rpc.wait_event("probe/held");
+    let q_cmd = rpc
+        .call("compact.run", json!({ "session_id": session_id, "instructions": "DROP-BY-CMD", "when_busy": "queue" }));
+    assert_eq!(q_cmd["status"], "queued", "{q_cmd}");
+    let q_cmd_ev = rpc.wait_event("compact/queued");
+    assert_eq!(q_cmd_ev["data"]["queued"], true, "{q_cmd_ev}");
+    assert_eq!(q_cmd_ev["data"]["focus"], "DROP-BY-CMD", "{q_cmd_ev}");
+    rpc.call("commands.run", json!({ "session_id": session_id, "line": "/compact --cancel" }));
+    let dropped_cmd = rpc.wait_event("compact/queued");
+    assert_eq!(dropped_cmd["data"]["queued"], false, "{dropped_cmd}");
+    rpc.call("commands.run", json!({ "session_id": session_id, "line": "/probe-release" }));
+    rpc.call("agent.wait", json!({ "session_id": session_id, "turn_id": p2["turn_id"] }));
+    let _ = rpc.wait_event("turn/completed");
+
+    // 3. Lua ctx.compact:cancel() drops a queued RPC request.
+    let p3 = rpc.call("agent.prompt", json!({ "session_id": session_id, "input": "HOLD-TURN-3" }));
+    let _ = rpc.wait_event("probe/held");
+    let q_lua = rpc
+        .call("compact.run", json!({ "session_id": session_id, "instructions": "DROP-BY-LUA", "when_busy": "queue" }));
+    assert_eq!(q_lua["status"], "queued", "{q_lua}");
+    let q_lua_ev = rpc.wait_event("compact/queued");
+    assert_eq!(q_lua_ev["data"]["queued"], true, "{q_lua_ev}");
+    assert_eq!(q_lua_ev["data"]["focus"], "DROP-BY-LUA", "{q_lua_ev}");
+    rpc.call("commands.run", json!({ "session_id": session_id, "line": "/probe-lua-cancel" }));
+    let dropped_lua = rpc.wait_event("compact/queued");
+    assert_eq!(dropped_lua["data"]["queued"], false, "{dropped_lua}");
+    rpc.call("commands.run", json!({ "session_id": session_id, "line": "/probe-release" }));
+    rpc.call("agent.wait", json!({ "session_id": session_id, "turn_id": p3["turn_id"] }));
+    let _ = rpc.wait_event("turn/completed");
+
+    // Confirm no summary ran for either cancelled request (only the first replaced run executed).
+    let final_check = rpc.call("agent.prompt", json!({ "session_id": session_id, "input": "FINAL-CHECK" }));
+    rpc.call("agent.wait", json!({ "session_id": session_id, "turn_id": final_check["turn_id"] }));
+    let count = rpc.call("commands.run", json!({ "session_id": session_id, "line": "/probe-count" }));
+    assert_eq!(count["result"], count_after_first["result"], "cancelled queued requests must not run: {count}");
+    // Also verify compact.cancel remains Lua-only over RPC.
+    let rpc_cancel = rpc.call_raw("compact.cancel", json!({ "session_id": session_id }), |_| json!(null));
+    assert_eq!(rpc_cancel["error"]["code"], -32601, "compact.cancel stays Lua-only: {rpc_cancel}");
+
+    rpc.shutdown_and_wait();
+}
