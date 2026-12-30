@@ -183,6 +183,38 @@ async fn approval_modal_ignores_unbracketed_paste_burst_keys() {
     .await
 }
 
+async fn wait_delayed_modal(t: &mut Term, expected: usize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(WAIT_SECS);
+    let mut yields = 0usize;
+    while t.vt.delayed_modal_count() != expected {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for delayed_modal_count == {expected}, got {}",
+            t.vt.delayed_modal_count()
+        );
+        tokio::task::yield_now().await;
+        t.vt.drain_pending();
+        yields += 1;
+        if yields > 64 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+async fn wait_approval_done(t: &mut Term) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(WAIT_SECS);
+    let mut yields = 0usize;
+    while !eval::<bool>(&t.vt.host, "return APPROVAL_DONE == true").await {
+        assert!(std::time::Instant::now() < deadline, "cancelled approval coroutine should complete");
+        tokio::task::yield_now().await;
+        t.vt.drain_pending();
+        yields += 1;
+        if yields > 64 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
 #[tokio::test]
 async fn cancel_token_dismisses_delayed_approval_before_it_opens() {
     local(async {
@@ -193,17 +225,11 @@ async fn cancel_token_dismisses_delayed_approval_before_it_opens() {
 
         t.key(KeyCode::Char('h'), Modifiers::NONE);
         exec(&t.vt.host, &spawn_approve_lua("cancel-1", true)).await;
-        for _ in 0..4 {
-            tokio::task::yield_now().await;
-            t.vt.drain_pending();
-        }
+        wait_delayed_modal(&mut t, 1).await;
         assert!(!t.vt.has_modal(), "approval should be waiting in delayed queue");
 
         exec(&t.vt.host, "APPROVAL_TOK:cancel()").await;
-        for _ in 0..4 {
-            tokio::task::yield_now().await;
-            t.vt.drain_pending();
-        }
+        wait_approval_done(&mut t).await;
 
         t.vt.run_production_loop_for(Duration::from_millis(1500)).await;
         assert!(!t.vt.has_modal(), "cancelled delayed approval must never open");
@@ -226,10 +252,7 @@ async fn approval_modal_idle_delay_blocks_enter_from_approving_default_choice() 
         // User finishes typing a draft and hits Enter just as an approval arrives.
         t.vt.type_str("hi");
         exec(&t.vt.host, &spawn_approve_lua("enter-1", false)).await;
-        for _ in 0..4 {
-            tokio::task::yield_now().await;
-            t.vt.drain_pending();
-        }
+        wait_delayed_modal(&mut t, 1).await;
         assert!(!t.vt.has_modal(), "approval must wait behind active typing");
 
         // Pressing Enter submits the draft (not default approval choice 0), and an immediate

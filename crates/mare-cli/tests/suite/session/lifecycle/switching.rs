@@ -1242,7 +1242,6 @@ async fn cancelled_session_switch_export_still_commits_identity_and_keeps_reserv
             mode: mare_shared::ui::Mode::Print,
             config: json!({
                 "model": "faux/echo",
-                "shutdown_grace_ms": 50,
                 "plugins": {
                     "preset": "minimal",
                     "permissions": { "enabled": false },

@@ -771,14 +771,20 @@ async fn prepared_request_rejects_exhausted_pressure_and_unserializable_messages
 async fn long_history_can_be_matched_rebuilt_and_measured_without_stack_expansion() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).no_session().build().await;
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(json!([]))
+            .config(json!({ "watchdog_ms": 60000 }))
+            .no_session()
+            .build()
+            .await;
         let (count, first, last, tokens, found): (i64, String, String, i64, i64) = eval(
             &h,
             r#"
             local lib = require("mare_lib")
             local history = mare.json.array()
-            -- Above Lua's C-stack recursion limit (~2000) without triggering the 10s watchdog under load.
-            for i = 1, 10001 do
+            for i = 1, 120001 do
                 history[i] = { role = "user", content = { { type = "text", text = tostring(i) } } }
             end
             mare.task.sleep(1)
@@ -793,8 +799,8 @@ async fn long_history_can_be_matched_rebuilt_and_measured_without_stack_expansio
         "#,
         )
         .await;
-        assert_eq!((count, first.as_str(), last.as_str(), found), (10001, "1", "10001", 1));
-        assert!(tokens > 10001);
+        assert_eq!((count, first.as_str(), last.as_str(), found), (120001, "1", "120001", 1));
+        assert!(tokens > 120001);
         h.shutdown().await;
     })
     .await
