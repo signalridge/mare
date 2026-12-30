@@ -258,7 +258,7 @@ pub(crate) enum Cmd {
     /// Sessions that keep running without a terminal (the `detachable` option; Linux and macOS)
     Bg {
         #[command(subcommand)]
-        action: BgCmd,
+        action: Option<BgCmd>,
     },
     /// Talk to mare sessions over their peer sockets
     Peer {
@@ -364,6 +364,17 @@ pub(crate) enum BgCmd {
         /// A session's pid, name, session id or unique id prefix; omit for the only detached
         /// session in this directory
         target: Option<String>,
+    },
+    /// List running detachable sessions
+    List {
+        /// Print machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop a running detachable session gracefully
+    Stop {
+        /// A session's pid, name, session id or unique id prefix
+        target: String,
     },
 }
 

@@ -1132,6 +1132,13 @@ return {
 				order = { "on" },
 				result = object({}),
 			},
+			detachable = {
+				doc = "Return the name `mare bg attach` uses for this session in a detachable worker, or nil.",
+				optional = true,
+				params = object({}),
+				order = {},
+				result = { type = { "string", "null" } },
+			},
 			render_text = {
 				doc = "Render a `mare.Node` into plain text wrapped to optional column `width`.",
 				optional = true,

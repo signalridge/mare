@@ -75,6 +75,10 @@ function M:delete_keymap(context, key) end
 ---@return table
 function M:delete_markdown(document_id) end
 
+--- Return the name `mare bg attach` uses for this session in a detachable worker, or nil.
+---@return string|nil
+function M:detachable() end
+
 --- Open an interactive multi-line editor dialog and return the edited text or `nil, err`.
 ---@param opts? {prefill?: string, title?: string, cancel?: mare.Token?, [string]: any}
 ---@return string|nil

@@ -19,6 +19,8 @@ const HEADER: usize = 5;
 pub(super) const PURPOSE_ATTACH: &str = "attach";
 /// `hello` with this purpose asks for the worker's info snapshot without touching the terminal.
 pub(super) const PURPOSE_QUERY: &str = "query";
+/// `hello` with this purpose asks the worker to shut down gracefully (SIGTERM in the worker).
+pub(super) const PURPOSE_STOP: &str = "stop";
 
 const HELLO: u8 = 0x01;
 const INPUT: u8 = 0x02;

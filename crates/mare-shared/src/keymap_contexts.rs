@@ -47,6 +47,7 @@ pub const CORE_ACTIONS: &[CoreAction] = &[
         essential: false,
         declines: false,
     },
+    act("detach", "move this session to the background; reattach with mare bg attach", &["editor"]),
     act("select-mode", "select text in the live area with the mouse, release copies", &["editor"]),
     act("redraw", "redraw the screen", &["global"]),
     act("steer", "send the input into the running turn", &["editor"]),

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use mare_tui::tty;
 
-use super::frame::{self, Decoder, Frame, Hello, Info, PURPOSE_ATTACH, PURPOSE_QUERY, Size};
+use super::frame::{self, Decoder, Frame, Hello, Info, PURPOSE_ATTACH, PURPOSE_QUERY, PURPOSE_STOP, Size};
 
 const CHUNK: usize = 16 * 1024;
 /// `mare bg attach`: there is no such session, or this terminal can't be used.
@@ -21,6 +21,8 @@ const DEATH_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 const DEATH_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 /// How long a `query` waits for the worker's snapshot reply.
 const QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long `mare bg stop` waits for the worker's graceful shutdown to send `exit`.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The size of this process's terminal, or a usual one when the terminal does not say.
 pub(super) fn terminal_size() -> Size {
@@ -115,6 +117,90 @@ pub(super) fn query_socket(path: &Path, pid: u32) -> io::Result<Option<Info>> {
             Ok(n) => decoder.feed(&buf[..n]),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Ask worker `pid` to stop gracefully over its attach socket. Never signals a pid.
+pub(super) fn stop_socket(pid: u32, label: &str) -> i32 {
+    let mut stream = match connect(pid) {
+        Ok(stream) => stream,
+        Err(e) => {
+            match e.kind() {
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+                    eprintln!("mare: no detachable session with pid {pid}");
+                    return NOT_FOUND;
+                }
+                _ => {
+                    eprintln!("mare: cannot stop session {label} (pid {pid}): {e}");
+                    return 1;
+                }
+            }
+        }
+    };
+    let deadline = std::time::Instant::now() + STOP_WAIT;
+    let hello =
+        Frame::Hello(Hello { v: frame::VERSION, purpose: PURPOSE_STOP.into(), size: Size::default(), takeover: false })
+            .encode();
+    if let Err(e) = stream.set_write_timeout(Some(STOP_WAIT)).and_then(|()| stream.write_all(&hello)) {
+        eprintln!("mare: cannot stop session {label} (pid {pid}): {e}");
+        return 1;
+    }
+    let mut decoder = Decoder::default();
+    let mut buf = [0u8; 4096];
+    loop {
+        match decoder.next() {
+            Ok(Some(Frame::Exit(_))) => {
+                eprintln!("Stopped session {label} (pid {pid}).");
+                return 0;
+            }
+            Ok(Some(Frame::Refused(r))) => {
+                if r.reason == "version" {
+                    eprintln!(
+                        "mare: session {pid} runs mare {}, which this mare ({}) cannot stop",
+                        r.version,
+                        env!("CARGO_PKG_VERSION")
+                    );
+                } else {
+                    eprintln!("mare: session {pid} refused the stop request ({})", r.reason);
+                }
+                return 1;
+            }
+            Ok(Some(_)) => continue,
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("mare: lost connection while stopping session {label} (pid {pid}): {e}");
+                return 1;
+            }
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            eprintln!("mare: session {label} (pid {pid}) did not stop within 30s");
+            return 1;
+        }
+        if let Err(e) = stream.set_read_timeout(Some(left)) {
+            eprintln!("mare: cannot stop session {label} (pid {pid}): {e}");
+            return 1;
+        }
+        match stream.read(&mut buf) {
+            Ok(0) => {
+                if still_running(pid) {
+                    eprintln!("mare: connection lost while stopping session {label} (pid {pid})");
+                } else {
+                    eprintln!("mare: session {label} (pid {pid}) ended without reporting an exit status");
+                }
+                return 1;
+            }
+            Ok(n) => decoder.feed(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                eprintln!("mare: session {label} (pid {pid}) did not stop within 30s");
+                return 1;
+            }
+            Err(e) => {
+                eprintln!("mare: cannot stop session {label} (pid {pid}): {e}");
+                return 1;
+            }
         }
     }
 }

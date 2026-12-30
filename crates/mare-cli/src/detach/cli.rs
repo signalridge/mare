@@ -161,6 +161,54 @@ pub(super) fn attach(target: Option<&str>) -> i32 {
     }
 }
 
+/// `mare bg` / `mare bg list [--json]`.
+pub(super) fn list(json: bool) -> i32 {
+    let sessions = list_in(&mare_shared::paths::attach_dir());
+    if json {
+        match serde_json::to_string_pretty(&sessions) {
+            Ok(text) => {
+                let _ = writeln!(io::stdout(), "{text}");
+                0
+            }
+            Err(e) => {
+                eprintln!("mare: cannot format session list: {e}");
+                1
+            }
+        }
+    } else {
+        let _ = print_table(&sessions, &mut io::stdout());
+        0
+    }
+}
+
+/// `mare bg stop <TARGET>`.
+pub(super) fn stop(target: &str) -> i32 {
+    let sessions = list_in(&mare_shared::paths::attach_dir());
+    match resolve_target(&sessions, target) {
+        Ok(found) => {
+            let label = found.name.as_deref().unwrap_or(target);
+            relay::stop_socket(found.pid, label)
+        }
+        Err(ResolveError::Ambiguous(matches)) => {
+            report_ambiguous(target, &matches);
+            USAGE_OR_NOT_FOUND
+        }
+        Err(ResolveError::NotFound) => {
+            if let Ok(pid) = target.parse::<u32>()
+                && super::socket_path(pid).exists()
+            {
+                return relay::stop_socket(pid, target);
+            }
+            if target.parse::<u32>().is_ok() {
+                eprintln!("mare: no detachable session with pid {target}");
+            } else {
+                eprintln!("mare: no detachable session matching {target:?}");
+            }
+            USAGE_OR_NOT_FOUND
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -20,7 +20,7 @@ use serde_json::Value as J;
 
 use super::TerminalEvent;
 use super::connection::{Connection, is_retry, peer_uid};
-use super::frame::{self, Detached, Exit, Frame, Hello, Info, PURPOSE_ATTACH, PURPOSE_QUERY, Refused, Welcome};
+use super::frame::{self, Detached, Exit, Frame, Hello, Info, PURPOSE_ATTACH, PURPOSE_QUERY, PURPOSE_STOP, Refused, Welcome};
 use super::launch::WorkerSpec;
 
 /// How long a foreground worker waits for the relay that started it.
@@ -157,6 +157,7 @@ pub(crate) fn observe_host(host: &Arc<Host>) {
         }
         snap.status = "idle".into();
         snap.apply_status(&initial_status);
+        *host.ui.detach_name.write().unwrap() = snap.name.clone();
     }
     let mut cursor = host.kernel.open_cursor(Arc::new(|e| {
         matches!(e, "status/changed" | "session/started" | "session/new" | "session/loaded" | "session/named")
@@ -249,6 +250,8 @@ pub(super) fn start(spec: &WorkerSpec) -> anyhow::Result<()> {
         master_open: true,
         joining: Vec::new(),
         relay: None,
+        stoppers: Vec::new(),
+        stopping: false,
         to_master: Vec::new(),
         reattached: false,
         first_attach: Some(attached),
@@ -297,6 +300,10 @@ struct Server {
     master_open: bool,
     joining: Vec<Connection>,
     relay: Option<Connection>,
+    /// `mare bg stop` callers waiting for `exit{code}` when shutdown completes
+    stoppers: Vec<Connection>,
+    /// a `stop` request already raised SIGTERM; a second one would force-exit
+    stopping: bool,
     /// input the TUI has not read yet
     to_master: Vec<u8>,
     /// a relay came after the one the worker started with
@@ -396,6 +403,15 @@ impl Server {
                 let info = self.info.lock().unwrap_or_else(|e| e.into_inner()).to_frame(self.relay.is_some());
                 connection.out = Frame::Info(info).encode();
                 connection.flush(DETACH_FLUSH);
+                return;
+            }
+            PURPOSE_STOP => {
+                self.stoppers.push(connection);
+                if !self.stopping {
+                    self.stopping = true;
+                    // SAFETY: raise(SIGTERM) runs the worker's own graceful shutdown path.
+                    unsafe { libc::raise(libc::SIGTERM) };
+                }
                 return;
             }
             PURPOSE_ATTACH => {}
@@ -536,6 +552,14 @@ impl Server {
         self.relay_gone();
     }
 
+    fn close_stoppers(&mut self, last: &Frame, within: Duration) {
+        let encoded = last.encode();
+        for mut stopper in self.stoppers.drain(..) {
+            stopper.out.extend_from_slice(&encoded);
+            stopper.flush(within);
+        }
+    }
+
     /// `Some`: the process is exiting; report there once the socket is gone.
     fn serve_requests(&mut self) -> Option<Sender<()>> {
         let mut scratch = [0u8; 64];
@@ -554,7 +578,9 @@ impl Server {
                     self.close_relay(&Frame::Detached(Detached { reason: "requested".into() }), DETACH_FLUSH);
                 }
                 Request::Finish { code, within, done } => {
-                    self.close_relay(&Frame::Exit(Exit { code }), within);
+                    let exit = Frame::Exit(Exit { code });
+                    self.close_relay(&exit, within);
+                    self.close_stoppers(&exit, within);
                     return Some(done);
                 }
             }

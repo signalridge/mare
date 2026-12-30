@@ -693,6 +693,8 @@ pub struct UiShared {
     pub caps: RwLock<serde_json::Value>,
     /// validated stacked region layout (`ui.layout`)
     pub layout: RwLock<crate::layout::LayoutConfig>,
+    /// `mare bg attach` name when running as a detachable worker (`mare.ui.detachable`)
+    pub detach_name: RwLock<Option<String>>,
     /// translations of the interface text (`mare.i18n`); empty means English
     pub i18n: crate::i18n::Store,
     /// clipboard backend preference (`terminal.clipboard`): 0 = auto, 1 = terminal
@@ -741,6 +743,7 @@ impl UiShared {
             transcript_view_id: RwLock::new(None),
             caps: RwLock::new(serde_json::Value::Object(Default::default())),
             layout: RwLock::new(crate::layout::LayoutConfig::default()),
+            detach_name: RwLock::new(None),
             i18n: crate::i18n::Store::default(),
             clipboard_backend: std::sync::atomic::AtomicU8::new(ClipboardBackend::Auto as u8),
         })

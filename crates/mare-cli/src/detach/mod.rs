@@ -99,7 +99,7 @@ fn wanted(cli: &Cli) -> bool {
 /// exit code. `None`: go on with this process as usual.
 pub(crate) fn launch(cli: &Cli) -> Option<i32> {
     if let Some(Cmd::Bg { action }) = &cli.command {
-        return Some(bg(action));
+        return Some(bg(action.as_ref()));
     }
     if is_worker()
         || cli.command.is_some()
@@ -125,9 +125,12 @@ fn start() -> Result<i32, String> {
 }
 
 #[cfg(unix)]
-fn bg(action: &BgCmd) -> i32 {
+fn bg(action: Option<&BgCmd>) -> i32 {
     match action {
-        BgCmd::Attach { target } => cli::attach(target.as_deref()),
+        None => cli::list(false),
+        Some(BgCmd::Attach { target }) => cli::attach(target.as_deref()),
+        Some(BgCmd::List { json }) => cli::list(*json),
+        Some(BgCmd::Stop { target }) => cli::stop(target),
     }
 }
 
@@ -167,7 +170,7 @@ mod unsupported {
         Err(REASON.into())
     }
 
-    pub(super) fn bg(_: &BgCmd) -> i32 {
+    pub(super) fn bg(_: Option<&BgCmd>) -> i32 {
         eprintln!("mare: {REASON}");
         2
     }

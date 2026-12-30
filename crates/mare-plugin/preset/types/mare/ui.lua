@@ -659,6 +659,9 @@ function ui.exit(opts) end
 --- while background jobs, subagents or workflow runs are running).
 ---@param on boolean
 function ui.exit_guard(on) end
+--- The name `mare bg attach` uses for this session in a detachable worker, or nil otherwise.
+---@return string|nil
+function ui.detachable() end
 ---@param node mare.Node
 ---@param width? integer
 ---@return string

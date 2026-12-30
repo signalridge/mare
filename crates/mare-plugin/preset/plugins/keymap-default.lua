@@ -143,7 +143,9 @@ return {
 			{ "info", { "<End>" }, "info.bottom" },
 			{ "info", { "<Esc>", "<C-[>" }, "info.close" },
 		}
-		if mare.os ~= "windows" then
+		if mare.ui.detachable() then
+			table.insert(bindings, { "editor", "<C-z>", "detach" })
+		elseif mare.os ~= "windows" then
 			table.insert(bindings, { "editor", "<C-z>", "suspend" })
 		end
 		local handle = mare.keymap.set_many(bindings)
