@@ -250,7 +250,7 @@ return function(D)
 			end
 		end
 		local mid_turn = not fixed_cut
-			and st.reason ~= "manual"
+			and (st.reason ~= "manual" or st.in_turn == true)
 			and msgs[#msgs].role == "tool_result"
 			and ctx.agent.activity ~= nil
 			and ctx.agent:activity().busy == true

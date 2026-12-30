@@ -120,9 +120,30 @@ return function(D)
 	--- cancel, a policy refusal or a persistence failure stops at once.
 	local function run(instructions, opts)
 		opts = opts or {}
-		if S.busy then
+		local accepted_claim = opts.claimed ~= nil and S.token == opts.claimed
+		if S.busy and not accepted_claim then
 			return nil, "already compacting"
 		end
+		local my_token = accepted_claim and opts.claimed or nil
+		local released = false
+		local function release_admission()
+			if released then
+				return
+			end
+			released = true
+			if my_token then
+				my_token:cancel()
+				if S.token == my_token then
+					S.token = nil
+					S.busy = false
+					S.released()
+				end
+			end
+		end
+		-- Installed before any other early return so a claimed turn-end hand-off always releases.
+		local busy_guard <close> = setmetatable({}, {
+			__close = release_admission,
+		})
 		local cancel = opts.cancel
 		if type(cancel) == "function" then
 			cancel = cancel()
@@ -138,29 +159,21 @@ return function(D)
 			if reason == "model_switch" and not S.transaction then
 				return nil, "model_switch requires an active model switch"
 			end
-			if reason ~= "auto" and reason ~= "overflow" and ctx.agent and ctx.agent:activity().busy then
+			if
+				reason ~= "auto"
+				and reason ~= "overflow"
+				and not opts.in_turn
+				and ctx.agent
+				and ctx.agent:activity().busy
+			then
 				return nil, "agent is busy"
 			end
 		end
-		local my_token = cancel and cancel:child() or mare.task.token()
-		local released = false
-		local function release_admission()
-			if released then
-				return
-			end
-			released = true
-			my_token:cancel()
-			if S.token == my_token then
-				S.token = nil
-				S.busy = false
-				S.released()
-			end
+		if not my_token then
+			my_token = cancel and cancel:child() or mare.task.token()
+			S.busy = true
+			S.token = my_token
 		end
-		S.busy = true
-		S.token = my_token
-		local busy_guard <close> = setmetatable({}, {
-			__close = release_admission,
-		})
 		-- summarize given messages without touching the context (/tree branch summaries): the same
 		-- budget and oldest-first protocol-unit dropping as the local stage → { status =
 		-- "summarized", tokens_before, tokens_after, summary, dropped } | nil, err
@@ -219,6 +232,7 @@ return function(D)
 			instructions = instructions,
 			over = math.max(before, est_before) > limit,
 			force_prune = reason == "overflow",
+			in_turn = opts.in_turn == true or nil,
 		}
 		if S.prepared then
 			S.prepared.length_suppressed = nil

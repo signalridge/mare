@@ -629,6 +629,28 @@ Context compaction completed (succeeded, cancelled, failed, or stalled).
 }
 ```
 
+### `compact/queued`
+
+A manual compaction was queued for the next step boundary or turn end, replaced, or dropped/started.
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `required` | 否 | 否 | `continue` |
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `focus` | `string` |  |  |
+| `queued` | `boolean` | 是 |  |
+
+**示例**
+
+```json
+{
+  "focus": "keep migration ids",
+  "queued": true
+}
+```
+
 ### `compact/stage`
 
 Best-effort compaction pipeline stage diagnostic. `stage` is a name from the `stages` option, or `precomputed`: swapping in the summary written in the background, before the configured stages.

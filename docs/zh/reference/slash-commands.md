@@ -13,7 +13,7 @@
 | `/btw [question]` | Open or control an ephemeral side conversation (/btw [&lt;question&gt; \| back \| close]) |  |
 | `/clone` | Duplicate this session into a new one |  |
 | `/commands` | Browse slash commands; Enter runs one |  |
-| `/compact [focus]` | Compact the conversation (/compact [focus]) |  |
+| `/compact [focus\|--cancel]` | Compact the conversation (/compact [focus\|--cancel]) |  |
 | `/config [filter]` | Show options, their values and where each was set | `/settings` |
 | `/context [all]` | Show what the context is made of (/context all: per item) |  |
 | `/continue` | Continue an interrupted turn (after a crash or kill) |  |
