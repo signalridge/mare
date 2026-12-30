@@ -55,6 +55,7 @@ return {
 		if not U.connected() then
 			return
 		end
+		require("ui.motion").attach(ctx, U)
 		-- prompt symbol: ❯ in accent by default, mare.o.prompt overrides
 		local function apply_prompt()
 			local p = (mare.o or mare.config or {}).prompt

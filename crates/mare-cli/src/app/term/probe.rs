@@ -128,6 +128,7 @@ pub(in crate::app) fn start_probe(
     app: &mut App,
     events: &mut Option<tty::Events>,
 ) -> Option<tokio::task::JoinHandle<ProbeReply>> {
+    super::a11y::start_a11y_probe(app);
     let (probe_enabled, osc11) = probe_settings(&app.host);
     // (Unix: written through the write exit and read from stdin; Windows: the same
     // query written and read through the console handles — see below)

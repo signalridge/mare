@@ -226,6 +226,7 @@ async fn interactive_frame_and_input_precede_slow_package_install() {
         cmd.args(["--no-session", "--set", "plugins.onboarding.plugins=false"])
             .env("MARE_HOME", env.home.path())
             .env("MARE_NO_TERM_PROBE", "1")
+            .env("MARE_TERMINAL_CAPS", r#"[{"caps":{"screen_reader":false,"prefers_reduced_motion":false}}]"#)
             .env("TMPDIR", &temporary)
             .env("TEMP", &temporary)
             .env("TMP", &temporary)

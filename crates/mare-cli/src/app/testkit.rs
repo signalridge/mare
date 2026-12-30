@@ -514,6 +514,11 @@ impl Vt {
         self.app.reacquire_terminal(app_now());
     }
 
+    /// Send an OS accessibility probe result through the app channel (same path as the real probe).
+    pub fn a11y(&mut self, prefs: mare_binding::platform::A11yPrefs) {
+        let _ = self.app.app_tx.send(AppMsg::A11y(prefs));
+    }
+
     /// Queue an `AppMsg::SetEditor` (same path used by non-typing sources like Ctrl+R history).
     pub fn send_set_editor_msg(&mut self, text: &str) {
         let _ = self.app.app_tx.send(AppMsg::SetEditor(text.to_string()));

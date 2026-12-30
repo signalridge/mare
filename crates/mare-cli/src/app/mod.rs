@@ -74,6 +74,8 @@ enum AppMsg {
     /// the `ui/caps` waterfall's result for the given sequence (`None` if conversion failed or
     /// the listener did not return an object)
     Caps(u64, Option<serde_json::Value>),
+    /// OS accessibility probe result (screen reader / system reduce-motion)
+    A11y(mare_binding::platform::A11yPrefs),
     /// a held commit came back from `ui/commit-before` (None: keep the original lines)
     CommitReady(u64, Option<Vec<String>>),
     /// Trust and startup session work completed: prompts may be sent.
@@ -298,6 +300,10 @@ struct App {
     /// cumulative terminal capability replies (startup probe + late in-band replies;
     /// `probe_state.theme_dark` tracks authoritative DEC 2031 polarity when a mux owns it)
     probe_state: mare_tui::term_input::Probe,
+    /// OS accessibility probe result merged into `ui.caps()` before `terminal_caps` overrides
+    a11y: mare_binding::platform::A11yPrefs,
+    /// whether `publish_caps` has published the initial capability table
+    caps_published: bool,
     /// latest valid TTY pixel-derived cell size (`TIOCGWINSZ` / `WindowResized`)
     tty_cell_px: Option<(u32, u32)>,
     /// latest valid `CSI 16t` cell pixel size reply

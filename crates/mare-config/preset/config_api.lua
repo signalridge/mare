@@ -231,8 +231,7 @@ mare.options = mare.options
 		},
 		reduce_motion = {
 			type = "boolean",
-			default = false,
-			desc = "no spinner animation or other motion: static status text instead",
+			desc = "no spinner animation or other motion: static status text instead (unset: on when the OS reports a screen reader or reduce-motion)",
 		},
 		terminal = {
 			type = "table",
