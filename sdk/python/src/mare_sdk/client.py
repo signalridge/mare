@@ -335,7 +335,7 @@ class Mare:
         if remaining_s <= 0:
             await transport.close()
             raise TransportClosedError(
-                f"WebSocket handshake to {transport} timed out after {int(connect_timeout_ms)}ms"
+                f"WebSocket handshake to {transport.url} timed out after {int(connect_timeout_ms)}ms"
             )
         try:
             return await asyncio.wait_for(
@@ -355,7 +355,7 @@ class Mare:
         except TimeoutError:
             await transport.close()
             raise TransportClosedError(
-                f"WebSocket handshake to {transport} timed out after {int(connect_timeout_ms)}ms"
+                f"WebSocket handshake to {transport.url} timed out after {int(connect_timeout_ms)}ms"
             ) from None
 
     @classmethod

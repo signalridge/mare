@@ -414,6 +414,10 @@ class WebSocketTransport:
             ws_exceptions=ws_exceptions,
         )
 
+    @property
+    def url(self) -> str:
+        return self._sanitized_url
+
     def __repr__(self) -> str:
         return f"WebSocketTransport({self._sanitized_url})"
 

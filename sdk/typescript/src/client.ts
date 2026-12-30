@@ -239,7 +239,7 @@ export class Mare implements AsyncDisposable {
             timedOut = true;
             reject(
               new TransportClosedError(
-                `WebSocket handshake to ${transport.toString()} timed out after ${connectTimeoutMs}ms`,
+                `WebSocket handshake to ${transport.url} timed out after ${connectTimeoutMs}ms`,
               ),
             );
           }, remainingMs);

@@ -460,6 +460,11 @@ class JsonRpcConnection:
             msg = bound_error_message(exc) or type(exc).__name__
             self._finish_callback_error(req_id, cb, msg)
             return
+        except BaseException as exc:
+            detail = str(exc)
+            msg = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+            self._finish_callback_error(req_id, cb, bound_error_message(msg))
+            return
 
         # Encode before claiming so an unencodable result answers with an error instead of hanging.
         try:

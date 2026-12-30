@@ -195,11 +195,15 @@ def _run_in_daemon_thread(
         try:
             result = ctx.run(fn, *args)
         except BaseException as exc:
-            err: BaseException = (
-                RuntimeError(f"StopIteration raised in sync handler: {exc}")
-                if isinstance(exc, StopIteration)
-                else exc
-            )
+            # Convert non-Exception BaseExceptions (SystemExit, KeyboardInterrupt) and
+            # StopIteration (Python 3.11 Future bug) so they end only this call and never
+            # kill the event-loop thread or hang callers.
+            if isinstance(exc, Exception) and not isinstance(exc, StopIteration):
+                err: BaseException = exc
+            else:
+                detail = str(exc)
+                msg = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+                err = RuntimeError(msg)
 
             def set_exc() -> None:
                 if not fut.done():
@@ -833,14 +837,23 @@ class RegistrationRegistry:
             timer_handle[0] = self._loop.call_later(timeout_s, on_timeout)
 
         async def run_execute() -> Any:
-            if inspect.iscoroutinefunction(spec.execute):
-                return await spec.execute(tool_args, exec_ctx)
-            outcome = await _run_in_daemon_thread(
-                self._loop, spec.execute, tool_args, exec_ctx, thread_name="mare-sdk-tool"
-            )
-            if inspect.isawaitable(outcome):
-                return await outcome
-            return outcome
+            try:
+                if inspect.iscoroutinefunction(spec.execute):
+                    return await spec.execute(tool_args, exec_ctx)
+                outcome = await _run_in_daemon_thread(
+                    self._loop, spec.execute, tool_args, exec_ctx, thread_name="mare-sdk-tool"
+                )
+                if inspect.isawaitable(outcome):
+                    return await outcome
+                return outcome
+            except asyncio.CancelledError:
+                raise
+            except BaseException as exc:
+                if isinstance(exc, Exception):
+                    raise
+                detail = str(exc)
+                msg = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+                raise RuntimeError(msg) from None
 
         exec_task = self._loop.create_task(run_execute())
         exec_task_ref[0] = exec_task

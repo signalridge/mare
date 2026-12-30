@@ -348,6 +348,10 @@ export class WebSocketTransport implements Transport {
     });
   }
 
+  get url(): string {
+    return this.sanitizedUrl;
+  }
+
   toString(): string {
     return `WebSocketTransport(${this.sanitizedUrl})`;
   }
