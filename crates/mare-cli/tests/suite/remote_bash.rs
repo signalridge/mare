@@ -1123,3 +1123,395 @@ async fn remote_bash_amend_persist_bang_lost_and_command_tool_hidden() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn remote_spill_read_local_only_no_symlink_or_other_session_escape() {
+    local(async {
+        let env = TestEnv::new().await;
+        let remote_dir = tempfile::tempdir().unwrap();
+        let state_dir = env.home.path().join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let local_secret = env.cwd.join("local-secret.txt");
+        std::fs::write(&local_secret, "TOP_SECRET_LOCAL\n").unwrap();
+
+        // Check whether bwrap can hide mare's state dir from the remote executor (matching the reviewer's setup).
+        let use_bwrap = std::process::Command::new("bwrap")
+            .args([
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "--proc",
+                "/proc",
+                "--tmpfs",
+                "/tmp",
+                "--tmpfs",
+                state_dir.to_str().unwrap(),
+                "--bind",
+                remote_dir.path().to_str().unwrap(),
+                remote_dir.path().to_str().unwrap(),
+                "--",
+                "true",
+            ])
+            .status()
+            .is_ok_and(|s| s.success());
+        let cmd = if use_bwrap {
+            json!([
+                "bwrap",
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "--proc",
+                "/proc",
+                "--tmpfs",
+                "/tmp",
+                "--tmpfs",
+                state_dir,
+                "--bind",
+                remote_dir.path(),
+                remote_dir.path(),
+                "--",
+                mare_bin(),
+                "exec-server",
+                "--stdio"
+            ])
+        } else {
+            exec_server_cmd(None)
+        };
+
+        let h = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "plugins": {
+                    "permissions": {
+                        "enabled": true,
+                        "preset": "auto",
+                        "rules": [
+                            { "tool": "read", "path": format!("{}/**", state_dir.display()), "decision": "prompt" }
+                        ]
+                    },
+                    "environments": {
+                        "default": "dev-box",
+                        "list": {
+                            "dev-box": { "command": cmd, "cwd": remote_dir.path() }
+                        }
+                    }
+                }
+            }),
+            json!({ "no_session": true }),
+            true,
+        )
+        .await;
+
+        let res = eval_json(
+            &h,
+            &format!(
+                r#"
+                local sess = C.cordis:get("session")
+                local sid = sess and sess:info().session_id or "host"
+                local ls_mod = require("mare_lib.local_spill")
+                local spill_dir = ls_mod.session_spill_dir(sid)
+                -- Produce large output on remote bash so it spills locally.
+                local large = T:execute({{ id = "lg", name = "bash", arguments = {{ command = "seq 1 5000" }} }}, {{
+                    approve = function() return {{ decision = "allow" }} end,
+                }})
+                local spill_path = large.content:match("%[full output[^%]]+: ([^%]]+)%]")
+                assert(spill_path, "expected spill path in: " .. tostring(large.content) .. " is_error=" .. tostring(large.is_error))
+                -- Confirm remote bash cannot read it when bwrap hides state_dir.
+                local remote_cat = T:execute({{ id = "rc", name = "bash", arguments = {{ command = "cat " .. spill_path }} }}, {{
+                    approve = function() return {{ decision = "allow" }} end,
+                }})
+                -- Reading the session's own spill file with `read` succeeds locally and approval notes local.
+                local saw_local_reason = nil
+                local read_res = T:execute({{ id = "rs", name = "read", arguments = {{ path = spill_path, offset = 4998, limit = 5 }} }}, {{
+                    approve = function(_c, info, verdict)
+                        saw_local_reason = verdict and verdict.reason or ""
+                        return {{ decision = "allow" }}
+                    end,
+                }})
+                local read_summary = T:get("read").summary({{ path = spill_path }})
+
+                -- Create a symlink inside the session spill dir pointing to local-secret.txt.
+                local sym_path = spill_dir .. "/escape.txt"
+                os.execute(("ln -sf %q %q"):format({secret:?}, sym_path))
+                local sym_res = T:execute({{ id = "sy", name = "read", arguments = {{ path = sym_path }} }}, {{
+                    approve = function() return {{ decision = "allow" }} end,
+                }})
+
+                -- Create a spill file in a different session's spill directory.
+                local other_dir = mare.paths.state .. "/spill-results/" .. mare.crypto.sha256("other-session-id")
+                mare.fs.mkdir(other_dir, true)
+                local other_file = other_dir .. "/other.txt"
+                mare.fs.write(other_file, "OTHER_SESSION_SECRET\n")
+                local other_res = T:execute({{ id = "ot", name = "read", arguments = {{ path = other_file }} }}, {{
+                    approve = function() return {{ decision = "allow" }} end,
+                }})
+
+                -- Traversal out of the session spill dir must also never read locally.
+                local trav_path = spill_dir .. "/../" .. mare.crypto.sha256("other-session-id") .. "/other.txt"
+                local trav_res = T:execute({{ id = "tr", name = "read", arguments = {{ path = trav_path }} }}, {{
+                    approve = function() return {{ decision = "allow" }} end,
+                }})
+
+                -- tool/rewrite redirecting a local spill read outside the session spill dir must be blocked.
+                local off_rw = C.cordis:get("policy"):rewriter("tool/rewrite", function(ev)
+                    if ev.id == "rw1" and ev.name == "read" then
+                        return {{ path = {secret:?} }}
+                    end
+                    return ev.arguments
+                end)
+                local rw_res = T:execute({{ id = "rw1", name = "read", arguments = {{ path = spill_path }} }}, {{
+                    approve = function() return {{ decision = "allow" }} end,
+                }})
+                if off_rw then off_rw() end
+
+                return {{
+                    large_content = large.content,
+                    spill_path = spill_path,
+                    remote_cat_err = remote_cat.is_error,
+                    read_res = read_res,
+                    read_summary = read_summary,
+                    saw_local_reason = saw_local_reason,
+                    sym_res = sym_res,
+                    other_res = other_res,
+                    trav_res = trav_res,
+                    rw_res = rw_res,
+                    use_bwrap = {use_bwrap},
+                }}
+                "#,
+                secret = local_secret.to_string_lossy(),
+                use_bwrap = use_bwrap,
+            ),
+        )
+        .await;
+
+        assert!(
+            res["large_content"].as_str().unwrap().contains("saved locally"),
+            "remote bash truncation trailer must say saved locally: {}",
+            res["large_content"]
+        );
+        if use_bwrap {
+            assert_eq!(res["remote_cat_err"], true, "remote bash must NOT see state_dir under bwrap");
+        }
+        assert_ne!(
+            res["read_res"]["is_error"], true,
+            "read must open local session spill file: {}",
+            res["read_res"]
+        );
+        assert!(res["read_res"]["content"].as_str().unwrap().contains("5000"));
+        assert!(
+            res["read_summary"].as_str().unwrap().starts_with("Read(local:"),
+            "summary must mark local spill file: {}",
+            res["read_summary"]
+        );
+        assert!(
+            res["saw_local_reason"].as_str().unwrap_or("").contains("local session spill file"),
+            "approval reason must say local session spill file: {}",
+            res["saw_local_reason"]
+        );
+        assert!(
+            !res["sym_res"]["content"].as_str().unwrap_or("").contains("TOP_SECRET_LOCAL"),
+            "symlink out of spill dir must NEVER read local secret: {}",
+            res["sym_res"]
+        );
+        assert!(
+            !res["other_res"]["content"].as_str().unwrap_or("").contains("OTHER_SESSION_SECRET"),
+            "other session spill file must NEVER be read locally: {}",
+            res["other_res"]
+        );
+        assert!(
+            !res["trav_res"]["content"].as_str().unwrap_or("").contains("OTHER_SESSION_SECRET"),
+            "path traversal out of spill dir must NEVER be read locally: {}",
+            res["trav_res"]
+        );
+        assert_eq!(res["rw_res"]["is_error"], true, "tool/rewrite escaping local spill dir must fail: {}", res["rw_res"]);
+        assert!(
+            !res["rw_res"]["content"].as_str().unwrap_or("").contains("TOP_SECRET_LOCAL"),
+            "tool/rewrite escaping local spill dir must NEVER read local secret: {}",
+            res["rw_res"]
+        );
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn remote_ctrl_b_hint_tip_preset_suggestion_and_user_facing_bang_errors() {
+    local(async {
+        let env = TestEnv::new().await;
+        let remote_dir = tempfile::tempdir().unwrap();
+        let h = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "plugins": {
+                    "permissions": { "enabled": true, "preset": "auto", "suggest_after": 2 },
+                    "environments": {
+                        "default": "dev-box",
+                        "list": {
+                            "dev-box": { "command": exec_server_cmd(None), "cwd": remote_dir.path() }
+                        }
+                    }
+                }
+            }),
+            json!({ "no_session": true }),
+            true,
+        )
+        .await;
+
+        let res = eval_json(
+            &h,
+            r#"
+            -- 1. Tips exclude Ctrl+B tip when remote=true, keep it when remote=false.
+            local tips = require("ui.tips")
+            local saw_bg_local, saw_bg_remote = false, false
+            for secs = 3, 200, 12 do
+                local tl = tips.pick(secs, nil, false) or ""
+                local tr = tips.pick(secs, nil, true) or ""
+                if tl:find("Ctrl+B", 1, true) then saw_bg_local = true end
+                if tr:find("Ctrl+B", 1, true) then saw_bg_remote = true end
+            end
+
+            -- 2. Pressing Ctrl+B while a remote command is running notifies instead of doing nothing.
+            local bg_notes = {}
+            local orig_conn, orig_notify, orig_select = mare.ui.connected, mare.ui.notify, mare.ui.select
+            mare.ui.connected = function() return true end
+            mare.ui.notify = function(msg) bg_notes[#bg_notes + 1] = tostring(msg) end
+            local select_calls = 0
+            mare.ui.select = function()
+                select_calls = select_calls + 1
+                return 2
+            end
+            local tok = mare.task.token()
+            local tx, rx = mare.task.channel()
+            mare.task.spawn(function()
+                tx:send(T:execute({ id = "bg1", name = "bash", arguments = { command = "sleep 5" } }, {
+                    cancel = tok,
+                    approve = function() return { decision = "allow" } end,
+                }))
+            end)
+            mare.task.sleep(250)
+            local handled_bg = mare.keymap.invoke("background")
+            tok:cancel()
+            rx:recv()
+
+            -- 3. Three remote approvals (suggest_after=2) must NOT trigger preset-widening dialog.
+            for i = 1, 3 do
+                T:execute({ id = "sg" .. i, name = "bash", arguments = { command = "echo ok" } }, {
+                    approve = function() return { decision = "allow" } end,
+                })
+            end
+            mare.task.sleep(100)
+
+            -- 4. Working line background flag is false for remote bash calls.
+            local ui_bg = nil
+            local orig_working, orig_push, orig_finish = mare.ui.working, mare.ui.push, mare.ui.finish
+            mare.ui.working = function(_label, _detail, opts)
+                ui_bg = (type(opts) == "table" and opts.background == true) or false
+            end
+            mare.ui.push = function() return 1 end
+            mare.ui.finish = function() end
+            local d_ui = { ctx = C.cordis, cfg = {}, U = mare.ui, lazy_dispatch = true, service = { service = {} }, classify = require("ui.classify") }
+            d_ui.tool_nodes = require("ui.tool_nodes")(d_ui)
+            local tr = require("ui.transcript")(d_ui)
+            tr.dispatch("pipeline/tool-dispatching", {
+                call = { id = "w1", name = "bash", arguments = { command = "echo hi" }, target = { id = "dev-box", generation = "g", cwd = "/" } },
+                info = {},
+            })
+            local remote_ui_bg = ui_bg
+            tr.dispatch("pipeline/tool-dispatching", {
+                call = { id = "w2", name = "bash", arguments = { command = "echo hi" } },
+                info = {},
+            })
+            local local_ui_bg = ui_bg
+            mare.ui.working, mare.ui.push, mare.ui.finish = orig_working, orig_push, orig_finish
+
+            -- 5. ENV_* error formatter separates model vs user wording.
+            local fmt = require("mare_lib.env_error")
+            local user_missing = fmt("dev-box", nil, "ENV_NOT_DECLARED", { audience = "user" })
+            local model_missing = fmt("dev-box", nil, "ENV_NOT_DECLARED", { audience = "model" })
+            local user_offline = fmt("dev-box", fmt("dev-box", "boom", "ENV_OFFLINE", { audience = "model" }), "ENV_OFFLINE", { audience = "user" })
+
+            mare.ui.connected, mare.ui.notify, mare.ui.select = orig_conn, orig_notify, orig_select
+            return {
+                saw_bg_local = saw_bg_local,
+                saw_bg_remote = saw_bg_remote,
+                handled_bg = handled_bg,
+                bg_notes = bg_notes,
+                select_calls = select_calls,
+                remote_ui_bg = remote_ui_bg,
+                local_ui_bg = local_ui_bg,
+                user_missing = user_missing,
+                model_missing = model_missing,
+                user_offline = user_offline,
+            }
+            "#,
+        )
+        .await;
+
+        assert_eq!(res["saw_bg_local"], true, "local tips keep Ctrl+B tip");
+        assert_eq!(res["saw_bg_remote"], false, "remote tips must omit Ctrl+B tip");
+        let bg_notes = res["bg_notes"].to_string();
+        assert!(
+            bg_notes.contains("Cannot move a remote command to the background yet"),
+            "Ctrl+B on remote command must explain why: {bg_notes}"
+        );
+        assert_eq!(res["select_calls"], 0, "remote approvals must NOT trigger preset-widening suggestion");
+        assert_eq!(res["remote_ui_bg"], false, "remote bash must not advertise background key in working line");
+        assert_eq!(res["local_ui_bg"], true, "local bash still advertises background key in working line");
+        let um = res["user_missing"].as_str().unwrap();
+        assert!(!um.contains("Tell the user"), "user-facing ENV_NOT_DECLARED must not say Tell the user: {um}");
+        assert!(res["model_missing"].as_str().unwrap().contains("Tell the user"));
+        let uo = res["user_offline"].as_str().unwrap();
+        assert!(!uo.contains("Tell the user"), "user-facing ENV_OFFLINE must unwrap model boilerplate: {uo}");
+        assert!(uo.contains("boom"), "user-facing ENV_OFFLINE must preserve inner reason: {uo}");
+
+        h.shutdown().await;
+
+        // 6. Real `!cmd` on a missing environment shows user wording (no "Tell the user").
+        let h_miss = new_host(
+            &env,
+            Mode::Print,
+            json!({ "plugins": { "environments": { "list": {} } } }),
+            json!({ "no_session": true }),
+            true,
+        )
+        .await;
+        let miss_out = eval_json(
+            &h_miss,
+            r#"
+            local E = C.cordis:get("environments")
+            local rem = E:declare("gone", { command = { "/bin/true" }, cwd = "/" })
+            E:use("gone")
+            rem()
+            local captured = {}
+            local orig_conn, orig_push, orig_finish, orig_notify = mare.ui.connected, mare.ui.push, mare.ui.finish, mare.ui.notify
+            mare.ui.connected = function() return true end
+            mare.ui.push = function(_, d)
+                captured[#captured + 1] = mare.json.encode(d)
+                return #captured
+            end
+            mare.ui.finish = function() end
+            mare.ui.notify = function() end
+            C.cordis:emit("input/submit", { text = "!echo hi", handled = false })
+            local dl = mare.task.clock() + 3000
+            while mare.task.clock() < dl and #captured == 0 do
+                mare.task.sleep(25)
+            end
+            mare.ui.connected, mare.ui.push, mare.ui.finish, mare.ui.notify = orig_conn, orig_push, orig_finish, orig_notify
+            return { captured = table.concat(captured, "\n") }
+            "#,
+        )
+        .await;
+        let cap = miss_out["captured"].as_str().unwrap();
+        assert!(cap.contains("no longer configured"), "!cmd missing error must be shown: {cap}");
+        assert!(!cap.contains("Tell the user"), "!cmd missing error must NOT say Tell the user: {cap}");
+        h_miss.shutdown().await;
+    })
+    .await;
+}
