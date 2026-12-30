@@ -30,7 +30,6 @@
   "crates/mare-kernel/src/dispatch/contracts.rs": 2260,
   "crates/mare-kernel/src/lua_env/modules.rs": 1241,
   "crates/mare-plugin/preset/keymap.lua": 2307,
-  "crates/mare-plugin/preset/plugins/changes.lua": 899,
   "crates/mare-plugin/preset/plugins/conversations.lua": 986,
   "crates/mare-plugin/preset/plugins/lua/agent/inputs.lua": 843,
   "crates/mare-plugin/preset/plugins/lua/agent/loop_request.lua": 888,

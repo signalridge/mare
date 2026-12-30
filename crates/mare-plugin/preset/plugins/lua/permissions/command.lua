@@ -177,10 +177,24 @@ return function(D)
 			end
 			return a.tie < b.tie
 		end)
+		local function pad_tag(s, col_w)
+			local w = mare.text.width(s)
+			return s .. string.rep(" ", math.max(1, col_w - w))
+		end
+		local tag_w = 8
+		local tag_error = T("error")
+		local tag_request = T("request")
+		local tag_auto = T("auto")
+		local tag_grant = T("grant")
+		local tag_revoke = T("revoke")
+		local tag_result = T("result")
+		for _, t in ipairs({ tag_error, tag_request, tag_auto, tag_grant, tag_revoke, tag_result }) do
+			tag_w = math.max(tag_w, mare.text.width(t) + 1)
+		end
 		for _, msg in ipairs(read_errors) do
 			lines[#lines + 1] = ui.Line({
-				ui.Span("error   "):hl("MareError"),
-				ui.Span("failed to load " .. msg):hl("MareError"),
+				ui.Span(pad_tag(tag_error, tag_w)):hl("MareError"),
+				ui.Span(T("failed to load {msg}", { msg = msg })):hl("MareError"),
 			})
 		end
 		for _, r in ipairs(recs) do
@@ -198,12 +212,12 @@ return function(D)
 						and ("  (" .. lib.sanitize_label(d.source) .. ")")
 					or ""
 				lines[#lines + 1] = ui.Line({
-					ui.Span("preset → " .. lib.sanitize_label(d.preset)):hl("MareAccent"),
+					ui.Span(T("preset → {preset}", { preset = lib.sanitize_label(d.preset) })):hl("MareAccent"),
 					ui.Span(src):hl("MareDim"),
 				})
 			elseif r.kind == "permission/request" then
 				lines[#lines + 1] = ui.Line({
-					ui.Span("request "):hl("MareDim"),
+					ui.Span(pad_tag(tag_request, tag_w)):hl("MareDim"),
 					ui.Span(lib.sanitize_label(d.command or d.tool)),
 					ui.Span(scope .. detail):hl("MareMuted"),
 					ui.Span(d.result and ("  " .. lib.sanitize_label(d.result)) or ""):hl("MareWarning"),
@@ -211,22 +225,22 @@ return function(D)
 				})
 			elseif r.kind == "permission/auto" then
 				lines[#lines + 1] = ui.Line({
-					ui.Span("auto    "):hl("MareDim"),
+					ui.Span(pad_tag(tag_auto, tag_w)):hl("MareDim"),
 					ui.Span(lib.sanitize_label(d.command or d.tool)),
-					ui.Span("  allowed: " .. lib.sanitize_label(d.basis)):hl("MareSuccess"),
+					ui.Span(T("  allowed: {basis}", { basis = lib.sanitize_label(d.basis) })):hl("MareSuccess"),
 					ui.Span(scope .. detail):hl("MareMuted"),
 					ui.Span(reason_part):hl("MareDim"),
 				})
 			elseif r.kind == "permission/grant" then
 				lines[#lines + 1] = ui.Line({
-					ui.Span("grant   "):hl("MareDim"),
+					ui.Span(pad_tag(tag_grant, tag_w)):hl("MareDim"),
 					ui.Span(lib.sanitize_label(d.tool)),
 					ui.Span("  " .. lib.sanitize_label(d.scope or "call") .. detail):hl("MareSuccess"),
 					ui.Span(reason_part):hl("MareDim"),
 				})
 			elseif r.kind == "permission/revoke" then
 				lines[#lines + 1] = ui.Line({
-					ui.Span("revoke  "):hl("MareDim"),
+					ui.Span(pad_tag(tag_revoke, tag_w)):hl("MareDim"),
 					ui.Span(lib.sanitize_label(d.label)),
 					ui.Span("  (" .. lib.sanitize_label(d.lifetime) .. ")"):hl("MareMuted"),
 				})
@@ -236,7 +250,7 @@ return function(D)
 						and (" (" .. lib.sanitize_label(d.source) .. ")")
 					or ""
 				lines[#lines + 1] = ui.Line({
-					ui.Span("result  "):hl("MareDim"),
+					ui.Span(pad_tag(tag_result, tag_w)):hl("MareDim"),
 					ui.Span(lib.sanitize_label(d.command or d.tool)),
 					ui.Span("  " .. dec .. src):hl(d.decision == "deny" and "MareError" or "MareSuccess"),
 					ui.Span(scope .. detail):hl("MareMuted"),
@@ -270,13 +284,12 @@ return function(D)
 					-- Windows, workspace containing %TEMP%: say so
 					local temp = caps.temp and ("\n" .. lib.sanitize_label(caps.temp)) or ""
 					return mare.ui.notify(
-						"sandbox "
-							.. lib.sanitize_label(caps.summary)
+						T("sandbox {summary}", { summary = lib.sanitize_label(caps.summary) })
 							.. "\n"
 							.. lib.sanitize_label(caps.escalation_reads)
 							.. temp
-							.. "\nnetwork rules: "
-							.. lib.sanitize_label(caps.network_scope),
+							.. "\n"
+							.. T("network rules: {scope}", { scope = lib.sanitize_label(caps.network_scope) }),
 						"info"
 					)
 				end

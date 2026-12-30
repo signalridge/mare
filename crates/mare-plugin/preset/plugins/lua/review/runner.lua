@@ -1,5 +1,6 @@
 -- review.runner: /review target parsing, prompt resolution, and read-only reviewer session;
 -- part of the `review` plugin (plugins/review.lua).
+local T = mare.i18n.bind("review")
 local git = require("review.git")
 
 local M = {}
@@ -360,6 +361,7 @@ local function resolve(cfg, target)
 		local note_block = #notes > 0 and ("\n\n" .. table.concat(notes, "\n")) or ""
 		return {
 			hint = "uncommitted changes",
+			hint_ui = T("uncommitted changes"),
 			cwd = res.root,
 			partial_error = #partial_parts > 0 and table.concat(partial_parts, "; ") or nil,
 			prompt = UNCOMMITTED_PROMPT
@@ -398,8 +400,11 @@ local function resolve(cfg, target)
 		cut = cut or dropped > 0
 		local partial = dropped > 0 and ("git output truncated at capture limit (%d bytes dropped)"):format(dropped)
 			or nil
+		local short_sha = git.short(sha)
 		return {
-			hint = "commit " .. git.short(sha) .. (title ~= "" and (": " .. title) or ""),
+			hint = "commit " .. short_sha .. (title ~= "" and (": " .. title) or ""),
+			hint_ui = title ~= "" and T("commit {sha}: {title}", { sha = short_sha, title = title })
+				or T("commit {sha}", { sha = short_sha }),
 			cwd = root,
 			partial_error = partial,
 			prompt = COMMIT_PROMPT:format(sha, title ~= "" and (' ("' .. title .. '")') or "")
@@ -438,6 +443,7 @@ local function resolve(cfg, target)
 			or nil
 		return {
 			hint = "changes against '" .. target.branch .. "'",
+			hint_ui = T("changes against '{branch}'", { branch = target.branch }),
 			cwd = root,
 			partial_error = partial,
 			prompt = BASE_PROMPT:format(target.branch, mb, mb, target.branch)
@@ -463,16 +469,16 @@ function M.pick_target(ctx)
 	local viewer_key = key_for(ctx, "review.viewer")
 	---@type mare.SelectItem[]
 	local items = {
-		{ label = "Uncommitted changes", detail = "staged, unstaged and untracked files" },
-		{ label = "A commit", detail = "pick from the recent commits" },
-		{ label = "Against a base branch", detail = "what merging this branch would bring" },
-		{ label = "Custom instructions", detail = "describe what to review" },
+		{ label = T("Uncommitted changes"), detail = T("staged, unstaged and untracked files") },
+		{ label = T("A commit"), detail = T("pick from the recent commits") },
+		{ label = T("Against a base branch"), detail = T("what merging this branch would bring") },
+		{ label = T("Custom instructions"), detail = T("describe what to review") },
 		{
-			label = "Browse changes",
-			detail = "the change viewer" .. (viewer_key and (" (" .. viewer_key .. ")") or ""),
+			label = T("Browse changes"),
+			detail = T("the change viewer") .. (viewer_key and (" (" .. viewer_key .. ")") or ""),
 		},
 	}
-	local i = ui.select({ title = "Review", items = items })
+	local i = ui.select({ title = T("Review"), items = items })
 	if i == 1 then
 		return { kind = "uncommitted" }
 	elseif i == 2 then
@@ -485,21 +491,24 @@ function M.pick_target(ctx)
 			its[#its + 1] = { label = git.short(sha), detail = subj }
 		end
 		if #its == 0 then
-			ui.notify("No commits", "info")
+			ui.notify(T("No commits"), "info")
 			return nil
 		end
-		local j = ui.select({ title = "Review a commit", items = its })
+		local j = ui.select({ title = T("Review a commit"), items = its })
 		return j and { kind = "commit", sha = shas[j] } or nil
 	elseif i == 3 then
 		local bs = git.branches()
 		if #bs == 0 then
-			ui.notify("No branches", "info")
+			ui.notify(T("No branches"), "info")
 			return nil
 		end
-		local j = ui.select({ title = "Base branch", items = bs })
+		local j = ui.select({ title = T("Base branch"), items = bs })
 		return j and { kind = "base", branch = bs[j] } or nil
 	elseif i == 4 then
-		local text = ui.input({ title = "Review instructions", placeholder = "e.g. check error handling in src/net" })
+		local text = ui.input({
+			title = T("Review instructions"),
+			placeholder = T("e.g. check error handling in src/net"),
+		})
 		return text and text ~= "" and { kind = "custom", text = text } or nil
 	elseif i == 5 then
 		return { kind = "viewer" }
@@ -585,9 +594,10 @@ function M.create(ctx, cfg, svc)
 			return nil, "couldn't start the reviewer: " .. tostring(serr)
 		end
 		running = handle
+		local shown_hint = req.hint_ui or req.hint
 		if ui.connected() then
 			-- The working renderer adds the current interrupt binding on every frame.
-			mare.ui.working("Reviewing " .. req.hint, "read-only session")
+			mare.ui.working(T("Reviewing {hint}", { hint = shown_hint }), T("read-only session"))
 		end
 		local res = handle:wait()
 		running = nil
@@ -605,17 +615,17 @@ function M.create(ctx, cfg, svc)
 			return nil, combined_err
 		end
 		if req.partial_error then
-			text = "Warning: " .. req.partial_error .. (text ~= "" and ("\n\n" .. text) or "")
+			text = T("Warning: {err}", { err = req.partial_error }) .. (text ~= "" and ("\n\n" .. text) or "")
 		end
 		if ui.connected() then
 			local id = mare.ui.push("info", {
 				node = ui.Lines({
 					ui.Line({
 						ui.Span("◆ "):hl("MareMark"),
-						ui.Span("Review · " .. req.hint):hl("MareHeading"),
-						ui.Span("  (read-only session; not added to the conversation)"):hl("MareDim"),
+						ui.Span(T("Review · {hint}", { hint = shown_hint })):hl("MareHeading"),
+						ui.Span(T("  (read-only session; not added to the conversation)")):hl("MareDim"),
 					}),
-					ui.Markdown(text ~= "" and text or "_The reviewer returned nothing._"),
+					ui.Markdown(text ~= "" and text or T("_The reviewer returned nothing._")),
 				}),
 			})
 			mare.ui.finish(id)

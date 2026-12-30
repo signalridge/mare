@@ -22,6 +22,7 @@ return {
 		always_full = { type = "boolean", default = false, desc = "Always copy the full text." },
 	},
 	apply = function(ctx, cfg)
+		local T = mare.i18n.bind("copy")
 		local ui = mare.ui
 		local function always_full()
 			local o = (mare.o or {}).copy
@@ -191,36 +192,79 @@ return {
 		end
 
 		local function human(bytes)
-			return bytes >= 1024 and ("%.1f KB"):format(bytes / 1024) or (bytes .. " bytes")
+			if bytes >= 1024 then
+				return T("{n} KB", { n = ("%.1f"):format(bytes / 1024) })
+			end
+			return bytes == 1 and T("{n} byte", { n = bytes }) or T("{n} bytes", { n = bytes })
+		end
+
+		local function target_ui(target)
+			if target == "text" then
+				return T("text")
+			elseif target == "the response" then
+				return T("the response")
+			elseif target == "the code block" then
+				return T("the code block")
+			elseif target == "the message" then
+				return T("the message")
+			elseif target == "the session-id message" then
+				return T("the session-id message")
+			end
+			local idx = type(target) == "string" and target:match("^code block (%d+)$")
+			if idx then
+				return T("code block {n}", { n = idx })
+			end
+			local kind = type(target) == "string" and target:match("^the (.+) message$")
+			if kind then
+				return T("the {kind} message", { kind = kind })
+			end
+			return target
 		end
 
 		--- text(text, target?) -> result of mare.clipboard.copy; tells the user which path was used
 		--- and never claims "copied" for OSC 52 (unverifiable). `target` names what was copied.
 		function M.text(_, _, text, target)
 			target = target or "text"
+			local shown_target = target_ui(target)
 			local r = mare.clipboard.copy(text)
 			if r.ok then
-				local how = ({
-					native = "system clipboard",
-					tmux = "tmux clipboard",
-					wsl = "Windows clipboard (via WSL)",
-				})[r.method]
+				local how = r.method == "native" and T("system clipboard")
+					or r.method == "tmux" and T("tmux clipboard")
+					or r.method == "wsl" and T("Windows clipboard (via WSL)")
+					or tostring(r.method)
 				if r.method == "osc52" then
 					ui.notify(
-						("Sent %s (%s) to the terminal clipboard — it depends on the terminal allowing OSC 52"):format(
-							target,
-							human(r.bytes)
+						T(
+							"Sent {target} ({size}) to the terminal clipboard — it depends on the terminal allowing OSC 52",
+							{
+								target = shown_target,
+								size = human(r.bytes),
+							}
 						),
 						"info"
 					)
 				else
-					ui.notify(("Copied %s (%s) to the %s"):format(target, human(r.bytes), how), "success")
+					ui.notify(
+						T("Copied {target} ({size}) to the {how}", {
+							target = shown_target,
+							size = human(r.bytes),
+							how = how,
+						}),
+						"success"
+					)
 				end
 			else
 				local hint = r.bytes > mare.clipboard.max_osc52_bytes
-						and " — use `Ctrl+W` in the /copy picker to write a file"
+						and T(" — use `Ctrl+W` in the /copy picker to write a file")
 					or ""
-				ui.notify(("Could not copy %s: %s%s"):format(target, tostring(r.error), hint), "error")
+				ui.notify(
+					T("Could not copy {target}: {err}{hint}", {
+						target = shown_target,
+						err = tostring(r.error),
+						hint = hint,
+					}),
+					"error"
+				)
 			end
 			ctx.bus:emit(
 				"copy/completed",
@@ -267,7 +311,7 @@ return {
 			local path = ("%s/mare-copy-%s.%s"):format(mare.cwd, mare.date("%Y%m%d-%H%M%S"), ext)
 			local pcall_ok, wrote, werr = pcall(mare.fs.write, path, text)
 			if pcall_ok and wrote then
-				ui.notify("Wrote " .. path, "success")
+				ui.notify(T("Wrote {path}", { path = path }), "success")
 				ctx.bus:emit(
 					"copy/completed",
 					{ method = "file", bytes = #text, target = path, ok = true, verified = true }
@@ -275,7 +319,7 @@ return {
 				return path
 			end
 			local reason = not pcall_ok and wrote or werr
-			ui.notify("Could not write " .. path .. ": " .. tostring(reason), "error")
+			ui.notify(T("Could not write {path}: {err}", { path = path, err = tostring(reason) }), "error")
 			return nil
 		end
 
@@ -283,7 +327,7 @@ return {
 		function M.last(_, _, n)
 			local md = M.response(M, nil, n)
 			if not md then
-				ui.notify("Nothing to copy yet", "warning")
+				ui.notify(T("Nothing to copy yet"), "warning")
 				return nil
 			end
 			local full = M.align_tables(M, nil, md)
@@ -303,18 +347,19 @@ return {
 			for i, b in ipairs(blocks) do
 				local n = select(2, b.code:gsub("\n", "")) + 1
 				items[i] = {
-					label = ("%s  %s"):format(b.lang ~= "" and b.lang or "code", mare.text.trunc_width(b.first, 60)),
-					detail = ("block %d · %d line%s"):format(i, n, n == 1 and "" or "s"),
+					label = ("%s  %s"):format(b.lang ~= "" and b.lang or T("code"), mare.text.trunc_width(b.first, 60)),
+					detail = n == 1 and T("block {i} · {n} line", { i = i, n = n })
+						or T("block {i} · {n} lines", { i = i, n = n }),
 				}
 			end
-			items[#items + 1] = { label = "Full response", detail = "Markdown, tables aligned" }
+			items[#items + 1] = { label = T("Full response"), detail = T("Markdown, tables aligned") }
 			local i, _, key = ui.select({
-				title = "Copy which part?",
+				title = T("Copy which part?"),
 				items = items,
 				selected = #items,
 				keys = {
-					{ key = "ctrl+w", label = "write to file" },
-					{ key = "ctrl+a", label = "always full response" },
+					{ key = "ctrl+w", label = T("write to file") },
+					{ key = "ctrl+a", label = T("always full response") },
 				},
 			})
 			if not i then
@@ -324,7 +369,7 @@ return {
 				local set_fn = (coroutine.isyieldable() and mare.state.set_async) or mare.state.set
 				pcall(set_fn, "copy_always_full", true) -- locked, atomic; never over a corrupt file
 				ui.notify(
-					"From now on /copy copies the full response (mare.o.copy = { always_full = false } undoes it)"
+					T("From now on /copy copies the full response (mare.o.copy = { always_full = false } undoes it)")
 				)
 				return M.text(M, nil, full, "the response")
 			end
@@ -352,12 +397,12 @@ return {
 					local n = nil
 					if trimmed ~= "" then
 						if not trimmed:match("^%d+$") then
-							ui.notify("Usage: /copy [N] (N must be a positive integer)", "warning")
+							ui.notify(T("Usage: /copy [N] (N must be a positive integer)"), "warning")
 							return false
 						end
 						n = tonumber(trimmed)
 						if not n or n < 1 then
-							ui.notify("Usage: /copy [N] (N must be a positive integer)", "warning")
+							ui.notify(T("Usage: /copy [N] (N must be a positive integer)"), "warning")
 							return false
 						end
 					end
