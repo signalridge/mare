@@ -1,0 +1,238 @@
+name: Platform sweep
+
+on:
+  schedule:
+    - cron: '37 18 * * *' # off the top of the hour (GitHub docs)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-sweep
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  RUST_MIN_STACK: '8388608'
+
+jobs:
+  changed:
+    name: changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - name: Check whether main changed since the last successful scheduled sweep
+        id: check
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CURRENT_SHA: ${{ github.sha }}
+          BRANCH: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" != "schedule" ]]; then
+            echo "Event ${EVENT_NAME} always runs all sweep shards."
+            echo "run=true" >>"${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          last_sha="$(timeout 60 gh run list \
+            --repo "${REPO}" \
+            --branch "${BRANCH}" \
+            --workflow sweep.yml \
+            --event schedule \
+            --status success \
+            --limit 1 \
+            --json headSha \
+            --jq '.[0].headSha // ""')"
+          if [[ -z "${last_sha}" ]]; then
+            echo "No previous successful scheduled sweep found; running all shards for ${CURRENT_SHA}."
+            echo "run=true" >>"${GITHUB_OUTPUT}"
+          elif [[ "${last_sha}" == "${CURRENT_SHA}" ]]; then
+            echo "No change on ${BRANCH} since last successful scheduled sweep (${last_sha}); skipping shards."
+            echo "run=false" >>"${GITHUB_OUTPUT}"
+          else
+            echo "${BRANCH} moved from ${last_sha} to ${CURRENT_SHA}; running all shards."
+            echo "run=true" >>"${GITHUB_OUTPUT}"
+          fi
+
+  test-macos:
+    name: test (macos-latest, shard ${{ matrix.shard }}/4)
+    needs: [changed]
+    if: needs.changed.outputs.run == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: nextest
+      - name: Create a private test parent (Unix)
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, tempfile
+          p = tempfile.mkdtemp(prefix="mare-tests-", dir=os.environ["RUNNER_TEMP"])
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
+              fh.write("MARE_TMPDIR=" + p + "\n")
+          PY
+      - if: matrix.shard == 1
+        run: python scripts/test_nextest_test_home.py
+      # one process per test (MARE_HOME is process-wide); profile.ci fails on flaky retries
+      - name: Run full workspace tests (macOS)
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+          NEXTEST_TEST_THREADS: '3'
+        run: |
+          set -euo pipefail
+          cargo nextest run --workspace --profile ci --partition "count:${SHARD}/4"
+      - if: matrix.shard == 1
+        run: python scripts/nextest_test_home.py --doc
+      - name: Remove the private test parent
+        if: always()
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, pathlib, shutil, stat, sys
+          raw = os.environ.get("MARE_TMPDIR")
+          if not raw:
+              sys.exit(0)
+          p = pathlib.Path(raw)
+          parent = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve()
+          s = p.lstat()
+          assert (
+              p.parent.resolve() == parent
+              and p.name.startswith(("mare-tests-", "mt-"))
+              and not stat.S_ISLNK(s.st_mode)
+              and not (getattr(s, "st_file_attributes", 0) & 0x400)
+          )
+          def ro(fn, path, exc):
+              if not isinstance(exc, PermissionError):
+                  raise exc
+              st = os.lstat(path)
+              if stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0) & 0x400):
+                  raise exc
+              os.chmod(path, stat.S_IWRITE | stat.S_IREAD | (stat.S_IEXEC if stat.S_ISDIR(st.st_mode) else 0))
+              fn(path)
+          shutil.rmtree(p, onexc=ro)
+          PY
+
+  test-windows:
+    name: test (windows-latest, shard ${{ matrix.shard }}/4)
+    needs: [changed]
+    if: needs.changed.outputs.run == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: nextest
+      - name: Create a private test parent (Windows)
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true
+          $path = Join-Path $env:RUNNER_TEMP ("mt-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+          $null = New-Item -ItemType Directory -Path $path
+          $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+          $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+          $acl.SetAccessRuleProtection($true, $false)
+          $acl.SetOwner($user)
+          $sids = @(
+            $user,
+            [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'),
+            [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+          )
+          foreach ($sid in $sids) {
+            $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+              $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'
+            )
+            $null = $acl.AddAccessRule($rule)
+          }
+          Set-Acl -Path $path -AclObject $acl
+          "MARE_TMPDIR=$path" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - if: matrix.shard == 1
+        run: python scripts/test_nextest_test_home.py
+      # one process per test (MARE_HOME is process-wide); profile.ci fails on flaky retries
+      - name: Run full workspace tests (Windows)
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+          NEXTEST_TEST_THREADS: '3'
+        run: |
+          set -euo pipefail
+          cargo nextest run --workspace --profile ci --partition "count:${SHARD}/4"
+      - if: matrix.shard == 1
+        run: python scripts/nextest_test_home.py --doc
+      - name: Build mare binary for Windows sandbox tests
+        if: matrix.shard == 1
+        run: cargo build -p mare-cli --bin mare
+      - name: Windows sandbox (default tier)
+        if: matrix.shard == 1
+        run: cargo nextest run -p mare-cli --profile ci --no-capture -E 'test(/suite::win_sandbox::/)'
+      - name: Windows sandbox (enhanced tier or unsupported-station diagnosis)
+        if: matrix.shard == 1
+        shell: pwsh
+        run: ./scripts/windows_sandbox_ci.ps1
+      - name: Remove the private test parent
+        if: always()
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, pathlib, shutil, stat, sys
+          raw = os.environ.get("MARE_TMPDIR")
+          if not raw:
+              sys.exit(0)
+          p = pathlib.Path(raw)
+          parent = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve()
+          s = p.lstat()
+          assert (
+              p.parent.resolve() == parent
+              and p.name.startswith(("mare-tests-", "mt-"))
+              and not stat.S_ISLNK(s.st_mode)
+              and not (getattr(s, "st_file_attributes", 0) & 0x400)
+          )
+          def ro(fn, path, exc):
+              if not isinstance(exc, PermissionError):
+                  raise exc
+              st = os.lstat(path)
+              if stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0) & 0x400):
+                  raise exc
+              os.chmod(path, stat.S_IWRITE | stat.S_IREAD | (stat.S_IEXEC if stat.S_ISDIR(st.st_mode) else 0))
+              fn(path)
+          shutil.rmtree(p, onexc=ro)
+          PY
