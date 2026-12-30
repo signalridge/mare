@@ -8,8 +8,8 @@ return function(deps)
 	local ctx, U, cur, S = deps.ctx, deps.U, deps.cur, deps.S
 	local push_done, close_group, present_text = deps.push_done, deps.close_group, deps.present_text
 	local classify, tn, denied, msg = deps.classify, deps.tool_nodes, deps.denied, deps.messages
-	local group_node, bash_node, tool_node, should_bypass_group =
-		tn.group_node, tn.bash_node, tn.tool_node, tn.should_bypass_group
+	local group_node, bash_node, tool_node, should_bypass_group, target_label =
+		tn.group_node, tn.bash_node, tn.tool_node, tn.should_bypass_group, tn.target_label
 	local is_denied_result, denied_node = denied.is_denied_result, denied.denied_node
 	local user_text, push_user, push_interrupted = msg.user_text, msg.push_user, msg.push_interrupted
 	local parse_shell, push_shell, push_notification = msg.parse_shell, msg.push_shell, msg.push_notification
@@ -216,26 +216,7 @@ return function(deps)
 						-- the same blocks the live view drew: exploration groups, "Ran cmd", tool cards
 						local kind, label = classify(call)
 						if kind ~= "Unknown" and not should_bypass_group(call) then
-							if (kind == "Read" or kind == "ListFiles") and type(label) == "string" and label ~= "" then
-								local envs = ctx and ctx:get("environments") or nil
-								local b = envs and envs.child_binding and envs:child_binding() or nil
-								if b and b.env_id and b.env_id ~= "local" then
-									local sess = ctx and ctx:get("session") or nil
-									local sid = sess and sess.info and sess:info().session_id or nil
-									if
-										kind == "Read"
-										and type(call.arguments) == "table"
-										and require("mare_lib.local_spill").is_local_spill_path(
-											call.arguments.path,
-											sid
-										)
-									then
-										label = "local:" .. label
-									else
-										label = b.env_id .. ":" .. label
-									end
-								end
-							end
+							label = target_label(kind, label, call)
 							if not S.group then
 								S.group = { id = U.push("tool", {}), items = {} }
 							end

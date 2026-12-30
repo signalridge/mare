@@ -7,12 +7,13 @@ return function(D)
 	local classify = D.classify.classify
 	local W = require("ui.working")
 	local projector = require("mare_lib.transcript_projector")
-	local group_node, bash_node, tool_node, unwrap_call_tool, should_bypass_group =
+	local group_node, bash_node, tool_node, unwrap_call_tool, should_bypass_group, target_label =
 		D.tool_nodes.group_node,
 		D.tool_nodes.bash_node,
 		D.tool_nodes.tool_node,
 		D.tool_nodes.unwrap_call_tool,
-		D.tool_nodes.should_bypass_group
+		D.tool_nodes.should_bypass_group,
+		D.tool_nodes.target_label
 
 	local handlers = {}
 	local function on(ev_name, fn)
@@ -580,23 +581,7 @@ return function(D)
 		else
 			local kind, label = classify(call)
 			if kind ~= "Unknown" and not should_bypass_group(call) then
-				if (kind == "Read" or kind == "ListFiles") and type(label) == "string" and label ~= "" then
-					local envs = ctx and ctx:get("environments") or nil
-					local b = envs and envs.child_binding and envs:child_binding() or nil
-					if b and b.env_id and b.env_id ~= "local" then
-						local sess = ctx and ctx:get("session") or nil
-						local sid = sess and sess.info and sess:info().session_id or nil
-						if
-							kind == "Read"
-							and type(call.arguments) == "table"
-							and require("mare_lib.local_spill").is_local_spill_path(call.arguments.path, sid)
-						then
-							label = "local:" .. label
-						else
-							label = b.env_id .. ":" .. label
-						end
-					end
-				end
+				label = target_label(kind, label, call)
 				-- joins (or starts) the exploration group; no separate block
 				local item = { call = call, kind = kind, label = label }
 				if not S.group then
@@ -781,12 +766,7 @@ return function(D)
 		close_group = close_group,
 		present_text = present_text,
 		classify = classify,
-		tool_nodes = {
-			group_node = group_node,
-			bash_node = bash_node,
-			tool_node = tool_node,
-			should_bypass_group = should_bypass_group,
-		},
+		tool_nodes = D.tool_nodes,
 		denied = denied,
 		messages = messages,
 	})

@@ -1515,3 +1515,161 @@ async fn remote_ctrl_b_hint_tip_preset_suggestion_and_user_facing_bang_errors() 
     })
     .await;
 }
+
+#[tokio::test]
+async fn remote_live_and_replay_labels_match_for_remote_spill_and_unbound() {
+    local(async {
+        let env = TestEnv::new().await;
+        let remote_dir = tempfile::tempdir().unwrap();
+        let h = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "plugins": {
+                    "permissions": { "enabled": true, "preset": "auto" },
+                    "environments": {
+                        "default": "dev-box",
+                        "list": {
+                            "dev-box": { "command": exec_server_cmd(None), "cwd": remote_dir.path() }
+                        }
+                    }
+                }
+            }),
+            json!({ "no_session": true }),
+            true,
+        )
+        .await;
+
+        let res = eval_json(
+            &h,
+            r#"
+            local sess = C.cordis:get("session")
+            local sid = sess and sess:info().session_id or "host"
+            local spill_dir = require("mare_lib.local_spill").session_spill_dir(sid)
+            mare.fs.mkdir(spill_dir, true)
+            local spill_file = spill_dir .. "/sample-bash.txt"
+            mare.fs.write(spill_file, "SPILL_DATA\n")
+
+            local last_group_node = nil
+            local orig_push, orig_update, orig_finish, orig_clear, orig_working, orig_conn =
+                mare.ui.push, mare.ui.update, mare.ui.finish, mare.ui.clear, mare.ui.working, mare.ui.connected
+            mare.ui.connected = function() return true end
+            mare.ui.push = function() return 1 end
+            mare.ui.update = function(_id, d)
+                if type(d) == "table" and d.node ~= nil then
+                    last_group_node = mare.json.encode(d.node)
+                end
+            end
+            mare.ui.finish = function() end
+            mare.ui.clear = function() end
+            mare.ui.working = function() end
+
+            local d_ui = {
+                ctx = C.cordis,
+                cfg = { group_lines = 5, preview_lines = 5 },
+                U = mare.ui,
+                lazy_dispatch = true,
+                service = { service = {} },
+                classify = require("ui.classify"),
+            }
+            d_ui.tool_nodes = require("ui.tool_nodes")(d_ui)
+            local tr = require("ui.transcript")(d_ui)
+
+            local function group_label(encoded)
+                local ok, node = pcall(mare.json.decode, encoded or "")
+                if not ok or type(node) ~= "table" or type(node.items) ~= "table" then
+                    return ""
+                end
+                for _, item in ipairs(node.items) do
+                    for _, sp in ipairs(item.spans or {}) do
+                        if sp.style == "MareToolArgs" then
+                            return sp.text or ""
+                        end
+                    end
+                end
+                return ""
+            end
+
+            local function read_call(id, path)
+                return { id = id, name = "read", arguments = { path = path } }
+            end
+            local function capture_live(call)
+                last_group_node = nil
+                tr.dispatch("session/new", {})
+                tr.dispatch("pipeline/tool-dispatching", { call = call, info = {} })
+                return group_label(last_group_node)
+            end
+            local function capture_replay(call)
+                last_group_node = nil
+                tr.dispatch("session/loaded", {
+                    messages = {
+                        {
+                            role = "assistant",
+                            content = { { type = "tool_call", id = call.id, name = call.name, arguments = call.arguments } },
+                        },
+                        {
+                            role = "tool_result",
+                            tool_call_id = call.id,
+                            tool_name = call.name,
+                            content = "ok",
+                            is_error = false,
+                        },
+                    },
+                })
+                return group_label(last_group_node)
+            end
+
+            local c_remote = read_call("r1", "/remote/where.txt")
+            local live_remote = capture_live(c_remote)
+            local replay_remote = capture_replay(c_remote)
+
+            local c_spill = read_call("r2", spill_file)
+            local live_spill = capture_live(c_spill)
+            local replay_spill = capture_replay(c_spill)
+
+            local E = C.cordis:get("environments")
+            E:use("local")
+            local c_local = read_call("r3", "local-file.txt")
+            local live_local = capture_live(c_local)
+            local replay_local = capture_replay(c_local)
+
+            mare.ui.push, mare.ui.update, mare.ui.finish, mare.ui.clear, mare.ui.working, mare.ui.connected =
+                orig_push, orig_update, orig_finish, orig_clear, orig_working, orig_conn
+            return {
+                live_remote = live_remote,
+                replay_remote = replay_remote,
+                live_spill = live_spill,
+                replay_spill = replay_spill,
+                live_local = live_local,
+                replay_local = replay_local,
+            }
+            "#,
+        )
+        .await;
+
+        let lr = res["live_remote"].as_str().unwrap();
+        let rr = res["replay_remote"].as_str().unwrap();
+        assert!(!lr.is_empty(), "live remote group node must be captured");
+        assert_eq!(lr, rr, "live and replay nodes must match for remote file");
+        assert!(lr.contains("dev-box:"), "remote file label must start with dev-box:: {lr}");
+        assert!(!lr.contains("local:"), "remote file label must not use local:: {lr}");
+
+        let ls = res["live_spill"].as_str().unwrap();
+        let rs = res["replay_spill"].as_str().unwrap();
+        assert!(!ls.is_empty(), "live spill group node must be captured");
+        assert_eq!(ls, rs, "live and replay nodes must match for local spill file");
+        assert!(ls.contains("local:"), "local spill label must start with local:: {ls}");
+        assert!(!ls.contains("dev-box:"), "local spill label must not use dev-box:: {ls}");
+
+        let ll = res["live_local"].as_str().unwrap();
+        let rl = res["replay_local"].as_str().unwrap();
+        assert!(!ll.is_empty(), "live unbound group node must be captured");
+        assert_eq!(ll, rl, "live and replay nodes must match for unbound call");
+        assert!(ll.contains("local-file.txt"), "unbound label must keep file path: {ll}");
+        assert!(!ll.contains("dev-box:"), "unbound label must not use dev-box:: {ll}");
+        assert!(!ll.contains("local:"), "unbound label must not use local:: {ll}");
+
+        h.shutdown().await;
+    })
+    .await;
+}
