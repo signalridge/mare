@@ -207,6 +207,7 @@ export default defineConfig({
 					collapsed: true,
 					items: [
 						{ label: 'JSON-RPC', translations: { 'zh-CN': 'JSON-RPC', ja: 'JSON-RPC' }, slug: 'integrate/rpc' },
+						{ label: 'TypeScript SDK', translations: { 'zh-CN': 'TypeScript SDK', ja: 'TypeScript SDK' }, slug: 'integrate/sdk' },
 						{ label: 'Agent Client Protocol', translations: { 'zh-CN': 'Agent Client Protocol', ja: 'Agent Client Protocol' }, slug: 'integrate/acp' },
 						{ label: 'JSON event stream', translations: { 'zh-CN': 'JSON 事件流', ja: 'JSON イベントストリーム' }, slug: 'integrate/json-stream' },
 					],

@@ -13,7 +13,7 @@ if [ -n "${MARE_ACCEPT_LEGACY_TMP_DIR+x}" ]; then
 fi
 
 # Required tools checked upfront (never silently skipped).
-REQUIRED_TOOLS_COMMON="cargo-nextest cargo-deny stylua python3"
+REQUIRED_TOOLS_COMMON="cargo-nextest cargo-deny stylua python3 node npm"
 REQUIRED_TOOLS_UNIX="lua-language-server ast-grep lua"
 
 accept_mode="standard"
@@ -79,6 +79,8 @@ export MBX_DISABLE=1
 [ -d "$HOME/.local/share/mbx/bin" ] && PATH="$HOME/.local/share/mbx/bin:$PATH"
 export PATH
 export CARGO_INCREMENTAL=0
+# Node 22+ writes node-compile-cache into TMPDIR unless disabled, which trips check_tmp_leaks.
+export NODE_DISABLE_COMPILE_CACHE=1
 
 # fail early when the build disk is nearly full: a full disk makes rustc crash with misleading
 # errors (seen on Windows as STATUS_STACK_BUFFER_OVERRUN). MARE_ACCEPT_MIN_FREE_GB overrides 8.
@@ -477,6 +479,34 @@ if should_run "generated docs current"; then
 		step "generated docs current" python3 scripts/gen_docs.py --mare "$mare_bin" --check
 	else
 		missing "generated docs current" "cargo reported no mare executable"
+	fi
+fi
+# Invoked through step below.
+# shellcheck disable=SC2329
+run_sdk() {
+	node_major=$(node -p 'Number(process.versions.node.split(".")[0])' 2>/dev/null || echo 0)
+	if [ "$node_major" -lt 22 ]; then
+		echo "accept: Node.js >= 22 required for sdk step (found $(node --version 2>/dev/null || echo unknown))" >&2
+		return 1
+	fi
+	if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'; then
+		echo "accept: Python >= 3.11 required for sdk step (found $(python3 --version 2>&1))" >&2
+		return 1
+	fi
+	python3 scripts/gen_sdk.py --mare "$mare_bin" --check || return 1
+	python3 -m unittest scripts/test_gen_sdk.py || return 1
+	(
+		cd sdk/typescript &&
+			MARE_BIN="$mare_bin" npm ci --prefer-offline --ignore-scripts --no-audit --no-fund &&
+			npm run build &&
+			MARE_BIN="$mare_bin" npm test
+	)
+}
+if should_run "sdk"; then
+	if [ -n "$mare_bin" ] && [ -x "$mare_bin" ]; then
+		step "sdk" run_sdk
+	else
+		missing "sdk" "cargo reported no mare executable"
 	fi
 fi
 step "cargo deny check" cargo deny check
