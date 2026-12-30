@@ -876,8 +876,6 @@ return function(D)
 		})
 		local term = type(o.terminal) == "table" and o.terminal or nil
 		U.set_ambiwidth((term and term.ambiwidth) or "single")
-		-- no spinner animation: a static marker and static status text
-		U.flag("reduce_motion", require("ui.motion").effective(o, U.caps()))
 		-- the working line's style (ui.working; default the spinner),
 		-- and whether running tool rows keep their own spinner
 		apply_working_shell(o)
@@ -898,7 +896,6 @@ return function(D)
 		markdown = true,
 		terminal = true,
 		spinner = true,
-		reduce_motion = true,
 		ui = true,
 	}
 	ctx:on("option/changed", function(ev)
