@@ -115,7 +115,8 @@ impl App {
         self.sync_editor_state();
         if self.startup.starting {
             // the transcript is still being set up (a resumed session replaces it): a card
-            self.push_notice((format!("not sent: {reason}"), "warning".into(), Instant::now()));
+            let msg = self.ui.i18n.bind(mare_shared::i18n::CORE_NS).trf("not sent: {reason}", &[("reason", &reason)]);
+            self.push_notice((msg, "warning".into(), Instant::now()));
         } else {
             let node = crate::not_sent::notice(&self.ui.theme.read().unwrap(), &reason);
             self.handle_cmd(UiCmd::Print { node });
@@ -162,7 +163,7 @@ impl App {
             self.ed().set_text(&prompt);
             self.sync_editor_state();
         }
-        self.push_notice((startup_blocked_notice(&error), "error".into(), Instant::now()));
+        self.push_notice((startup_blocked_notice(&self.ui.i18n, &error), "error".into(), Instant::now()));
         if self.startup.watch.is_empty() {
             match watch_startup_recovery(&self.host, self.app_tx.clone(), kind) {
                 Ok(ids) => self.startup.watch = ids,
@@ -181,7 +182,8 @@ impl App {
         // the startup task stopped at the failure, before ui/ready (only it reports one): that is
         // sent now, once, so what waits for it (onboarding, the model catalogue refresh) still runs
         if self.startup.error.take().is_some() {
-            self.push_notice(("Startup unblocked".into(), "info".into(), Instant::now()));
+            let msg = self.ui.i18n.bind(mare_shared::i18n::CORE_NS).tr("Startup unblocked").into_owned();
+            self.push_notice((msg, "info".into(), Instant::now()));
             let h = self.host.clone();
             tokio::task::spawn_local(async move { finish_startup(&h).await });
         }
@@ -196,8 +198,11 @@ pub(in crate::app) async fn finish_startup(h: &mare_host::Host) {
 }
 
 /// The notice while startup is blocked: what failed and what lifts it (nothing is held).
-fn startup_blocked_notice(error: &str) -> String {
-    format!("Startup blocked: {error} — /new, /resume or /reload can fix it; prompts are not sent until then")
+fn startup_blocked_notice(i18n: &mare_shared::i18n::Store, error: &str) -> String {
+    i18n.bind(mare_shared::i18n::CORE_NS).trf(
+        "Startup blocked: {error} — /new, /resume or /reload can fix it; prompts are not sent until then",
+        &[("error", error)],
+    )
 }
 
 #[cfg(test)]

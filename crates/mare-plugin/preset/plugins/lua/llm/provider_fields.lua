@@ -104,6 +104,7 @@ local PROVIDER_FUNC_FIELDS = {
 	is_configured = true,
 	prepare = true,
 	compact = true,
+	images = true,
 	unavailable_for = true,
 }
 

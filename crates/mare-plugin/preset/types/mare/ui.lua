@@ -657,13 +657,21 @@ function ui.clear() end
 ---@param opts? {force?: boolean}
 function ui.exit(opts) end
 --- While on, a user's exit (quit keys, /exit) emits `app/exit-requested` instead of quitting;
---- the guard's owner calls `ui.exit{ force = true }` once confirmed (the jobs plugin does this
---- while background jobs, subagents or workflow runs are running).
+--- the guard's owner calls `ui.exit{ force = true }` once confirmed (the exit plugin does this
+--- for the whole process).
 ---@param on boolean
 function ui.exit_guard(on) end
 --- The name `mare bg attach` uses for this session in a detachable worker, or nil otherwise.
 ---@return string|nil
 function ui.detachable() end
+--- The exact shell-quoted `mare bg attach` command for this session in a detachable worker, or nil otherwise.
+---@return string|nil
+function ui.attach_command() end
+--- Release the terminal of a detachable session; the session keeps running.
+--- Returns `true`, or `false` and `"not detachable"` / `"not attached"`.
+---@return boolean ok
+---@return string|nil err
+function ui.detach_terminal() end
 ---@param node mare.Node
 ---@param width? integer
 ---@return string
@@ -967,7 +975,7 @@ function mare.image.is_image(path) end
 --- Decode base64-encoded image bytes within safety limits, reusing fitting PNG/JPEG bytes or downscaling and encoding opaque images as the smaller of PNG/JPEG (transparent images stay PNG) within the attachment size limit.
 ---@async
 ---@param data string
----@return {mime: string, data: string}|nil, string|nil err
+---@return {type: "image", mime: string, data: string, width: integer, height: integer}|nil, string|nil err
 function mare.image.to_png(data) end
 --- Validate base64-encoded image bytes by magic bytes and bounded decode, returning the detected MIME type (`image/png`, `image/jpeg`, `image/gif`, or `image/webp`) and normalized base64.
 ---@async

@@ -83,6 +83,9 @@ impl App {
 
     fn handle_help_key(&mut self, key: KeyEvent) -> bool {
         let ks = key_to_string(&key);
+        if self.key_selects_action(&["help"], &ks, "detach") {
+            return self.dispatch_bindings_stops(&["help"], &ks, false);
+        }
         let modified_text = super::keys::modified_text_char(&key).is_some();
         if modified_text
             && (self.dispatch_bindings_stops(&["text"], &ks, false)
@@ -343,12 +346,13 @@ impl App {
         }
         if approval_discarded {
             self.approval_unhandled_input = true;
-            self.push_notice_for_id(
-                "Approval active — press y/n or ↑/↓ then Enter to decide",
-                "info",
-                Duration::from_secs(3),
-                "approval-focus",
-            );
+            let msg = self
+                .ui
+                .i18n
+                .bind(mare_shared::i18n::CORE_NS)
+                .tr("Approval active — press y/n or ↑/↓ then Enter to decide")
+                .into_owned();
+            self.push_notice_for_id(&msg, "info", Duration::from_secs(3), "approval-focus");
         }
         self.finish_select_key(prev_selected, prev_tab, keep_count);
         false
@@ -639,12 +643,13 @@ impl App {
                 self.approval_unhandled_input = false;
             }
             if warn_approval_guard {
-                self.push_notice_for_id(
-                    "Approval active — press y/n or ↑/↓ then Enter to decide",
-                    "info",
-                    Duration::from_secs(3),
-                    "approval-focus",
-                );
+                let msg = self
+                    .ui
+                    .i18n
+                    .bind(mare_shared::i18n::CORE_NS)
+                    .tr("Approval active — press y/n or ↑/↓ then Enter to decide")
+                    .into_owned();
+                self.push_notice_for_id(&msg, "info", Duration::from_secs(3), "approval-focus");
             }
             // The key handler clears a consumed count after the action returns.
             self.finish_select_key(prev_selected, prev_tab, true);

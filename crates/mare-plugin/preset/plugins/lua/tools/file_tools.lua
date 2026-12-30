@@ -32,7 +32,45 @@ return function(D)
 	local function commit(...)
 		return D.file_guard.commit(...)
 	end
-	local function list_dir_checked(dir_path, display_path)
+	local function env_binding()
+		local envs = D.svc and D.svc.environments
+		return envs and envs.child_binding and envs:child_binding() or nil
+	end
+	local function tool_summary(label, raw_path)
+		local b = env_binding()
+		if b then
+			return ("%s(%s:%s)"):format(label, b.env_id, tostring(raw_path or ""))
+		end
+		return ("%s(%s)"):format(label, short(raw_path))
+	end
+	local function env_error_result(id, err, code)
+		return {
+			content = require("tools.target").format_env_error(id, err, code),
+			is_error = true,
+			error_code = code,
+		}
+	end
+	local function is_env_err(tag)
+		return type(tag) == "string" and tag:sub(1, 4) == "ENV_"
+	end
+	local function list_dir_checked(dir_path, display_path, target)
+		if target and not target:is_local() then
+			local entries, err, kind = target.fs.list(dir_path, { strict = true })
+			if not entries then
+				if is_env_err(kind) then
+					return nil, env_error_result(target:id(), err, kind)
+				end
+				return nil,
+					{
+						content = ("Cannot list directory %s: %s"):format(
+							display_path,
+							tostring(err or "unknown error")
+						),
+						is_error = true,
+					}
+			end
+			return entries, nil
+		end
 		local ok, entries, err = pcall(mare.fs.list, dir_path, {
 			strict = true,
 			filter_denied = true,
@@ -134,6 +172,7 @@ return function(D)
 		access = function(a)
 			return { { kind = "file", op = "read", path = a.path, recursive = false } }
 		end,
+		target = { "fs" },
 		side_effect = "read",
 		idempotent = true,
 		snippet = "Read file contents",
@@ -158,7 +197,7 @@ return function(D)
 			required = { "path" },
 		},
 		summary = function(a)
-			return ("Read(%s)"):format(short(a.path))
+			return tool_summary("Read", a.path)
 		end,
 		execute = function(a, t)
 			local verr = lib.validate_positive_int("read", "offset", a.offset)
@@ -166,14 +205,25 @@ return function(D)
 			if verr then
 				return verr
 			end
-			local path = abs(a.path)
-			local st = mare.fs.stat(path)
+			---@type mare.Target?
+			local target = nil
+			if t and t.target and not t.target:is_local() then
+				target = t.target
+			end
+			local fs = target and target.fs or mare.fs
+			local path = target and target.fs.resolve(a.path, t.cwd) or abs(a.path)
+			local st, serr, skind = fs.stat(path)
+			if target and is_env_err(skind) then
+				return env_error_result(target:id(), serr, skind)
+			end
 			if not st then
-				record(path, { kind = "absent" }) -- a later write may create it
+				if not target then
+					record(path, { kind = "absent" }) -- a later write may create it
+				end
 				error("File not found: " .. a.path, 0)
 			end
 			if st.kind == "dir" then
-				local entries, err_res = list_dir_checked(path, a.path)
+				local entries, err_res = list_dir_checked(path, a.path, target)
 				if not entries then
 					return err_res
 				end
@@ -206,16 +256,32 @@ return function(D)
 						is_error = true,
 					}
 				end
-				tools.observe(tools, ctx, path)
-				local img, err = mare.image.load(path, { max_dim = IMAGE_MAX_DIM })
+				local img, err
+				if target then
+					local raw, rerr, rkind = target.fs.read(path)
+					if not raw then
+						if is_env_err(rkind) then
+							return env_error_result(target:id(), rerr, rkind)
+						end
+						return { content = "Cannot load image: " .. tostring(rerr), is_error = true }
+					end
+					img, err = mare.image.to_png(mare.crypto.base64_encode(raw))
+				else
+					tools.observe(tools, ctx, path)
+					img, err = mare.image.load(path, { max_dim = IMAGE_MAX_DIM })
+				end
 				if not img then
 					return { content = "Cannot load image: " .. tostring(err), is_error = true }
 				end
+				local display_path = target and (target:id() .. ":" .. a.path) or rel(path)
+				local img_text = (img.width and img.height)
+						and ("Image %s (%dx%d)"):format(display_path, img.width, img.height)
+					or ("Image %s"):format(display_path)
 				return {
 					content = {
 						{
 							type = "text",
-							text = ("Image %s (%dx%d)"):format(rel(path), img.width or 0, img.height or 0),
+							text = img_text,
 						},
 						{ type = "image", data = img.data, mime = img.mime, path = a.path },
 					},
@@ -223,7 +289,13 @@ return function(D)
 				}
 			end
 			-- binary files are refused with their type and size, before loading them
-			local sn = mare.fs.sniff(path)
+			local sn, snerr, snkind = fs.sniff(path)
+			if target and not sn then
+				if is_env_err(snkind) then
+					return env_error_result(target:id(), snerr, snkind)
+				end
+				error(snerr or ("Cannot inspect " .. a.path), 0)
+			end
 			if sn.binary then
 				return {
 					content = ("Cannot read %s: it is a binary file (%s, %d bytes). Use a tool that understands this format."):format(
@@ -248,19 +320,24 @@ return function(D)
 			local truncated_line_set = {}
 			local line_cap = math.min(READ_MAX_LINE_BYTES, MAX_BYTES)
 			-- stream the file and keep only the bounded window
-			local w, werr, wkind = mare.fs.read_window(path, {
+			local w, werr, wkind = fs.read_window(path, {
 				offset = offset,
 				limit = limit,
 				max_line_bytes = line_cap,
 				max_output_bytes = MAX_BYTES,
 			})
 			if not w then
+				if target and is_env_err(wkind) then
+					return env_error_result(target:id(), werr, wkind)
+				end
 				if wkind == "not_text" then
 					return not_text
 				end
 				error(werr, 0)
 			end
-			record(path, { kind = "present", size = w.size, mtime = st.mtime, hash = w.hash })
+			if not target then
+				record(path, { kind = "present", size = w.size, mtime = st.mtime, hash = w.hash })
+			end
 			local sel, total = w.lines, w.total
 			local streamed_truncated = w.truncated == true
 			if type(w.truncated_lines) == "table" then
@@ -518,6 +595,7 @@ return function(D)
 			access = function(a)
 				return { { kind = "file", op = "read", path = a.path or ".", recursive = false } }
 			end,
+			target = { "fs" },
 			side_effect = "read",
 			snippet = "List directory contents",
 			description = "List a directory (dirs end with /). Includes dotfiles; up to "
@@ -532,22 +610,31 @@ return function(D)
 				},
 			},
 			summary = function(a)
-				return ("List(%s)"):format(short(a.path or "."))
+				return tool_summary("List", a.path or ".")
 			end,
-			execute = function(a)
+			execute = function(a, t)
 				local verr = lib.validate_positive_int("ls", "limit", a.limit)
 				if verr then
 					return verr
 				end
-				local dir = abs(a.path or ".")
-				local st = mare.fs.stat(dir)
+				---@type mare.Target?
+				local target = nil
+				if t and t.target and not t.target:is_local() then
+					target = t.target
+				end
+				local fs = target and target.fs or mare.fs
+				local dir = target and target.fs.resolve(a.path or ".", t.cwd) or abs(a.path or ".")
+				local st, serr, skind = fs.stat(dir)
+				if target and is_env_err(skind) then
+					return env_error_result(target:id(), serr, skind)
+				end
 				if not st then
 					return { content = "Not found: " .. (a.path or "."), is_error = true }
 				end
 				if st.kind ~= "dir" then
 					return { content = "Not a directory: " .. (a.path or "."), is_error = true }
 				end
-				local entries, err_res = list_dir_checked(dir, a.path or ".")
+				local entries, err_res = list_dir_checked(dir, a.path or ".", target)
 				if not entries then
 					return err_res
 				end

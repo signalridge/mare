@@ -2,6 +2,8 @@
 -- external `mare.ui.working` call, a child approval waiting, and the running / waiting
 -- subagent counts; part of the `ui` plugin, constructed by ui.transcript, which passes its
 -- per-turn `cur` (base_working, out_chars) and its event `on`.
+local T = mare.i18n.bind("ui")
+
 return function(deps)
 	local ctx, U, cur, on = deps.ctx, deps.U, deps.cur, deps.on
 	-- Fallback subagent/approval tracking only when the `tasks` service is not loaded
@@ -36,11 +38,11 @@ return function(deps)
 	end
 	local function format_counts_detail(waiting_n, running_n)
 		if waiting_n > 0 and running_n > 0 then
-			return ("%d waiting · %d running"):format(waiting_n, running_n)
+			return T("{waiting} waiting · {running} running", { waiting = waiting_n, running = running_n })
 		elseif waiting_n > 1 then
-			return ("%d waiting for approval"):format(waiting_n)
+			return T("{count} waiting for approval", { count = waiting_n })
 		elseif running_n > 1 then
-			return ("%d subagents running"):format(running_n)
+			return T("{count} subagents running", { count = running_n })
 		end
 		return nil
 	end
@@ -128,9 +130,9 @@ return function(deps)
 			detail_parts[#detail_parts + 1] = extra_detail
 		end
 		if tokens > 0 then
-			detail_parts[#detail_parts + 1] = ("↓ ~%s tokens"):format(
-				tokens >= 1000 and ("%.1fk"):format(tokens / 1000) or tostring(tokens)
-			)
+			detail_parts[#detail_parts + 1] = T("↓ ~{tokens} tokens", {
+				tokens = tokens >= 1000 and ("%.1fk"):format(tokens / 1000) or tostring(tokens),
+			})
 		end
 		local detail = #detail_parts > 0 and table.concat(detail_parts, " · ") or nil
 		set_owned_working(label, detail, background and { background = true } or nil)
@@ -150,10 +152,16 @@ return function(deps)
 		if cur.base_working then
 			working_owner = "turn"
 			if approval_lbl then
-				apply_working(approval_lbl .. " · Waiting for approval", false, subagent_counts_detail())
+				apply_working(
+					T("{label} · Waiting for approval", { label = approval_lbl }),
+					false,
+					subagent_counts_detail()
+				)
 				return
 			end
-			apply_working(cur.base_working.label, cur.base_working.background, subagent_counts_detail())
+			local lbl = type(cur.base_working.label) == "function" and cur.base_working.label()
+				or cur.base_working.label
+			apply_working(lbl, cur.base_working.background, subagent_counts_detail())
 			return
 		end
 		if external_working_state then
@@ -169,7 +177,11 @@ return function(deps)
 		end
 		if approval_lbl then
 			working_owner = "approval"
-			apply_working(approval_lbl .. " · Waiting for approval", false, subagent_counts_detail())
+			apply_working(
+				T("{label} · Waiting for approval", { label = approval_lbl }),
+				false,
+				subagent_counts_detail()
+			)
 			return
 		end
 		if working_owner ~= nil then
@@ -199,6 +211,10 @@ return function(deps)
 	end
 
 	on("tasks/changed", function()
+		refresh_working()
+	end)
+
+	on("locale/changed", function()
 		refresh_working()
 	end)
 

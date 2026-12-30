@@ -149,7 +149,10 @@ return {
 			initial_shell_cwd = nil,
 		}
 		-- services this plugin reads when they are up: D.svc.<name> or nil
-		D.svc = lib.followers(ctx, { "llm", "session", "permissions", "approvals", "agent", "jobs", "spill" })
+		D.svc = lib.followers(
+			ctx,
+			{ "llm", "session", "permissions", "approvals", "agent", "jobs", "spill", "environments" }
+		)
 		D.registry = require("tools.registry")(D)
 		local tools = D.registry.tools
 

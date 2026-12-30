@@ -171,7 +171,45 @@ fn surface_queries_blocks_widgets_status_overlay_and_transcript() {
     assert!(rx.try_recv().is_ok());
 
     *shared.detach_name.write().unwrap() = Some("proj-1a2b".into());
-    lua.load(r#"assert(mare.ui.detachable() == "proj-1a2b")"#).exec().unwrap();
+    lua.load(
+        r#"
+        assert(mare.ui.detachable() == "proj-1a2b")
+        assert(mare.ui.attach_command() == "mare bg attach proj-1a2b")
+        local ok, err = mare.ui.detach_terminal()
+        assert(ok == false and err == "not attached", tostring(ok) .. "," .. tostring(err))
+    "#,
+    )
+    .exec()
+    .unwrap();
+    shared.detach_attached.store(true, Ordering::Release);
+    lua.load(
+        r#"
+        local ok, err = mare.ui.detach_terminal()
+        assert(ok == true and err == nil, tostring(ok) .. "," .. tostring(err))
+    "#,
+    )
+    .exec()
+    .unwrap();
+    let mut saw_detach = false;
+    while let Ok(cmd) = rx.try_recv() {
+        if matches!(cmd, UiCmd::DetachTerminal) {
+            saw_detach = true;
+        }
+    }
+    assert!(saw_detach, "detach_terminal must emit UiCmd::DetachTerminal");
+    *shared.detach_name.write().unwrap() = Some("-my 'proj'".into());
+    lua.load(r#"assert(mare.ui.attach_command() == [[mare bg attach -- '-my '\''proj'\''']])"#).exec().unwrap();
+    *shared.detach_name.write().unwrap() = None;
+    shared.detach_attached.store(false, Ordering::Release);
+    lua.load(
+        r#"
+        assert(mare.ui.attach_command() == nil)
+        local ok, err = mare.ui.detach_terminal()
+        assert(ok == false and err == "not detachable", tostring(ok) .. "," .. tostring(err))
+    "#,
+    )
+    .exec()
+    .unwrap();
 
     // Focused + notify_os only_unfocused + headless fallback branches
     shared.focus_known.store(true, Ordering::Relaxed);
@@ -633,6 +671,24 @@ async fn transcript_lua_updates_projected_view_after_last_presenter_removed() {
     let ui_table: mlua::Table = lua.load(prelude_src).set_name("@preset/ui_prelude.lua").eval().unwrap();
     super::install(&lua, &mare, ui_table, shared.clone()).unwrap();
     lua.globals().set("mare", mare).unwrap();
+    lua.load(
+        r##"
+        local function fmt(text, vars)
+            if type(vars) ~= "table" then return text end
+            return (text:gsub("{(%w+)}", function(k)
+                return vars[k] ~= nil and tostring(vars[k]) or "{" .. k .. "}"
+            end))
+        end
+        mare.i18n = {
+            t = function(_, text, vars) return fmt(text, vars) end,
+            bind = function()
+                return function(text, vars) return fmt(text, vars) end
+            end,
+        }
+        "##,
+    )
+    .exec()
+    .unwrap();
 
     let pres_src = include_str!("../../../mare-plugin/preset/plugins/lua/ui/presentations.lua");
     let pres_loader: mlua::Function = lua.load(pres_src).set_name("@preset/ui/presentations.lua").eval().unwrap();

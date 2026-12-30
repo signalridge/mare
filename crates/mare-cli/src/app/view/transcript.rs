@@ -25,6 +25,7 @@ pub(in crate::app) struct TranscriptCache {
     width: usize,
     viewport_rows: usize,
     theme_gen: u64,
+    locale: Option<String>,
     theme: Theme,
     /// blocks rendered into `prefix`
     blocks: usize,
@@ -425,11 +426,13 @@ impl App {
         }
         // committed blocks never change: render them once per open overlay (and width/theme)
         let theme_gen = mare_shared::style::theme_gen();
+        let locale = self.ui.i18n.locale();
         let committed = self.committed.min(self.blocks.len());
         let stale = self.transcript.cache.as_ref().is_none_or(|c| {
             c.width != w
                 || c.viewport_rows != vp_rows
                 || c.theme_gen != theme_gen
+                || c.locale != locale
                 || c.theme != *theme
                 || c.blocks > committed
         });
@@ -439,6 +442,7 @@ impl App {
                 width: w,
                 viewport_rows: vp_rows,
                 theme_gen,
+                locale,
                 theme: (*theme).clone(),
                 blocks: 0,
                 ranges: Default::default(),
@@ -452,7 +456,7 @@ impl App {
             let ranges = std::sync::Arc::make_mut(&mut c.ranges);
             let start = prefix.len();
             prefix.extend(
-                b.render(w, &theme, frame, Expand::All, self.show_reasoning, None)
+                b.render(w, &theme, frame, Expand::All, self.show_reasoning, None, &self.ui.i18n)
                     .into_iter()
                     .map(|l| l.prefixed(vec![Span::raw(" ")])),
             );
@@ -465,7 +469,7 @@ impl App {
         for (index, b) in self.blocks[committed..].iter_mut().enumerate() {
             let start = c.prefix.len() + suffix.len();
             suffix.extend(
-                b.render(w, &theme, frame, Expand::All, self.show_reasoning, None)
+                b.render(w, &theme, frame, Expand::All, self.show_reasoning, None, &self.ui.i18n)
                     .into_iter()
                     .map(|l| l.prefixed(vec![Span::raw(" ")])),
             );

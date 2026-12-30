@@ -51,9 +51,9 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     mare_binding::projection::install(lua, &mare)?;
     store::install(lua, &mare)?;
     let core = mare_shared::lua::core::ensure(lua)?;
+    engines::i18n::install(lua, &mare, &env.ui)?;
     let ui_table = engines::ui::install(lua, &mare, env.ui.clone())?;
     engines::keymap::install(lua, &mare, &ui_table)?;
-    engines::i18n::install(lua, &mare, &env.ui)?;
     let snapshot_io = build_snapshot_io(lua)?;
     let test_host_factory = test_host::build_factory(lua)?;
     let (test_table, test_runner): (Table, mlua::Function) =

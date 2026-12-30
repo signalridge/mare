@@ -10,6 +10,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -143,6 +144,8 @@ type Notify = Box<dyn Fn(TerminalEvent) + Send>;
 enum Request {
     /// Tell the TUI about attaches and detaches from now on.
     Watch(Notify),
+    /// Mirror relay attachment onto the host UI handle (`mare.ui.detach_terminal`).
+    BindUi(Arc<mare_shared::ui::UiShared>),
     /// Let the relay go; the session keeps running.
     Detach,
     /// The process is about to exit with `code`.
@@ -255,6 +258,7 @@ struct Handle {
     requests: Mutex<Sender<Request>>,
     wake: UnixStream,
     info: Arc<Mutex<AttachInfo>>,
+    attached: Arc<AtomicBool>,
     background: bool,
 }
 
@@ -332,6 +336,8 @@ pub(crate) fn observe_host(host: &Arc<Host>) {
         snap.apply_status(&initial_status);
         *host.ui.detach_name.write().unwrap() = snap.name.clone();
     }
+    host.ui.detach_attached.store(worker.attached.load(Ordering::Acquire), Ordering::Release);
+    send(Request::BindUi(host.ui.clone()));
     let mut cursor = host.kernel.open_cursor(Arc::new(|e| {
         matches!(
             e,
@@ -433,6 +439,7 @@ pub(super) fn start(spec: &WorkerSpec) -> anyhow::Result<()> {
         prompt_started: false,
         startup_error: None,
     }));
+    let attached = Arc::new(AtomicBool::new(false));
     let server = Server {
         listener,
         socket,
@@ -442,6 +449,8 @@ pub(super) fn start(spec: &WorkerSpec) -> anyhow::Result<()> {
         master_open: true,
         joining: Vec::new(),
         relay: None,
+        attached: attached.clone(),
+        ui: None,
         stoppers: Vec::new(),
         stopping: false,
         to_master: Vec::new(),
@@ -452,7 +461,7 @@ pub(super) fn start(spec: &WorkerSpec) -> anyhow::Result<()> {
         info: info.clone(),
     };
     std::thread::Builder::new().name("mare-attach".into()).spawn(move || server.run())?;
-    let _ = WORKER.set(Handle { requests: Mutex::new(requests), wake, info, background: spec.background });
+    let _ = WORKER.set(Handle { requests: Mutex::new(requests), wake, info, attached, background: spec.background });
 
     // A foreground launch starts its TUI once the real terminal is behind the pseudo-terminal:
     // the capability probe is then answered within its time limit, and startup messages have a
@@ -496,6 +505,8 @@ struct Server {
     master_open: bool,
     joining: Vec<Connection>,
     relay: Option<Connection>,
+    attached: Arc<AtomicBool>,
+    ui: Option<Arc<mare_shared::ui::UiShared>>,
     /// `mare bg stop` callers waiting for `exit{code}` when shutdown completes
     stoppers: Vec<Connection>,
     /// a `stop` request already raised SIGTERM; a second one would force-exit
@@ -658,6 +669,7 @@ impl Server {
         connection.out =
             Frame::Welcome(Welcome { v: frame::VERSION, name, pid: std::process::id(), session_id, version }).encode();
         self.relay = Some(connection);
+        self.set_attached(true);
         if let Some(first) = self.first_attach.take() {
             let _ = first.send(());
         } else {
@@ -675,6 +687,13 @@ impl Server {
         }
     }
 
+    fn set_attached(&self, attached: bool) {
+        self.attached.store(attached, Ordering::Release);
+        if let Some(ui) = &self.ui {
+            ui.detach_attached.store(attached, Ordering::Release);
+        }
+    }
+
     fn tell(&self, event: TerminalEvent) {
         if let Some(notify) = &self.notify {
             notify(event);
@@ -683,6 +702,7 @@ impl Server {
 
     fn relay_gone(&mut self) {
         if self.relay.take().is_some() {
+            self.set_attached(false);
             self.tell(TerminalEvent::Detached);
         }
     }
@@ -788,6 +808,10 @@ impl Server {
                     } else if self.reattached {
                         self.tell(TerminalEvent::Attached);
                     }
+                }
+                Request::BindUi(ui) => {
+                    ui.detach_attached.store(self.relay.is_some(), Ordering::Release);
+                    self.ui = Some(ui);
                 }
                 Request::Detach => {
                     self.close_relay(&Frame::Detached(Detached { reason: "requested".into() }), DETACH_FLUSH);
