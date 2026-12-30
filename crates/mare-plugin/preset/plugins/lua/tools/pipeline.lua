@@ -98,6 +98,15 @@ return function(D)
 		if D.registry.excluded(call.name) then
 			return { content = "Unknown tool: " .. tostring(call.name), is_error = true, refused = true }
 		end
+		-- Early ENV_UNSUPPORTED refusal before persistence, approval, or any local file access.
+		local env_svc = D.svc.environments
+		local env_binding = env_svc and env_svc.child_binding and env_svc:child_binding() or nil
+		if env_binding then
+			local target_mod = require("tools.target")
+			if target_mod.classify(def, env_binding) == "local" then
+				return target_mod.unsupported_error(call.name, env_binding), call
+			end
+		end
 		-- per-call token: track from guarded execution (including pending approval waits)
 		-- so revoking/unregistering the tool cancels pending approvals immediately
 		running = def._running
@@ -121,7 +130,7 @@ return function(D)
 			end
 		end
 		local _file_lock_guard <close> = setmetatable({}, { __close = release_file_lock })
-		local ok, refused, frozen, sandbox, args, approved_hash, approval_key, schema_fingerprint, effective_permissions, permission_scope, admit_model, admit_opts, projection_authorization, approved_policy_version, accepted_rule_version, sandbox_cap =
+		local ok, refused, frozen, sandbox, args, approved_hash, approval_key, schema_fingerprint, effective_permissions, permission_scope, admit_model, admit_opts, projection_authorization, approved_policy_version, accepted_rule_version, sandbox_cap, remote_target, target_pin =
 			pcall(
 				guarded,
 				call,
@@ -175,8 +184,13 @@ return function(D)
 		local approved_access = def.access
 		local approved_command = def.command
 		local function approval_current()
+			local target_mod = remote_target and require("tools.target") or nil
+			local cur_pin = target_mod and target_mod.pin(target_mod.active_binding(D.svc.environments)) or nil
+			if target_pin and (not target_mod or not target_mod.same_pin(target_pin, cur_pin)) then
+				return false, "env_changed"
+			end
 			local access_ok, current_access =
-				pcall(guard.access.evaluate, def, frozen.arguments, call_cwd(def, frozen.arguments))
+				pcall(guard.access.evaluate, def, frozen.arguments, call_cwd(def, frozen.arguments), remote_target)
 			if not access_ok then
 				return false
 			end
@@ -214,18 +228,30 @@ return function(D)
 						input_policy = def.sensitive_inputs or {},
 						access = current_access,
 						command = current_command,
+						target = cur_pin,
 					})
 					== approved_hash
 		end
-		local function changed_refusal()
+		local function changed_refusal(reason)
+			if reason == "env_changed" and target_pin then
+				return {
+					content = ("%s's configuration changed after this call was approved. Call the tool again."):format(
+						target_pin.id
+					),
+					is_error = true,
+					error_code = "ENV_CHANGED",
+					refused = true,
+				}
+			end
 			return {
 				content = "Tool call blocked: its approval changed before execution",
 				is_error = true,
 				refused = true,
 			}
 		end
-		if not approval_current() then
-			return changed_refusal(), frozen
+		local cur_ok, cur_reason = approval_current()
+		if not cur_ok then
+			return changed_refusal(cur_reason), frozen
 		end
 		if mare.subagent and mare.subagent.permission_lift then
 			mare.subagent.permission_lift(frozen)
@@ -243,6 +269,7 @@ return function(D)
 			run_cancel = run_cancel,
 			update = opts.on_update,
 			cwd = frozen.cwd,
+			target = remote_target,
 			tool_call_id = call.id,
 			execution_id = execution_id,
 			idempotency_key = call.id,
@@ -287,7 +314,7 @@ return function(D)
 			cwd = mare.cwd,
 			sandbox = sandbox,
 			read_grants = effective_permissions and effective_permissions.read or scope_grants.read,
-			unconfined = def.unconfined,
+			unconfined = def.unconfined or remote_target ~= nil,
 		}
 		-- timeout policy: on timeout the call's token is cancelled first, so cooperative tools
 		-- (bash: kill the job, return the output so far) stop on their own within the grace
@@ -302,8 +329,9 @@ return function(D)
 		local program_value
 		local not_durable
 		local which, ok, res = mare.task.select(function()
-			if not approval_current() then
-				return true, changed_refusal()
+			local ok_now, reason_now = approval_current()
+			if not ok_now then
+				return true, changed_refusal(reason_now)
 			end
 			local function run_body()
 				if tok:is_cancelled() or run_cancel:is_cancelled() then

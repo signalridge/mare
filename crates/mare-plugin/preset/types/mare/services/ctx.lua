@@ -20,6 +20,7 @@
 ---@field hooks mare.HooksService
 ---@field message mare.MessageService
 ---@field session mare.SessionService
+---@field environments mare.EnvironmentsService
 ---@field jobs mare.JobsService
 ---@field file_ref mare.FileRefService
 ---@field fs mare.FsService
@@ -86,6 +87,7 @@ function Ctx:spawn_detached(fn, ...) end
 ---@overload fun(self: mare.Ctx, name: "context"): mare.ContextService|nil
 ---@overload fun(self: mare.Ctx, name: "conversations"): mare.ConversationsService|nil
 ---@overload fun(self: mare.Ctx, name: "copy"): CopyService|nil
+---@overload fun(self: mare.Ctx, name: "environments"): mare.EnvironmentsService|nil
 ---@overload fun(self: mare.Ctx, name: "file_ref"): mare.FileRefService|nil
 ---@overload fun(self: mare.Ctx, name: "fs"): mare.FsService|nil
 ---@overload fun(self: mare.Ctx, name: "hooks"): mare.HooksService|nil
@@ -177,7 +179,7 @@ function Ctx:get(name) end
 ---@class (exact) mare.ServiceProvideOptions
 ---@field contract? mare.ServiceContract explicit contract for a new runtime service
 
----@alias mare.ToolContext {cancel: mare.Token, update?: fun(partial: table), cwd: string, tool_call_id: string, idempotency_key: string, declared_tools?: string[], permissions?: mare.PermissionProfile, permission_scope?: "turn"|"session"}
+---@alias mare.ToolContext {cancel: mare.Token, update?: fun(partial: table), cwd: string, target?: mare.Target, tool_call_id: string, idempotency_key: string, declared_tools?: string[], permissions?: mare.PermissionProfile, permission_scope?: "turn"|"session"}
 
 ---@class (exact) mare.ToolDef
 ---@field name? string registered tool name (set by `tools:register`, present on `tools:get` / `tools:list` results)
@@ -187,6 +189,7 @@ function Ctx:get(name) end
 ---@field readonly? boolean no side effects: consecutive read-only calls run in parallel
 ---@field side_effect? "read"|"write"|"external" (default: "read" when readonly, else "external"); write = local files only, external = anything beyond them (shell, network, git push)
 ---@field command_tool? boolean executes an external OS command/shell; permissions derive dangerous-command checks, rules and "always allow" prefixes from `command` (unanalyzable command tools are never auto-allowed)
+---@field target? "local"|("fs"|"proc"|"pty")[] target environment class: `"local"` (local machine only), a list of required target capabilities (`"fs"`, `"proc"`, `"pty"`), or omitted (inferred `"local"` if `access` or `command_tool` is declared, otherwise machine-independent)
 ---@field command? {shell: string, arg: string}|{argv: string[], defaults?: table<string, string|number|boolean>}|fun(args: table, ctx: {cwd: string}): ({shell: string, arg: string}|{argv: string[]}|nil) analyzable command representation (shell kind + string argument name, static argv template + optional parameter defaults, or per-call resolver returning a shell spec, a literal argv list, or nil; defaults apply only to static declarations)
 ---@field permission_request? boolean generic structured permission-request tool; arguments.additional_permissions + justification + scope use the ordinary policy pipeline
 ---@field access? fun(args: table, ctx: {cwd: string}): {kind: 'file', op: 'read'|'write'|'create'|'delete', path: string, recursive: boolean}[] complete file accesses; omission means unknown

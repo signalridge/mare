@@ -216,6 +216,13 @@ return function(deps)
 						-- the same blocks the live view drew: exploration groups, "Ran cmd", tool cards
 						local kind, label = classify(call)
 						if kind ~= "Unknown" and not should_bypass_group(call) then
+							if (kind == "Read" or kind == "ListFiles") and type(label) == "string" and label ~= "" then
+								local envs = ctx and ctx:get("environments") or nil
+								local b = envs and envs.child_binding and envs:child_binding() or nil
+								if b and b.env_id and b.env_id ~= "local" then
+									label = b.env_id .. ":" .. label
+								end
+							end
 							if not S.group then
 								S.group = { id = U.push("tool", {}), items = {} }
 							end

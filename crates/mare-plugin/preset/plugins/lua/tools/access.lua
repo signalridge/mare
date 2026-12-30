@@ -5,10 +5,11 @@ return function(D)
 	local evaluating = false
 	local OPS = { read = true, write = true, create = true, delete = true }
 	local FIELDS = { kind = true, op = true, path = true, recursive = true }
-	local function evaluate(def, args, cwd)
+	local function evaluate(def, args, cwd, target)
 		if def.access == nil then
 			return { state = "unknown" }
 		end
+		local is_remote = target ~= nil and not target:is_local()
 		assert(type(def.access) == "function", "invalid access declaration")
 		assert(not evaluating, "access declaration re-entered")
 		local copied = clone(args)
@@ -43,16 +44,29 @@ return function(D)
 			assert(type(item.path) == "string" and item.path ~= "" and not item.path:find("%z"), "invalid access path")
 			assert(not mare.projection.contains(item.path), "access path contains a hidden value")
 			assert(type(item.recursive) == "boolean", "access recursive must be boolean")
-			local path = mare.fs.resolve_path(item.path, cwd)
-			local entry = {
-				kind = "file",
-				op = item.op,
-				path = path.logical,
-				logical = path.logical,
-				physical = path.physical,
-				identity = path.identity,
-				recursive = item.recursive,
-			}
+			local entry
+			if is_remote then
+				local logical = target.fs.resolve(item.path, cwd)
+				entry = {
+					kind = "file",
+					op = item.op,
+					path = logical,
+					logical = logical,
+					target = target:id(),
+					recursive = item.recursive,
+				}
+			else
+				local path = mare.fs.resolve_path(item.path, cwd)
+				entry = {
+					kind = "file",
+					op = item.op,
+					path = path.logical,
+					logical = path.logical,
+					physical = path.physical,
+					identity = path.identity,
+					recursive = item.recursive,
+				}
+			end
 			local key = mare.json.encode_strict(entry)
 			if not seen[key] then
 				entries[#entries + 1], seen[key] = entry, true
