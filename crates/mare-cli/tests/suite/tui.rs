@@ -44,6 +44,7 @@ mod resume_earlier;
 mod screen;
 mod scrollbar;
 mod side;
+mod skill_completion;
 mod startup;
 mod state_transitions;
 mod statusline;

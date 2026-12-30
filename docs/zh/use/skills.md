@@ -90,6 +90,8 @@ check $release-notes before tagging, then follow $changelog
 
 名称中含有字母、数字、`_`、`-` 以外字符（例如点、空格或冒号）的技能无法被提及，请用 `/skill:<name>` 加载。
 
+在 TUI 中，在词首输入 `$`（非 shell 模式下）会打开可提及技能的模糊补全列表；按 `Tab` 或 `Enter` 插入，按 `Esc` 关闭列表。
+
 ## 提示词模板
 
 放在 `~/.config/mare/prompts/` 或 `.mare/prompts/` 下的 Markdown 文件，会按文件名（去掉 `.md`）注册成一个斜杠命令。已安装的包也可以在 `prompts/` 下自带模板。
