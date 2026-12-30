@@ -140,6 +140,8 @@ return {
 			local_at_usage = nil,
 			usage_at = nil, -- when the latest measured reply ended (mare.task.clock): its prompt cache's age
 			pending_request = nil,
+			---@type { model_ref: string, system: string|nil, tools: table|nil, output_schema: any, reserved: number|nil }|nil
+			last_request = nil, -- the last prepare_request's model/system/tools, reused by turn-end background starts
 			---@type table|nil
 			background = nil, -- the summary being written or held ahead of the threshold (lua/compact/background.lua)
 			background_failures = 0, -- background summaries that failed since the last compaction, model switch or session reset
@@ -330,14 +332,25 @@ return {
 		end)
 		ctx:on("turn/completed", function(ev)
 			S.active_turn_id = nil
+			local reason = type(ev) == "table" and ev.termination_reason or nil
 			-- Esc stops the spending; a finished summary costs nothing to keep
-			if
-				type(ev) == "table"
-				and ev.termination_reason == "interrupted"
-				and S.background
-				and S.background.status == "running"
+			if reason == "interrupted" then
+				if S.background and S.background.status == "running" then
+					S.discard_background(true)
+				end
+			elseif
+				reason == "completed"
+				and cfg.background
+				and cfg.auto
+				and mare.mode ~= "print"
+				and mare.mode ~= "json"
+				and mare.mode ~= "child"
+				and S.last_request
+				and not S.busy
+				and not S.transaction
+				and not S.target_model
 			then
-				S.discard_background(true)
+				get_hooks().on_turn_completed()
 			end
 		end)
 		ctx:on("item/completed", function(ev)
@@ -391,6 +404,7 @@ return {
 			S.usage_version = -1
 			S.context_estimated = false
 			S.prepared = nil
+			S.last_request = nil
 			S.discard_background()
 			clear_provider_usage()
 			S.reset_compaction_guard()
@@ -402,6 +416,7 @@ return {
 			-- assistant usage invalidates old provider usage so it must not become current again
 			-- when session restoration completes.
 			S.prepared = nil
+			S.last_request = nil
 			S.discard_background()
 			clear_provider_usage()
 			if mare_lib.session_usage_stale(S.svc.session, ev) then
@@ -440,6 +455,7 @@ return {
 				S.invalidate_overhead()
 				S.reset_compaction_guard()
 				S.prepared = nil
+				S.last_request = nil
 				S.discard_background()
 				local next_ref = type(ev) == "table" and type(ev.model) == "table" and ev.model.ref or nil
 				if S.usage_model and next_ref and S.usage_model ~= next_ref then

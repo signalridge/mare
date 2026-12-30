@@ -287,7 +287,10 @@ return function(D)
 					or (reason == "model_switch" and ta < limit)
 					or (reason ~= "auto" and summarized)
 			end
-			if reason == "auto" and S.background and run_stage("precomputed", D.adopt_background, true) then
+			local can_adopt = reason == "auto"
+				or reason == "overflow"
+				or (reason == "manual" and not (instructions and instructions:find("%S")))
+			if can_adopt and S.background and run_stage("precomputed", D.adopt_background, true) then
 				return
 			end
 			for _, name in ipairs(cfg.stages) do

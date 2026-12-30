@@ -129,6 +129,13 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact, start_bac
 			end
 			local limit = budget.limit
 			local local_used, breakdown = metrics.request_tokens(req)
+			S.last_request = {
+				model_ref = model.ref,
+				system = req.system,
+				tools = req.tools,
+				output_schema = req.output_schema,
+				reserved = reserved,
+			}
 			local used = local_used
 			local usage_valid, measured = metrics.usage_valid(model)
 			if usage_valid and type(S.local_at_usage) == "number" then
@@ -356,9 +363,71 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact, start_background)
 		end)
 	end
 
+	local function on_turn_completed()
+		local last = S.last_request
+		if
+			not (cfg.auto and cfg.background and last)
+			or S.busy
+			or S.stalled
+			or mare.task.clock() < (S.retry_at or 0)
+			or mare.mode == "print"
+			or mare.mode == "json"
+			or mare.mode == "child"
+		then
+			return
+		end
+		local model = ctx.llm:current()
+		if not model or model.ref ~= last.model_ref then
+			return
+		end
+		local history = require("mare_lib.repair_tool_order")(ctx.agent:messages())
+		if #history == 0 then
+			return
+		end
+		local budget = metrics.budgets(model, last.reserved)
+		if not budget then
+			return
+		end
+		local req = {
+			model = model,
+			system = last.system,
+			tools = last.tools,
+			output_schema = last.output_schema,
+			messages = history,
+			params_overlay = last.reserved and { reserved = last.reserved } or nil,
+		}
+		local ok_tok, local_used, breakdown = pcall(metrics.request_tokens, req)
+		if not ok_tok then
+			mare.log("warn", "background summary not started: " .. tostring(local_used))
+			return
+		end
+		local used = local_used
+		local usage_valid, measured = metrics.usage_valid(model)
+		if usage_valid and type(S.local_at_usage) == "number" then
+			used = math.max(used, measured + (local_used - S.local_at_usage))
+		end
+		local function prepared()
+			return {
+				model = model,
+				budget = budget,
+				overhead = local_used - metrics.estimate(history),
+				breakdown = breakdown,
+				system = last.system,
+				tools = last.tools,
+				history = require("mare_lib").copy_deep(history),
+			}
+		end
+		-- speculative work: its failure must not fail the turn
+		local ok, err = pcall(start_background, req, used, budget.limit, prepared, { allow_over = true })
+		if not ok then
+			mare.log("warn", "background summary not started: " .. tostring(err))
+		end
+	end
+
 	return {
 		on_model_changing = on_model_changing,
 		prepare_request = prepare_request,
+		on_turn_completed = on_turn_completed,
 		on_overflow = on_overflow,
 		on_completed = on_completed,
 		run_command = run_command,
