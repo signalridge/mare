@@ -74,7 +74,9 @@ Release Please owns `CHANGELOG.md`, `.release-please-manifest.json`, workspace v
 
 After changes reach `main`, Release Please opens or updates one release pull request (`chore: release <version>`). Before merging, ensure `crates/mare-plugin/preset/NEWS.md` has a matching `## <version>` section (checked by CI on the release PR), run `just presets-drift` locally (a networked developer check intentionally excluded from CI) to verify built-in provider seed models and `models_dev` IDs have not drifted from upstream catalogs, and review `CHANGELOG.md` and the version bump together.
 
-Three-platform release acceptance runs manually on the frozen release candidate via `.github/workflows/release-candidate.yml` (`Release Candidate`, `workflow_dispatch` only; there is no scheduled nightly run):
+A daily platform sweep (`.github/workflows/sweep.yml`, `Platform sweep`) runs the full workspace suite on macOS and Windows (four shards each, with doctests and the Windows sandbox checks on shard 1) at `18:37 UTC`, skipping when `main` has not moved since the last successful scheduled run. It is not a merge gate and is not checked by `check_release_gate.py`. GitHub notifies the cron's last editor on failure (and disables scheduled workflows after 60 days without repository activity). Triage a red sweep by bisecting between the last green sweep and the failing commit before the next release candidate, and file issues for real failures rather than ignoring tests.
+
+Three-platform release acceptance runs manually on the frozen release candidate via `.github/workflows/release-candidate.yml` (`Release Candidate`, `workflow_dispatch` only):
 
 1. Trigger `release-candidate.yml` with the release PR number (`pr`) and its expected full 40-character commit SHA (`sha`) (or, for a release without a release PR, an explicitly chosen frozen `main` SHA).
 2. Record the `Release Candidate` run link on the release PR.
