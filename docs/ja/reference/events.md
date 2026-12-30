@@ -709,6 +709,34 @@ Background job state changed.
 }
 ```
 
+## locale
+
+### `locale/changed`
+
+The active interface language changed.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `required` | いいえ | はい | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `chain` | `string[]` | はい |  |
+| `label` | `string` | はい |  |
+| `locale` | `string` | はい |  |
+
+**例**
+
+```json
+{
+  "chain": [
+    "ja"
+  ],
+  "label": "日本語",
+  "locale": "ja"
+}
+```
+
 ## model
 
 ### `model/changed`

@@ -168,6 +168,7 @@ return {
 | `commands` | `commands` | スラッシュコマンド: `register` (`{ alias_of = target }` で別名を登録)、`run`、`list`、`get`。 |
 | `ui` | `ui` | プラグイン単位のインターフェース部品: `widget`、`status`、`invalidate`、`key`、`action`、`renderer`、`style`。 |
 | `theme` | `theme-default` | テーマ: `list`、`get`、`register`、`select`、`preview`、`cancel_preview`、`register_override`。 |
+| `locale` | `locale-default` | インターフェースの言語: `get`、`list`、`select`、`add_language` (言語パック用)。 |
 | `jobs` | `jobs` | バックグラウンドプロセス: `start`、`track`、`get`、`list`、`background`、`cancel` (モデル向けツール名は `job_kill`)、`read`。 |
 | `usage` | `usage` | トークンとコストの合計: `totals`、`context_tokens`、`cost_text`、`rate_limits`。 |
 | `status` | `status` | 統合されたエージェントの状態: `get`。 |

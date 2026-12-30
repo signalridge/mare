@@ -168,6 +168,7 @@ To change behaviour without replacing a service, prefer an event listener, or ch
 | `commands` | `commands` | Slash commands: `register` (with `alias_of`), `run`, `list`, `get`. |
 | `ui` | `ui` | Plugin-scoped interface pieces: `widget`, `status`, `invalidate`, `key`, `action`, `renderer`, `style`. |
 | `theme` | `theme-default` | Themes: `list`, `get`, `register`, `select`, `preview`, `cancel_preview`, `register_override`. |
+| `locale` | `locale-default` | The interface language: `get`, `list`, `select`, `add_language` (for language packs). |
 | `jobs` | `jobs` | Background processes: `start`, `track`, `get`, `list`, `background`, `cancel` (exposed to models as the `job_kill` tool), `read`. |
 | `usage` | `usage` | Token and cost totals: `totals`, `context_tokens`, `cost_text`, `rate_limits`. |
 | `status` | `status` | The unified agent state: `get`. |

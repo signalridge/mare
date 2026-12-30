@@ -1,5 +1,6 @@
-//! The interface language: when the `locale` option takes effect, and that it never reaches the
-//! model. Translations themselves are data (`scripts/check_i18n.py`); no shipped string is pinned.
+//! The interface language: when the `locale` option takes effect, the `locale` service,
+//! and that the language never reaches the model. Translations themselves are data
+//! (`scripts/check_i18n.py`); no shipped string is pinned.
 
 use mare_tui::tty::{KeyCode, Modifiers};
 use mlua::LuaSerdeExt;
@@ -154,6 +155,147 @@ async fn the_language_comes_from_the_option_then_the_first_locale_variable() {
         h.shutdown().await;
     })
     .await
+}
+
+/// A language pack: Korean, over Japanese for what it lacks.
+const KOREAN_PACK: &str = r#"return {
+    name = "lang-ko",
+    inject = { "locale" },
+    apply = function(ctx)
+        mare.i18n.register("greeter", "ko", { Hello = "SENTINEL-KO" })
+        ctx.locale:add_language({ code = "ko", label = "한국어", fallback = "ja" })
+    end,
+}"#;
+
+/// A `locale` option naming a language that no plugin has added yet waits for it, and the language
+/// leaves with its plugin (dsh packages/client/locale/tests/locale.client.spec.ts:298).
+#[tokio::test]
+async fn a_language_pack_is_adopted_when_it_loads_and_leaves_with_its_plugin() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(plugins.join("lang-ko.lua"), KOREAN_PACK).unwrap();
+        let h = env
+            .host()
+            .builtins(&["locale-default"])
+            .user_plugins()
+            .config(json!({ "locale": "ko" }))
+            .no_session()
+            .build_exposed()
+            .await;
+        exec(&h, "mare.i18n.register('greeter', 'ja', { Bye = 'SENTINEL-JA' })").await;
+        let texts = "return mare.i18n.t('greeter', 'Hello') .. ' ' .. mare.i18n.t('greeter', 'Bye')";
+        assert_eq!(eval::<String>(&h, texts).await, "SENTINEL-KO SENTINEL-JA");
+
+        unload_plugin(&h.kernel, "lang-ko").await;
+        assert_eq!(eval::<String>(&h, texts).await, "Hello Bye");
+        let left: String = eval(
+            &h,
+            r#"local codes = {}
+               for _, language in ipairs(C.cordis:get("locale"):list().data) do codes[#codes + 1] = language.code end
+               return mare.o.locale .. ": " .. table.concat(codes, " ")"#,
+        )
+        .await;
+        assert_eq!(left, "ko: en zh-CN ja");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The chain of fallbacks always ends, and a language has one owner (dsh
+/// packages/client/locale/tests/locale.client.spec.ts:240, :283).
+#[tokio::test]
+async fn a_conflicting_language_is_refused_and_changes_nothing() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["locale-default"]).no_session().build_exposed().await;
+        exec(
+            &h,
+            r#"
+            LOCALE = C.cordis:get("locale")
+            function add(code, fallback)
+                return LOCALE:add_language({ code = code, label = code, fallback = fallback })
+            end
+            function refused(code, fallback, why)
+                local before = mare.json.encode(LOCALE:list())
+                local ok, err = pcall(add, code, fallback)
+                assert(not ok, code .. " was added")
+                assert(tostring(type(err) == "table" and err.message or err):find(why, 1, true), tostring(err))
+                assert(mare.json.encode(LOCALE:list()) == before, "the languages changed")
+            end
+            refused("EN", "en", "already installed")
+            refused("ja", "en", "already installed")
+            refused("ko", "xx", "not installed")
+            refused("ko", "ko", "cycle")
+            -- a cycle through a language whose fallback was unloaded and comes back
+            local remove = add("fr", "en")
+            add("fr-CA", "fr")
+            remove()
+            refused("de", "fr-CA", "not installed")
+            refused("fr", "fr-CA", "cycle")
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+fn rpc_with_system_language(env: &TestEnv, lang: &str, args: &[&str]) -> rpc::RpcClient {
+    let vars = std::collections::BTreeMap::from([
+        ("MARE_HOME".to_string(), env.home.path().display().to_string()),
+        ("LANG".to_string(), lang.to_string()),
+    ]);
+    let args = [&["--rpc", "--model", "faux/echo", "--no-session"], args].concat();
+    let mut client =
+        rpc::RpcClient::spawn_with_env_removed(&args, &vars, &env.cwd, &["MARE_LOCALE", "LC_ALL", "LC_MESSAGES"]);
+    client.call("initialize", json!({ "protocol_version": "3.0", "client": { "name": "locale" } }));
+    client
+}
+
+/// A client follows and sets the language; a saved choice wins over the system on the next start
+/// and loses to init.lua.
+#[tokio::test]
+async fn a_client_selects_the_language_and_a_saved_one_survives_a_restart() {
+    let env = TestEnv::new().await;
+    let start = |args: &[&str]| rpc_with_system_language(&env, "zh_CN.UTF-8", args);
+    let snapshot = |locale: &str, preference: &str, source: &str| json!({ "locale": locale, "preference": preference, "source": source });
+    let system = snapshot("zh-CN", "auto", "system");
+
+    let mut client = start(&[]);
+    client.call("events.subscribe", json!({ "scope": "all" }));
+    assert_eq!(client.call("locale.get", json!({})), system);
+    let languages = client.call("locale.list", json!({}));
+    assert_eq!(languages["data"][0], json!({ "code": "en", "label": "English", "origin": "builtin" }));
+    client.events.clear();
+    let selected = client.call("locale.select", json!({ "locale": "ja", "save": true }));
+    assert_eq!(selected, snapshot("ja", "ja", "option"));
+    let event = client.wait_event("locale/changed");
+    assert_eq!((&event["data"]["locale"], &event["data"]["chain"]), (&json!("ja"), &json!(["ja"])), "{event}");
+    let unknown = client.call_err("locale.select", json!({ "locale": "xx" }));
+    assert_eq!(unknown["data"], json!({ "code": "locale.unknown_locale" }), "{unknown}");
+    client.shutdown_and_wait();
+
+    let mut client = start(&[]);
+    assert_eq!(client.call("locale.get", json!({})), snapshot("ja", "ja", "option"));
+    client.shutdown_and_wait();
+    let mut client = start(&["--clean"]);
+    assert_eq!(client.call("locale.get", json!({})), system);
+    client.shutdown_and_wait();
+
+    std::fs::create_dir_all(env.config_dir()).unwrap();
+    let init = env.config_dir().join("init.lua");
+    std::fs::write(&init, "mare.o.locale = 'en'").unwrap();
+    let mut client = start(&[]);
+    assert_eq!(client.call("locale.get", json!({})), snapshot("en", "en", "option"));
+    client.call("locale.select", json!({ "locale": "auto", "save": true }));
+    assert_eq!(client.call("locale.get", json!({})), system);
+    client.shutdown_and_wait();
+    std::fs::remove_file(&init).unwrap();
+    let mut client = start(&[]);
+    assert_eq!(client.call("locale.get", json!({})), system, "`auto` removes the saved language");
+    client.shutdown_and_wait();
 }
 
 fn sse(item: Value) -> Resp {
