@@ -30,6 +30,7 @@ struct FullscreenBlockCache {
     theme_gen: u64,
     /// `mare_tui::image::generation()` the blocks were rendered at (image caps, cell size)
     image_gen: u64,
+    locale: Option<String>,
     theme: Theme,
     expand_all: bool,
     show_reasoning: bool,
@@ -476,22 +477,17 @@ impl App {
 
     fn jump_pill_line(&self, unseen: bool, w: usize, theme: &Theme) -> Line {
         let style = theme.style("MareSelection");
-        let label = if unseen {
-            if w >= 28 {
-                " ↓ New output · Ctrl+End "
-            } else if w >= 16 {
-                " ↓ New output "
-            } else {
-                " ↓ "
-            }
-        } else if w >= 32 {
-            " ↓ Back to bottom · Ctrl+End "
-        } else if w >= 12 {
-            " ↓ Bottom "
+        let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
+        let candidates = if unseen {
+            [tx.tr(" ↓ New output · Ctrl+End "), tx.tr(" ↓ New output ")]
         } else {
-            " ↓ "
+            [tx.tr(" ↓ Back to bottom · Ctrl+End "), tx.tr(" ↓ Bottom ")]
         };
-        Line::styled(label, style)
+        let label = candidates
+            .into_iter()
+            .find(|s| mare_shared::style::str_width(s) <= w)
+            .unwrap_or(std::borrow::Cow::Borrowed(" ↓ "));
+        Line::styled(label.into_owned(), style)
     }
 
     pub(super) fn render_fullscreen(
@@ -615,6 +611,7 @@ impl App {
         let content_w = if w >= 2 { w - 1 } else { w.max(1) };
         let theme_gen = mare_shared::style::theme_gen();
         let image_gen = mare_tui::image::generation();
+        let locale = self.ui.i18n.locale();
         let expand_key = self.editor_action_key("toggle-expand");
         let committed = self.committed.min(self.blocks.len());
         let (prefix, suffix, total, top, unseen, rows_below) = {
@@ -627,6 +624,7 @@ impl App {
                 c.width != content_w
                     || c.theme_gen != theme_gen
                     || c.image_gen != image_gen
+                    || c.locale != locale
                     || c.theme != **theme
                     || c.expand_all != self.expand_all
                     || c.show_reasoning != self.show_reasoning
@@ -639,6 +637,7 @@ impl App {
                     viewport_rows: viewport_h,
                     theme_gen,
                     image_gen,
+                    locale,
                     theme: (**theme).clone(),
                     expand_all: self.expand_all,
                     show_reasoning: self.show_reasoning,
@@ -684,6 +683,7 @@ impl App {
                     Expand::View(self.expand_all),
                     self.show_reasoning,
                     expand_key.as_deref(),
+                    &self.ui.i18n,
                 ));
                 ranges.push((idx, start, prefix.len() - start));
                 if c.viewport_dep.is_none() && mare_tui::image::viewport_reads() != reads {
@@ -708,6 +708,7 @@ impl App {
                     Expand::View(self.expand_all),
                     self.show_reasoning,
                     expand_key.as_deref(),
+                    &self.ui.i18n,
                 ));
                 all_ranges.push((idx, start, (prefix.len() + suffix.len()) - start));
             }

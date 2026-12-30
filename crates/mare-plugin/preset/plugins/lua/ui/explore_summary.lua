@@ -4,14 +4,8 @@
 -- "Listed N directories" for listings (:3714)'s "Explored" header carries no counts.
 -- Pure: the ui plugin hands it the group's items ({ kind = "Read" | "ListFiles" | "Search",
 -- label = … }).
+local T = mare.i18n.bind("ui")
 local M = {}
-
-local PHRASES = {
-	-- kind, past verb, present verb, infinitive verb, singular, plural
-	{ "Read", "read", "reading", "read", "file", "files" },
-	{ "Search", "searched", "searching", "search", "pattern", "patterns" },
-	{ "ListFiles", "listed", "listing", "list", "directory", "directories" },
-}
 
 local function count_bucket(items, include)
 	local n, seen = { Read = 0, Search = 0, ListFiles = 0 }, {}
@@ -39,27 +33,58 @@ function M.counts(items)
 	end)
 end
 
-local function format_parts(n, verb_idx)
+local function format_parts(n, mode)
 	local parts = {}
-	for _, p in ipairs(PHRASES) do
-		local count = n[p[1]]
-		if count > 0 then
-			parts[#parts + 1] = ("%s %d %s"):format(p[verb_idx], count, count == 1 and p[5] or p[6])
+	if n.Read > 0 then
+		if mode == "present" then
+			parts[#parts + 1] = n.Read == 1 and T("reading 1 file") or T("reading {count} files", { count = n.Read })
+		elseif mode == "past" then
+			parts[#parts + 1] = n.Read == 1 and T("read 1 file") or T("read {count} files", { count = n.Read })
+		else
+			parts[#parts + 1] = n.Read == 1 and T("read 1 file") or T("read {count} files", { count = n.Read })
+		end
+	end
+	if n.Search > 0 then
+		if mode == "present" then
+			parts[#parts + 1] = n.Search == 1 and T("searching 1 pattern")
+				or T("searching {count} patterns", { count = n.Search })
+		elseif mode == "past" then
+			parts[#parts + 1] = n.Search == 1 and T("searched 1 pattern")
+				or T("searched {count} patterns", { count = n.Search })
+		else
+			parts[#parts + 1] = n.Search == 1 and T("search 1 pattern")
+				or T("search {count} patterns", { count = n.Search })
+		end
+	end
+	if n.ListFiles > 0 then
+		if mode == "present" then
+			parts[#parts + 1] = n.ListFiles == 1 and T("listing 1 directory")
+				or T("listing {count} directories", { count = n.ListFiles })
+		elseif mode == "past" then
+			parts[#parts + 1] = n.ListFiles == 1 and T("listed 1 directory")
+				or T("listed {count} directories", { count = n.ListFiles })
+		else
+			parts[#parts + 1] = n.ListFiles == 1 and T("list 1 directory")
+				or T("list {count} directories", { count = n.ListFiles })
 		end
 	end
 	return parts
 end
 
+local function capitalize_ascii(s)
+	return (s:gsub("^%l", string.upper))
+end
+
 --- "Read 3 files, searched 2 patterns" (`running`: "Reading 3 files, searching 2 patterns");
 --- failed calls never count under past-tense success verbs and surface under "failed to ..."
 function M.text(items, running)
+	local sep = T(", ")
 	if running then
-		local parts = format_parts(M.counts(items), 3)
+		local parts = format_parts(M.counts(items), "present")
 		if #parts == 0 then
-			return "Exploring"
+			return T("Exploring")
 		end
-		local text = table.concat(parts, ", ")
-		return (text:gsub("^%l", string.upper))
+		return capitalize_ascii(table.concat(parts, sep))
 	end
 
 	local has_err = false
@@ -70,32 +95,37 @@ function M.text(items, running)
 		end
 	end
 	if not has_err then
-		local parts = format_parts(M.counts(items), 2)
+		local parts = format_parts(M.counts(items), "past")
 		if #parts == 0 then
-			return "Explored"
+			return T("Explored")
 		end
-		local text = table.concat(parts, ", ")
-		return (text:gsub("^%l", string.upper))
+		return capitalize_ascii(table.concat(parts, sep))
 	end
 
 	local ok_parts = format_parts(
 		count_bucket(items, function(it)
 			return not (it.res and it.res.is_error)
 		end),
-		2
+		"past"
 	)
 	local err_parts = format_parts(
 		count_bucket(items, function(it)
 			return it.res ~= nil and it.res.is_error == true
 		end),
-		4
+		"infinitive"
 	)
-	local err_text = #err_parts > 0 and ("failed to " .. table.concat(err_parts, ", ")) or "failed"
 	if #ok_parts == 0 then
-		return (err_text:gsub("^%l", string.upper))
+		if #err_parts > 0 then
+			return capitalize_ascii(T("failed to {parts}", { parts = table.concat(err_parts, sep) }))
+		end
+		return capitalize_ascii(T("failed"))
 	end
-	local text = table.concat(ok_parts, ", ") .. ", " .. err_text
-	return (text:gsub("^%l", string.upper))
+	if #err_parts > 0 then
+		return capitalize_ascii(
+			T("{ok}, failed to {err}", { ok = table.concat(ok_parts, sep), err = table.concat(err_parts, sep) })
+		)
+	end
+	return capitalize_ascii(T("{ok}, failed", { ok = table.concat(ok_parts, sep) }))
 end
 
 return M

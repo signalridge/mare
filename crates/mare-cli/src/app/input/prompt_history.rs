@@ -908,8 +908,10 @@ impl App {
     /// Ctrl+R: reverse history search. Reuses the filterable select popup:
     /// type to filter, Enter puts the entry in the editor.
     pub(super) fn history_search(&mut self) {
+        let ui = self.ui.clone();
+        let tr = ui.i18n.bind(mare_shared::i18n::CORE_NS);
         if self.history.is_empty() {
-            self.push_notice(("No history yet".into(), "info".into(), Instant::now()));
+            self.push_notice((tr.tr("No history yet").into_owned(), "info".into(), Instant::now()));
             return;
         }
         let entries: Vec<String> = self.history.search_entries();
@@ -921,7 +923,7 @@ impl App {
         }
         self.reset_select_row_failures();
         self.set_modal(Some(Modal::Select {
-            title: "Search history (type to filter)".into(),
+            title: tr.tr("Search history (type to filter)").into_owned(),
             title_right: vec![],
             split: Default::default(),
             items,

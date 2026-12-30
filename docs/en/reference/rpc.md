@@ -2538,6 +2538,7 @@ Result: `mare.ThemeSnapshot`
 | `replace` | `boolean` |  |  |
 | `side_effect` | `"read" \| "write" \| "external"` |  |  |
 | `snippet` | `string` |  |  |
+| `target` | `"local" \| "fs" \| "proc" \| "pty"[]` |  |  |
 | `timeout_ms` | `integer` |  |  |
 | `callbacks` | `"execute"[]` | yes |  |
 | `scope` | `"all" \| "session"` |  |  |

@@ -123,8 +123,17 @@ impl App {
         while start > first && rows < cap {
             start -= 1;
             let b = &mut self.blocks[start];
-            let all =
-                b.render(w, &theme, 0, Expand::View(self.expand_all), self.show_reasoning, expand_key.as_deref()).len();
+            let all = b
+                .render(
+                    w,
+                    &theme,
+                    0,
+                    Expand::View(self.expand_all),
+                    self.show_reasoning,
+                    expand_key.as_deref(),
+                    &self.ui.i18n,
+                )
+                .len();
             rows += all.saturating_sub(b.partial) + usize::from(b.partial == 0 && start > 0);
         }
         if rows > cap && self.blocks[start].finished {

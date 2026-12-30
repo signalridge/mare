@@ -75,6 +75,7 @@ export class JsonRpcConnection {
   private readonly pending = new Map<number, PendingRequest>();
   private readonly notificationHandlers = new Map<string, Set<NotificationHandler>>();
   private readonly callbackHandlers = new Map<string, CallbackHandler>();
+  private readonly closeHandlers = new Set<(err: TransportClosedError) => void>();
   private readonly inFlightCallbacks = new Map<string | number, AbortController>();
   private readonly queue: string[] = [];
   private readonly offMessage: () => void;
@@ -218,6 +219,13 @@ export class JsonRpcConnection {
     }
   }
 
+  onClose(handler: (err: TransportClosedError) => void): () => void {
+    this.closeHandlers.add(handler);
+    return () => {
+      this.closeHandlers.delete(handler);
+    };
+  }
+
   markClosed(reason = "connection closed"): void {
     this.failClosed(new TransportClosedError(reason));
   }
@@ -228,6 +236,7 @@ export class JsonRpcConnection {
     this.offClose();
     this.notificationHandlers.clear();
     this.callbackHandlers.clear();
+    this.closeHandlers.clear();
   }
 
   private buildCloseError(info: TransportCloseInfo): TransportClosedError {
@@ -258,6 +267,14 @@ export class JsonRpcConnection {
       controller.abort();
     }
     this.inFlightCallbacks.clear();
+    for (const handler of [...this.closeHandlers]) {
+      try {
+        handler(err);
+      } catch {
+        // Close listeners must not prevent remaining cleanup.
+      }
+    }
+    this.closeHandlers.clear();
   }
 
   private drain(): void {

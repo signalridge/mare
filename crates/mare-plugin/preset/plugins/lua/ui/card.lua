@@ -6,9 +6,14 @@ return function(D, service)
 
 	--- card(spec) — emit a durable, reflowable titled markdown card in the transcript.
 	---@param spec { title: string, markdown: string, kind?: string, card_id?: string, persist?: boolean, after_entry_id?: string, meta?: table }
-	function service.card(_, _, spec)
+	function service.card(_, caller, spec)
 		if type(spec) ~= "table" then
 			return nil, "ui.card: spec table required"
+		end
+		local lib = require("mare_lib")
+		local ns = lib.rpc_caller_id(caller) == nil and lib.caller_name(caller) or nil
+		if ns == "" then
+			ns = nil
 		end
 		local title = type(spec.title) == "string" and spec.title or ""
 		local markdown = type(spec.markdown) == "string" and spec.markdown or ""
@@ -17,11 +22,7 @@ return function(D, service)
 		local after_entry_id = spec.after_entry_id
 		if spec.persist then
 			local sess = ctx:get("session")
-			if
-				not sess
-				or not require("mare_lib").callable(sess.add_record)
-				or not require("mare_lib").callable(sess.identity)
-			then
+			if not sess or not lib.callable(sess.add_record) or not lib.callable(sess.identity) then
 				return nil, "ui.card: session service unavailable for persistent card"
 			end
 			local owner = sess:identity()
@@ -33,6 +34,7 @@ return function(D, service)
 			end
 			local ok, err = pcall(sess.add_record, sess, "ui/card", {
 				card_id = card_id,
+				ns = ns,
 				title = title,
 				markdown = markdown,
 				kind = kind,
@@ -51,14 +53,16 @@ return function(D, service)
 				return nil, "ui.card: session owner changed before card publication"
 			end
 		end
+		local display_title = ns and mare.i18n.t(ns, title) or title
 		local block_id
 		if U.connected and U.connected() then
-			block_id = U.push(kind, { title = title, markdown = markdown })
+			block_id = U.push(kind, { title = display_title, markdown = markdown })
 			U.finish(block_id)
 		end
 		ctx.bus:emit("ui/card", {
 			card_id = card_id,
 			block_id = block_id,
+			ns = ns,
 			title = title,
 			markdown = markdown,
 			kind = kind,

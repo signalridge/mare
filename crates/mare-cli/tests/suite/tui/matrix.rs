@@ -58,6 +58,7 @@ const INFO_AND_PICKER_COMMANDS: &[&str] = &[
     "/show-reasoning",
     "/tui",
     "/effort",
+    "/env",
     "/fast",
     "/doctor",
     "/theme",
@@ -465,6 +466,7 @@ fn command_settled(cmd: &str, state: SessionState, snap: &CommandSnapshot, t: &m
         }
         "/statusline" | "/permission" => t.vt.has_modal(),
         "/approval" => has_notice_matching("Approval policy: "),
+        "/env" => has_notice_matching("No remote environments configured"),
         // every matrix session fits in the replayed window
         "/earlier" => has_notice_matching("Beginning of conversation"),
         _ => false,

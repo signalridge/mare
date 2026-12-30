@@ -50,7 +50,10 @@ def unescape(text: str) -> str:
 def source_keys(root: Path) -> dict[tuple[str, str], str]:
     """(namespace, English text) -> the first file that uses it."""
     keys: dict[tuple[str, str], str] = {}
-    for path in sorted((root / PLUGINS).rglob("*.lua")):
+    lua_files = sorted(
+        list((root / PLUGINS).rglob("*.lua")) + list((root / "crates/mare-plugin/preset").glob("*.lua"))
+    )
+    for path in lua_files:
         text = path.read_text(encoding="utf-8")
         bind = LUA_BIND.search(text)
         if bind:
