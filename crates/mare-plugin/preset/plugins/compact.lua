@@ -20,6 +20,10 @@
 --
 -- Reject non-converging summaries before persistence and stop after three failed candidates.
 --
+-- Close to the threshold the local summary is already written in the background, over the prefix
+-- the provider has just cached, and held: automatic compaction swaps it in instead of making the
+-- turn wait for a request (lua/compact/background.lua).
+--
 -- Two layers: this file registers the service, hooks, commands and config and
 -- keeps the cheap per-request measuring; the stages, summary requests and the run loop
 -- (lua/compact/stages.lua, with prune / offload and their persistence in
@@ -115,6 +119,11 @@ return {
 			default = 0.16,
 			desc = "Share of the message budget retained after a summary.",
 		},
+		background = {
+			type = "boolean",
+			default = true,
+			desc = "Summarize ahead of the threshold in the background so automatic compaction can swap it in.",
+		},
 	},
 	apply = function(ctx, cfg)
 		-- mutable state shared with the implementation modules (lua/compact/*)
@@ -129,7 +138,11 @@ return {
 			usage_tools_rev = nil,
 			usage_msg_count = nil,
 			local_at_usage = nil,
+			usage_at = nil, -- when the latest measured reply ended (mare.task.clock): its prompt cache's age
 			pending_request = nil,
+			---@type table|nil
+			background = nil, -- the summary being written or held ahead of the threshold (lua/compact/background.lua)
+			background_failures = 0, -- background summaries that failed since the last compaction, model switch or session reset
 			overhead_epoch = 0,
 			overhead_cache = nil,
 			warned_near = false,
@@ -142,6 +155,16 @@ return {
 		function S.invalidate_overhead()
 			S.overhead_epoch = S.overhead_epoch + 1
 			S.overhead_cache = nil
+		end
+		function S.discard_background(keep_failures)
+			local job = S.background
+			S.background = nil
+			if not keep_failures then
+				S.background_failures = 0
+			end
+			if job then
+				job.token:cancel()
+			end
 		end
 		function S.reset_compaction_guard()
 			S.warned_near = false
@@ -214,10 +237,10 @@ return {
 			end
 			return metrics_mod
 		end
-		local svc_mod, run_compact_fn
+		local svc_mod, run_compact_fn, start_background_fn
 		local function get_service()
 			if not svc_mod then
-				svc_mod, run_compact_fn, has_stage_fn = require("compact.service").create(
+				svc_mod, run_compact_fn, has_stage_fn, start_background_fn = require("compact.service").create(
 					ctx,
 					cfg,
 					S,
@@ -229,14 +252,15 @@ return {
 					end
 				)
 			end
-			return svc_mod, run_compact_fn
+			return svc_mod, run_compact_fn, start_background_fn
 		end
 		local hooks_mod
 		local compact = {}
 		local function get_hooks()
 			if not hooks_mod then
-				local _, run_compact = get_service()
-				hooks_mod = require("compact.hooks").create(ctx, cfg, S, get_metrics(), compact, run_compact)
+				local _, run_compact, start_background = get_service()
+				hooks_mod =
+					require("compact.hooks").create(ctx, cfg, S, get_metrics(), compact, run_compact, start_background)
 			end
 			return hooks_mod
 		end
@@ -297,14 +321,24 @@ return {
 			S.usage_tools_rev = nil
 			S.usage_msg_count = nil
 			S.local_at_usage = nil
+			S.usage_at = nil
 			S.pending_request = nil
 		end
 
 		ctx:on("turn/started", function(ev)
 			S.active_turn_id = type(ev) == "table" and ev.turn_id or nil
 		end)
-		ctx:on("turn/completed", function()
+		ctx:on("turn/completed", function(ev)
 			S.active_turn_id = nil
+			-- Esc stops the spending; a finished summary costs nothing to keep
+			if
+				type(ev) == "table"
+				and ev.termination_reason == "interrupted"
+				and S.background
+				and S.background.status == "running"
+			then
+				S.discard_background(true)
+			end
 		end)
 		ctx:on("item/completed", function(ev)
 			local m = ev and ev.item and ev.item.message
@@ -331,6 +365,7 @@ return {
 					or estimate_local_at_usage(msgs, idx, model_ref)
 				S.pending_request = nil
 				record_provider_usage(model_ref, idx, local_at)
+				S.usage_at = mare.task.clock()
 			end
 		end)
 		ctx:on("llm/usage", function(ev)
@@ -356,6 +391,7 @@ return {
 			S.usage_version = -1
 			S.context_estimated = false
 			S.prepared = nil
+			S.discard_background()
 			clear_provider_usage()
 			S.reset_compaction_guard()
 		end)
@@ -366,6 +402,7 @@ return {
 			-- assistant usage invalidates old provider usage so it must not become current again
 			-- when session restoration completes.
 			S.prepared = nil
+			S.discard_background()
 			clear_provider_usage()
 			if mare_lib.session_usage_stale(S.svc.session, ev) then
 				S.usage_version = -1
@@ -403,6 +440,7 @@ return {
 				S.invalidate_overhead()
 				S.reset_compaction_guard()
 				S.prepared = nil
+				S.discard_background()
 				local next_ref = type(ev) == "table" and type(ev.model) == "table" and ev.model.ref or nil
 				if S.usage_model and next_ref and S.usage_model ~= next_ref then
 					S.usage_version = -1
@@ -446,6 +484,9 @@ return {
 			end
 		end)
 		ctx:on("compact/completed", function(ev)
+			if ev.status == "completed" then
+				S.discard_background()
+			end
 			return get_hooks().on_completed(ev)
 		end)
 		ctx:on("compact/idle", function()

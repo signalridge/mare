@@ -57,6 +57,7 @@
 ---@class (exact) mare.PluginOpts.Compact
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field auto? boolean Compact automatically when the threshold is reached.
+---@field background? boolean Summarize ahead of the threshold in the background so automatic compaction can swap it in.
 ---@field failure_backoff_max_ms? integer Largest backoff after repeated failures.
 ---@field failure_backoff_ms? integer Initial backoff after a failed compaction.
 ---@field headroom_tokens? integer Tokens kept free of the window besides the output reserve.

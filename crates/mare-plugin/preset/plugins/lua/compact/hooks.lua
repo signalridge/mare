@@ -112,7 +112,7 @@ local function make_model_admission(ctx, S, metrics, run_compact)
 end
 
 ---@param ctx mare.Ctx
-local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
+local function make_prepare_request(ctx, cfg, S, metrics, run_compact, start_background)
 	-- Only the prepared request can account for additions made by request/build and tool binding.
 	---@param req mare.LlmRequest
 	---@param history mare.Message[]
@@ -133,6 +133,17 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 			local usage_valid, measured = metrics.usage_valid(model)
 			if usage_valid and type(S.local_at_usage) == "number" then
 				used = math.max(used, measured + (local_used - S.local_at_usage))
+			end
+			local function prepared()
+				return {
+					model = model,
+					budget = budget,
+					overhead = local_used - metrics.estimate(history),
+					breakdown = breakdown,
+					system = req.system,
+					tools = req.tools,
+					history = require("mare_lib").copy_deep(history),
+				}
 			end
 			local function record_pending(tokens)
 				local tools_svc = S.svc.tools or ctx:get("tools")
@@ -167,15 +178,7 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 					record_pending(local_used)
 					return { messages = msgs, compacted = false }
 				end
-				S.prepared = {
-					model = model,
-					budget = budget,
-					overhead = local_used - metrics.estimate(history),
-					breakdown = breakdown,
-					system = req.system,
-					tools = req.tools,
-					history = lib.copy_deep(history),
-				}
+				S.prepared = prepared()
 				local cleanup <close> = setmetatable({}, {
 					__close = function()
 						S.prepared = nil
@@ -241,14 +244,19 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 				end
 			end
 			record_pending(local_used)
+			-- speculative work: its failure must not fail the request
+			local ok, err = pcall(start_background, req, used, limit, prepared)
+			if not ok then
+				mare.log("warn", "background summary not started: " .. tostring(err))
+			end
 		end
 		return { messages = msgs, compacted = false }
 	end
 end
 
-function M.create(ctx, cfg, S, metrics, compact, run_compact)
+function M.create(ctx, cfg, S, metrics, compact, run_compact, start_background)
 	local on_model_changing = make_model_admission(ctx, S, metrics, run_compact)
-	local prepare_request = make_prepare_request(ctx, cfg, S, metrics, run_compact)
+	local prepare_request = make_prepare_request(ctx, cfg, S, metrics, run_compact, start_background)
 
 	local function on_overflow(req)
 		local called, res = pcall(run_compact, nil, {

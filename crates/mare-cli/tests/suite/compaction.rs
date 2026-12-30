@@ -5,6 +5,7 @@
 use crate::common::*;
 use serde_json::json;
 
+mod background;
 mod cancellation;
 mod images;
 mod model_switch;
@@ -55,6 +56,7 @@ async fn compact_apply_keeps_cold_submodules_unloaded_until_first_use() {
                 "compact.stages",
                 "compact.projection",
                 "compact.context",
+                "compact.background",
                 "compact.stages.cut",
                 "compact.stages.commit",
                 "compact.stages.prompts",
