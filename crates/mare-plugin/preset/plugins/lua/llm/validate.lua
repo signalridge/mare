@@ -614,6 +614,7 @@ function M.provider_from_config(id, pc, opts, wire_spec)
 		on_unauthorized = opts.on_unauthorized,
 		prepare = opts.prepare,
 		compact = opts.compact,
+		images = opts.images,
 		unavailable_for = opts.unavailable_for,
 	}
 	local extra_p = collect_wire_fields(wire_spec, "provider_fields")

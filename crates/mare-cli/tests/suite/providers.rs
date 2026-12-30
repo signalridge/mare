@@ -20,6 +20,7 @@ mod dsh_recovery;
 mod errors;
 mod finish_and_usage;
 mod golden_wire;
+mod images;
 mod interrupted_call;
 mod kimi_loop;
 mod markup_healing;

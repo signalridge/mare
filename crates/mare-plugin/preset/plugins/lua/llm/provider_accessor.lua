@@ -20,7 +20,7 @@ return function(D)
 		end
 	end
 
-	local function model_ref_of(pname, req)
+	local function model_ref_of(pname, req, res)
 		local m = type(req) == "table" and req.model or nil
 		if type(m) == "table" then
 			if type(m.ref) == "string" and m.ref ~= "" then
@@ -30,6 +30,11 @@ return function(D)
 			if type(mid) == "string" and mid ~= "" then
 				return pname .. "/" .. mid
 			end
+		elseif type(m) == "string" and m ~= "" then
+			return m:find("/", 1, true) and m or (pname .. "/" .. m)
+		end
+		if type(res) == "table" and type(res.model) == "string" and res.model ~= "" then
+			return res.model:find("/", 1, true) and res.model or (pname .. "/" .. res.model)
 		end
 		return pname
 	end
@@ -38,7 +43,7 @@ return function(D)
 		if type(res) == "table" and type(res.usage) == "table" then
 			ctx.bus:emit("llm/usage", {
 				usage = res.usage,
-				model_ref = model_ref_of(pname, req),
+				model_ref = model_ref_of(pname, req, res),
 				provider_id = pname,
 				subscription = res.subscription,
 				purpose = (type(req) == "table" and req.purpose) or default_purpose,
@@ -162,6 +167,14 @@ return function(D)
 		end
 	end
 
+	local function build_images_wrapper(pname, entry, fn)
+		return function(req)
+			return run_scoped(pname, entry, req, "image", function(r)
+				return fn(r)
+			end)
+		end
+	end
+
 	local function stream_fn(pname, entry)
 		if type(entry.stream) ~= "function" then
 			return entry.stream
@@ -184,6 +197,17 @@ return function(D)
 		return entry._wrapped_compact
 	end
 
+	local function images_fn(pname, entry)
+		if type(entry.images) ~= "function" then
+			return entry.images
+		end
+		if entry._wrapped_images == nil or entry._wrapped_images_src ~= entry.images then
+			entry._wrapped_images_src = entry.images
+			entry._wrapped_images = build_images_wrapper(pname, entry, entry.images)
+		end
+		return entry._wrapped_images
+	end
+
 	local function wrap(pname, entry)
 		if not entry then
 			return nil
@@ -197,6 +221,8 @@ return function(D)
 					return stream_fn(pname, entry)
 				elseif k == "compact" then
 					return compact_fn(pname, entry)
+				elseif k == "images" then
+					return images_fn(pname, entry)
 				end
 				return entry[k]
 			end,
@@ -208,6 +234,9 @@ return function(D)
 				elseif k == "compact" then
 					entry._wrapped_compact = nil
 					entry._wrapped_compact_src = nil
+				elseif k == "images" then
+					entry._wrapped_images = nil
+					entry._wrapped_images_src = nil
 				end
 			end,
 			__pairs = function()
@@ -222,6 +251,8 @@ return function(D)
 						return k, stream_fn(pname, entry)
 					elseif k == "compact" then
 						return k, compact_fn(pname, entry)
+					elseif k == "images" then
+						return k, images_fn(pname, entry)
 					end
 					return k, v
 				end
