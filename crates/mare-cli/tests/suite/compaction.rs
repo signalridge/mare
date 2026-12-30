@@ -15,6 +15,7 @@ mod queued;
 mod remote;
 mod stages;
 mod summary;
+mod summary_prompt;
 mod usage_resume;
 
 /// Record every summary request (llm:complete) as JSON in the global SENT (a list).

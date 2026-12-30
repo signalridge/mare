@@ -51,6 +51,7 @@ mare.plugin("context", {
 | --- | --- |
 | `SYSTEM.md` | 替换整个默认系统提示词。 |
 | `APPEND_SYSTEM.md` | 在默认提示词末尾添加文本。 |
+| `COMPACT.md` | 替换本地压缩摘要的格式与合并规则（仅用户配置目录）。见[摘要提示词](usage-and-compaction.md#摘要提示词)。 |
 
 mare 先在项目资源根（从当前目录向上直到 git 根最近的含 `.mare/` 或 `.mcp.json` 的目录）的 `.mare/` 中查找（仅当项目受信任），然后在 `~/.config/mare/` 中查找。替换提示词会移除所有默认部分，包括沙箱和工具说明，因此模型不再看到它们。mare 会在启动时和 `mare doctor` 中提示这一点；除非你确实要这样做，否则请使用 `APPEND_SYSTEM.md`。
 

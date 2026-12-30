@@ -35,6 +35,7 @@ Files you write and edit.
 | `AGENTS.md` | Your own instructions, loaded into every session. Per directory mare loads the first of `AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md` that exists. |
 | `SYSTEM.md` | Replaces the default system prompt. |
 | `APPEND_SYSTEM.md` | Text appended to the system prompt. |
+| `COMPACT.md` | Replaces the local compaction summary format and merge rules (user config directory only; never read from a project). |
 | `mcp.json` | MCP servers. See [MCP](../use/mcp.md). |
 | `auth.json` | Credentials stored by `mare login`, mode 0600. Next to it: `auth.json.lock` while a login or refresh runs and `auth.json.bak` after a repair. |
 | `mare-lock.json` | Package lockfile: the exact revision of every installed package. See [Packages](../configure/packages.md). |

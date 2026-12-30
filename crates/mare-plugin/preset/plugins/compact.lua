@@ -106,6 +106,10 @@ return {
 			type = "string",
 			desc = "Model ref for local summaries, e.g. a cheaper one, or `auxiliary` (the `llm` option `auxiliary_model`).",
 		},
+		summary_prompt = {
+			type = "string",
+			desc = "Replaces the built-in summary format and merge rules (also ~/.config/mare/COMPACT.md).",
+		},
 		summary_max_tokens = { type = "number", desc = "Output cap of a summary request; default headroom." },
 		failure_backoff_ms = { type = "integer", default = 30000, desc = "Initial backoff after a failed compaction." },
 		failure_backoff_max_ms = {
@@ -178,6 +182,64 @@ return {
 			S.pending_manual = nil
 			ctx.bus:emit("compact/queued", { queued = false })
 			return pending
+		end
+		local MAX_SUMMARY_PROMPT_BYTES = 256 * 1024
+		local last_prompt_warn = nil
+		local function warn_summary_prompt(msg)
+			if last_prompt_warn == msg then
+				return
+			end
+			last_prompt_warn = msg
+			mare.log("warn", msg)
+			ctx.bus:emit("host/notice", { level = "warning", text = msg })
+			if mare.ui.connected() then
+				ui.notify(msg, "warning")
+			end
+		end
+		--- User-supplied summary policy text and source (`summary_prompt` option > user `COMPACT.md` > built-in).
+		--- Reads `COMPACT.md` from `mare.paths.config` only, never from a project directory.
+		--- Returns `text, source, problem`.
+		local function read_summary_policy(notify)
+			local opt = cfg.summary_prompt
+			if type(opt) == "string" and opt:find("%S") then
+				last_prompt_warn = nil
+				return opt, "the compact plugin's `summary_prompt` option", nil
+			end
+			local config_dir = mare.paths and mare.paths.config
+			if type(config_dir) ~= "string" or config_dir == "" then
+				last_prompt_warn = nil
+				return nil, nil, nil
+			end
+			local path = config_dir .. "/COMPACT.md"
+			local text, err, kind = mare.fs.read(path, { max_bytes = MAX_SUMMARY_PROMPT_BYTES })
+			if not text then
+				if kind == "not_found" then
+					last_prompt_warn = nil
+					return nil, nil, nil
+				end
+				local msg = kind == "too_large"
+						and ("COMPACT.md exceeds %d bytes; using built-in summary prompt"):format(
+							MAX_SUMMARY_PROMPT_BYTES
+						)
+					or ("COMPACT.md could not be read (%s); using built-in summary prompt"):format(tostring(err))
+				if notify then
+					warn_summary_prompt(msg)
+				end
+				return nil, nil, msg
+			end
+			text = require("mare_lib").strip_utf8_bom(text)
+			if not text:find("%S") then
+				local msg = "COMPACT.md is empty; using built-in summary prompt"
+				if notify then
+					warn_summary_prompt(msg)
+				end
+				return nil, nil, msg
+			end
+			last_prompt_warn = nil
+			return text, path, nil
+		end
+		S.summary_policy = function()
+			return read_summary_policy(true)
 		end
 		function S.reset_compaction_guard()
 			S.warned_near = false
@@ -617,6 +679,24 @@ return {
 					ok = false,
 					detail = table.concat(warnings, "; "),
 				}
+			end
+			if type(checks) == "table" then
+				local _, source, problem = read_summary_policy(false)
+				if source then
+					checks[#checks + 1] = {
+						name = "compaction summary prompt",
+						ok = true,
+						warn = true,
+						detail = "replaced by " .. source,
+					}
+				elseif problem then
+					checks[#checks + 1] = {
+						name = "compaction summary prompt",
+						ok = true,
+						warn = true,
+						detail = problem,
+					}
+				end
 			end
 		end)
 
