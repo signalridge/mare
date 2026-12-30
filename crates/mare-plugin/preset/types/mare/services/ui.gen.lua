@@ -18,6 +18,10 @@ function M:action(name, fn, opts) end
 ---@return mare.Node
 function M:artifact_image(artifact, opts) end
 
+--- Return the shell-quoted `mare bg attach` command for this session in a detachable worker, or nil.
+---@return string|nil
+function M:attach_command() end
+
 --- Dispatch a key sequence or named keymap action in the session runtime.
 ---@param context? string
 ---@param key? string
@@ -74,6 +78,10 @@ function M:delete_keymap(context, key) end
 ---@param document_id string
 ---@return table
 function M:delete_markdown(document_id) end
+
+--- Release the terminal of a detachable session while keeping the session running. Returns `true`, or `false` and a reason (`"not detachable"` or `"not attached"`).
+---@return boolean
+function M:detach_terminal() end
 
 --- Return the name `mare bg attach` uses for this session in a detachable worker, or nil.
 ---@return string|nil

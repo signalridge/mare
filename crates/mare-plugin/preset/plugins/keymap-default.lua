@@ -148,7 +148,9 @@ return {
 			{ "info", { "<Esc>", "<C-[>" }, "info.close" },
 		}
 		if mare.ui.detachable() then
-			table.insert(bindings, { "editor", "<C-z>", "detach" })
+			for _, c in ipairs({ "editor", "select", "select.search", "confirm", "help", "info", "input", "transcript" }) do
+				table.insert(bindings, { c, "<C-z>", "detach" })
+			end
 		elseif mare.os ~= "windows" then
 			table.insert(bindings, { "editor", "<C-z>", "suspend" })
 		end

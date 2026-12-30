@@ -29,6 +29,7 @@ const BUILTIN_APPLY_REQUIRE_CAPS: &[(&str, u32)] = &[
     ("conversations", 2),
     ("copy", 0),
     ("environments", 0),
+    ("exit", 0),
     ("file-ref", 0),
     ("fs", 0),
     ("images", 0),
