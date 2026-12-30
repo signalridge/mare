@@ -2,6 +2,8 @@
 -- last `page` messages; /earlier redraws one page more, from the agent's current messages (like
 -- dim's /earlier window rebuild). Part of the `ui` plugin; constructed by ui.transcript, which
 -- passes its `replay(ev, limit)` (returns how many messages stayed hidden).
+local T = mare.i18n.bind("ui")
+
 return function(ctx, replay, page)
 	local loaded -- { ev, limit, hidden } of the last replay; nil in a new session
 	local M = {}
@@ -21,12 +23,12 @@ return function(ctx, replay, page)
 	--- /earlier: redraw the replay with one more page of older messages
 	function M.run()
 		if not loaded or loaded.hidden == 0 then
-			ui.notify("Beginning of conversation", "info")
+			ui.notify(T("Beginning of conversation"), "info")
 			return
 		end
 		local agent = ctx:get("agent")
 		if agent and agent:get().busy then
-			ui.notify("/earlier isn't available while a turn is running (Esc stops it)", "warning")
+			ui.notify(T("/earlier isn't available while a turn is running (Esc stops it)"), "warning")
 			return
 		end
 		local ev = setmetatable(

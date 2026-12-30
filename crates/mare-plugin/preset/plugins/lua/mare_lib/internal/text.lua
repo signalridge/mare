@@ -479,4 +479,11 @@ return function(M)
 		end
 		return mare.text.cut(notice, max_bytes)
 	end
+
+	--- Replace inline base64 data URLs with `[image omitted]`, leaving surrounding text intact.
+	---@param text string
+	---@return string
+	function M.redact_data_urls(text)
+		return (tostring(text or ""):gsub("data:[^;,%s]+;base64,[A-Za-z0-9+/=_-]+", "[image omitted]"))
+	end
 end

@@ -304,6 +304,7 @@
 | `ctx.llm:efforts()` | Return the built-in effort levels, lowest first ("off" ... "max"). |
 | `ctx.llm:explain_lines(ref)` | Format human-readable explanation lines for the effective parameters of `ref`. |
 | `ctx.llm:explain_params(ref)` | Return the effective parameters, source layers, wire fields, and options for `ref`. |
+| `ctx.llm:generate_image(opts)` | Generate or edit an image through a provider's `images` method; returns `{images, model, provider}` or `nil, err, kind`. |
 | `ctx.llm:get_model(ref)` | The session's current model, or with ref any model the providers resolve (hidden ones and ids a provider serves without listing them included); never changes the selection. |
 | `ctx.llm:get_selection()` | Return the mutable session selection snapshot (`model`, `default_model`, `recent`, `params`) for resume comparison. |
 | `ctx.llm:global_effort(model)` | Return the global unscoped effort clamped to `model`, ignoring `active_scope`. |
@@ -312,6 +313,7 @@
 | `ctx.llm:has_credentials()` | Whether at least one provider has usable credentials (or the current model requires none). |
 | `ctx.llm:http_error(label, resp, opts)` | Build a classified provider error table from a non-2xx HTTP response. |
 | `ctx.llm:identify_key_provider(key)` | Identify a registered login-capable provider from a pasted API key using declared `key_prefixes`, or nil when unmatched or ambiguous. |
+| `ctx.llm:image_providers()` | Return names of ready providers that declare `images`. |
 | `ctx.llm:invalidate_api_key(provider)` | Drop the cached API key for a key-helper provider so the next call re-runs the command. |
 | `ctx.llm:invalidate_catalog(name)` | Invalidate in-memory catalog models for `name` (or all providers when omitted). |
 | `ctx.llm:list_auth_keys(prefix)` | Stored credential key names in `auth.json`, optionally filtered by literal prefix; never returns secret values. |

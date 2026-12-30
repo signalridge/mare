@@ -17,6 +17,7 @@ local mare, core = ...
 local ui_core = core and core.ui
 local cfg_core = core and core.config
 local ui = mare.ui
+local T = mare.i18n.bind("core")
 
 local function strip_lua_error_prefix(s)
 	return s:match("^runtime error:%s*(.*)$")
@@ -324,7 +325,7 @@ function ui.Reasoning:render(text, secs)
 	local mark = (ui.icon_set and ui.icon_set() == "ascii") and "o " or "◇ "
 	return ui.Line({
 		ui.Span(mark):hl("MareReasoning"),
-		ui.Span(("Thought for %.1fs"):format(math.max(0.1, secs))):hl("MareReasoning"),
+		ui.Span(T("Thought for {secs}s", { secs = ("%.1f"):format(math.max(0.1, secs)) })):hl("MareReasoning"),
 	})
 end
 --- expanded form (Ctrl+T)
@@ -333,7 +334,7 @@ function ui.Reasoning:expanded(text, secs)
 	if r and r.expanded then
 		return r.expanded(text, secs)
 	end
-	local title = (ui.icon_set and ui.icon_set() == "ascii") and "o Thinking" or "◇ Thinking"
+	local title = ((ui.icon_set and ui.icon_set() == "ascii") and "o " or "◇ ") .. T("Thinking")
 	return ui.Lines({ ui.Line({ ui.Span(title):hl("MareReasoning") }), ui.Indent("  ", ui.Markdown(text)) })
 end
 
@@ -360,13 +361,13 @@ function ui.TurnEnd:render(info)
 	local d = ui.TurnEnd.duration(info.secs or 0)
 	local text
 	if info.interrupted then
-		text = "interrupted after " .. d
+		text = T("interrupted after {duration}", { duration = d })
 	elseif info.failed then
-		text = "stopped after " .. d
+		text = T("stopped after {duration}", { duration = d })
 	else
-		local parts = { "worked " .. d }
+		local parts = { T("worked {duration}", { duration = d }) }
 		if (info.output_tokens or 0) > 0 then
-			parts[#parts + 1] = ui.TurnEnd.tokens(info.output_tokens) .. " tokens"
+			parts[#parts + 1] = T("{count} tokens", { count = ui.TurnEnd.tokens(info.output_tokens) })
 		end
 		parts[#parts + 1] = info.clock
 		local sep = (ui.icon_set and ui.icon_set() == "ascii") and " - " or " · "
@@ -439,16 +440,37 @@ function ui.ToolCall:running(label)
 end
 
 --- verb(name, state) -> the tool's verb in the tense for `state`, or nil when it has none (and on error)
+local function tr_verb(v)
+	local m = {
+		Reading = T("Reading"),
+		Read = T("Read"),
+		Writing = T("Writing"),
+		Wrote = T("Wrote"),
+		Editing = T("Editing"),
+		Edited = T("Edited"),
+		Patching = T("Patching"),
+		Patched = T("Patched"),
+		Listing = T("Listing"),
+		Listed = T("Listed"),
+		Searching = T("Searching"),
+		Searched = T("Searched"),
+		Finding = T("Finding"),
+		Found = T("Found"),
+		Fetching = T("Fetching"),
+		Fetched = T("Fetched"),
+	}
+	return m[v] or v
+end
 function ui.ToolCall:verb(name, state)
 	local t = name and self.tenses and self.tenses[string.lower(name)]
 	if not t then
 		return nil
 	end
 	if state == "running" then
-		return t[1]
+		return tr_verb(t[1])
 	end
 	if state == "ok" or state == nil then
-		return t[2]
+		return tr_verb(t[2])
 	end
 	return nil
 end
@@ -478,7 +500,7 @@ function ui.ToolCall:header(summary, state, source)
 		}
 	end
 	if type(source) == "string" and source ~= "" then
-		label[#label + 1] = ui.Span(" via " .. source):hl("MareDim")
+		label[#label + 1] = ui.Span(T(" via {source}", { source = source })):hl("MareDim")
 	end
 	if state == "running" then
 		return self:running(label)
@@ -507,7 +529,7 @@ function ui.ToolCall:result_text(text, is_error, expanded)
 	end
 	text = string.gsub(text, "%s+$", "")
 	if text == "" then
-		text = "(no output)"
+		text = T("(no output)")
 	end
 	local node = ui.Paragraph(ui.Line({ ui.Span(text):hl(is_error and "MareError" or "MareToolResult") }))
 	if expanded then
@@ -570,7 +592,8 @@ function ui.ToolCall:render(call, result, expanded, info)
 				if mare and mare.log then
 					mare.log("debug", ("tool renderer %s failed: %s"):format(tostring(call.name), tostring(n)))
 				end
-				node = ui.Line({ ui.Span("(render error: " .. sanitize_error_text(n) .. ")"):hl("MareError") })
+				node =
+					ui.Line({ ui.Span(T("(render error: {err})", { err = sanitize_error_text(n) })):hl("MareError") })
 			end
 		end
 	end
@@ -887,9 +910,12 @@ function ui.Select:frame(s)
 		border = s.searching and "MareBorderSearch" or "MareBorderActive",
 		search = ui.Line({ ui.Span(self.search_prompt):hl("MareBorderSearch") }),
 		cursor = ui.Line({ ui.Span(cursor):hl("MareBorderSearch") }),
-		empty = ui.Line({ ui.Span(s.empty and "(empty)" or self.empty):hl("MareDim") }),
+		empty = ui.Line({
+			ui.Span(s.empty and T("(empty)") or (self.empty == "(no matches)" and T("(no matches)") or self.empty))
+				:hl("MareDim"),
+		}),
 		footer_style = "MareDim",
-		preview_title = ui.Line({ ui.Span(self.preview):hl("MareMuted") }),
+		preview_title = ui.Line({ ui.Span(self.preview == "Preview" and T("Preview") or self.preview):hl("MareMuted") }),
 		preview_border = "MareBorder",
 	}
 end
@@ -898,20 +924,26 @@ end
 --- render(c) -> node drawn `c.width` cells wide (normally a ui.Block);
 --- c = { prompt, yes, no, selected (1 = yes, 2 = no), width }
 ui.Confirm = { title = "Confirm", gap = "   " }
---- "yes" -> "[Y]es"
+--- "yes" -> "[Y]es" (non-ASCII labels wrap whole: "[はい]")
 function ui.Confirm.label(s)
 	local first = s:match("^" .. utf8.charpattern) or ""
-	return first == "" and "" or ("[" .. first:upper() .. "]" .. s:sub(#first + 1))
+	if first == "" then
+		return ""
+	end
+	return first:match("^%a$") and ("[" .. first:upper() .. "]" .. s:sub(#first + 1)) or ("[" .. s .. "]")
 end
 function ui.Confirm:render(c)
 	local function btn(label, on)
 		local sp = ui.Span(" " .. self.label(label) .. " ")
 		return on and sp:hl("MareSelection"):bold():reverse() or sp:hl("MareMuted")
 	end
-	local yes, no = btn(c.yes or "Yes", c.selected == 1), btn(c.no or "No", c.selected == 2)
+	local y = c.yes == "Yes" and T("Yes") or (c.yes or T("Yes"))
+	local n = c.no == "No" and T("No") or (c.no or T("No"))
+	local yes, no = btn(y, c.selected == 1), btn(n, c.selected == 2)
 	local inner = math.max(1, (c.width or 40) - 4)
 	local used = mare.text.width(yes.text) + mare.text.width(self.gap) + mare.text.width(no.text)
 	local pad = string.rep(" ", math.max(0, (inner - used) // 2))
+	local title = self.title == "Confirm" and T("Confirm") or self.title
 	return ui.Block(
 		ui.Lines({
 			ui.Gap(1),
@@ -919,23 +951,24 @@ function ui.Confirm:render(c)
 			ui.Gap(1),
 			ui.Line({ ui.Span(pad), yes, ui.Span(self.gap), no }),
 		}),
-		{ title = { ui.Span(self.title):hl("MareTitle") }, border_style = "MareBorderActive" }
+		{ title = { ui.Span(title):hl("MareTitle") }, border_style = "MareBorderActive" }
 	)
 end
 
 ---------------------------------------------------------------------------
 -- editor decoration
 ---------------------------------------------------------------------------
+local DEFAULT_PLACEHOLDER = "Ask mare anything… (@ files, / commands, ? keys)"
 ui.Editor = {
 	prompt = "❯ ", -- (accent); mare.o.prompt overrides
-	placeholder = "Ask mare anything… (@ files, / commands, ? keys)",
+	placeholder = DEFAULT_PLACEHOLDER,
 	border = "MareBorder",
 }
 --- push the current decoration to the core (call after changing fields)
 function ui.Editor:apply()
 	ui.editor_config({
 		prompt = self.prompt,
-		placeholder = self.placeholder,
+		placeholder = self.placeholder ~= DEFAULT_PLACEHOLDER and self.placeholder or nil,
 		busy_placeholder = self.busy_placeholder,
 		border = self.border,
 	})
@@ -971,7 +1004,7 @@ function ui.NoticeCard:render(p)
 		while #lines >= max_rows do
 			table.remove(lines)
 		end
-		lines[#lines + 1] = ("↓ %d more lines"):format(omitted)
+		lines[#lines + 1] = T("↓ {count} more lines", { count = omitted })
 	end
 	local rows = {}
 	for _, line in ipairs(lines) do
@@ -1087,44 +1120,6 @@ function ui.SelectRow:render(item)
 		spans[#spans + 1] = ui.Span(item.detail):hl(self.detail_style)
 	end
 	return ui.Line(spans)
-end
-
--- Invalidate Rust component caches whenever a user/plugin mutates a cached UI component table.
-if ui_core and ui_core.component_changed then
-	local bump = ui_core.component_changed
-	local function watch_component(backing)
-		return setmetatable({}, {
-			__index = backing,
-			__newindex = function(_, k, v)
-				backing[k] = v
-				bump()
-			end,
-			__pairs = function()
-				return pairs(backing)
-			end,
-			__len = function()
-				return #backing
-			end,
-		})
-	end
-	for _, name in ipairs({
-		"Working",
-		"KeyHints",
-		"Select",
-		"Confirm",
-		"EditorChrome",
-		"NoticeCard",
-		"CompletionPopup",
-		"WhichKey",
-		"HelpModal",
-		"InfoModal",
-		"InputModal",
-		"SelectRow",
-	}) do
-		if type(rawget(ui, name)) == "table" then
-			rawset(ui, name, watch_component(rawget(ui, name)))
-		end
-	end
 end
 
 ---------------------------------------------------------------------------

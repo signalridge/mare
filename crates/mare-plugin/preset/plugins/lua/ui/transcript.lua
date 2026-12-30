@@ -1,5 +1,7 @@
 -- ui.transcript: agent events -> transcript blocks (streaming, tools, turn end);
 -- part of the `ui` plugin (plugins/ui.lua), loaded at the start of its apply.
+local T = mare.i18n.bind("ui")
+
 return function(D)
 	local ctx, cfg, U = D.ctx, D.cfg, D.U
 	local classify = D.classify.classify
@@ -230,7 +232,9 @@ return function(D)
 		cur.step_started = cur.started
 		cur.step_had_output = false
 		cur.last_working_label = nil
-		working(W.verb("reasoning", "Thinking"))
+		working(function()
+			return W.verb("reasoning", T("Thinking"))
+		end)
 	end)
 
 	on("step/started", function()
@@ -269,13 +273,17 @@ return function(D)
 							"tool",
 							{ node = denied_node(item, res, false), expanded = denied_node(item, res, true) }
 						)
-						working(W.verb("reasoning", "Thinking"))
+						working(function()
+							return W.verb("reasoning", T("Thinking"))
+						end)
 					elseif res then
 						close_group()
 						local inner = unwrap_call_tool(item)
 						local node_fn = (inner and inner.name == "bash") and bash_node or tool_node
 						push_done("tool", { node = node_fn(item, res, false), expanded = node_fn(item, res, true) })
-						working(W.verb("reasoning", "Thinking"))
+						working(function()
+							return W.verb("reasoning", T("Thinking"))
+						end)
 					end
 				end
 				return
@@ -312,7 +320,9 @@ return function(D)
 					close_group()
 					push_done("tool", { node = denied_node(call, res, false), expanded = denied_node(call, res, true) })
 				end
-				working(W.verb("reasoning", "Thinking"))
+				working(function()
+					return W.verb("reasoning", T("Thinking"))
+				end)
 				return
 			end
 			if t.deferred then
@@ -323,7 +333,9 @@ return function(D)
 					local node_fn = (inner and inner.name == "bash") and bash_node or tool_node
 					push_done("tool", { node = node_fn(call, res, false), expanded = node_fn(call, res, true) })
 				end
-				working(W.verb("reasoning", "Thinking"))
+				working(function()
+					return W.verb("reasoning", T("Thinking"))
+				end)
 				return
 			end
 			if t.item then
@@ -338,7 +350,9 @@ return function(D)
 				U.update(t.id, { node = tool_node(call, res, false), expanded = tool_node(call, res, true) })
 				U.finish(t.id)
 			end
-			working(W.verb("reasoning", "Thinking"))
+			working(function()
+				return W.verb("reasoning", T("Thinking"))
+			end)
 			return
 		end
 		local m = item.message
@@ -526,14 +540,19 @@ return function(D)
 			cur.step_had_output = true
 			finish_text()
 		elseif ev_type == "hosted_tool_start" or ev_type == "hosted_tool_update" then
-			working(W.verb("exploring", "Searching"))
+			working(function()
+				return W.verb("exploring", T("Searching"))
+			end)
 		end
 		local now = mare.task.clock()
-		local label = cur.reasoning and W.verb("reasoning", "Thinking") or W.verb("responding", "Responding")
-		if label ~= cur.last_working_label or now - cur.last_working > W.text_throttle_ms() then
+		local is_reasoning = cur.reasoning ~= nil
+		local label_key = is_reasoning and "reasoning" or "responding"
+		if label_key ~= cur.last_working_label or now - cur.last_working > W.text_throttle_ms() then
 			cur.last_working = now
-			cur.last_working_label = label
-			working(label)
+			cur.last_working_label = label_key
+			working(function()
+				return is_reasoning and W.verb("reasoning", T("Thinking")) or W.verb("responding", T("Responding"))
+			end)
 		end
 	end)
 
@@ -569,7 +588,9 @@ return function(D)
 				table.insert(S.group.items, item)
 				U.update(S.group.id, { node = group_node(S.group, false) })
 				cur.tools[call.id] = { id = S.group.id, call = call, last = 0, item = item }
-				working(W.verb("exploring", "Exploring"))
+				working(function()
+					return W.verb("exploring", T("Exploring"))
+				end)
 				return
 			end
 			close_group()
@@ -584,18 +605,20 @@ return function(D)
 		local display_name = display_call and display_call.name or call.name
 		local display_args = display_call and display_call.arguments or call.arguments
 		local shell = display_name == "bash" or display_name == "powershell"
-		local default_label
-		if display_name == "subagent_wait" then
-			local target = resolve_subagent_name(display_args and display_args.id)
-			default_label = target and (target .. " · Running") or "Waiting for subagent"
-		elseif display_name == "subagent" then
-			local target = trim_non_empty(display_args and display_args.name)
-				or trim_non_empty(display_args and display_args.description)
-			default_label = target and (target .. " · Running") or "Running subagent"
-		else
-			default_label = U.ToolCall:verb(display_name, "running") or ("Running " .. display_name)
-		end
-		working(W.verb(shell and "shell" or "tool", default_label), shell)
+		working(function()
+			local default_label
+			if display_name == "subagent_wait" then
+				local target = resolve_subagent_name(display_args and display_args.id)
+				default_label = target and T("{name} · Running", { name = target }) or T("Waiting for subagent")
+			elseif display_name == "subagent" then
+				local target = trim_non_empty(display_args and display_args.name)
+					or trim_non_empty(display_args and display_args.description)
+				default_label = target and T("{name} · Running", { name = target }) or T("Running subagent")
+			else
+				default_label = U.ToolCall:verb(display_name, "running") or T("Running {name}", { name = display_name })
+			end
+			return W.verb(shell and "shell" or "tool", default_label)
+		end, shell)
 	end)
 
 	on("turn/completed", function(res)
@@ -622,7 +645,10 @@ return function(D)
 		if failed then
 			if not cur.error_shown then
 				local text = clean_error(require("mare_lib").error_message(res.error))
-				push_done("error", { node = U.Notice:render(res.not_sent and ("not sent: " .. text) or text, "error") })
+				push_done(
+					"error",
+					{ node = U.Notice:render(res.not_sent and T("not sent: {text}", { text = text }) or text, "error") }
+				)
 			end
 		end
 		cur.error_shown = false
@@ -658,8 +684,7 @@ return function(D)
 		end
 	end)
 
-	local retry_label = require("ui.retry_label")
-	local format_retry_reason, format_retry_delay = retry_label.format_retry_reason, retry_label.format_retry_delay
+	local format_retry_labels = require("ui.retry_label").format_retry_labels
 
 	on("step/completed", function(ev)
 		if not (type(ev) == "table" and ev.will_retry) then
@@ -693,24 +718,15 @@ return function(D)
 				cur.last_reasoning = nil
 			end
 		end
-		local attempt = math.max(1, math.floor(tonumber(ev.attempt) or 1))
-		local max_attempts = tonumber(ev.max_attempts)
-		local count = (max_attempts and max_attempts >= attempt) and ("%d/%d"):format(attempt, math.floor(max_attempts))
-			or tostring(attempt)
-		local wait = format_retry_delay(ev.delay_ms)
-		local reason = format_retry_reason(ev)
-		local label = wait and ("Retrying (%s) in %s"):format(count, wait) or ("Retrying (%s)"):format(count)
-		if reason then
-			label = ("%s · %s"):format(label, reason)
-		end
+		local log_label, display_label = format_retry_labels(ev)
 		local err_msg = (type(ev.error) == "table" and ev.error.message) or ev.error or ""
 		if err_msg ~= "" then
-			mare.log("warn", ("%s: %s"):format(label, tostring(err_msg)))
+			mare.log("warn", ("%s: %s"):format(log_label, tostring(err_msg)))
 		else
-			mare.log("warn", label)
+			mare.log("warn", log_label)
 		end
-		cur.last_working_label = label
-		working(label)
+		cur.last_working_label = log_label
+		working(display_label)
 	end)
 	on("host/notice", function(ev)
 		U.notify(ev.text or tostring(ev), ev.level or "warning")
@@ -769,7 +785,7 @@ return function(D)
 		S.interrupted_shown = false
 		local banner = D.new_session_banner and D.new_session_banner()
 		push_done("info", {
-			node = banner or ui.Line({ ui.Span("⎯ New session ⎯"):hl("MareDim") }),
+			node = banner or ui.Line({ ui.Span(T("⎯ New session ⎯")):hl("MareDim") }),
 		})
 	end)
 

@@ -49,9 +49,16 @@ impl App {
         let mut visible_cards = 0;
         let cw = (w / 2).clamp(24, 44).min(w).max(6);
         let mut cards: Vec<(usize, Line)> = vec![];
+        let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
         for (text, level, _) in self.notices.iter().rev() {
             let is_first = self.notices.is_first_card(text);
-            let (style, name, icon_key) = alert_style_keys(level);
+            let (style, icon_key) = alert_style_keys(level);
+            let name = match level.as_str() {
+                "error" => tx.tr("Error"),
+                "warning" | "warn" => tx.tr("Warning"),
+                "success" => tx.tr("Done"),
+                _ => tx.tr("Info"),
+            };
             let icon = icon_for(theme, icon_key);
             let (card_w, mut max_rows) = box_fit_metrics(text, is_first, w, cw);
             // When space above the editor/working line is tight (e.g. narrow 24x10 terminals),
@@ -73,8 +80,10 @@ impl App {
                 }
             }
             let mut card = self
-                .notice_card_lines(text, level, icon, name, style, is_first, card_w, max_rows, theme, STATIC_FRAME)
-                .unwrap_or_else(|| build_notice_card(text, theme, (style, name, icon), (card_w, max_rows)));
+                .notice_card_lines(text, level, icon, &name, style, is_first, card_w, max_rows, theme, STATIC_FRAME)
+                .unwrap_or_else(|| {
+                    build_notice_card(text, theme, (style, &name, icon), (card_w, max_rows), &self.ui.i18n)
+                });
             let max_w = card_w.min(w);
             for line in &mut card {
                 if line.width() > max_w {
@@ -193,11 +202,11 @@ pub(super) fn overlay_popup(
     Some(top)
 }
 
-fn alert_style_keys(level: &str) -> (&'static str, &'static str, &'static str) {
+fn alert_style_keys(level: &str) -> (&'static str, &'static str) {
     match level {
-        "error" => ("MareNotifyError", "Error", "error"),
-        "warning" | "warn" => ("MareNotifyWarn", "Warning", "warn"),
-        _ => ("MareNotifyInfo", if level == "success" { "Done" } else { "Info" }, "info"),
+        "error" => ("MareNotifyError", "error"),
+        "warning" | "warn" => ("MareNotifyWarn", "warn"),
+        _ => ("MareNotifyInfo", "info"),
     }
 }
 
@@ -232,6 +241,7 @@ fn build_notice_card(
     theme: &Theme,
     (style, name, icon): (&str, &str, &str),
     (card_w, max_rows): (usize, usize),
+    i18n: &mare_shared::i18n::Store,
 ) -> Vec<Line> {
     let set = frame::BorderSet::for_theme(&theme.border, &theme.icons);
     let vw = str_width(set.v);
@@ -242,10 +252,14 @@ fn build_notice_card(
         body.extend(wrap_line(&Line::raw(expand_tabs(part)), inner));
     }
     if body.len() > max_rows {
+        let tx = i18n.bind(mare_shared::i18n::CORE_NS);
         let shown = max_rows.saturating_sub(1);
         let omitted = body.len() - shown;
         body.truncate(shown);
-        body.push(Line::styled(format!("↓ {omitted} more lines"), theme.fg("MareDim")));
+        body.push(Line::styled(
+            tx.trf("↓ {count} more lines", &[("count", &omitted.to_string())]),
+            theme.fg("MareDim"),
+        ));
     }
     let fb = mare_tui::fallback::Fallback::frame(
         vec![Span::styled(format!("{icon} {name}"), theme.style(style))],
@@ -262,7 +276,13 @@ mod tests {
     #[test]
     fn fallback_notice_reports_the_number_of_clipped_lines() {
         let text = (1..=8).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
-        let lines = build_notice_card(&text, &Theme::default(), ("MareNotifyInfo", "Info", "i"), (40, 3));
+        let lines = build_notice_card(
+            &text,
+            &Theme::default(),
+            ("MareNotifyInfo", "Info", "i"),
+            (40, 3),
+            &mare_shared::i18n::Store::default(),
+        );
         let rendered = lines.iter().map(Line::plain).collect::<Vec<_>>().join("\n");
         assert!(rendered.contains("line 1") && rendered.contains("line 2"), "{rendered}");
         assert!(rendered.contains("↓ 6 more lines"), "{rendered}");
@@ -281,7 +301,13 @@ mod tests {
             let cw = (w / 2).clamp(24, 44).min(w);
             for text in samples {
                 let (card_w, max_rows) = box_fit_metrics(text, false, w, cw);
-                let lines = build_notice_card(text, &theme, ("MareNotifyWarn", "Warning", "⚠"), (card_w, max_rows));
+                let lines = build_notice_card(
+                    text,
+                    &theme,
+                    ("MareNotifyWarn", "Warning", "⚠"),
+                    (card_w, max_rows),
+                    &mare_shared::i18n::Store::default(),
+                );
                 assert!(lines.len() >= 3, "box needs top/body/bottom for {text:?} at w={w}");
                 for (idx, line) in lines.iter().enumerate() {
                     let plain = line.plain();

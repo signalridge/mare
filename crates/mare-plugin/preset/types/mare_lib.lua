@@ -753,4 +753,9 @@ function M.sanitize_label(value) end
 ---@return string
 function M.retain_with_notice(text, max_bytes, max_lines, suffix) end
 
+--- Replace inline base64 data URLs with `[image omitted]`, leaving surrounding text intact.
+---@param text string
+---@return string
+function M.redact_data_urls(text) end
+
 return M

@@ -46,7 +46,7 @@
   "crates/mare-plugin/preset/plugins/lua/provider-google/wire.lua": 1065,
   "crates/mare-plugin/preset/plugins/lua/provider-openai-compat/markup_healing.lua": 1261,
   "crates/mare-plugin/preset/plugins/lua/provider-openai-compat/wire.lua": 1271,
-  "crates/mare-plugin/preset/plugins/lua/provider-openai/requests.lua": 1344,
+  "crates/mare-plugin/preset/plugins/lua/provider-openai/requests.lua": 1327,
   "crates/mare-plugin/preset/plugins/lua/provider-openai/wire.lua": 1519,
   "crates/mare-plugin/preset/plugins/lua/session/commands.lua": 847,
   "crates/mare-plugin/preset/plugins/lua/session/fork_snapshot.lua": 888,

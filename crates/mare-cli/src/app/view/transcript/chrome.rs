@@ -91,7 +91,8 @@ impl App {
         parts.extend(pair(("view.page_up", "pageup"), ("view.page_down", "pagedown")));
         parts.extend(pair(("view.top", "g"), ("view.bottom", "shift+g")));
         let mut groups = vec![parts.join(" ")];
-        for (action, key, word) in [("view.search", "/", "search"), ("view.copy", "y", "copy")] {
+        let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
+        for (action, key, word) in [("view.search", "/", tx.tr("search")), ("view.copy", "y", tx.tr("copy"))] {
             if action == "view.copy" && self.transcript.src.is_some() {
                 continue;
             }
@@ -104,8 +105,9 @@ impl App {
     /// The built-in transcript views' header help (Ctrl+T and any overlay without its own keys).
     fn view_default_help(&self) -> String {
         let scroll = self.view_scroll_help();
+        let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
         match self.view_key_label("view.back", "esc") {
-            Some(k) => format!("{scroll}, {k} to close"),
+            Some(k) => tx.trf("{scroll}, {key} to close", &[("scroll", &scroll), ("key", &k)]),
             None => scroll,
         }
     }
@@ -123,7 +125,13 @@ impl App {
                     let help = self.view_keys_help().unwrap_or_else(|| self.view_default_help());
                     Line::styled(format!(" {title} — {help}"), theme.fg("dim"))
                 }
-                None => Line::styled(format!(" Transcript (expanded) — {}", self.view_default_help()), theme.fg("dim")),
+                None => {
+                    let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
+                    Line::styled(
+                        tx.trf(" Transcript (expanded) — {help}", &[("help", &self.view_default_help())]),
+                        theme.fg("dim"),
+                    )
+                }
             };
             return (vec![hdr], vec![], None);
         }

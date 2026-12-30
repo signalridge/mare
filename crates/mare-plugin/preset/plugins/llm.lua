@@ -376,6 +376,12 @@ return {
 			return D.constrain_tools(req)
 		end
 		lib.lazy_group(llm, {
+			"image_providers",
+			"generate_image",
+		}, function()
+			require("llm.images")(D)
+		end)
+		lib.lazy_group(llm, {
 			"cancel_side_requests",
 			"side_requests_pending",
 			"stream",
