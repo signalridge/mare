@@ -56,7 +56,8 @@ fn merge(into: &mut Value, from: Value) {
 async fn switch(t: &mut Term, on: bool) -> (String, Value) {
     exec(&t.vt.host, &format!("set_mode({on})")).await;
     let mut bytes = Vec::new();
-    for _ in 0..200 {
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
         t.vt.frame().await;
         let out = t.vt.output();
         t.parser.process(&out);
