@@ -19,6 +19,7 @@ return {
 	["Deny, and tell the model why (n) — affects only this subagent"] = "拒绝，并告诉模型原因 (n) — 只影响此子代理",
 	["Directory: {path}"] = "目录: {path}",
 	["Don't trust"] = "不信任",
+	["Environment: {environment}"] = "环境: {environment}",
 	["MCP servers"] = "MCP 服务器",
 	["Network: all hosts"] = "网络: 所有主机",
 	["Network: {hosts}"] = "网络: {hosts}",

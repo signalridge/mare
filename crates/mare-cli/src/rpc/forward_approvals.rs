@@ -361,6 +361,7 @@ fn subscribe_approvals_on(
                             scope,
                             arguments: args,
                             cwd: s(call, "cwd").unwrap_or_else(|| host.cwd.to_string_lossy().into()),
+                            environment: mare_binding::approval::approval_environment(info),
                             reason: s(verdict, "reason"),
                             side_effect: s(info, "side_effect"),
                             unconfined: info.get("unconfined").and_then(|v| v.as_bool()).unwrap_or(false),

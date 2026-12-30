@@ -256,6 +256,7 @@ return function(D)
 			if e.type == "session" then
 				S.id = e.session_id or S.id
 				S.parent_session_id = e.parent_session_id
+				S.origin = (type(e.origin) == "string" and e.origin ~= "") and e.origin or false
 				if type(e.cwd) == "string" and e.cwd ~= "" then
 					S.recorded_cwd = e.cwd
 				end

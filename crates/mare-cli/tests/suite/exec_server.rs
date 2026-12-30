@@ -552,3 +552,222 @@ async fn a_dropped_connection_fails_what_was_in_flight_and_can_be_opened_again()
         unsafe { libc::kill(child as i32, libc::SIGKILL) };
     }
 }
+
+#[tokio::test]
+async fn mare_target_lua_api_reads_runs_and_enforces_exec_policy_over_real_executor() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("hello.txt"), "line1\nline2\nline3\n").unwrap();
+        let sub = env.cwd.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("a.txt"), "a").unwrap();
+
+        let h = env.host().build_exposed().await;
+        let argv = executor();
+        let cwd = env.cwd.to_string_lossy().into_owned();
+        let home_dir = env.home.path().to_string_lossy().into_owned();
+        let sentinel = "MARE_TEST_TARGET_CTRL_SECRET_TOKEN";
+        // SAFETY: only this test reads this unique env var name, and we remove it below.
+        unsafe { std::env::set_var(sentinel, "must-not-leak") };
+
+        let argv_lua = format!("{{ {} }}", argv.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>().join(", "));
+        let script = format!(
+            r#"
+            local loc = mare.target.localhost()
+            assert(loc:is_local() and loc:id() == "local" and loc.fs == mare.fs and loc.proc == mare.proc)
+
+            local statuses = {{}}
+            local t = mare.target.connect("dev-box", {{
+                argv = {argv_lua},
+                cwd = {cwd:?},
+                env = {{ MARE_HOME = {home_dir:?} }},
+                connect_timeout_ms = 15000,
+            }})
+            local dispose = t:on_status(function(st) statuses[#statuses + 1] = st end)
+            assert(t:id() == "dev-box" and not t:is_local() and t:epoch() == 0 and (t:status()) == "idle")
+            assert(t.fs.resolve("sub/../hello.txt") == {cwd:?} .. "/hello.txt")
+
+            -- Confined exec context refuses remote ops with SANDBOX_UNAVAILABLE; resolve stays pure.
+            local ok_c, err_c = pcall(mare.exec.run, {{ sandbox = {{ level = "read-only" }} }}, function()
+                return t.fs.read("hello.txt")
+            end)
+            assert(not ok_c and tostring(err_c):find("SANDBOX_UNAVAILABLE", 1, true), tostring(err_c))
+            assert(mare.exec.run({{ sandbox = {{ level = "read-only" }} }}, function()
+                return t.fs.resolve("a/./b/../c")
+            end) == {cwd:?} .. "/a/c")
+
+            -- Unconfined exec context runs the read subset and proc.run/which/shell.
+            mare.exec.run({{ sandbox = "danger-full-access" }}, function()
+                local info, err, code = t:open()
+                assert(info, "open failed: " .. tostring(err) .. " " .. tostring(code))
+                assert(info.protocol == 1 and t:epoch() >= 1 and (t:status()) == "ready")
+
+                assert(assert(t.fs.read("hello.txt")) == "line1\nline2\nline3\n")
+                local win = assert(t.fs.read_window("hello.txt", {{ offset = 2, limit = 1 }}))
+                assert(win.total == 3 and #win.lines == 1 and win.lines[1] == "line2")
+
+                local st = assert(t.fs.stat("hello.txt", {{ strict = true }}))
+                assert(st.kind == "file" and st.size == 18)
+                assert(t.fs.stat("missing.txt") == nil)
+                local ms, _, mkind = t.fs.stat("missing.txt", {{ strict = true }})
+                assert(ms == nil and mkind == "not_found", tostring(mkind))
+
+                assert(t.fs.exists("hello.txt") == true)
+                assert(t.fs.exists("missing.txt") == false)
+
+                local entries = assert(t.fs.list("."))
+                assert(#entries == 2 and entries[1].name == "hello.txt" and entries[2].name == "sub")
+
+                local sn = assert(t.fs.sniff("hello.txt"))
+                assert(sn.binary == false and sn.size == 18)
+
+                local rp = assert(t.fs.realpath("sub/../hello.txt"))
+                assert(rp:sub(-9) == "hello.txt")
+
+                local idv, _, idc = t.fs.identity("hello.txt")
+                assert(idv == nil and idc == "ENV_UNSUPPORTED", tostring(idc))
+
+                assert(assert(t.proc.which("sh")):sub(1, 1) == "/")
+                local sh_cfg = assert(t.proc.shell({{ login = false }}))
+                assert(sh_cfg.transport == "argv" and sh_cfg.args[1] == "-c")
+
+                local ok_in, err_in = pcall(t.proc.run, {{ cmd = "cat", input = "abc" }})
+                assert(not ok_in and tostring(err_in):find("ENV_UNSUPPORTED", 1, true), tostring(err_in))
+
+                local r = assert(t.proc.run({{
+                    cmd = "sh",
+                    args = {{ "-c", "printf 'out:%s:%s' \"$EXPLICIT_VAR\" \"${{{sentinel}:-ABSENT}}\"; printf 'err!' >&2" }},
+                    env = {{ EXPLICIT_VAR = "ok" }},
+                }}))
+                assert(r.success and r.code == 0 and r.stdout == "out:ok:ABSENT" and r.stderr == "err!",
+                    r.stdout .. "|" .. r.stderr)
+            end)
+
+            -- Wait up to 2s for async status notification before disposing.
+            local saw_ready = false
+            for _ = 1, 100 do
+                for _, s in ipairs(statuses) do if s == "ready" then saw_ready = true end end
+                if saw_ready then break end
+                mare.task.sleep(20)
+            end
+            assert(saw_ready, "on_status never saw ready")
+
+            dispose()
+            t:close()
+            assert((t:status()) == "closed")
+            local closed_info, _, closed_code = t:open()
+            assert(closed_info == nil and closed_code == "ENV_CLOSED", tostring(closed_code))
+            return true
+            "#,
+        );
+
+        let passed: bool = eval(&h, &script).await;
+        unsafe { std::env::remove_var(sentinel) };
+        assert!(passed);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn mare_target_first_use_tilde_background_drain_and_cancel_while_connecting() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build_exposed().await;
+        let argv = executor();
+        let argv_lua = format!("{{ {} }}", argv.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>().join(", "));
+        let cwd = env.cwd.to_string_lossy().into_owned();
+        let home_dir = env.home.path().to_string_lossy().into_owned();
+
+        // 1. First-use `~` resolves after opening, not against the pre-open cwd.
+        let tilde_script = format!(
+            r#"
+            local t = mare.target.connect("tilde-fs", {{
+                argv = {argv_lua},
+                cwd = {cwd:?},
+                env = {{ MARE_HOME = {home_dir:?} }},
+                connect_timeout_ms = 15000,
+            }})
+            local first_exists, e1, c1 = t.fs.exists("~")
+            assert(first_exists == true, "first exists('~') failed: " .. tostring(e1) .. " " .. tostring(c1))
+            local info = assert(t:info())
+            assert(t.fs.resolve("~") == info.home)
+            t:close()
+
+            local u = mare.target.connect("tilde-proc", {{
+                argv = {argv_lua},
+                cwd = {cwd:?},
+                env = {{ MARE_HOME = {home_dir:?} }},
+                connect_timeout_ms = 15000,
+            }})
+            local r, re, rc = u.proc.run({{ cmd = "pwd", cwd = "~" }})
+            assert(r and r.success, "first run cwd='~' failed: " .. tostring(re) .. " " .. tostring(rc))
+            local uinfo = assert(u:info())
+            local got = r.stdout:gsub("%s+$", "")
+            assert(got == uinfo.home, "expected " .. uinfo.home .. ", got " .. got)
+            u:close()
+            return true
+            "#,
+        );
+        assert!(eval::<bool>(&h, &tilde_script).await);
+
+        // 2. Background child holding stdout open: run drains briefly after exit and leaves it alive.
+        let bg_script = format!(
+            r#"
+            local t = mare.target.connect("bg-drain", {{
+                argv = {argv_lua},
+                cwd = {cwd:?},
+                env = {{ MARE_HOME = {home_dir:?} }},
+                connect_timeout_ms = 15000,
+            }})
+            assert(t:open())
+            local started = mare.task.now()
+            local r, err, code = t.proc.run({{
+                cmd = "sh",
+                args = {{ "-c", "sleep 6 & echo $!; echo hi" }},
+                timeout_ms = 5000,
+            }})
+            local elapsed = mare.task.now() - started
+            assert(r, "bg run failed: " .. tostring(err) .. " " .. tostring(code))
+            assert(r.code == 0 and not r.timed_out and r.background_left == true,
+                mare.json.encode({{ code = r.code, timed_out = r.timed_out, bg = r.background_left, elapsed = elapsed }}))
+            assert(elapsed < 4000, "run waited for background child: " .. tostring(elapsed) .. "ms")
+            local pid_s = r.stdout:match("^(%d+)")
+            local bg_pid = assert(tonumber(pid_s), "missing bg pid in stdout: " .. r.stdout)
+            assert(r.stdout:find("hi", 1, true), "missing hi in stdout: " .. r.stdout)
+            assert(mare.proc.alive(bg_pid), "background child must stay alive after parent exit drain")
+            t:close()
+            return bg_pid
+            "#,
+        );
+        let bg_pid = eval::<u32>(&h, &bg_script).await;
+        dies(bg_pid).await;
+
+        // 3. Cancel while connecting returns cancelled promptly instead of waiting for connect_timeout_ms.
+        let cancel_script = format!(
+            r#"
+            local t = mare.target.connect("slow-connect", {{
+                argv = {{ "sleep", "30" }},
+                cwd = {cwd:?},
+                connect_timeout_ms = 10000,
+            }})
+            local tok = mare.task.token()
+            local off = t:on_status(function(st)
+                if st == "connecting" then tok:cancel() end
+            end)
+            local started = mare.task.now()
+            local r, err, code = t.proc.run({{ cmd = "true", cancel = tok }})
+            local elapsed = mare.task.now() - started
+            off()
+            t:close()
+            assert(r and r.cancelled == true, "expected cancelled result, got: " .. tostring(err) .. " " .. tostring(code))
+            assert(elapsed < 5000, "cancel waited too long: " .. tostring(elapsed) .. "ms")
+            return true
+            "#,
+        );
+        assert!(eval::<bool>(&h, &cancel_script).await);
+
+        h.shutdown().await;
+    })
+    .await;
+}

@@ -66,6 +66,7 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     pty::install(lua, &mare, env.cwd.to_string_lossy().into_owned())?;
     sandbox::install(lua, &mare)?;
     workspace::install(lua, &mare, env.cwd.clone())?;
+    target::install(lua, &mare)?;
     exec_ctx::install(lua, &mare)?;
 
     mare.set("version", env!("CARGO_PKG_VERSION"))?;

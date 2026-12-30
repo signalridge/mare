@@ -5267,6 +5267,13 @@
           "cwd": {
             "type": "string"
           },
+          "environment": {
+            "description": "Non-local execution environment id, when the call targets a remote environment.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "reason": {
             "description": "why approval is needed (from the policy vote)",
             "type": [

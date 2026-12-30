@@ -2,7 +2,7 @@
 
 mare can carry out file and command operations on another machine. The machine the user sits at runs the **controller**: the agent, the plugins, the permission rules and the session. The other one runs an **executor**: the same mare binary, started as `mare exec-server --stdio`. The controller starts a **launcher** (ssh, `docker exec`, any command) whose stdin and stdout reach the executor.
 
-This page is the reference for the protocol between them and for the registry that shares executors inside one mare process. Nothing in mare's user interface or Lua API uses them yet.
+This page is the reference for the protocol between them and for the registry that shares executors inside one mare process. The `mare.target` Lua API exposes them to plugins; nothing in mare's user interface or built-in tools uses them yet.
 
 | Part | Source |
 |---|---|

@@ -78,3 +78,43 @@ async fn tui_continue_and_picker_skip_headless_sessions_that_headless_continue_f
     })
     .await
 }
+
+#[tokio::test]
+async fn session_info_exposes_origin_for_new_resumed_and_legacy_sessions() {
+    local(async {
+        let env = TestEnv::new().await;
+        let legacy = env.write_session(
+            "2026-01-01T00-00-00_legacy.jsonl",
+            &[
+                msg("m1", None, "user", "legacy"),
+                msg("m2", Some("m1"), "assistant", "done"),
+                json!({ "type": "state", "state": "closed" }),
+            ],
+        );
+
+        let h = env.host().build_exposed().await;
+        let fresh_origin: Option<String> = eval(&h, "return S:info().origin").await;
+        assert_eq!(fresh_origin.as_deref(), Some("headless"));
+        h.prompt("created headless", json!({})).await.unwrap();
+        let scripted = std::path::PathBuf::from(eval::<String>(&h, "return S:info().path").await);
+        h.shutdown().await;
+
+        let mut tui = env.host().resume();
+        tui.opts.mode = Mode::Tui;
+        let h = tui.build_exposed().await;
+        h.emit_app_ready().await;
+        let resumed_legacy: String = eval(&h, "return S:info().path").await;
+        assert_eq!(std::path::Path::new(&resumed_legacy), legacy);
+        let legacy_origin: Option<String> = eval(&h, "return S:info().origin").await;
+        assert_eq!(legacy_origin, None, "legacy session without header origin must report nil");
+        let load_script = format!("S:load({{ path = {:?} }}); return S:info().origin", scripted.to_string_lossy());
+        let loaded_origin: Option<String> = eval(&h, &load_script).await;
+        assert_eq!(
+            loaded_origin.as_deref(),
+            Some("headless"),
+            "resumed session must report its header origin, not the host mode"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

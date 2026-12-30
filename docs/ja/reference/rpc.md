@@ -3481,6 +3481,7 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | `diff` | `string \| null` |  | proposed change (patch / edit), when the tool writes files |
 | `host` | `string \| null` |  | host:port (kind = network) |
 | `cwd` | `string` | はい |  |
+| `environment` | `string \| null` |  | Non-local execution environment id, when the call targets a remote environment. |
 | `reason` | `string \| null` |  | why approval is needed (from the policy vote) |
 | `side_effect` | `string \| null` |  | "read" \| "write" \| "external" |
 | `unconfined` | `boolean` |  | runs outside the local sandbox (MCP / RPC-host tools) (default `false`) |
