@@ -13,3 +13,8 @@
 
 # pending insta snapshot review files
 *.snap.new
+
+# TypeScript SDK build output and installed dependencies
+/sdk/typescript/node_modules
+/sdk/typescript/dist
+/sdk/typescript/dist-test
