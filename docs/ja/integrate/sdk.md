@@ -2,7 +2,7 @@
 
 公式クライアント SDK はこのリポジトリの [`sdk/typescript`](../../../sdk/typescript/README.md) と [`sdk/python`](../../../sdk/python/README.md) に配置されており、`mare rpc schema` から直接生成したワイヤー型（`scripts/gen_sdk.py`）を使って [mare RPC 3.3](rpc.md) をラップします。どちらも**ランタイム依存はゼロ**で、TypeScript は **Node.js >= 22**、Python は **Python >= 3.11**（`asyncio` コア、`mare_sdk`）が必要です。
 
-> **ステータス:** 両パッケージとも現在リポジトリ内に留まっており、npm・PyPI への公開はまだ行われていません。TypeScript SDK は stdio 起動、`mare --web` への WebSocket 接続、カスタムトランスポート、型付き・型なし `call()`、SDK 管理のイベント購読、`startSession`/`resumeSession`/`forkSession`、セッション操作、`Session.run`、ストリーミング `TurnHandle`、動的な `approval`/`elicitation`/`ui.*` コールバック、ホストツール（`tool()`）、および実行時 `mode` に基づくフック（`hook()`）を対象とします。Python SDK（`mare_sdk`）は同じ stdio・`call()`・購読・セッション操作・`run()`・ストリーミング `TurnHandle`・`approval`/`elicitation`/`ui.*` コールバック API を `snake_case` と `asyncio` で提供します。ホストツール・フック・WebSocket トランスポート・同期ファサード・パッケージングは今後のフェーズで追加予定です。
+> **ステータス:** 両パッケージとも現在リポジトリ内に留まっており、npm・PyPI への公開はまだ行われていません。TypeScript SDK は stdio 起動、`mare --web` への WebSocket 接続、カスタムトランスポート、型付き・型なし `call()`、SDK 管理のイベント購読、`startSession`/`resumeSession`/`forkSession`、セッション操作、`Session.run`、ストリーミング `TurnHandle`、動的な `approval`/`elicitation`/`ui.*` コールバック、ホストツール（`tool()`）、および実行時 `mode` に基づくフック（`hook()`）を対象とします。Python SDK（`mare_sdk`）は同じ API を `snake_case` と `asyncio` で完全にミラーし、さらにオプションの WebSocket extra（`mare-sdk[ws]`）と同期ファサード（`mare_sdk.sync`）を提供します。両パッケージのパッケージングと公開は今後のフェーズで追加予定です。
 
 ## ローカルでのビルドとテスト
 
@@ -222,13 +222,18 @@ SDK は自動リトライを行いません。`agent.prompt`・`agent.steer`・`
 
 ### Python API の命名
 
-Python SDK は同じカタログから生成された Python 3.11+ の `TypedDict` 定義（`py.typed` 同梱）を使い、`asyncio` と `snake_case` で TypeScript API をミラーします。
+Python SDK は同じカタログから生成された Python 3.11+ の `TypedDict` 定義（`py.typed` 同梱）を使い、`asyncio` と `snake_case` で TypeScript API をミラーし、オプションの `mare-sdk[ws]` WebSocket extra と同期ファサード `mare_sdk.sync` も提供します。
 
-- クライアント：`mare_sdk.spawn(...)`・`mare_sdk.from_transport(...)`・`start_session`・`resume_session`・`fork_session`・`list_sessions`・`archive_session`・`unarchive_session`・`delete_session`・`on_approval`・`on_elicitation`・`ui(select=..., input=..., confirm=..., editor=..., questions=...)`・`call`・`on`・`supports`・`close`。
-- セッション：`run`・`stream`・`turn`・`events`・`steer`・`cancel`・`set_options`・`set_permission`・`on_approval`・`close`。
+- クライアント：`mare_sdk.spawn(...)`・`mare_sdk.connect(...)`・`mare_sdk.from_transport(...)`・`start_session`・`resume_session`・`fork_session`・`list_sessions`・`archive_session`・`unarchive_session`・`delete_session`・`on_approval`・`on_elicitation`・`ui(select=..., input=..., confirm=..., editor=..., questions=...)`・`tool`・`hook`・`call`・`on`・`supports`・`close`。
+- セッション：`run`・`stream`・`turn`・`events`・`steer`・`cancel`・`set_options`・`set_permission`・`on_approval`・`tool`・`hook`・`close`。
 - ターンハンドル：`async for ev in handle`・`steer`・`cancel(halt=...)`・`wait`・`turn_id`・`input_id`・`complete`・`ended`・`status`。
+- 登録とフック：`Registration`（`release()`・`async with`）・`stop(value)`（`waterfall` フックかつ非 `None` 値のみ許可）・`is_hook_stop`・`shape_hook_answer`・`ToolExecutionContext`・`HookContext`・`DEFAULT_MAX_PROGRESS_UPDATES`。
 - 述語とエラー：`is_event`・`is_lagged_event`・`is_snapshot_event`・`MareError`・`MareRpcError`・`BusyError`・`TransportClosedError`・`IncompatibleServerError`・`UnsupportedError`・`UsageError`・`AbortError`・`AuthError`。
+- **ホストツール:** `parameters` は通常の `dict`/mapping です（`pydantic` 依存なし）。ホストツールは**ユーザー側**の Python プロセス内で、**mare のサンドボックス外**で実行されます（`side_effect` に関わらず `unconfined = true` となり、`mare.tool()` / `mare.hook()` はサーバー上の全アクティブセッション〈他クライアント作成のものを含む〉に適用されます。1 セッションに限定するには `session.tool()` / `session.hook()` を使ってください）。同期 `execute` ハンドラーはエグゼキュータースレッドで実行されるためイベントループをブロックしません。Python はスレッドを強制終了できないため、キャンセル・タイムアウト後に速やかに終了するようスレッドセーフな `ctx.is_cancelled` または `ctx.cancel_event` を確認してください。`ctx.progress(partial)` はスレッドセーフで、終了・キャンセル・クローズ後は無視され、`max_progress_updates`（既定 `1024`）で上限が課されます。`asyncio.CancelledError` を握りつぶす非同期ツールでもキャンセル・解放・タイムアウト時は即座に 1 回だけ終了し、`mare.close()` の待機時間も上限付きです。
+- **フック:** 応答は mare が実行時に渡す `mode` のみから組み立てます（`emit` は `None`、`serial`/`parallel`/`policy` は `None` で `{}` それ以外は `{"value": value}`、`waterfall` は `None` で `{"next": True}`、通常値は `{"next": True, "value": value}`、`stop(value)` は `{"value": value}`）。未知のモードはモード名を含む `UsageError` を送出します。
+- **WebSocket extra（`mare-sdk[ws]`）:** オプション依存 `websockets>=15,<18`。`mare_sdk` の import だけでは `websockets` を読み込まず、未導入時に `mare_sdk.connect(...)` を呼ぶと `mare-sdk[ws]` のインストール手順を示す `ImportError` を送出します。既定（`proxy=None`）ではループバック（`127.0.0.1`・`localhost`・`::1`・`::ffff:127.0.0.1`）に対して環境変数のプロキシ（`HTTP_PROXY`/`HTTPS_PROXY`/`WS_PROXY`/`WSS_PROXY`/`ALL_PROXY`）を**バイパス**し、認証トークンがプロキシへ送信されないようにします。リモートホストは既定で環境プロキシに従い、`proxy=False` で無効化、`proxy=True` またはプロキシ URL の指定で明示的に有効化できます。サイレント logger により `DEBUG` ログにも `Authorization` ヘッダーや `?token=` を出力しません。Node のグローバル `WebSocket` と異なり、Python `websockets` は `HTTP 404` など実際の HTTP ハンドシェイクステータスコードを報告します。`websockets` 未導入時はライブ WebSocket テストはインストール案内付きでスキップされますが、CI では `MARE_REQUIRE_WS_TESTS=1` を設定してスキップさせず失敗させてください。
+- **同期ファサード（`mare_sdk.sync`）:** 1 本のプライベートなデーモンイベントループスレッド上で非同期クライアントを駆動します（`spawn`・`connect`・`from_transport`・`Mare`・`Session`・`TurnHandle`・`Registration`）。`atexit` フックが開いたままのクライアントを閉じるため、`close()` を省略して終了してもハングせず `mare` プロセスも残りません。`run()` 中の `Ctrl+C`（`KeyboardInterrupt`）はアクティブターンをキャンセルして速やかに `KeyboardInterrupt` を送出します。実行中の `asyncio` ループ内や SDK ループスレッド上のコールバックから `mare_sdk.sync` を呼ぶとデッドロックせず `UsageError` を送出します。複数スレッドからの同時利用に対応しています。アクティブな `mare_sdk.sync.Mare` を `os.fork()` や `multiprocessing` の `"fork"` モードでプロセス間共有しては**いけません**（子プロセス内で作成するか `"spawn"` を使ってください）。途中離脱時は `with iter(turn) as it:`（または `.close()`）でターンをキャンセルせず即座にデタッチできます。
 - キャンセル：`call()` のキャンセルは `$/cancel_request` を送り、`run()` のキャンセルは `agent.cancel` を送ります。`async for ev in turn` の途中離脱やキャンセルはターンをキャンセルせずにリスナーを解除します。いずれの場合も `asyncio.CancelledError` はそのまま伝播します。
 - コールバックハンドラーは同期・非同期の両方に対応し、独立タスクで実行されるためクライアントへの再入呼び出しでもデッドロックしません。各コールバックへの応答は最大 1 回です。
-- 実行可能な例：[`examples/basic.py`](../../../sdk/python/examples/basic.py) と [`examples/stream_steer.py`](../../../sdk/python/examples/stream_steer.py)。
-- 今後のフェーズで追加予定：ホストツール、フック、WebSocket トランスポート、同期ファサード、PyPI パッケージング。
+- 実行可能な例：[`examples/basic.py`](../../../sdk/python/examples/basic.py)、[`examples/stream_steer.py`](../../../sdk/python/examples/stream_steer.py)、[`examples/tools_and_hooks.py`](../../../sdk/python/examples/tools_and_hooks.py)、[`examples/websocket_connect.py`](../../../sdk/python/examples/websocket_connect.py)、[`examples/sync_basic.py`](../../../sdk/python/examples/sync_basic.py)。
+- 今後のフェーズで追加予定：PyPI パッケージングと公開。

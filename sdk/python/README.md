@@ -1,8 +1,8 @@
 # mare-sdk (Python)
 
-Official Python asyncio client SDK for [mare RPC 3.3](../../docs/en/integrate/rpc.md), with wire types generated from `mare rpc schema` (`scripts/gen_sdk.py`). Zero runtime dependencies; requires Python >= 3.11.
+Official Python client SDK for [mare RPC 3.3](../../docs/en/integrate/rpc.md), with wire types generated from `mare rpc schema` (`scripts/gen_sdk.py`). Zero runtime dependencies for the asyncio core and synchronous facade (`mare_sdk.sync`); requires Python >= 3.11. WebSocket support is an optional extra: `pip install "mare-sdk[ws]"` (`websockets>=15,<18`).
 
-This package is currently in the repository and not yet published to PyPI. Host tools, hooks, WebSocket transport, the synchronous facade, and packaging are planned follow-up steps.
+This package is currently in the repository and not yet published to PyPI. Packaging and publishing are planned follow-up steps.
 
 ## Quickstart
 
@@ -32,7 +32,13 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-See [`examples/basic.py`](examples/basic.py) and [`examples/stream_steer.py`](examples/stream_steer.py) for runnable examples.
+See [`examples/basic.py`](examples/basic.py), [`examples/stream_steer.py`](examples/stream_steer.py), [`examples/tools_and_hooks.py`](examples/tools_and_hooks.py), [`examples/websocket_connect.py`](examples/websocket_connect.py), and [`examples/sync_basic.py`](examples/sync_basic.py) for runnable examples.
+
+To run the live WebSocket tests (skipping cleanly when `websockets` is missing; CI should install `mare-sdk[ws]` and set `MARE_REQUIRE_WS_TESTS=1` so tests never skip):
+
+```sh
+MARE_REQUIRE_WS_TESTS=1 PYTHONPATH=sdk/python/src python3 -X dev -W error -m unittest discover -s sdk/python/tests
+```
 
 ## Documentation
 
