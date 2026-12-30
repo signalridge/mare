@@ -252,9 +252,14 @@ impl SelectMode {
         if b.0 < first || a.0 >= end || vh == 0 {
             return true;
         }
-        let start = if a.0 < first { (0, 0) } else { (a.0 - first, a.1) };
-        let stop = if b.0 >= end { (vh - 1, w.saturating_sub(1)) } else { (b.0 - first, b.1) };
-        highlight_selection(&mut screen[..vh], start, stop, w);
+        let highlight_w = if w >= 2 { w - 1 } else { w };
+        let start = if a.0 < first { (0, 0) } else { (a.0 - first, a.1.min(highlight_w.saturating_sub(1))) };
+        let stop = if b.0 >= end {
+            (vh - 1, highlight_w.saturating_sub(1))
+        } else {
+            (b.0 - first, b.1.min(highlight_w.saturating_sub(1)))
+        };
+        highlight_selection(&mut screen[..vh], start, stop, highlight_w);
         true
     }
 
@@ -372,6 +377,9 @@ impl App {
     pub(in crate::app) fn handle_mouse(&mut self, m: tty::MouseEvent) {
         use tty::{MouseButton, MouseEventKind};
         if self.modal.is_some() {
+            if let Some(fs) = self.fullscreen.as_mut() {
+                fs.end_thumb_drag();
+            }
             if self.select.active() {
                 self.leave_select_mode();
             }
@@ -404,6 +412,9 @@ impl App {
             return;
         }
         if self.transcript.is_open() {
+            if let Some(fs) = self.fullscreen.as_mut() {
+                fs.end_thumb_drag();
+            }
             if self.select.active() {
                 self.leave_select_mode();
             }
@@ -420,6 +431,9 @@ impl App {
         if self.is_fullscreen() {
             match m.kind {
                 MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    if let Some(fs) = self.fullscreen.as_mut() {
+                        fs.end_thumb_drag();
+                    }
                     let delta = if matches!(m.kind, MouseEventKind::ScrollUp) { -3 } else { 3 };
                     // a drag held in the transcript scrolls with the wheel and stays; the next
                     // drag event moves its head to the row then under the pointer
@@ -440,7 +454,17 @@ impl App {
                         if self.select.active() {
                             self.leave_select_mode();
                         }
+                        if let Some(fs) = self.fullscreen.as_mut() {
+                            fs.end_thumb_drag();
+                        }
                         self.fullscreen_scroll_bottom();
+                        return;
+                    }
+                    let width = self.width;
+                    if self.fullscreen.as_mut().is_some_and(|fs| fs.grab_thumb(m.column, m.row, width)) {
+                        if self.select.active() {
+                            self.leave_select_mode();
+                        }
                         return;
                     }
                     if let Some(fs) = self.fullscreen.as_mut() {
@@ -464,22 +488,35 @@ impl App {
                     }
                 }
                 MouseEventKind::Drag(MouseButton::Left) => {
+                    if self.fullscreen.as_mut().is_some_and(|fs| fs.drag_thumb(m.row)) {
+                        return;
+                    }
                     let moved = self.select.drag_edge_scroll(m.row);
                     if moved != 0 {
                         self.fullscreen_scroll_by(moved);
                     }
                     let _ = self.select.on_mouse(m);
                 }
-                MouseEventKind::Up(MouseButton::Left) if self.select.on_mouse(m) => {
-                    if self.select.is_multi_cell() {
-                        self.copy_selection();
-                    } else {
-                        // a click, unless what it pressed has moved from under the pointer
-                        let pressed = self.select.transcript.as_ref().and_then(|doc| doc.pressed);
-                        self.leave_select_mode();
-                        if let Some((id, row)) = pressed.filter(|_| self.block_at(m.row) == pressed) {
-                            self.activate_block(id, row, "mouse");
+                MouseEventKind::Up(MouseButton::Left) => {
+                    if self.fullscreen.as_mut().is_some_and(|fs| fs.end_thumb_drag()) {
+                        return;
+                    }
+                    if self.select.on_mouse(m) {
+                        if self.select.is_multi_cell() {
+                            self.copy_selection();
+                        } else {
+                            // a click, unless what it pressed has moved from under the pointer
+                            let pressed = self.select.transcript.as_ref().and_then(|doc| doc.pressed);
+                            self.leave_select_mode();
+                            if let Some((id, row)) = pressed.filter(|_| self.block_at(m.row) == pressed) {
+                                self.activate_block(id, row, "mouse");
+                            }
                         }
+                    }
+                }
+                MouseEventKind::Moved => {
+                    if let Some(fs) = self.fullscreen.as_mut() {
+                        fs.end_thumb_drag();
                     }
                 }
                 _ => {}

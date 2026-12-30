@@ -314,6 +314,7 @@ function ui.width() end
 ---@return integer
 function ui.height() end
 --- Push a transcript block; returns its id. kind: "user"|"assistant"|"reasoning"|"tool"|"info"|"error"|...
+--- Blocks with kind `"user"` are the prompt-jump targets.
 ---@param kind string
 ---@param t? {node?: mare.Node, markdown?: string, expanded?: mare.Node}
 ---@return integer

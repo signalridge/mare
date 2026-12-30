@@ -1660,7 +1660,7 @@
 | `ui.display_path(path, max_width)` | A directory for display: home as `~`, longer than `max_width` cells → `…/last/components` (the rule the welcome line, the status bar and the trust question share). 0/nil = no limit. |
 | `ui.width()` |  |
 | `ui.height()` |  |
-| `ui.push(kind, t)` | Push a transcript block; returns its id. kind: "user"\|"assistant"\|"reasoning"\|"tool"\|"info"\|"error"\|... |
+| `ui.push(kind, t)` | Push a transcript block; returns its id. kind: "user"\|"assistant"\|"reasoning"\|"tool"\|"info"\|"error"\|... Blocks with kind `"user"` are the prompt-jump targets. |
 | `ui.update(id, t)` |  |
 | `ui.append(id, text)` | Streaming markdown append (fast path). |
 | `ui.finish(id)` | Mark a block finished: it is committed to terminal scrollback in order. |

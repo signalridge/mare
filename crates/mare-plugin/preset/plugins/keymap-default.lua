@@ -16,6 +16,8 @@ return {
 			{ "editor", { "<PageDown>", "<S-PageDown>" }, "transcript.page_down" },
 			{ "editor", { "<C-Home>", "<M-lt>" }, "transcript.top" },
 			{ "editor", { "<C-End>", "<M-gt>" }, "transcript.bottom" },
+			{ "editor", { "<C-Up>", "<C-S-Up>" }, "transcript.prev_prompt" },
+			{ "editor", { "<C-Down>", "<C-S-Down>" }, "transcript.next_prompt" },
 			{ "editor", "<C-s>", "steer" },
 			-- Only bind Alt+Enter to follow-up when Kitty keyboard is active (so Shift+Enter
 			-- and Alt+Enter are distinct); otherwise Alt+Enter stays newline (Apple Terminal
@@ -85,6 +87,8 @@ return {
 			{ "transcript", { "y" }, "view.copy" },
 			{ "transcript", { "n" }, "view.next_match" },
 			{ "transcript", { "<S-n>" }, "view.prev_match" },
+			{ "transcript", { "<Left>", "h", "<C-Up>" }, "view.prev_prompt" },
+			{ "transcript", { "<Right>", "l", "<C-Down>" }, "view.next_prompt" },
 			{ "select", { "<Up>", "<C-p>" }, "select.up" },
 			{ "select", { "<Down>", "<C-n>" }, "select.down" },
 			{ "select", { "<PageUp>" }, "select.page_up" },
