@@ -62,9 +62,9 @@ console.log(result.text ?? "");
 ```
 
 - **ランタイム要件:** **Node.js >= 22** ではカスタム `socketFactory` なしで動作します（グローバル `WebSocket` は Node.js 22.0.0 でフラグなし有効化、22.4.0 で安定版となり、Undici の `headers` オプションに対応）。
-- **トークンの扱い:** `token` または `tokenFile` のいずれかを指定します（両方同時は不可）。`tokenFile` は接続時に読み込み、読み込みエラーにはファイルパスのみを含め内容は含めません。エラーメッセージ・クローズ理由・`toString()` からはトークンが伏せられます。
+- **トークンの扱い:** `token` または `tokenFile` のいずれかを指定します（両方同時は不可）。`tokenFile` は接続時に読み込み、読み込みエラーにはファイルパスのみを含め内容は含めません。エラーメッセージ・クローズ理由・`toString()` からはトークンと URL のユーザー名・パスワードが伏せられるか除去されます。
 - **Header と Query 認証:** 既定（`authTransport: "auto"`）では、ランタイムまたは `socketFactory` がハンドシェイクヘッダーに対応している場合（Node.js >= 22、Bun、カスタム `socketFactory`）に `Authorization: Bearer <token>` を送り、それ以外の場合のみ `?token=` にフォールバックします。非対応環境で `authTransport: "header"` を指定すると `UsageError` になります。**警告:** `?token=` クエリ文字列はプロキシやサーバーのアクセスログに記録される可能性があります。可能な限りヘッダー認証を使用してください。
-- **認証失敗と自動再接続なし:** クローズコード `4001`（`mare token rotate` 後など）は直ちに `AuthError` になります。接続拒否・パス不正（HTTP 404）・TLS エラー・無応答サーバーは `connectTimeoutMs`（既定 `10000` ms）以内に長さ制限付きエラーで失敗します。Node のグローバル `WebSocket` は HTTP ハンドシェイク拒否（401/404 を含む）をステータスコードなしの汎用クローズコード `1006` として通知します。**自動再接続は行いません。** ソケットが閉じると保留中の呼び出しとイテレーターは stdio と同様に終了します。
+- **認証失敗と自動再接続なし:** クローズコード `4001` は `AuthError` になります。トークンファイルが外部でローテーションされた場合（`mare token rotate` など）、開いている WebSocket 接続はサーバーの次の失効チェック時——次の受信フレーム（`Text`・`Ping`・`Pong`）、送信フレーム、またはサーバーの keepalive ping 間隔（`crates/mare-cli/src/web/ws_rpc.rs` および `mod.rs`、既定 `15 s`）——で `4001` 切断されます。プロセス内ローテーションは watch チャネルでポンプを起こします。接続拒否・パス不正（HTTP 404）・TLS エラー・無応答サーバーは `connectTimeoutMs`（既定 `10000` ms）以内に長さ制限付きエラーで失敗します。Node のグローバル `WebSocket` は HTTP ハンドシェイク拒否（401/404 を含む）をステータスコードなしの汎用クローズコード `1006` として通知します。**自動再接続は行いません。** ソケットが閉じると保留中の呼び出しとイテレーターは stdio と同様に終了します。
 - **制限:** stdio およびサーバーの `MAX_LINE` と同じです。UTF-8 メッセージ上限は送受信とも `64 MiB`（`maxMessageBytes`、クローズ `1009`）、バイナリフレームはクローズ `1003` で拒否、送信バッファ上限は `64 MiB`（`maxBufferedBytes`、クローズ `1013`）です。
 - **クローズ:** `mare.close()` はその WebSocket クライアントのみを切断し、`mare --web` サーバーや他クライアントのセッションを終了させません。
 
@@ -127,13 +127,13 @@ const result = await turn.wait();
 
 ホストツールは `mare.tool(def)`（`scope: "all"`）または `session.tool(def)`（`scope: "session"`）で登録し、フックは `mare.hook(event, handler, opts?)` または `session.hook(event, handler, opts?)` で購読します。どちらも冪等な `release()`（`[Symbol.asyncDispose]` も実装）を持つ `Registration` を返します。登録が 1 つ以上ある間のみ `capabilities.callbacks` を有効にし、最後が解放されると取り下げます。
 
-> **セキュリティ警告:** ホストツールは**ユーザー側**のプロセス内でその権限のまま実行され、**mare のサンドボックス外**で動作します。RPC 経由で登録されたすべてのホストツールは `sideEffect` の値に関わらず `unconfined = true` になります。`read-only` と `auto` のいずれの権限プリセットでも、一致するセッション/保存済みルール（「許可して記憶」はツール単位の恒久的なグローバル許可ルールを保存）または `full-access` プリセットでない限り、実行前に確認（`unconfined: true` の `approval.request`）が求められます。
+> **セキュリティ警告:** ホストツールは**ユーザー側**のプロセス内でその権限のまま実行され、**mare のサンドボックス外**で動作します。RPC 経由で登録されたすべてのホストツールは `sideEffect` の値に関わらず `unconfined = true` になります。`read-only` と `auto` のいずれの権限プリセットでも、一致するセッション/保存済みルール（「許可して記憶」はツール単位の恒久的なグローバル許可ルールを保存）または `full-access` プリセットでない限り、実行前に確認（`unconfined: true` の `approval.request`）が求められます。さらに `mare.tool()` / `mare.hook()`（`scope: "all"`）は**そのサーバーの全アクティブセッション**（`crates/mare-cli/src/rpc/targets.rs` の `resolve_registration_targets`）に登録され、他クライアントが開始したセッションも含まれます。あなたのプロセスは自分が開始していないセッションからの呼び出しも実行します。1 セッションに限定するには `session.tool()` / `session.hook()`（または `{ session }`）を使ってください。
 
 - **戻り値とエラー:** `execute(args, ctx)` は文字列、コンテンツブロック配列（`text`/`image`）、`{ content, is_error?, terminate?, details? }`、`undefined`（`{ content: "" }` として送信）、または任意の JSON シリアライズ可能な値（`content` に JSON エンコード）を返せます。例外や reject はスタックトレースを含まない長さ制限付きの `{ content, is_error: true }` に変換されます。各呼び出しは必ず 1 回だけ終了します。
 - **進捗通知:** `ctx.progress(partial)` は `callback.update` を送ります。終了・abort 後の通知は無視され、1 呼び出しあたりの上限は `maxProgressUpdates`（既定 `1024`、サーバーの更新チャネル容量に一致）です。
-- **中断とタイムアウト:** `ctx.signal` は `$/cancel_request`・`reg.release()`・`session.close()`・接続切断・`timeoutMs` 到達時に abort されます。中断・タイムアウト後の遅れた解決や拒否は無視され、未処理 rejection になりません。注記: `turn.cancel()` は実行中のホストツールに即座に `$/cancel_request` を送りますが、`turn.cancel({ halt: true })` は現時点で `callback_timeout_ms` 満了まで待機してから中断する挙動が確認されています。
-- **スコープとセッション再オープン:** `mare.tool()` / `mare.hook()`（`scope: "all"`）は接続に残り、同じ接続上の新規・再開セッションへ自動再注入されます。`session.tool()` / `session.hook()`（`scope: "session"`）はそのセッションが閉じられると削除され、`resumeSession()` では復元され**ません**（必要に応じて再登録してください）。接続切断時にその接続の全登録が解放されます。`replace: true` なしの重複名・不正な名前（`^[A-Za-z0-9_-]+$`、1–64 文字）・不正なスキーマはサーバーの `MareRpcError` で失敗します。
-- **フックは実行時 `mode` に従う:** mare は各 `callback.call` でディスパッチ `mode`（`{ event, mode, args }`）を送ります。SDK はその実行時 `mode` のみから応答を組み立てます（`BuiltinHookModes` はコンパイル時の型ヒントのみ）。
+- **中断とタイムアウト:** `ctx.signal` は `$/cancel_request`・`reg.release()`・`session.close()`・接続切断・`timeoutMs` 到達時に abort されます。中断・タイムアウト後の遅れた解決や拒否は無視され、未処理 rejection になりません。注記: `turn.cancel()`（`mode: "cancel"`）は即座にターンを停止し `$/cancel_request` を送ります。`turn.cancel({ halt: true })`（`mode: "halt"`）は実行中のツールを完了させてからターンを終了させる設計（`plugins/lua/agent/ops.lua:610`）のため、戻らないホストツールはタイムアウト（`timeoutMs` または `callback_timeout_ms`）まで停止待ちを保持します。
+- **スコープとセッション再オープン:** `mare.tool()` / `mare.hook()`（`scope: "all"`）は接続に残り、サーバー上の全アクティブセッション（他クライアント作成のものを含む）に適用され、接続中は新規・再開セッションへ自動再注入されます。`session.tool()` / `session.hook()`（`scope: "session"`）はそのセッションが閉じられると削除され、`resumeSession()` では復元され**ません**（必要に応じて再登録してください）。接続切断時にその接続の全登録が解放されます。`replace: true` なしの重複名・不正な名前（`^[A-Za-z0-9_-]+$`、1–64 文字）・不正なスキーマはサーバーの `MareRpcError` で失敗します。
+- **フックは実行時 `mode` に従う:** mare は各 `callback.call` でディスパッチ `mode`（`{ event, mode, args }`）を送ります。SDK はその実行時 `mode` のみから応答を組み立てます（`BuiltinHookModes` はコンパイル時の型ヒントであり、非 `waterfall` の組み込みモードでの `stop()` もコンパイル時に拒否します）。
   - `emit`: 戻り値は無視（`null` を送信）。発行側は応答または `timeout_ms` まで待機します。
   - `serial` / `parallel` / `policy`: `{ value }`（`undefined` は `{}` を送り、`policy` では棄権、他では `nil` になります）。
   - `waterfall`: `undefined` は `{ next: true }`、通常値は `{ next: true, value }`、`stop(value)` は後続リスナーを短絡する `{ value }` を送ります（`stop()` は非 null 値が必要で、`waterfall` 以外では `UsageError`）。

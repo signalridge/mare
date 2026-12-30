@@ -44,6 +44,11 @@ export interface TurnSteerOptions {
 }
 
 export interface TurnCancelOptions {
+  /**
+   * When `false` (default), cancels the turn immediately (sending `$/cancel_request` to any
+   * in-flight host tool). When `true`, lets the running tool finish and then ends the turn;
+   * a host tool that never returns holds a halted turn until its timeout.
+   */
   halt?: boolean;
   clearQueue?: boolean;
   reason?: string;
@@ -260,6 +265,11 @@ export class TurnHandle implements AsyncIterable<TurnEvent> {
     }
   }
 
+  /**
+   * Stop this turn. Default (`mode: "cancel"`) aborts the active turn and any in-flight host tool
+   * immediately. With `{ halt: true }`, mare lets the running tool finish and then ends the turn,
+   * so a host tool that never returns holds a halted turn until its timeout.
+   */
   async cancel(options?: TurnCancelOptions): Promise<AgentCancelResult> {
     if (this._turnId === undefined && this._inputId !== undefined) {
       if (this._ended) {
