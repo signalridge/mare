@@ -220,20 +220,79 @@ SDK は自動リトライを行いません。`agent.prompt`・`agent.steer`・`
 - [`sdk/typescript/README.md`](../../../sdk/typescript/README.md) — TypeScript パッケージのクイックスタート（英語）
 - [`sdk/python/README.md`](../../../sdk/python/README.md) — Python パッケージのクイックスタート（英語）
 
-### Python API の命名
+### Python API
 
-Python SDK は同じカタログから生成された Python 3.11+ の `TypedDict` 定義（`py.typed` 同梱）を使い、`asyncio` と `snake_case` で TypeScript API をミラーし、オプションの `mare-sdk[ws]` WebSocket extra と同期ファサード `mare_sdk.sync` も提供します。
+Python SDK（`mare_sdk`）は同じカタログから生成された Python 3.11+ の `TypedDict` 型（`py.typed` 同梱）を使い、`asyncio` と `snake_case` で TypeScript API をミラーします。サンプルは `sdk/python/examples/` にあります：[`basic.py`](../../../sdk/python/examples/basic.py)、[`stream_steer.py`](../../../sdk/python/examples/stream_steer.py)、[`tools_and_hooks.py`](../../../sdk/python/examples/tools_and_hooks.py)、[`websocket_connect.py`](../../../sdk/python/examples/websocket_connect.py)、[`sync_basic.py`](../../../sdk/python/examples/sync_basic.py)。
 
-- クライアント：`mare_sdk.spawn(...)`・`mare_sdk.connect(...)`・`mare_sdk.from_transport(...)`・`start_session`・`resume_session`・`fork_session`・`list_sessions`・`archive_session`・`unarchive_session`・`delete_session`・`on_approval`・`on_elicitation`・`ui(select=..., input=..., confirm=..., editor=..., questions=...)`・`tool`・`hook`・`call`・`on`・`supports`・`close`。
-- セッション：`run`・`stream`・`turn`・`events`・`steer`・`cancel`・`set_options`・`set_permission`・`on_approval`・`tool`・`hook`・`close`。
-- ターンハンドル：`async for ev in handle`・`steer`・`cancel(halt=...)`・`wait`・`turn_id`・`input_id`・`complete`・`ended`・`status`。
-- 登録とフック：`Registration`（`release()`・`async with`）・`stop(value)`（`waterfall` フックかつ非 `None` 値のみ許可）・`is_hook_stop`・`shape_hook_answer`・`ToolExecutionContext`・`HookContext`・`DEFAULT_MAX_PROGRESS_UPDATES`。
-- 述語とエラー：`is_event`・`is_lagged_event`・`is_snapshot_event`・`MareError`・`MareRpcError`・`BusyError`・`TransportClosedError`・`IncompatibleServerError`・`UnsupportedError`・`UsageError`・`AbortError`・`AuthError`。
-- **ホストツール:** `parameters` は通常の `dict`/mapping です（`pydantic` 依存なし）。ホストツールは**ユーザー側**の Python プロセス内で、**mare のサンドボックス外**で実行されます（`side_effect` に関わらず `unconfined = true` となり、`mare.tool()` / `mare.hook()` はサーバー上の全アクティブセッション〈他クライアント作成のものを含む〉に適用されます。1 セッションに限定するには `session.tool()` / `session.hook()` を使ってください）。同期 `execute` ハンドラーはエグゼキュータースレッドで実行されるためイベントループをブロックしません。Python はスレッドを強制終了できないため、キャンセル・タイムアウト後に速やかに終了するようスレッドセーフな `ctx.is_cancelled` または `ctx.cancel_event` を確認してください。`ctx.progress(partial)` はスレッドセーフで、終了・キャンセル・クローズ後は無視され、`max_progress_updates`（既定 `1024`）で上限が課されます。`asyncio.CancelledError` を握りつぶす非同期ツールでもキャンセル・解放・タイムアウト時は即座に 1 回だけ終了し、`mare.close()` の待機時間も上限付きです。
-- **フック:** 応答は mare が実行時に渡す `mode` のみから組み立てます（`emit` は `None`、`serial`/`parallel`/`policy` は `None` で `{}` それ以外は `{"value": value}`、`waterfall` は `None` で `{"next": True}`、通常値は `{"next": True, "value": value}`、`stop(value)` は `{"value": value}`）。未知のモードはモード名を含む `UsageError` を送出します。
-- **WebSocket extra（`mare-sdk[ws]`）:** オプション依存 `websockets>=15,<18`。`mare_sdk` の import だけでは `websockets` を読み込まず、未導入時に `mare_sdk.connect(...)` を呼ぶと `mare-sdk[ws]` のインストール手順を示す `ImportError` を送出します。既定（`proxy=None`）ではループバック（`127.0.0.1`・`localhost`・`::1`・`::ffff:127.0.0.1`）に対して環境変数のプロキシ（`HTTP_PROXY`/`HTTPS_PROXY`/`WS_PROXY`/`WSS_PROXY`/`ALL_PROXY`）を**バイパス**し、認証トークンがプロキシへ送信されないようにします。リモートホストは既定で環境プロキシに従い、`proxy=False` で無効化、`proxy=True` またはプロキシ URL の指定で明示的に有効化できます。サイレント logger により `DEBUG` ログにも `Authorization` ヘッダーや `?token=` を出力しません。Node のグローバル `WebSocket` と異なり、Python `websockets` は `HTTP 404` など実際の HTTP ハンドシェイクステータスコードを報告します。`websockets` 未導入時はライブ WebSocket テストはインストール案内付きでスキップされますが、CI では `MARE_REQUIRE_WS_TESTS=1` を設定してスキップさせず失敗させてください。
-- **同期ファサード（`mare_sdk.sync`）:** 1 本のプライベートなデーモンイベントループスレッド上で非同期クライアントを駆動します（`spawn`・`connect`・`from_transport`・`Mare`・`Session`・`TurnHandle`・`Registration`）。`atexit` フックが開いたままのクライアントを閉じるため、`close()` を省略して終了してもハングせず `mare` プロセスも残りません。`run()` 中の `Ctrl+C`（`KeyboardInterrupt`）はアクティブターンをキャンセルして速やかに `KeyboardInterrupt` を送出します。実行中の `asyncio` ループ内や SDK ループスレッド上のコールバックから `mare_sdk.sync` を呼ぶとデッドロックせず `UsageError` を送出します。複数スレッドからの同時利用に対応しています。アクティブな `mare_sdk.sync.Mare` を `os.fork()` や `multiprocessing` の `"fork"` モードでプロセス間共有しては**いけません**（子プロセス内で作成するか `"spawn"` を使ってください）。途中離脱時は `with iter(turn) as it:`（または `.close()`）でターンをキャンセルせず即座にデタッチできます。
-- キャンセル：`call()` のキャンセルは `$/cancel_request` を送り、`run()` のキャンセルは `agent.cancel` を送ります。`async for ev in turn` の途中離脱やキャンセルはターンをキャンセルせずにリスナーを解除します。いずれの場合も `asyncio.CancelledError` はそのまま伝播します。
-- コールバックハンドラーは同期・非同期の両方に対応し、独立タスクで実行されるためクライアントへの再入呼び出しでもデッドロックしません。各コールバックへの応答は最大 1 回です。
-- 実行可能な例：[`examples/basic.py`](../../../sdk/python/examples/basic.py)、[`examples/stream_steer.py`](../../../sdk/python/examples/stream_steer.py)、[`examples/tools_and_hooks.py`](../../../sdk/python/examples/tools_and_hooks.py)、[`examples/websocket_connect.py`](../../../sdk/python/examples/websocket_connect.py)、[`examples/sync_basic.py`](../../../sdk/python/examples/sync_basic.py)。
+- **主要 API:** `spawn`・`connect`・`from_transport`・`start_session`・`resume_session`・`fork_session`・`list_sessions`・`archive_session`・`unarchive_session`・`delete_session`・`on_approval`・`on_elicitation`・`ui(...)`・`tool`・`hook`・`call`・`on`・`supports`・`close`。`Session` は `run`・`stream`・`turn`・`events`・`steer`・`cancel`・`set_options`・`set_permission`・`on_approval`・`tool`・`hook`・`close`、`TurnHandle` は `async for ev in handle`・`steer`・`cancel(halt=...)`・`wait`・`turn_id`・`input_id`・`complete`・`ended`・`status`。
+- **述語とエラー:** `is_event`・`is_lagged_event`・`is_snapshot_event`・`MareError`・`MareRpcError`・`BusyError`・`TransportClosedError`・`IncompatibleServerError`・`UnsupportedError`・`UsageError`・`AbortError`・`AuthError`。
+- **キャンセル:** `call()` のキャンセルは `$/cancel_request`、`run()` のキャンセルは `agent.cancel` を送ります。`async for ev in turn` の途中離脱はターンをキャンセルせずにデタッチします。`asyncio` クライアントでは同期の承認／elicitation／UI／フックハンドラーはイベントループをブロックします（待機やブロックが必要な場合は `async def` を使ってください）。
+- **プロセスグループ:** `StdioTransport` は `mare` を独自のプロセスグループで起動します（POSIX は `start_new_session=True`、Windows は `CREATE_NEW_PROCESS_GROUP`）。そのため端末の `Ctrl+C` でも、`SIGINT` を扱うホストは `mare` を落とさずにターンだけをキャンセルできます。POSIX の `close()` はプロセスグループ全体にシグナルを送ります。
+
+#### Python ホストツール
+
+```python
+async def echo(args: dict[str, Any], ctx: mare_sdk.ToolExecutionContext) -> str:
+    ctx.progress({"step": "formatting"})
+    return f"host:{args['text']}"
+
+async with await mare.tool(
+    name="echo",
+    description="Echo text from the host process.",
+    side_effect="read",
+    parameters={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+    execute=echo,
+) as reg:
+    result = await session.run("Call echo.")
+```
+
+- `parameters` は通常の `dict` です（`pydantic` 依存なし）。
+- **ホストツールはあなたの Python プロセス内で、mare のサンドボックス外で実行されます**（`side_effect` に関わらず `unconfined = true`）。`mare.tool()` は他クライアントが開始したものを含むサーバー上の全アクティブセッションに適用されます。1 セッションに限定するには `session.tool()` を使ってください。
+- 同期 `execute` 関数は専用のデーモンスレッドで実行され、イベントループを止めません。Python はスレッドを強制終了できないため、キャンセル・タイムアウト後に速やかに終了するよう `ctx.is_cancelled` または `ctx.cancel_event` を確認してください。
+- `ctx.progress(partial)` はスレッドセーフで呼び出し時に内容をスナップショットし、終了・キャンセル後は無視され、`max_progress_updates`（既定 `1024`）で制限されます。
+
+#### Python フック
+
+```python
+def guard(args: list[Any], ctx: mare_sdk.HookContext) -> object:
+    if ctx.mode == "waterfall":
+        return mare_sdk.stop({"text": "short-circuited"})
+    return {"decision": "deny", "reason": "blocked"}
+
+async with await mare.hook("tool/before", guard) as reg:
+    ...
+```
+
+- 応答は mare が実行時に送る `mode` から組み立てます。`emit` は戻り値を無視、`serial`/`parallel`/`policy` は `None` を `{}`（棄権）・その他を `{"value": value}`、`waterfall` は `None` を `{"next": True}`・通常値を `{"next": True, "value": value}`・`mare_sdk.stop(value)`（非 `None` のみ）を `{"value": value}` とします。
+- 未知の `mode` や `waterfall` 以外での `stop()` は `UsageError` を送出します。
+
+#### Python WebSocket（`mare-sdk[ws]`）
+
+```python
+async with await mare_sdk.connect(url="ws://127.0.0.1:7432/rpc", token_file=path) as mare:
+    session = await mare.start_session()
+    print((await session.run("Hello")).get("text") or "")
+```
+
+- `pip install "mare-sdk[ws]"`（`websockets>=15,<18`）で導入します。`mare_sdk` の import だけでは `websockets` を読み込まず、未導入時の `connect()` は導入方法を案内する `ImportError` を送出します。
+- 既定（`proxy=None`）ではループバック（`127.0.0.1`・`localhost`・`::1`・`::ffff:127.0.0.1`）に対して環境変数のプロキシ（`HTTP_PROXY`・`HTTPS_PROXY`・`WS_PROXY`・`WSS_PROXY`・`ALL_PROXY`）をバイパスし、トークンがプロキシへ送られないようにします。リモートホストは既定で環境プロキシに従い、`proxy=False` で無効化、`proxy=True` または URL 指定で明示的に有効化できます。
+- 3xx リダイレクトは一切追跡しません。`connect_timeout_ms` はアップグレードと `initialize` ハンドシェイクの両方を覆い、`4001` は `AuthError`、その他のハンドシェイク失敗は `HTTP 404` など実際のステータスコード付き `TransportClosedError` になります。
+- `websockets` 未導入時はライブテストがインストール案内付きでスキップされます。CI ではハッシュ固定の `sdk/python/requirements-ws.txt` を導入し、`MARE_REQUIRE_WS_TESTS=1` を設定してスキップさせません。
+
+#### Python 同期クライアント（`mare_sdk.sync`）
+
+```python
+from mare_sdk import sync
+
+with sync.spawn(persist=False, on_approval=lambda req, ctx: {"decision": "allow"}) as mare:
+    session = mare.start_session()
+    print(session.run("Summarize this repo.").get("text") or "")
+```
+
+- 1 本のプライベートなデーモンイベントループスレッド上で非同期クライアントを駆動します（`spawn`・`connect`・`from_transport`・`Mare`・`Session`・`TurnHandle`・`Registration`）。複数スレッドからの同時利用に対応しています。
+- `run()` 中の `Ctrl+C`（`KeyboardInterrupt`）はアクティブターンをキャンセルして速やかに `KeyboardInterrupt` を送出します。`mare` が別プロセスグループで動くため、同じクライアント上の後続呼び出しも継続できます。
+- 同期の `on_approval`・`on_elicitation`・`ui`・`hook` ハンドラーは専用のデーモンスレッドで動くため、`input("allow? ")` のようなブロック処理でも他スレッドや WebSocket keepalive を止めず、ハンドラー内から `session.set_permission(...)` などの再入呼び出しも可能です。
+- 実行中の `asyncio` ループ内から `mare_sdk.sync` を呼ぶと `UsageError` を送出します。`close()` せずに終了すると `atexit` がクライアントを閉じて実行中ツールに `ctx.is_cancelled` を通知します。ツールはデーモンスレッドで動くため終了を止めませんが、プロセス終了時に中断されます。
+- アクティブな `mare_sdk.sync.Mare` を `os.fork()` や `multiprocessing` の `"fork"` モードで共有しては**いけません**（子プロセス内で作成するか `"spawn"` を使ってください）。
+- イテレーションを途中でやめる場合は `with iter(turn) as it:`（または `.close()`）でターンをキャンセルせずに即座にデタッチできます。
 - 今後のフェーズで追加予定：PyPI パッケージングと公開。

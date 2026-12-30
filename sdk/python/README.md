@@ -34,10 +34,11 @@ asyncio.run(main())
 
 See [`examples/basic.py`](examples/basic.py), [`examples/stream_steer.py`](examples/stream_steer.py), [`examples/tools_and_hooks.py`](examples/tools_and_hooks.py), [`examples/websocket_connect.py`](examples/websocket_connect.py), and [`examples/sync_basic.py`](examples/sync_basic.py) for runnable examples.
 
-To run the live WebSocket tests (skipping cleanly when `websockets` is missing; CI should install `mare-sdk[ws]` and set `MARE_REQUIRE_WS_TESTS=1` so tests never skip):
+To run the Python SDK tests in parallel with the pinned WebSocket extra:
 
 ```sh
-MARE_REQUIRE_WS_TESTS=1 PYTHONPATH=sdk/python/src python3 -X dev -W error -m unittest discover -s sdk/python/tests
+python3 -m pip install --require-hashes -r sdk/python/requirements-ws.txt
+MARE_REQUIRE_WS_TESTS=1 python3 sdk/python/tests/run_suite.py --dev
 ```
 
 ## Documentation

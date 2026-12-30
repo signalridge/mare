@@ -220,20 +220,79 @@ The SDK speaks protocol `3.3` (`PROTOCOL_VERSION`). A server with a different ma
 - [`sdk/typescript/README.md`](../../../sdk/typescript/README.md) — TypeScript package quickstart
 - [`sdk/python/README.md`](../../../sdk/python/README.md) — Python package quickstart
 
-### Python API naming
+### Python API
 
-The Python SDK mirrors the TypeScript API in `snake_case` using `asyncio` and Python 3.11+ `TypedDict` definitions generated from the same catalog (with `py.typed` included), plus the optional `mare-sdk[ws]` WebSocket extra and the synchronous `mare_sdk.sync` facade:
+The Python SDK (`mare_sdk`) mirrors the TypeScript API in `snake_case` using `asyncio` and Python 3.11+ `TypedDict` types generated from the same catalog (with `py.typed` included). All examples live under `sdk/python/examples/`: [`basic.py`](../../../sdk/python/examples/basic.py), [`stream_steer.py`](../../../sdk/python/examples/stream_steer.py), [`tools_and_hooks.py`](../../../sdk/python/examples/tools_and_hooks.py), [`websocket_connect.py`](../../../sdk/python/examples/websocket_connect.py), and [`sync_basic.py`](../../../sdk/python/examples/sync_basic.py).
 
-- Client: `mare_sdk.spawn(...)`, `mare_sdk.connect(...)`, `mare_sdk.from_transport(...)`, `start_session`, `resume_session`, `fork_session`, `list_sessions`, `archive_session`, `unarchive_session`, `delete_session`, `on_approval`, `on_elicitation`, `ui(select=..., input=..., confirm=..., editor=..., questions=...)`, `tool`, `hook`, `call`, `on`, `supports`, `close`.
-- Session: `run`, `stream`, `turn`, `events`, `steer`, `cancel`, `set_options`, `set_permission`, `on_approval`, `tool`, `hook`, `close`.
-- Turn handle: `async for ev in handle`, `steer`, `cancel(halt=...)`, `wait`, `turn_id`, `input_id`, `complete`, `ended`, `status`.
-- Registrations and hooks: `Registration` (`release()`, `async with`), `stop(value)` (allowed only in `waterfall` hooks with a non-`None` value), `is_hook_stop`, `shape_hook_answer`, `ToolExecutionContext`, `HookContext`, `DEFAULT_MAX_PROGRESS_UPDATES`.
-- Predicates and errors: `is_event`, `is_lagged_event`, `is_snapshot_event`, `MareError`, `MareRpcError`, `BusyError`, `TransportClosedError`, `IncompatibleServerError`, `UnsupportedError`, `UsageError`, `AbortError`, `AuthError`.
-- **Host tools:** `parameters` is a plain `dict`/mapping (no `pydantic` dependency). Host tools execute in **your** Python process, completely **outside mare's sandbox** (`unconfined = true` regardless of `side_effect`, and `mare.tool()` / `mare.hook()` apply to every active session on the server including other clients' sessions — use `session.tool()` / `session.hook()` to scope to one session). Sync `execute` handlers run in an executor thread so blocking calls never stall the event loop; use `ctx.is_cancelled` or `ctx.cancel_event` (thread-safe) to exit promptly after cancel/timeout because Python cannot forcibly terminate a running thread. `ctx.progress(partial)` is thread-safe, ignored after settlement/cancel/close, and capped at `max_progress_updates` (default `1024`). Async tools that swallow `asyncio.CancelledError` still settle promptly and exactly once on cancel/release/timeout, and `mare.close()` uses a bounded cleanup wait.
-- **Hooks:** Answers are shaped strictly from the runtime `mode` supplied by mare (`emit` returns `None`, `serial`/`parallel`/`policy` return `{}` on `None` or `{"value": value}`, `waterfall` returns `{"next": True}` on `None`, `{"next": True, "value": value}`, or `{"value": value}` for `stop(value)`). Unknown modes raise `UsageError` naming the mode.
-- **WebSocket extra (`mare-sdk[ws]`):** Optional `websockets>=15,<18` dependency. Importing `mare_sdk` never imports `websockets`; calling `mare_sdk.connect(...)` without it raises `ImportError` naming `mare-sdk[ws]`. Ambient proxy variables (`HTTP_PROXY`/`HTTPS_PROXY`/`WS_PROXY`/`WSS_PROXY`/`ALL_PROXY`) are **bypassed by default (`proxy=None`) for loopback hosts** (`127.0.0.1`, `localhost`, `::1`, `::ffff:127.0.0.1`) so auth tokens are never sent to a proxy for local servers; remote hosts follow environment proxies unless `proxy=False` is passed. Pass `proxy=True` or a proxy URL to opt in explicitly. A silent logger prevents `websockets` from writing `Authorization` headers or `?token=` query strings at `DEBUG` level. Unlike Node's global `WebSocket`, Python `websockets` surfaces exact HTTP handshake statuses (for example `HTTP 404`). Live WebSocket tests skip with install instructions when `websockets` is missing; set `MARE_REQUIRE_WS_TESTS=1` in CI to fail instead of skipping.
-- **Synchronous facade (`mare_sdk.sync`):** Drives the async client on one private daemon event-loop thread (`spawn`, `connect`, `from_transport`, `Mare`, `Session`, `TurnHandle`, `Registration`). An `atexit` hook closes still-open clients so exiting without `close()` does not hang or leave `mare` running. Pressing `Ctrl+C` (`KeyboardInterrupt`) during `run()` cancels the active turn and raises `KeyboardInterrupt` promptly. Calling `mare_sdk.sync` from inside a running `asyncio` event loop or from a callback executing on the SDK's own loop thread raises `UsageError` instead of deadlocking. Multiple caller threads may share one client safely. Do **not** share a live `mare_sdk.sync.Mare` across `os.fork()` or `multiprocessing` `"fork"` mode; create clients inside each child process or use `"spawn"`. Wrap early-exited iterators in `with iter(turn) as it:` (or call `.close()`) for deterministic immediate detach without cancelling the turn.
-- Cancellation: cancelling an awaited `call()` sends `$/cancel_request`; cancelling `run()` sends `agent.cancel`; breaking out of or cancelling `async for ev in turn` detaches the listener without cancelling the turn. In all cases `asyncio.CancelledError` propagates.
-- Callback handlers may be sync or async and run in their own task so calling back into the client does not deadlock. Each callback is answered at most once.
-- Runnable examples: [`examples/basic.py`](../../../sdk/python/examples/basic.py), [`examples/stream_steer.py`](../../../sdk/python/examples/stream_steer.py), [`examples/tools_and_hooks.py`](../../../sdk/python/examples/tools_and_hooks.py), [`examples/websocket_connect.py`](../../../sdk/python/examples/websocket_connect.py), and [`examples/sync_basic.py`](../../../sdk/python/examples/sync_basic.py).
+- **Core names:** `spawn`, `connect`, `from_transport`, `start_session`, `resume_session`, `fork_session`, `list_sessions`, `archive_session`, `unarchive_session`, `delete_session`, `on_approval`, `on_elicitation`, `ui(...)`, `tool`, `hook`, `call`, `on`, `supports`, `close`; `Session` adds `run`, `stream`, `turn`, `events`, `steer`, `cancel`, `set_options`, `set_permission`, `on_approval`, `tool`, `hook`, `close`; `TurnHandle` adds `async for ev in handle`, `steer`, `cancel(halt=...)`, `wait`, `turn_id`, `input_id`, `complete`, `ended`, `status`.
+- **Predicates and errors:** `is_event`, `is_lagged_event`, `is_snapshot_event`, `MareError`, `MareRpcError`, `BusyError`, `TransportClosedError`, `IncompatibleServerError`, `UnsupportedError`, `UsageError`, `AbortError`, `AuthError`.
+- **Cancellation:** cancelling an awaited `call()` sends `$/cancel_request`; cancelling `run()` sends `agent.cancel`; breaking out of `async for ev in turn` detaches without cancelling the turn. In the `asyncio` client, a sync approval/elicitation/UI/hook handler blocks the event loop; use `async def` if it awaits or blocks.
+- **Process group:** `StdioTransport` spawns `mare` in its own process group (`start_new_session=True` on POSIX, `CREATE_NEW_PROCESS_GROUP` on Windows) so terminal `Ctrl+C` lets a host handling `SIGINT` cancel the turn instead of killing `mare`. On POSIX, `close()` signals the whole process group.
+
+#### Python host tools
+
+```python
+async def echo(args: dict[str, Any], ctx: mare_sdk.ToolExecutionContext) -> str:
+    ctx.progress({"step": "formatting"})
+    return f"host:{args['text']}"
+
+async with await mare.tool(
+    name="echo",
+    description="Echo text from the host process.",
+    side_effect="read",
+    parameters={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+    execute=echo,
+) as reg:
+    result = await session.run("Call echo.")
+```
+
+- `parameters` is a plain `dict` (no `pydantic` dependency).
+- **Host tools run in your Python process, outside mare's sandbox** (`unconfined = true` regardless of `side_effect`). `mare.tool()` applies to every active session on the server, including sessions started by other clients; use `session.tool()` to scope to one session.
+- Sync `execute` functions run on their own daemon thread so blocking calls never stall the event loop. Python cannot forcibly kill a thread: poll `ctx.is_cancelled` or wait on `ctx.cancel_event` so cancelled or timed-out tools exit promptly.
+- `ctx.progress(partial)` is thread-safe, snapshots the payload when called, ignores updates after the call ends or cancels, and enforces `max_progress_updates` (default `1024`).
+
+#### Python hooks
+
+```python
+def guard(args: list[Any], ctx: mare_sdk.HookContext) -> object:
+    if ctx.mode == "waterfall":
+        return mare_sdk.stop({"text": "short-circuited"})
+    return {"decision": "deny", "reason": "blocked"}
+
+async with await mare.hook("tool/before", guard) as reg:
+    ...
+```
+
+- Answers are built from the runtime `mode` sent by mare: `emit` ignores the return value; `serial`/`parallel`/`policy` treat `None` as `{}` (abstain) and wrap any other value in `{"value": value}`; `waterfall` treats `None` as `{"next": True}`, plain values as `{"next": True, "value": value}`, and `mare_sdk.stop(value)` (non-`None` only) as `{"value": value}`.
+- An unknown `mode` or `stop()` outside `waterfall` raises `UsageError`.
+
+#### Python WebSocket (`mare-sdk[ws]`)
+
+```python
+async with await mare_sdk.connect(url="ws://127.0.0.1:7432/rpc", token_file=path) as mare:
+    session = await mare.start_session()
+    print((await session.run("Hello")).get("text") or "")
+```
+
+- Install the optional extra with `pip install "mare-sdk[ws]"` (`websockets>=15,<18`). Importing `mare_sdk` never imports `websockets`; calling `connect()` without it raises `ImportError` telling you what to install.
+- By default (`proxy=None`), ambient proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `WS_PROXY`, `WSS_PROXY`, `ALL_PROXY`) are bypassed for loopback hosts (`127.0.0.1`, `localhost`, `::1`, `::ffff:127.0.0.1`) so tokens never go to a proxy for local servers. Remote hosts follow environment proxies unless `proxy=False` is passed; pass `proxy=True` or a proxy URL to opt in explicitly.
+- Redirects (3xx) are never followed, `connect_timeout_ms` covers both the WebSocket upgrade and the `initialize` handshake, and `4001` raises `AuthError`. Exact HTTP handshake statuses (such as `HTTP 404`) are reported in `TransportClosedError`.
+- Live WebSocket tests skip with install instructions when `websockets` is missing. CI installs the pinned, hashed `sdk/python/requirements-ws.txt` and sets `MARE_REQUIRE_WS_TESTS=1` so tests never skip.
+
+#### Python synchronous client (`mare_sdk.sync`)
+
+```python
+from mare_sdk import sync
+
+with sync.spawn(persist=False, on_approval=lambda req, ctx: {"decision": "allow"}) as mare:
+    session = mare.start_session()
+    print(session.run("Summarize this repo.").get("text") or "")
+```
+
+- Drives the async client on one private daemon event-loop thread (`spawn`, `connect`, `from_transport`, `Mare`, `Session`, `TurnHandle`, `Registration`). Multiple caller threads may share one client safely.
+- Pressing `Ctrl+C` (`KeyboardInterrupt`) during `run()` cancels the active turn and raises `KeyboardInterrupt` promptly; because `mare` runs in its own process group, subsequent calls on the same client keep working.
+- Sync `on_approval`, `on_elicitation`, `ui`, and `hook` handlers run on their own daemon threads, so blocking calls like `input("allow? ")` do not stall other threads, keep WebSocket pings alive, and may call the facade again (for example `session.set_permission(...)`) without deadlocking.
+- Calling `mare_sdk.sync` from inside a running `asyncio` event loop raises `UsageError`. Exiting without `close()` triggers an `atexit` shutdown of open clients and signals running sync tools via `ctx.is_cancelled`; because tools run on daemon threads, a stuck tool does not block interpreter exit (it stops abruptly when the process exits).
+- Do **not** share a live `mare_sdk.sync.Mare` across `os.fork()` or `multiprocessing` `"fork"` mode; create clients inside each child process or use `"spawn"`.
+- When stopping iteration early, wrap `with iter(turn) as it:` (or call `.close()`) to detach immediately without cancelling the turn.
 - Not yet included in Python (planned follow-up): PyPI packaging and publishing.

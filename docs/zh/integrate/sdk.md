@@ -220,20 +220,79 @@ SDK 使用协议版本 `3.3`（`PROTOCOL_VERSION`）。主版本不同时握手�
 - [`sdk/typescript/README.md`](../../../sdk/typescript/README.md) — TypeScript 包快速上手（英文）
 - [`sdk/python/README.md`](../../../sdk/python/README.md) — Python 包快速上手（英文）
 
-### Python API 命名
+### Python API
 
-Python SDK 使用 `asyncio` 与同源生成的 Python 3.11+ `TypedDict` 定义（包含 `py.typed`），以 `snake_case` 镜像 TypeScript API，并提供可选的 `mare-sdk[ws]` WebSocket extra 与同步外观 `mare_sdk.sync`：
+Python SDK（`mare_sdk`）使用 `asyncio` 与同源生成的 Python 3.11+ `TypedDict` 类型（含 `py.typed`），以 `snake_case` 镜像 TypeScript API。全部示例位于 `sdk/python/examples/`：[`basic.py`](../../../sdk/python/examples/basic.py)、[`stream_steer.py`](../../../sdk/python/examples/stream_steer.py)、[`tools_and_hooks.py`](../../../sdk/python/examples/tools_and_hooks.py)、[`websocket_connect.py`](../../../sdk/python/examples/websocket_connect.py) 与 [`sync_basic.py`](../../../sdk/python/examples/sync_basic.py)。
 
-- 客户端：`mare_sdk.spawn(...)`、`mare_sdk.connect(...)`、`mare_sdk.from_transport(...)`、`start_session`、`resume_session`、`fork_session`、`list_sessions`、`archive_session`、`unarchive_session`、`delete_session`、`on_approval`、`on_elicitation`、`ui(select=..., input=..., confirm=..., editor=..., questions=...)`、`tool`、`hook`、`call`、`on`、`supports`、`close`。
-- 会话：`run`、`stream`、`turn`、`events`、`steer`、`cancel`、`set_options`、`set_permission`、`on_approval`、`tool`、`hook`、`close`。
-- 轮次句柄：`async for ev in handle`、`steer`、`cancel(halt=...)`、`wait`、`turn_id`、`input_id`、`complete`、`ended`、`status`。
-- 注册与钩子：`Registration`（`release()`、`async with`）、`stop(value)`（仅允许在 `waterfall` 钩子中传非 `None` 值）、`is_hook_stop`、`shape_hook_answer`、`ToolExecutionContext`、`HookContext`、`DEFAULT_MAX_PROGRESS_UPDATES`。
-- 谓词与错误：`is_event`、`is_lagged_event`、`is_snapshot_event`、`MareError`、`MareRpcError`、`BusyError`、`TransportClosedError`、`IncompatibleServerError`、`UnsupportedError`、`UsageError`、`AbortError`、`AuthError`。
-- **宿主工具：** `parameters` 为普通 `dict`/mapping（不依赖 `pydantic`）。宿主工具运行在**你的** Python 进程中，完全位于 **mare 沙箱之外**（无论 `side_effect` 为何值均为 `unconfined = true`；`mare.tool()` / `mare.hook()` 会作用于服务端上的所有活跃会话，含其他客户端创建的会话，如需限定在单个会话请使用 `session.tool()` / `session.hook()`）。同步 `execute` 处理器在线程池中运行，避免阻塞事件循环；由于 Python 无法强制终止线程，请检查线程安全的 `ctx.is_cancelled` 或 `ctx.cancel_event` 以便在取消/超时后及时退出。`ctx.progress(partial)` 线程安全，在结束/取消/关闭后会被忽略，并受 `max_progress_updates`（默认 `1024`）限制。吞掉 `asyncio.CancelledError` 的异步工具在取消/释放/超时时仍会立即且仅结算一次，`mare.close()` 也有界等待。
-- **钩子：** 回答严格按 mare 在运行时传入的 `mode` 组装（`emit` 发送 `None`；`serial`/`parallel`/`policy` 在 `None` 时发送 `{}`，否则 `{"value": value}`；`waterfall` 在 `None` 时发送 `{"next": True}`，普通值发送 `{"next": True, "value": value}`，`stop(value)` 发送 `{"value": value}`）。未知模式会抛出包含模式名的 `UsageError`。
-- **WebSocket extra（`mare-sdk[ws]`）：** 可选依赖 `websockets>=15,<18`。导入 `mare_sdk` 绝不加载 `websockets`；缺少该依赖时调用 `mare_sdk.connect(...)` 会抛出提示安装 `mare-sdk[ws]` 的 `ImportError`。默认（`proxy=None`）对回环地址（`127.0.0.1`、`localhost`、`::1`、`::ffff:127.0.0.1`）**绕过环境变量代理**（`HTTP_PROXY`/`HTTPS_PROXY`/`WS_PROXY`/`WSS_PROXY`/`ALL_PROXY`），避免把令牌发往代理；远端地址默认遵循环境代理，可通过 `proxy=False` 关闭，或显式传入 `proxy=True`/代理 URL 启用。静默 logger 可防止 `websockets` 在 `DEBUG` 日志中输出 `Authorization` 请求头或 `?token=` 查询参数。与 Node 全局 `WebSocket` 不同，Python `websockets` 会直接报告真实 HTTP 握手状态码（如 `HTTP 404`）。缺少 `websockets` 时实时 WebSocket 测试会带安装说明跳过；在 CI 中请设置 `MARE_REQUIRE_WS_TESTS=1` 使其失败而非跳过。
-- **同步外观（`mare_sdk.sync`）：** 在单个私有守护事件循环线程上驱动异步客户端（`spawn`、`connect`、`from_transport`、`Mare`、`Session`、`TurnHandle`、`Registration`）。`atexit` 钩子会关闭仍打开的客户端，未调用 `close()` 直接退出时不会挂起或遗留 `mare` 进程。在 `run()` 期间按 `Ctrl+C`（`KeyboardInterrupt`）会取消当前轮次并迅速抛出 `KeyboardInterrupt`。在运行中的 `asyncio` 事件循环内或在 SDK 自身循环线程的回调内调用 `mare_sdk.sync` 会直接抛出 `UsageError`，不会死锁。多线程可安全共享同一客户端。**不要**在 `os.fork()` 或 `multiprocessing` `"fork"` 模式下跨进程共享活跃的 `mare_sdk.sync.Mare`，请在子进程内创建客户端或使用 `"spawn"`。提前跳出迭代时请用 `with iter(turn) as it:`（或调用 `.close()`）以立即解除监听而不取消轮次。
-- 取消语义：取消等待中的 `call()` 会发送 `$/cancel_request`；取消 `run()` 会发送 `agent.cancel`；跳出或取消 `async for ev in turn` 会解除监听而不取消轮次。所有情况都会继续抛出 `asyncio.CancelledError`。
-- 回调处理器支持同步或异步，并在独立任务中运行，因此处理器内再次调用客户端不会死锁；每个回调最多只回答一次。
-- 可运行示例：[`examples/basic.py`](../../../sdk/python/examples/basic.py)、[`examples/stream_steer.py`](../../../sdk/python/examples/stream_steer.py)、[`examples/tools_and_hooks.py`](../../../sdk/python/examples/tools_and_hooks.py)、[`examples/websocket_connect.py`](../../../sdk/python/examples/websocket_connect.py) 与 [`examples/sync_basic.py`](../../../sdk/python/examples/sync_basic.py)。
+- **核心接口：** `spawn`、`connect`、`from_transport`、`start_session`、`resume_session`、`fork_session`、`list_sessions`、`archive_session`、`unarchive_session`、`delete_session`、`on_approval`、`on_elicitation`、`ui(...)`、`tool`、`hook`、`call`、`on`、`supports`、`close`；`Session` 提供 `run`、`stream`、`turn`、`events`、`steer`、`cancel`、`set_options`、`set_permission`、`on_approval`、`tool`、`hook`、`close`；`TurnHandle` 提供 `async for ev in handle`、`steer`、`cancel(halt=...)`、`wait`、`turn_id`、`input_id`、`complete`、`ended`、`status`。
+- **谓词与错误：** `is_event`、`is_lagged_event`、`is_snapshot_event`、`MareError`、`MareRpcError`、`BusyError`、`TransportClosedError`、`IncompatibleServerError`、`UnsupportedError`、`UsageError`、`AbortError`、`AuthError`。
+- **取消语义：** 取消等待中的 `call()` 会发送 `$/cancel_request`；取消 `run()` 会发送 `agent.cancel`；跳出 `async for ev in turn` 只解除监听不取消轮次。在 `asyncio` 客户端中，同步的审批/征询/UI/钩子处理器会阻塞事件循环；若需等待或阻塞请使用 `async def`。
+- **进程组：** `StdioTransport` 会在独立进程组中启动 `mare`（POSIX 为 `start_new_session=True`，Windows 为 `CREATE_NEW_PROCESS_GROUP`），因此终端按 `Ctrl+C` 时，捕获 `SIGINT` 的宿主可只取消当前轮次而不杀死 `mare`。POSIX 上 `close()` 会向整个进程组发信号。
+
+#### Python 宿主工具
+
+```python
+async def echo(args: dict[str, Any], ctx: mare_sdk.ToolExecutionContext) -> str:
+    ctx.progress({"step": "formatting"})
+    return f"host:{args['text']}"
+
+async with await mare.tool(
+    name="echo",
+    description="Echo text from the host process.",
+    side_effect="read",
+    parameters={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+    execute=echo,
+) as reg:
+    result = await session.run("Call echo.")
+```
+
+- `parameters` 是普通 `dict`（不依赖 `pydantic`）。
+- **宿主工具运行在你的 Python 进程中，完全位于 mare 沙箱之外**（无论 `side_effect` 为何值均为 `unconfined = true`）。`mare.tool()` 会作用于服务器上的所有活跃会话（含其他客户端发起的会话）；限定单会话请用 `session.tool()`。
+- 同步 `execute` 函数运行在独立的守护线程中，不会阻塞事件循环。Python 无法强制终止线程，请检查 `ctx.is_cancelled` 或等待 `ctx.cancel_event` 以便在取消或超时后及时退出。
+- `ctx.progress(partial)` 线程安全，在调用时立即快照编码，在结束或取消后忽略更新，并受 `max_progress_updates`（默认 `1024`）限制。
+
+#### Python 钩子
+
+```python
+def guard(args: list[Any], ctx: mare_sdk.HookContext) -> object:
+    if ctx.mode == "waterfall":
+        return mare_sdk.stop({"text": "short-circuited"})
+    return {"decision": "deny", "reason": "blocked"}
+
+async with await mare.hook("tool/before", guard) as reg:
+    ...
+```
+
+- 回答按 mare 在运行时传入的 `mode` 组装：`emit` 忽略返回值；`serial`/`parallel`/`policy` 将 `None` 视为 `{}`（弃权），其他值包为 `{"value": value}`；`waterfall` 将 `None` 视为 `{"next": True}`，普通值包为 `{"next": True, "value": value}`，`mare_sdk.stop(value)`（仅限非 `None`）发送 `{"value": value}`。
+- 未知 `mode` 或在非 `waterfall` 模式中使用 `stop()` 会抛出 `UsageError`。
+
+#### Python WebSocket（`mare-sdk[ws]`）
+
+```python
+async with await mare_sdk.connect(url="ws://127.0.0.1:7432/rpc", token_file=path) as mare:
+    session = await mare.start_session()
+    print((await session.run("Hello")).get("text") or "")
+```
+
+- 通过 `pip install "mare-sdk[ws]"` 安装可选依赖（`websockets>=15,<18`）。导入 `mare_sdk` 不会加载 `websockets`；未安装时调用 `connect()` 会抛出说明安装命令的 `ImportError`。
+- 默认（`proxy=None`）对回环地址（`127.0.0.1`、`localhost`、`::1`、`::ffff:127.0.0.1`）绕过环境代理变量（`HTTP_PROXY`、`HTTPS_PROXY`、`WS_PROXY`、`WSS_PROXY`、`ALL_PROXY`），避免把令牌发送给代理；远端地址默认遵循环境代理，可通过 `proxy=False` 关闭或显式传 `proxy=True`/代理 URL 启用。
+- 不跟随任何 3xx 重定向，`connect_timeout_ms` 同时覆盖 WebSocket 升级与 `initialize` 握手，`4001` 抛出 `AuthError`，其他握手错误在 `TransportClosedError` 中报告真实 HTTP 状态码（如 `HTTP 404`）。
+- 缺少 `websockets` 时实时 WebSocket 测试会带安装说明跳过。CI 通过固定版本和哈希的 `sdk/python/requirements-ws.txt` 安装依赖并设置 `MARE_REQUIRE_WS_TESTS=1`，确保测试不会跳过。
+
+#### Python 同步客户端（`mare_sdk.sync`）
+
+```python
+from mare_sdk import sync
+
+with sync.spawn(persist=False, on_approval=lambda req, ctx: {"decision": "allow"}) as mare:
+    session = mare.start_session()
+    print(session.run("Summarize this repo.").get("text") or "")
+```
+
+- 在单个私有守护事件循环线程上驱动异步客户端（`spawn`、`connect`、`from_transport`、`Mare`、`Session`、`TurnHandle`、`Registration`），多线程可安全共享同一客户端。
+- 在 `run()` 期间按 `Ctrl+C`（`KeyboardInterrupt`）会取消当前轮次并迅速抛出 `KeyboardInterrupt`；由于 `mare` 运行在独立进程组中，同一客户端上的后续调用仍可继续。
+- 同步的 `on_approval`、`on_elicitation`、`ui` 与 `hook` 处理器各自运行在守护线程中，因此 `input("allow? ")` 等阻塞调用不会卡住其他线程或 WebSocket 心跳，且可在回调内安全调用客户端（如 `session.set_permission(...)`）。
+- 在运行中的 `asyncio` 事件循环内调用 `mare_sdk.sync` 会抛出 `UsageError`。未调用 `close()` 直接退出时，`atexit` 会关闭客户端并通过 `ctx.is_cancelled` 通知运行中的同步工具；由于工具运行在守护线程中，卡住的工具不会阻止解释器退出（会在进程结束时中止）。
+- **不要**在 `os.fork()` 或 `multiprocessing` `"fork"` 模式下跨进程共享活跃的 `mare_sdk.sync.Mare`，请在子进程内创建客户端或使用 `"spawn"`。
+- 提前跳出迭代时，请使用 `with iter(turn) as it:`（或调用 `.close()`）以立即解除监听而不取消轮次。
 - 后续阶段才会提供：PyPI 打包与发布。
