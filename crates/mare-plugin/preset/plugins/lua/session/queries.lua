@@ -165,7 +165,7 @@ return function(D)
 			planned = (not disabled or D.recorded_path) and (S.path or D.recorded_path or S.planned) or nil,
 			children_dir = (not disabled or D.recorded_path) and D.child_dir() or nil,
 			name = S.name,
-			origin = S.origin,
+			origin = S.origin == nil and require("session.origin").current() or (S.origin or nil),
 			leaf_entry_id = S.leaf,
 			count = #S.list,
 			ephemeral = (mare.args and mare.args.no_session) and true or nil,

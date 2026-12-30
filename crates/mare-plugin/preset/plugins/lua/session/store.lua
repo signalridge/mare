@@ -380,7 +380,7 @@ return function(D)
 		S.ended_for_id = nil
 		S.close_failed = nil
 		S.crashed = nil -- the run that wrote this session last ended without a clean close
-		S.parent_session_id, S.origin = nil, require("session.origin").current()
+		S.parent_session_id, S.origin = nil, nil
 		S.cwd = nil
 		S.recorded_cwd = nil
 		S.created_at_ms = lib.to_epoch_ms(mare.task.now())
