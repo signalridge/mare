@@ -159,12 +159,12 @@ fn parse<P: DeserializeOwned>(params: Value) -> Result<P, RpcError> {
     serde_json::from_value(params).map_err(|e| RpcError::new(code::INVALID_PARAMS, e.to_string()))
 }
 
-/// The client compares the protocol versions: only it knows how to tell its user.
-fn initialize() -> InitializeResult {
+/// Build [`TargetInfo`] describing this machine.
+pub(crate) fn local_target_info() -> TargetInfo {
     let version = env!("CARGO_PKG_VERSION");
     let text = |path: std::path::PathBuf| path.to_string_lossy().into_owned();
     let shell = crate::shell::find_shell(None, &crate::shell::Env::system()).ok();
-    let info = TargetInfo {
+    TargetInfo {
         os: std::env::consts::OS.into(),
         arch: std::env::consts::ARCH.into(),
         home: dirs::home_dir().map(text).unwrap_or_default(),
@@ -175,8 +175,13 @@ fn initialize() -> InitializeResult {
         protocol: PROTOCOL,
         methods: protocol::METHODS.map(String::from).to_vec(),
         sandbox: serde_json::to_value(crate::ossandbox::Capabilities::probe(None)).expect("plain data"),
-    };
-    InitializeResult { executor_version: version.into(), protocol: PROTOCOL, info }
+    }
+}
+
+/// The client compares the protocol versions: only it knows how to tell its user.
+fn initialize() -> InitializeResult {
+    let version = env!("CARGO_PKG_VERSION");
+    InitializeResult { executor_version: version.into(), protocol: PROTOCOL, info: local_target_info() }
 }
 
 #[cfg(test)]

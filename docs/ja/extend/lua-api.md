@@ -1471,6 +1471,15 @@
 | `mare.subagent.permission_lift(call)` | Subagent-only (`nil` in the main host VM). Apply host-owned scoped grants to a frozen call's ceiling. No caller-supplied grant is trusted. |
 | `mare.subagent.permission_commit(call, permissions, scope)` | Subagent-only (`nil` in the main host VM). Commit the intersection of a pending host approval and the effective permissions. No matching pending approval means no grant; turn/session lifetime remains host-owned. |
 
+## mare.target
+
+定義元 `types/mare/target.lua`.
+
+| | |
+|---|---|
+| `mare.target.localhost()` | Return a target handle for this machine (`t.fs == mare.fs` and `t.proc == mare.proc`). |
+| `mare.target.connect(id, launch)` | Return a caller-owned handle on the process-wide `(id, generation)` registry entry. Does not start the launcher until `:open()` or the first remote operation is called. Call `:close()` from a `ctx:effect` cleanup so the handle does not survive `/reload`. |
+
 ## mare.task
 
 定義元 `types/mare/task.lua`.

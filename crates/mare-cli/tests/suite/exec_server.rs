@@ -552,3 +552,119 @@ async fn a_dropped_connection_fails_what_was_in_flight_and_can_be_opened_again()
         unsafe { libc::kill(child as i32, libc::SIGKILL) };
     }
 }
+
+#[tokio::test]
+async fn mare_target_lua_api_reads_runs_and_enforces_exec_policy_over_real_executor() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("hello.txt"), "line1\nline2\nline3\n").unwrap();
+        let sub = env.cwd.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("a.txt"), "a").unwrap();
+
+        let h = env.host().build_exposed().await;
+        let argv = executor();
+        let cwd = env.cwd.to_string_lossy().into_owned();
+        let home_dir = env.home.path().to_string_lossy().into_owned();
+        let sentinel = "MARE_TEST_TARGET_CTRL_SECRET_TOKEN";
+        // SAFETY: only this test reads this unique env var name, and we remove it below.
+        unsafe { std::env::set_var(sentinel, "must-not-leak") };
+
+        let argv_lua = format!("{{ {} }}", argv.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>().join(", "));
+        let script = format!(
+            r#"
+            local loc = mare.target.localhost()
+            assert(loc:is_local() and loc:id() == "local" and loc.fs == mare.fs and loc.proc == mare.proc)
+
+            local statuses = {{}}
+            local t = mare.target.connect("dev-box", {{
+                argv = {argv_lua},
+                cwd = {cwd:?},
+                env = {{ MARE_HOME = {home_dir:?} }},
+                connect_timeout_ms = 15000,
+            }})
+            local dispose = t:on_status(function(st) statuses[#statuses + 1] = st end)
+            assert(t:id() == "dev-box" and not t:is_local() and t:epoch() == 0 and (t:status()) == "idle")
+            assert(t.fs.resolve("sub/../hello.txt") == {cwd:?} .. "/hello.txt")
+
+            -- Confined exec context refuses remote ops with SANDBOX_UNAVAILABLE; resolve stays pure.
+            local ok_c, err_c = pcall(mare.exec.run, {{ sandbox = {{ level = "read-only" }} }}, function()
+                return t.fs.read("hello.txt")
+            end)
+            assert(not ok_c and tostring(err_c):find("SANDBOX_UNAVAILABLE", 1, true), tostring(err_c))
+            assert(mare.exec.run({{ sandbox = {{ level = "read-only" }} }}, function()
+                return t.fs.resolve("a/./b/../c")
+            end) == {cwd:?} .. "/a/c")
+
+            -- Unconfined exec context runs the read subset and proc.run/which/shell.
+            mare.exec.run({{ sandbox = "danger-full-access" }}, function()
+                local info, err, code = t:open()
+                assert(info, "open failed: " .. tostring(err) .. " " .. tostring(code))
+                assert(info.protocol == 1 and t:epoch() >= 1 and (t:status()) == "ready")
+
+                assert(assert(t.fs.read("hello.txt")) == "line1\nline2\nline3\n")
+                local win = assert(t.fs.read_window("hello.txt", {{ offset = 2, limit = 1 }}))
+                assert(win.total == 3 and #win.lines == 1 and win.lines[1] == "line2")
+
+                local st = assert(t.fs.stat("hello.txt", {{ strict = true }}))
+                assert(st.kind == "file" and st.size == 18)
+                assert(t.fs.stat("missing.txt") == nil)
+                local ms, _, mkind = t.fs.stat("missing.txt", {{ strict = true }})
+                assert(ms == nil and mkind == "not_found", tostring(mkind))
+
+                assert(t.fs.exists("hello.txt") == true)
+                assert(t.fs.exists("missing.txt") == false)
+
+                local entries = assert(t.fs.list("."))
+                assert(#entries == 2 and entries[1].name == "hello.txt" and entries[2].name == "sub")
+
+                local sn = assert(t.fs.sniff("hello.txt"))
+                assert(sn.binary == false and sn.size == 18)
+
+                local rp = assert(t.fs.realpath("sub/../hello.txt"))
+                assert(rp:sub(-9) == "hello.txt")
+
+                local idv, _, idc = t.fs.identity("hello.txt")
+                assert(idv == nil and idc == "ENV_UNSUPPORTED", tostring(idc))
+
+                assert(assert(t.proc.which("sh")):sub(1, 1) == "/")
+                local sh_cfg = assert(t.proc.shell({{ login = false }}))
+                assert(sh_cfg.transport == "argv" and sh_cfg.args[1] == "-c")
+
+                local ok_in, err_in = pcall(t.proc.run, {{ cmd = "cat", input = "abc" }})
+                assert(not ok_in and tostring(err_in):find("ENV_UNSUPPORTED", 1, true), tostring(err_in))
+
+                local r = assert(t.proc.run({{
+                    cmd = "sh",
+                    args = {{ "-c", "printf 'out:%s:%s' \"$EXPLICIT_VAR\" \"${{{sentinel}:-ABSENT}}\"; printf 'err!' >&2" }},
+                    env = {{ EXPLICIT_VAR = "ok" }},
+                }}))
+                assert(r.success and r.code == 0 and r.stdout == "out:ok:ABSENT" and r.stderr == "err!",
+                    r.stdout .. "|" .. r.stderr)
+            end)
+
+            -- Wait up to 2s for async status notification before disposing.
+            local saw_ready = false
+            for _ = 1, 100 do
+                for _, s in ipairs(statuses) do if s == "ready" then saw_ready = true end end
+                if saw_ready then break end
+                mare.task.sleep(20)
+            end
+            assert(saw_ready, "on_status never saw ready")
+
+            dispose()
+            t:close()
+            assert((t:status()) == "closed")
+            local closed_info, _, closed_code = t:open()
+            assert(closed_info == nil and closed_code == "ENV_CLOSED", tostring(closed_code))
+            return true
+            "#,
+        );
+
+        let passed: bool = eval(&h, &script).await;
+        unsafe { std::env::remove_var(sentinel) };
+        assert!(passed);
+        h.shutdown().await;
+    })
+    .await;
+}

@@ -58,6 +58,7 @@ pub mod stopping;
 pub mod store;
 pub mod streaming;
 pub mod subenv;
+pub mod target;
 pub mod task;
 pub mod text;
 pub mod time;
@@ -104,6 +105,8 @@ pub fn register_public_userdata(lua: &mlua::Lua) -> mlua::Result<()> {
     register_userdata::<net_unix::UnixServer>(lua)?;
     register_userdata::<peer_client::PeerClient>(lua)?;
     register_userdata::<pty::Pty>(lua)?;
+    register_userdata::<target::Target>(lua)?;
+    target::register_public_remote_api(lua)?;
     register_userdata::<task::Sender>(lua)?;
     register_userdata::<task::Receiver>(lua)?;
     register_userdata::<task::BoundedSender>(lua)?;
