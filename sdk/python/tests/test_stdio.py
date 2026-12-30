@@ -219,5 +219,21 @@ class TwoLoopsTests(unittest.TestCase):
             self.assertEqual(asyncio.run(once()), ["ping"])
 
 
+class LineLimitTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rejects_incoming_line_exceeding_max_line_bytes(self) -> None:
+        from unittest.mock import patch
+
+        code = "import sys; sys.stdout.write('x' * 500 + '\\n'); sys.stdout.flush()\n"
+        with python_child_script(code) as script, patch("mare_sdk._transport.MAX_LINE_BYTES", 128):
+            closed_info = []
+            closed = asyncio.Event()
+            transport = await StdioTransport.spawn(StdioLaunchOptions(mare_bin=script))
+            transport.on_close(lambda info: (closed_info.append(info), closed.set()))
+            await asyncio.wait_for(closed.wait(), timeout=5.0)
+            await transport.close()
+            self.assertIsInstance(closed_info[0].error, TransportClosedError)
+            self.assertIn("exceeded 128 byte limit", str(closed_info[0].error))
+
+
 if __name__ == "__main__":
     unittest.main()
