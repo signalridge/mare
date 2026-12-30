@@ -409,7 +409,9 @@ mod tests {
             "opencode-go",
             "openrouter",
             "zai",
+            "zai-coding-plan",
             "zhipuai",
+            "zhipuai-coding-plan",
         ] {
             assert!(providers.contains_key(pid), "bundled models.dev snapshot missing `{pid}`");
         }

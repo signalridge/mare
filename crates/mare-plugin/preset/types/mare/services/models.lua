@@ -163,6 +163,7 @@
 ---@field route? "responses"|"anthropic"|"chat"|"google"|string
 ---@field defer_loading? boolean
 ---@field no_key? boolean
+---@field plan? boolean true when requests are billed to a subscription (marks responses `subscription = true`)
 ---@field routes? table<string, boolean>
 ---@field model_routes? table<string, string> glob over model ids (or provider/id) → route; longest wins
 ---@field models_dev_routes? boolean take a listed model's route from its models.dev protocol

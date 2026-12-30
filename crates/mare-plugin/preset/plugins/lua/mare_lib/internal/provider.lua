@@ -69,11 +69,22 @@ return function(M)
 		}
 
 		--- Completes the provider table `p` a wire's factory builds: fills in the fields auth owns
-		--- where `p` leaves them unset. Returns `p`.
+		--- where `p` leaves them unset, and wraps `p.stream` to mark subscription responses when
+		--- `entry.plan` is true. Returns `p`.
 		function auth.provider(p)
 			for _, field in ipairs({ "login", "login_label" }) do
 				if p[field] == nil then
 					p[field] = auth[field]
+				end
+			end
+			if entry.plan == true and type(p.stream) == "function" then
+				local base_stream = p.stream
+				p.stream = function(req, sink)
+					local msg = base_stream(req, sink)
+					if type(msg) == "table" then
+						msg.subscription = true
+					end
+					return msg
 				end
 			end
 			return p

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-COMPAT_PATH = ROOT / "crates/mare-plugin/preset/plugins/provider-openai-compat.lua"
+COMPAT_PATH = ROOT / "crates/mare-plugin/preset/plugins/lua/provider-openai-compat/presets.lua"
 SNAPSHOT_PATH = ROOT / "crates/mare-plugin/preset/resources/models_dev.json.gz"
 STANDALONE_PROVIDERS: tuple[tuple[str, Path, str], ...] = (
     ("anthropic", ROOT / "crates/mare-plugin/preset/plugins/provider-anthropic.lua", "anthropic"),
@@ -101,7 +101,7 @@ def _parse_models_block(ebody: str) -> list[dict[str, Any]]:
 
 
 def parse_presets(src: str) -> dict[str, dict[str, Any]]:
-    """Parse top-level `local PRESETS = { ... }` entries from provider-openai-compat.lua."""
+    """Parse top-level `local PRESETS = { ... }` entries from provider-openai-compat/presets.lua."""
     clean = _strip_lua_comments(src)
     m = re.search(r"\blocal\s+PRESETS\s*=\s*\{", clean)
     if not m:
@@ -464,7 +464,9 @@ def _self_test() -> int:
         "minimax",
         "minimax-cn",
         "zai",
+        "zai-coding-plan",
         "zhipu-cn",
+        "zhipuai-coding-plan",
         "xai",
         "openrouter",
         "lmstudio",

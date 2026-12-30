@@ -15,18 +15,22 @@
 | `deepseek` | `provider-openai-compat` | API 密钥 | `DEEPSEEK_API_KEY` |
 | `kimi` | `provider-openai-compat` | Moonshot API 密钥 | `MOONSHOT_API_KEY` |
 | `kimi-cn` | `provider-openai-compat` | Moonshot 中国区 API 密钥 | `MOONSHOT_API_KEY` |
-| `kimi-code` | `provider-openai-compat` | Kimi Code API 密钥 | `KIMI_API_KEY` |
-| `kimi-code-global` | `provider-openai-compat` | Kimi Code 国际区 API 密钥 | `KIMI_API_KEY` |
+| `kimi-code` | `provider-openai-compat` | Kimi Code API 密钥（订阅计划） | `KIMI_API_KEY` |
+| `kimi-code-global` | `provider-openai-compat` | Kimi Code 国际区 API 密钥（订阅计划） | `KIMI_API_KEY` |
 | `minimax` | `provider-openai-compat` | MiniMax API 密钥 | `MINIMAX_API_KEY` |
 | `minimax-cn` | `provider-openai-compat` | MiniMax 中国区 API 密钥 | `MINIMAX_API_KEY` |
 | `zai` | `provider-openai-compat` | Z.ai API 密钥 | `ZAI_API_KEY` |
 | `zhipu-cn` | `provider-openai-compat` | 智谱 GLM 中国区 API 密钥 | `ZHIPU_API_KEY` |
+| `zai-coding-plan` | `provider-openai-compat` | Z.ai Coding Plan API 密钥 | `ZAI_API_KEY` |
+| `zhipuai-coding-plan` | `provider-openai-compat` | 智谱 GLM Coding Plan 中国区 API 密钥 | `ZHIPU_API_KEY` |
 | `xai` | `provider-openai-compat` | xAI API 密钥 | `XAI_API_KEY` |
 | `openrouter` | `provider-openai-compat` | API 密钥 | `OPENROUTER_API_KEY` |
 | `ollama` | `provider-openai-compat` | 无（`http://localhost:11434/v1`） | |
 | `lmstudio` | `provider-openai-compat` | 无（`http://localhost:1234/v1`） | |
 
 `provider-faux` 是用于测试和离线演示的脚本化 provider；不适合真实工作。
+
+编程订阅计划预设（`kimi-code`、`kimi-code-global`、`zai-coding-plan`、`zhipuai-coding-plan`）按订阅计费，在 `/usage` 中显示 `subscription, not billed`，而不按 API 单价估算费用。
 
 mare 按以下顺序查找密钥：`init.lua` 中用 `mare.provider` 设置的 `api_key`，然后是 `mare login` 保存的凭据（`~/.config/mare/auth.json`，权限 0600），最后是该 provider 的环境变量。
 
@@ -243,7 +247,7 @@ mare -m lab/qwen3
 mare -m claude-proxy/claude-sonnet-5-6
 ```
 
-四种协议通用的字段：`no_key = true` 用于无需认证的服务器，`list_models = false` 禁用自动拉取模型列表（`GET /models` 或 `GET /v1/models`），以及 `api_key`、`api_key_env`、`default_model`、`default_context`、`default_max_output`、`default_reasoning`、`key_prefixes`、`models_dev`（models.dev 的厂商 ID，或设为 `false` 禁用富化）、`headers`、`query_params`、`retries`、`stream_idle_timeout_ms`、`connect_timeout_ms`、`drop_fields`、`transport` 和 `proxy`。针对 `anthropic`（`anthropic-messages`）端点，还支持 provider 级的 `auth`（`"x-api-key"` 或 `"bearer"`）、`replay_unsigned_reasoning`、`fine_grained_tool_streaming`、`reasoning_budgets`、`reasoning_display`、`supports_long_cache_retention` 以及需显式开启的 `tool_update = "addition_only"`（自定义端点默认关闭）。针对使用 WebSocket（`transport = "websocket"`）的 `responses`（`openai-responses`）端点，`incremental = true` 使只在上一次基础上追加内容的请求只发送新增的项并带上 `previous_response_id`（默认关闭：需要服务端支持；HTTP 始终发送完整输入）；在 `providers.openai` 上它优先于 `provider-openai` 的选项 `incremental`，该选项只对 `api.openai.com` 和 `chatgpt.com` 默认开启。针对 `chat`（`openai-chat`）端点，还可用 `dialect`（`"deepseek"`、`"openrouter"`、`"kimi"`、`"cerebras"`、`"zai"`、`"together"`、`"qwen"` 等）、`effort_param`（`"reasoning_effort"` 或 `"openrouter"`）、`reasoning_format`、`max_tokens_key`（`"max_tokens"` 或 `"max_completion_tokens"`，默认 `"max_tokens"`）、`cache_control_format`、`needs_reasoning_placeholder` 以及模型级 `structured_output`（设为 `false` 时将 `output_schema` 请求从 `json_schema` 降级为 `{ type = "json_object" }` 并记录降级日志）按声明选择协议特性而不再依赖 provider 名称；更窄的显式字段优先于 `dialect`，其次才按主机名或模型 ID 探测。
+四种协议通用的字段：`no_key = true` 用于无需认证的服务器，`plan = true` 用于订阅制编码计划（将响应标记为 `subscription = true`，使 `/usage`、无界面费用和 `usage/changed` 显示 `subscription, not billed`），`list_models = false` 禁用自动拉取模型列表（`GET /models` 或 `GET /v1/models`），以及 `api_key`、`api_key_env`、`default_model`、`default_context`、`default_max_output`、`default_reasoning`、`key_prefixes`、`models_dev`（models.dev 的厂商 ID，或设为 `false` 禁用富化）、`headers`、`query_params`、`retries`、`stream_idle_timeout_ms`、`connect_timeout_ms`、`drop_fields`、`transport` 和 `proxy`。针对 `anthropic`（`anthropic-messages`）端点，还支持 provider 级的 `auth`（`"x-api-key"` 或 `"bearer"`）、`replay_unsigned_reasoning`、`fine_grained_tool_streaming`、`reasoning_budgets`、`reasoning_display`、`supports_long_cache_retention` 以及需显式开启的 `tool_update = "addition_only"`（自定义端点默认关闭）。针对使用 WebSocket（`transport = "websocket"`）的 `responses`（`openai-responses`）端点，`incremental = true` 使只在上一次基础上追加内容的请求只发送新增的项并带上 `previous_response_id`（默认关闭：需要服务端支持；HTTP 始终发送完整输入）；在 `providers.openai` 上它优先于 `provider-openai` 的选项 `incremental`，该选项只对 `api.openai.com` 和 `chatgpt.com` 默认开启。针对 `chat`（`openai-chat`）端点，还可用 `dialect`（`"deepseek"`、`"openrouter"`、`"kimi"`、`"cerebras"`、`"zai"`、`"together"`、`"qwen"` 等）、`effort_param`（`"reasoning_effort"` 或 `"openrouter"`）、`reasoning_format`、`max_tokens_key`（`"max_tokens"` 或 `"max_completion_tokens"`，默认 `"max_tokens"`）、`cache_control_format`、`needs_reasoning_placeholder` 以及模型级 `structured_output`（设为 `false` 时将 `output_schema` 请求从 `json_schema` 降级为 `{ type = "json_object" }` 并记录降级日志）按声明选择协议特性而不再依赖 provider 名称；更窄的显式字段优先于 `dialect`，其次才按主机名或模型 ID 探测。
 
 无论是新建 provider 还是叠加内置 provider，`mare.provider` 中 `headers` 和 `query_params` 的每个值都可以像 `api_key` 一样指定环境变量或命令，并在每次请求（包括拉取模型列表）时解析。只由大写字母、数字和 `_` 组成且以字母开头的字符串（例如 `"MY_TENANT"`）会被当作环境变量名读取；该变量未设置或为空时，这个请求头或参数不会发送。`{ env = "NAME" }` 显式读取一个变量，变量未设置时不发送。`{ cmd = { ... }, refresh_interval_ms = n }` 发送命令去掉首尾空白后的输出，命令失败或没有输出时不发送。其他字符串按原样发送。
 
