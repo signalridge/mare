@@ -69,9 +69,10 @@ impl Protocol {
     }
 }
 
+mod cell;
+pub use cell::{cell_px, cell_size_from_terminal_pixels, reset_cell_px, resolve_cell_px, set_cell_px};
+
 static PROTOCOL: RwLock<Protocol> = RwLock::new(Protocol::None);
-/// Cell size in pixels.
-static CELL_PX: RwLock<(u32, u32)> = RwLock::new((9, 18));
 
 /// Bumped when the protocol or the cell size changes: renders cached with pictures in them
 /// (Markdown, tool-output previews, the streaming answer) hold the old pictures, so their keys
@@ -93,35 +94,6 @@ pub fn set_protocol(p: Protocol) {
 }
 pub fn protocol() -> Protocol {
     *PROTOCOL.read().unwrap_or_else(|e| e.into_inner())
-}
-pub fn set_cell_px(w: u32, h: u32) {
-    if w > 0 && h > 0 && std::mem::replace(&mut *CELL_PX.write().unwrap_or_else(|e| e.into_inner()), (w, h)) != (w, h) {
-        changed();
-    }
-}
-pub fn cell_px() -> (u32, u32) {
-    *CELL_PX.read().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Convert terminal pixel dimensions to cell pixel dimensions. Callers handle zero rows or columns.
-pub fn cell_size_from_terminal_pixels(pixel_width: u16, pixel_height: u16, cols: u16, rows: u16) -> (u32, u32) {
-    (pixel_width as u32 / cols as u32, pixel_height as u32 / rows as u32)
-}
-
-/// Resolve the cell size in pixels from TTY device-pixel metrics and `CSI 16t` probe replies.
-///
-/// On iTerm2 Retina, `CSI 16t` reports logical points while the TTY `TIOCGWINSZ` pixel size
-/// carries backing device pixels, so valid TTY device-pixel metrics are preferred for iTerm2.
-/// Other terminals prefer `CSI 16t` and fall back to TTY metrics when `CSI 16t` is absent.
-pub fn resolve_cell_px(
-    is_iterm2: bool,
-    tty_cell_px: Option<(u32, u32)>,
-    probe_cell_px: Option<(u32, u32)>,
-) -> Option<(u32, u32)> {
-    let valid = |px: Option<(u32, u32)>| px.filter(|&(w, h)| w > 0 && h > 0);
-    let tty = valid(tty_cell_px);
-    let probe = valid(probe_cell_px);
-    if is_iterm2 { tty.or(probe) } else { probe.or(tty) }
 }
 
 fn env_non_empty(var: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<String> {

@@ -65,8 +65,8 @@
   "crates/mare-plugin/preset/ui_components.lua": 1483,
   "crates/mare-protocol/src/lib.rs": 1459,
   "crates/mare-shared/src/bindings.rs": 1467,
-  "crates/mare-tui/src/image.rs": 1672,
+  "crates/mare-tui/src/image.rs": 1644,
   "crates/mare-tui/src/markdown/mod.rs": 1036,
   "crates/mare-tui/src/markdown/stream.rs": 1504,
-  "crates/mare-tui/src/tty.rs": 1363
+  "crates/mare-tui/src/tty.rs": 1278
 }
