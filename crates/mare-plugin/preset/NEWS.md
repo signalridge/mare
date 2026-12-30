@@ -28,6 +28,7 @@ version, `## <version>`.
 - When `reduce_motion` is not set, mare draws no moving spinners if the system reports a screen reader or asks for reduced motion.
 - A `COMPACT.md` in the config directory, or `plugins.compact.summary_prompt`, replaces the format of the compaction summary. RPC clients and plugins can queue a compaction with `when_busy = "queue"`.
 - ACP: editors that support it can open a terminal to log in (`mare acp --login`).
+- Plugins can generate and edit images with `ctx.llm:generate_image`. The OpenAI provider supports it with an API key and with a ChatGPT login.
 - For integrators: `sdk/typescript` holds a TypeScript client with types generated from `mare rpc schema`. It can stream, steer and cancel turns, manage sessions and answer approvals; it is not on npm yet.
 
 ## 1.3.0

@@ -252,8 +252,11 @@ return function(D)
 		openai_auth_mode = cred and (cred.kind == "oauth" and "chatgpt" or "api_key") or nil
 		return openai_auth_mode
 	end
+	local function auth_mode()
+		return set_auth_mode(llm:active_credential("openai", { "OPENAI_API_KEY" }))
+	end
 	local function use_oauth()
-		return set_auth_mode(llm:active_credential("openai", { "OPENAI_API_KEY" })) == "chatgpt"
+		return auth_mode() == "chatgpt"
 	end
 	local function clear_oauth(e)
 		if type(e) == "table" and e.provider == "openai" then
@@ -1165,8 +1168,19 @@ return function(D)
 		}
 	end
 
+	local ensure_images = lib.lazy(function()
+		return require("provider-openai.images")(D, {
+			auth_mode = auth_mode,
+			merge_cfg_headers = merge_cfg_headers,
+			ensure_codex_models = ensure_codex_models,
+		})
+	end)
+
 	llm:register_provider({
 		compact = compact,
+		images = function(req)
+			return ensure_images()(req)
+		end,
 		warm_url = function()
 			return (cfg.base_url or "https://api.openai.com/v1")
 		end,
@@ -1233,9 +1247,7 @@ return function(D)
 				retry_after_ms = t.retry_after_ms,
 			}, 0)
 		end,
-		auth_mode = function()
-			return set_auth_mode(llm:active_credential("openai", { "OPENAI_API_KEY" }))
-		end,
+		auth_mode = auth_mode,
 		catalog_target = function()
 			if use_oauth() then
 				local o = oauth()
@@ -1260,33 +1272,9 @@ return function(D)
 		endpoint = openai_endpoint,
 		stream = stream,
 		errors = {
-			codes = {
-				usage_limit_reached = "usage_limit",
-				insufficient_quota = {
-					kind = "quota",
-					retryable = false,
-					hint = "quota exceeded — check your plan and billing",
-				},
-				usage_not_included = {
-					kind = "fatal",
-					retryable = false,
-					hint = "this model is not included in your plan",
-				},
-				cyber_policy = "refusal",
-				invalid_prompt = "fatal",
-				bio_policy = "fatal",
-			},
+			codes = M.ERRORS.provider_codes,
 			image_limit = M.ERRORS.image_limit,
-			map = function(raw)
-				if raw.api_type == "usage_limit_reached" or raw.api_code == "usage_limit_reached" then
-					local resets_at = tonumber(raw.resets_at)
-					local msg = "usage limit reached" .. (raw.plan_type and (" (" .. raw.plan_type .. " plan)") or "")
-					if resets_at then
-						msg = msg .. "; resets at " .. os.date("%Y-%m-%d %H:%M", resets_at)
-					end
-					return { kind = "usage_limit", retryable = false, message = msg }
-				end
-			end,
+			map = M.ERRORS.provider_map,
 		},
 		-- Offline fallback seeds keep only fields absent from the bundled models.dev snapshot (verbosity,
 		-- truncation, reasoning_summary, efforts, default_effort); names, windows, limits, modalities,
