@@ -1,0 +1,276 @@
+-- provider-openai-compat.presets: shipped data-tier provider presets.
+-- Each entry is registered through its target wire factory in provider-openai-compat.lua.
+
+local EFFORTS = { "low", "medium", "high" }
+
+local PRESETS = {
+	-- Offline fallback seeds keep only fields absent from the bundled models.dev snapshot
+	-- (effort lists, default_effort, effort_map, tool_update); names, limits, modalities,
+	-- reasoning flags and pricing are hydrated from preset/resources/models_dev.json.gz (MIT).
+	deepseek = {
+		label = "DeepSeek",
+		wire = "openai-responses",
+		dialect = "deepseek",
+		models_dev = "deepseek",
+		reasoning_toggle_off = true,
+		base_url = "https://api.deepseek.com",
+		api_key_env = "DEEPSEEK_API_KEY",
+		needs_reasoning_placeholder = true,
+		default_model = "deepseek-flash",
+		-- Pricing, limits, modalities and names come from models.dev (off-peak base rates).
+		-- Only deepseek-flash supports Responses API native deferred tool loading (`tool_update = "addition_only"`).
+		models = {
+			{
+				model_id = "deepseek-flash",
+				efforts = { "off", "low", "high", "max" },
+				default_effort = "high",
+				effort_map = { xhigh = "max" },
+				tool_update = "addition_only",
+			},
+			{
+				model_id = "deepseek-v4-pro",
+				efforts = { "off", "low", "high", "max" },
+				default_effort = "high",
+				effort_map = { xhigh = "max" },
+			},
+		},
+	},
+	kimi = {
+		label = "Kimi",
+		wire = "openai-chat",
+		dialect = "kimi",
+		models_dev = "moonshotai",
+		base_url = "https://api.moonshot.ai/v1",
+		api_key_env = "MOONSHOT_API_KEY",
+		max_tokens_key = "max_completion_tokens",
+		default_model = "kimi-k3.1-pro",
+		-- max_output kept at 131072 per Kimi K3 docs (models.dev mirrors full 1 MiB context,
+		-- which would leave 0 message budget for compaction).
+		models = {
+			{
+				model_id = "kimi-k3.1-pro",
+				max_output = 131072,
+				efforts = { "low", "high", "max" },
+				tool_update = "addition_only",
+			},
+			{
+				model_id = "kimi-k3",
+				max_output = 131072,
+				efforts = { "low", "high", "max" },
+				tool_update = "addition_only",
+			},
+		},
+	},
+	["kimi-cn"] = {
+		label = "Kimi (China)",
+		wire = "openai-chat",
+		dialect = "kimi",
+		models_dev = "moonshotai-cn",
+		base_url = "https://api.moonshot.cn/v1",
+		api_key_env = "MOONSHOT_API_KEY",
+		max_tokens_key = "max_completion_tokens",
+		default_model = "kimi-k3.1-pro",
+		models = {
+			{
+				model_id = "kimi-k3.1-pro",
+				max_output = 131072,
+				efforts = { "low", "high", "max" },
+				tool_update = "addition_only",
+			},
+			{
+				model_id = "kimi-k3",
+				max_output = 131072,
+				efforts = { "low", "high", "max" },
+				tool_update = "addition_only",
+			},
+		},
+	},
+	["kimi-code"] = {
+		label = "Kimi Code",
+		wire = "openai-chat",
+		dialect = "kimi",
+		models_dev = "kimi-code-plan-cn",
+		reasoning_toggle_off = true,
+		base_url = "https://api.kimi.com/coding/v1",
+		api_key_env = "KIMI_API_KEY",
+		max_tokens_key = "max_completion_tokens",
+		default_model = "kimi-for-coding",
+		models = {
+			{
+				model_id = "kimi-for-coding",
+				efforts = { "low", "high", "max" },
+				default_effort = "max",
+				tool_update = "addition_only",
+			},
+			{
+				model_id = "k3.2-flash",
+				efforts = { "low", "high", "max" },
+				default_effort = "high",
+				tool_update = "addition_only",
+			},
+			{
+				model_id = "k3.1-pro",
+				max_output = 131072,
+				efforts = { "low", "high", "max" },
+				default_effort = "high",
+				tool_update = "addition_only",
+			},
+			{
+				model_id = "k3",
+				max_output = 131072,
+				efforts = { "low", "high", "max" },
+				default_effort = "high",
+				tool_update = "addition_only",
+			},
+		},
+	},
+	["kimi-code-global"] = {
+		label = "Kimi Code (Global)",
+		wire = "openai-chat",
+		dialect = "kimi",
+		models_dev = "kimi-code-plan-global",
+		reasoning_toggle_off = true,
+		base_url = "https://api.kimi.ai/coding/v1",
+		api_key_env = "KIMI_API_KEY",
+		max_tokens_key = "max_completion_tokens",
+		default_model = "kimi-for-coding",
+		models = {
+			{
+				model_id = "kimi-for-coding",
+				efforts = { "low", "high", "max" },
+				default_effort = "max",
+				tool_update = "addition_only",
+			},
+			{
+				model_id = "k3.2-flash",
+				efforts = { "low", "high", "max" },
+				default_effort = "high",
+				tool_update = "addition_only",
+			},
+			{
+				model_id = "k3.1-pro",
+				max_output = 131072,
+				efforts = { "low", "high", "max" },
+				default_effort = "high",
+				tool_update = "addition_only",
+			},
+			{
+				model_id = "k3",
+				max_output = 131072,
+				efforts = { "low", "high", "max" },
+				default_effort = "high",
+				tool_update = "addition_only",
+			},
+		},
+	},
+	minimax = {
+		label = "MiniMax",
+		wire = "openai-chat",
+		models_dev = "minimax",
+		base_url = "https://api.minimax.io/v1",
+		api_key_env = "MINIMAX_API_KEY",
+		default_model = "MiniMax-M4",
+		models = {
+			{ model_id = "MiniMax-M4" },
+			{ model_id = "MiniMax-M3.1-Flash" },
+			{ model_id = "MiniMax-M3" },
+		},
+	},
+	["minimax-cn"] = {
+		label = "MiniMax (China)",
+		wire = "openai-chat",
+		models_dev = "minimax-cn",
+		base_url = "https://api.minimax.cn/v1",
+		api_key_env = "MINIMAX_API_KEY",
+		default_model = "MiniMax-M4",
+		models = {
+			{ model_id = "MiniMax-M4" },
+			{ model_id = "MiniMax-M3.1-Flash" },
+			{ model_id = "MiniMax-M3" },
+		},
+	},
+	zai = {
+		label = "Z.ai",
+		wire = "openai-chat",
+		dialect = "zai",
+		models_dev = "zai",
+		base_url = "https://api.z.ai/api/paas/v4",
+		api_key_env = "ZAI_API_KEY",
+		default_model = "glm-5.4",
+		models = {
+			{ model_id = "glm-5.4" },
+			{ model_id = "glm-5.3" },
+			{ model_id = "glm-5.3-flash" },
+			{ model_id = "glm-5.2" },
+		},
+	},
+	["zhipu-cn"] = {
+		label = "Zhipu GLM (China)",
+		wire = "openai-chat",
+		dialect = "zai",
+		models_dev = "zhipuai",
+		base_url = "https://open.bigmodel.cn/api/paas/v4",
+		api_key_env = "ZHIPU_API_KEY",
+		default_model = "glm-5.4",
+		models = {
+			{ model_id = "glm-5.4" },
+			{ model_id = "glm-5.3" },
+			{ model_id = "glm-5.3-flash" },
+			{ model_id = "glm-5.2" },
+		},
+	},
+	xai = {
+		label = "xAI",
+		wire = "openai-responses",
+		dialect = "xai",
+		models_dev = "xai",
+		base_url = "https://api.x.ai/v1",
+		api_key_env = "XAI_API_KEY",
+		supports_long_cache_retention = false,
+		default_model = "grok-4.7",
+		models = { { model_id = "grok-4.7" } },
+	},
+	openrouter = {
+		label = "OpenRouter",
+		wire = "openai-chat",
+		dialect = "openrouter",
+		models_dev = "openrouter",
+		base_url = "https://openrouter.ai/api/v1",
+		api_key_env = "OPENROUTER_API_KEY",
+		key_prefixes = { "sk-or-" },
+		effort_param = "openrouter",
+		default_model = "anthropic/claude-sonnet-5.6",
+		models = {
+			{
+				model_id = "anthropic/claude-sonnet-5.6",
+				efforts = EFFORTS,
+			},
+			{
+				model_id = "google/gemini-4-carbon",
+				efforts = EFFORTS,
+			},
+			{
+				model_id = "deepseek/deepseek-v4.1-flash",
+				efforts = { "off", "low", "high", "max" },
+				default_effort = "high",
+				effort_map = { xhigh = "max" },
+			},
+		},
+	},
+	ollama = {
+		label = "Ollama",
+		wire = "openai-chat",
+		base_url = "http://localhost:11434/v1",
+		no_key = true,
+		models = {},
+	},
+	lmstudio = {
+		label = "LM Studio",
+		wire = "openai-chat",
+		base_url = "http://localhost:1234/v1",
+		no_key = true,
+		models = {},
+	},
+}
+
+return PRESETS
