@@ -242,7 +242,7 @@ impl MareCmd {
             let tail = &self.init_tail;
             std::fs::write(
                 cfg.join("init.lua"),
-                format!("mare.setup {{ model = \"faux/echo\", logo = false, {setup} }}\n{tail}"),
+                format!("mare.setup {{ model = \"faux/echo\", logo = false, terminal_caps = {{ {{ caps = {{ screen_reader = false, prefers_reduced_motion = false }} }} }}, {setup} }}\n{tail}"),
             )
             .unwrap();
         }

@@ -32,6 +32,7 @@ mod keys;
 mod layout;
 mod matrix;
 mod mode_switch;
+mod motion_a11y;
 #[path = "onboarding_extras.rs"]
 mod onboarding_extras;
 mod overlays;

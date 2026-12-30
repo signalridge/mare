@@ -39,7 +39,7 @@
 ---@field prompt? string input prompt symbol
 ---@field prompt_history? "save"|"memory" prompt history for Up / Ctrl+R: "save" (also written to history.jsonl) | "memory" (this run only, nothing written); --no-session runs never write it
 ---@field providers? table<string, mare.ProviderOpts> providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, max_request_body_bytes, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields
----@field reduce_motion? boolean no spinner animation or other motion: static status text instead
+---@field reduce_motion? boolean no spinner animation or other motion: static status text instead (unset: on when the OS reports a screen reader or reduce-motion)
 ---@field shutdown_grace_ms? integer grace period (ms) for cooperative tasks during host shutdown before process-tree termination
 ---@field slow_callback_ms? number Lua callback busy-time threshold in ms for slow-callback warnings (default 1000 ms; /profile aggregates callbacks over 2 ms)
 ---@field slow_callback_record_ms? number Lua callback busy-time threshold in ms above which individual slow callbacks are recorded in /profile

@@ -64,10 +64,29 @@ return {
 			U.Editor:apply()
 		end
 		apply_prompt()
+		-- effective reduce_motion: the explicit option when set, otherwise what the OS reports
+		local function apply_reduce_motion(caps)
+			local o = mare.o or mare.config or {}
+			local reduced
+			if o.reduce_motion ~= nil then
+				reduced = o.reduce_motion == true
+			else
+				caps = caps or U.caps() or {}
+				reduced = caps.screen_reader == true or caps.prefers_reduced_motion == true
+			end
+			U.flag("reduce_motion", reduced)
+		end
+		apply_reduce_motion()
 		ctx:on("option/changed", function(ev)
 			if ev.name == "prompt" then
 				apply_prompt()
+			elseif ev.name == "reduce_motion" then
+				apply_reduce_motion()
 			end
+		end)
+		-- caps arrive after the first frame (and again when the OS accessibility answer comes in)
+		ctx:on("ui/caps-changed", function(caps)
+			apply_reduce_motion(caps)
 		end)
 
 		-- Transcript rendering (`ui.classify`, `ui.tool_nodes`, `ui.transcript`) loads lazily on

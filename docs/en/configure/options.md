@@ -40,7 +40,7 @@ Plugin options are set with `mare.plugin("name", { ... })`; `/config` shows ever
 | `prompt` | string | `"❯"` | input prompt symbol |
 | `prompt_history` | enum | `"save"` | prompt history for Up / Ctrl+R: "save" (also written to history.jsonl) \| "memory" (this run only, nothing written); --no-session runs never write it |
 | `providers` | table |  | providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, max_request_body_bytes, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields |
-| `reduce_motion` | boolean | `false` | no spinner animation or other motion: static status text instead |
+| `reduce_motion` | boolean |  | no spinner animation or other motion: static status text instead (unset: on when the OS reports a screen reader or reduce-motion) |
 | `shutdown_grace_ms` | integer | `4000` | grace period (ms) for cooperative tasks during host shutdown before process-tree termination |
 | `slow_callback_ms` | number | `1000` | Lua callback busy-time threshold in ms for slow-callback warnings (default 1000 ms; /profile aggregates callbacks over 2 ms) |
 | `slow_callback_record_ms` | number | `1000` | Lua callback busy-time threshold in ms above which individual slow callbacks are recorded in /profile |
