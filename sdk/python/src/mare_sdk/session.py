@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from typing import Any, Literal, Protocol
 
 from ._connection import CallbackContext, JsonRpcConnection
@@ -23,6 +23,7 @@ from ._protocol_gen import (
 )
 from ._turn_router import SessionTurnRouter
 from .errors import MareRpcError, TransportClosedError, UnsupportedError, attach_request_id
+from .registrations import HookHandler, Registration, ToolExposure, ToolHandler, ToolSideEffect
 from .turn import SessionEvent, TurnHandle
 
 ApprovalHandler = Callable[[ApprovalRequestParams, CallbackContext], Any]
@@ -113,6 +114,18 @@ class SessionHost(Protocol):
 
     def on_session_closed(self, session_id: str) -> None: ...
 
+    async def register_tool(self, **kwargs: Any) -> Registration: ...
+
+    async def register_hook(
+        self,
+        event: str,
+        handler: HookHandler,
+        *,
+        prepend: bool | None = None,
+        timeout_ms: int | float | None = None,
+        session: Any = None,
+    ) -> Registration: ...
+
 
 def _prompt_error(
     prompt_result: Mapping[str, Any], request_id: str
@@ -173,6 +186,61 @@ class Session:
         """Install or clear the approval handler for this session."""
         self._approval_handler = handler
         self._host.sync_capabilities()
+
+    async def tool(
+        self,
+        *,
+        name: str,
+        description: str,
+        parameters: Mapping[str, Any],
+        execute: ToolHandler,
+        side_effect: ToolSideEffect | None = None,
+        replace: bool | None = None,
+        idempotent: bool | None = None,
+        concurrency_safe: bool | None = None,
+        exposure: ToolExposure | None = None,
+        guidelines: Sequence[str] | None = None,
+        snippet: str | None = None,
+        timeout_ms: int | float | None = None,
+        max_progress_updates: int | None = None,
+    ) -> Registration:
+        """Register a host tool scoped to this session (`scope="session"`).
+
+        WARNING: Host tools execute in this Python process outside mare's sandbox.
+        """
+        return await self._host.register_tool(
+            name=name,
+            description=description,
+            parameters=parameters,
+            execute=execute,
+            side_effect=side_effect,
+            replace=replace,
+            idempotent=idempotent,
+            concurrency_safe=concurrency_safe,
+            exposure=exposure,
+            guidelines=guidelines,
+            snippet=snippet,
+            timeout_ms=timeout_ms,
+            session=self,
+            max_progress_updates=max_progress_updates,
+        )
+
+    async def hook(
+        self,
+        event: str,
+        handler: HookHandler,
+        *,
+        prepend: bool | None = None,
+        timeout_ms: int | float | None = None,
+    ) -> Registration:
+        """Subscribe a hook handler scoped to this session (`scope="session"`)."""
+        return await self._host.register_hook(
+            event,
+            handler,
+            prepend=prepend,
+            timeout_ms=timeout_ms,
+            session=self,
+        )
 
     def _dispatch_event(self, event: dict[str, Any]) -> None:
         self._router.handle_event(event)

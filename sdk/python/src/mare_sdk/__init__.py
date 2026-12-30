@@ -3,6 +3,7 @@
 from ._connection import CallbackContext
 from ._event_queue import DEFAULT_MAX_BUFFER_SIZE, LaggedEvent
 from ._events import EventsFilter
+from ._factories import connect, from_transport, spawn
 from ._protocol_gen import MARE_VERSION, PROTOCOL_VERSION
 from ._transport import (
     MAX_LINE_BYTES,
@@ -11,7 +12,23 @@ from ._transport import (
     Transport,
     TransportCloseInfo,
 )
-from .client import ClientInfo, ElicitationHandler, Mare, UiHandler, UiHandlers, from_transport, spawn
+from ._websocket import (
+    DEFAULT_MAX_WS_BUFFERED_BYTES,
+    DEFAULT_MAX_WS_MESSAGE_BYTES,
+    DEFAULT_WS_CONNECT_TIMEOUT_MS,
+    WebSocketAuthTransport,
+    WebSocketFactory,
+    WebSocketLike,
+    WebSocketTransport,
+    redact_token,
+)
+from .client import (
+    ClientInfo,
+    ElicitationHandler,
+    Mare,
+    UiHandler,
+    UiHandlers,
+)
 from .errors import (
     REJECTED_BEFORE_COMMIT_CODES,
     AbortError,
@@ -27,6 +44,24 @@ from .errors import (
     bound_error_message,
     is_rejected_before_commit,
 )
+from .registrations import (
+    DEFAULT_MAX_PROGRESS_UPDATES,
+    HookContext,
+    HookHandler,
+    HookStop,
+    ImageBlock,
+    Registration,
+    TextBlock,
+    ToolExecutionContext,
+    ToolExposure,
+    ToolHandler,
+    ToolResult,
+    ToolResultBlock,
+    ToolSideEffect,
+    is_hook_stop,
+    shape_hook_answer,
+    stop,
+)
 from .session import ApprovalHandler, Session, TurnResult
 from .turn import (
     SessionEvent,
@@ -40,6 +75,10 @@ from .turn import (
 
 __all__ = [
     "DEFAULT_MAX_BUFFER_SIZE",
+    "DEFAULT_MAX_PROGRESS_UPDATES",
+    "DEFAULT_MAX_WS_BUFFERED_BYTES",
+    "DEFAULT_MAX_WS_MESSAGE_BYTES",
+    "DEFAULT_WS_CONNECT_TIMEOUT_MS",
     "MARE_VERSION",
     "MAX_LINE_BYTES",
     "PROTOCOL_VERSION",
@@ -52,16 +91,28 @@ __all__ = [
     "ClientInfo",
     "ElicitationHandler",
     "EventsFilter",
+    "HookContext",
+    "HookHandler",
+    "HookStop",
+    "ImageBlock",
     "IncompatibleServerError",
     "LaggedEvent",
     "Mare",
     "MareError",
     "MareRpcError",
+    "Registration",
     "Session",
     "SessionEvent",
     "SnapshotEvent",
     "StdioLaunchOptions",
     "StdioTransport",
+    "TextBlock",
+    "ToolExecutionContext",
+    "ToolExposure",
+    "ToolHandler",
+    "ToolResult",
+    "ToolResultBlock",
+    "ToolSideEffect",
     "Transport",
     "TransportCloseInfo",
     "TransportClosedError",
@@ -72,12 +123,21 @@ __all__ = [
     "UiHandlers",
     "UnsupportedError",
     "UsageError",
+    "WebSocketAuthTransport",
+    "WebSocketFactory",
+    "WebSocketLike",
+    "WebSocketTransport",
     "attach_request_id",
     "bound_error_message",
+    "connect",
     "from_transport",
     "is_event",
+    "is_hook_stop",
     "is_lagged_event",
     "is_rejected_before_commit",
     "is_snapshot_event",
+    "redact_token",
+    "shape_hook_answer",
     "spawn",
+    "stop",
 ]

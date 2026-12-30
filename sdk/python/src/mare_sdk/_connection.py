@@ -261,7 +261,7 @@ class JsonRpcConnection:
             if not task.done():
                 task.cancel()
         if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.wait(tasks, timeout=0.5)
 
     def _on_message(self, line: str) -> None:
         self._queue.append(line)

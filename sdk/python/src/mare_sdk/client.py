@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import ssl as ssl_mod
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal, overload
@@ -54,12 +55,28 @@ from ._transport import (
     StdioTransport,
     Transport,
 )
+from ._websocket import (
+    DEFAULT_MAX_WS_BUFFERED_BYTES,
+    DEFAULT_MAX_WS_MESSAGE_BYTES,
+    DEFAULT_WS_CONNECT_TIMEOUT_MS,
+    WebSocketAuthTransport,
+    WebSocketFactory,
+    WebSocketTransport,
+)
 from .errors import (
     IncompatibleServerError,
     MareRpcError,
     UnsupportedError,
     UsageError,
     attach_request_id,
+)
+from .registrations import (
+    HookHandler,
+    Registration,
+    RegistrationRegistry,
+    ToolExposure,
+    ToolHandler,
+    ToolSideEffect,
 )
 from .session import ApprovalHandler, Session
 
@@ -123,6 +140,40 @@ class _SessionHostAdapter:
     def on_session_closed(self, session_id: str) -> None:
         self._client._handle_session_closed(session_id)
 
+    async def register_tool(self, **kwargs: Any) -> Registration:
+        return await self._client.tool(**kwargs)
+
+    async def register_hook(
+        self,
+        event: str,
+        handler: HookHandler,
+        *,
+        prepend: bool | None = None,
+        timeout_ms: int | float | None = None,
+        session: Any = None,
+    ) -> Registration:
+        return await self._client.hook(
+            event,
+            handler,
+            prepend=prepend,
+            timeout_ms=timeout_ms,
+            session=session,
+        )
+
+
+class _RegistrationHostAdapter:
+    def __init__(self, client: Mare) -> None:
+        self._client = client
+
+    def supports(self, method: str) -> bool:
+        return self._client.supports(method)
+
+    async def flush_capabilities(self) -> None:
+        await self._client._flush_capabilities()
+
+    def schedule_capability_sync(self) -> None:
+        self._client._schedule_capability_sync()
+
 
 class Mare:
     """Async client for `mare --rpc`."""
@@ -157,6 +208,7 @@ class Mare:
             approval_timeout_ms=approval_timeout_ms,
         )
         self._event_router = EventRouter(self.connection)
+        self._registrations = RegistrationRegistry(self.connection, _RegistrationHostAdapter(self))
         self._sessions: dict[str, Session] = {}
         self._host_adapter = _SessionHostAdapter(self)
         self._sent_capabilities: dict[str, bool] = {
@@ -224,6 +276,57 @@ class Mare:
                 shutdown_timeout_ms=shutdown_timeout_ms,
                 kill_timeout_ms=kill_timeout_ms,
             )
+        )
+        return await cls.from_transport(
+            transport,
+            events=events,
+            client_info=client_info,
+            callback_timeout_ms=callback_timeout_ms,
+            approval_timeout_ms=approval_timeout_ms,
+            shutdown_timeout_ms=shutdown_timeout_ms,
+            on_approval=on_approval,
+            on_elicitation=on_elicitation,
+            ui=ui,
+        )
+
+    @classmethod
+    async def connect(
+        cls,
+        *,
+        url: str,
+        token: str | None = None,
+        token_file: str | None = None,
+        socket_factory: WebSocketFactory | None = None,
+        connect_timeout_ms: int | float = DEFAULT_WS_CONNECT_TIMEOUT_MS,
+        max_message_bytes: int = DEFAULT_MAX_WS_MESSAGE_BYTES,
+        max_buffered_bytes: int = DEFAULT_MAX_WS_BUFFERED_BYTES,
+        headers: Mapping[str, str] | None = None,
+        auth_transport: WebSocketAuthTransport = "auto",
+        proxy: str | bool | None = None,
+        ssl: ssl_mod.SSLContext | bool | None = None,
+        events: EventsFilter | None = None,
+        client_info: ClientInfo | None = None,
+        callback_timeout_ms: int | None = None,
+        approval_timeout_ms: int | None = None,
+        shutdown_timeout_ms: int = DEFAULT_SHUTDOWN_TIMEOUT_MS,
+        on_approval: ApprovalHandler | None = None,
+        on_elicitation: ElicitationHandler | None = None,
+        ui: UiHandlers | None = None,
+    ) -> Mare:
+        """Connect to a running `mare --web` WebSocket RPC endpoint (`mare-sdk[ws]`)."""
+        transport = await WebSocketTransport.connect(
+            url=url,
+            token=token,
+            token_file=token_file,
+            socket_factory=socket_factory,
+            connect_timeout_ms=connect_timeout_ms,
+            shutdown_timeout_ms=shutdown_timeout_ms,
+            max_message_bytes=max_message_bytes,
+            max_buffered_bytes=max_buffered_bytes,
+            headers=headers,
+            auth_transport=auth_transport,
+            proxy=proxy,
+            ssl=ssl,
         )
         return await cls.from_transport(
             transport,
@@ -380,6 +483,63 @@ class Mare:
                 merged[key] = value
         self._apply_ui_handlers(merged)
         self._schedule_capability_sync()
+
+    async def tool(
+        self,
+        *,
+        name: str,
+        description: str,
+        parameters: Mapping[str, Any],
+        execute: ToolHandler,
+        side_effect: ToolSideEffect | None = None,
+        replace: bool | None = None,
+        idempotent: bool | None = None,
+        concurrency_safe: bool | None = None,
+        exposure: ToolExposure | None = None,
+        guidelines: Sequence[str] | None = None,
+        snippet: str | None = None,
+        timeout_ms: int | float | None = None,
+        session: Session | None = None,
+        max_progress_updates: int | None = None,
+    ) -> Registration:
+        """Register a host tool (`scope="all"` unless `session` is passed).
+
+        WARNING: Host tools execute in this Python process outside mare's sandbox.
+        """
+        return await self._registrations.register_tool(
+            name=name,
+            description=description,
+            parameters=parameters,
+            execute=execute,
+            side_effect=side_effect,
+            replace=replace,
+            idempotent=idempotent,
+            concurrency_safe=concurrency_safe,
+            exposure=exposure,
+            guidelines=guidelines,
+            snippet=snippet,
+            timeout_ms=timeout_ms,
+            session=session,
+            max_progress_updates=max_progress_updates,
+        )
+
+    async def hook(
+        self,
+        event: str,
+        handler: HookHandler,
+        *,
+        prepend: bool | None = None,
+        timeout_ms: int | float | None = None,
+        session: Session | None = None,
+    ) -> Registration:
+        """Subscribe a hook handler shaped from the runtime `mode` supplied by mare."""
+        return await self._registrations.register_hook(
+            event,
+            handler,
+            prepend=prepend,
+            timeout_ms=timeout_ms,
+            session=session,
+        )
 
     async def fork_session(
         self,
@@ -571,7 +731,7 @@ class Mare:
         if not has_approval:
             has_approval = any(s.approval_handler is not None for s in self._sessions.values())
         return {
-            "callbacks": False,
+            "callbacks": self._registrations.wants_callbacks,
             "ui": bool(self._ui_handlers),
             "approvals": has_approval,
             "elicitation": self._elicitation_handler is not None,
@@ -648,6 +808,7 @@ class Mare:
     def _handle_session_closed(self, session_id: str) -> None:
         self._sessions.pop(session_id, None)
         self._event_router.unregister(session_id)
+        self._registrations.on_session_closed(session_id)
         self._schedule_capability_sync()
 
     async def _sync_capabilities_for_approval(self, has_approval: bool) -> None:
@@ -723,83 +884,10 @@ class Mare:
             self._pending_capability_task.cancel()
             await asyncio.gather(self._pending_capability_task, return_exceptions=True)
         sessions = list(self._sessions.values())
+        await self._registrations.dispose()
         await self.connection.dispose()
         for session in sessions:
             await session._drain_bg_tasks()
         self._event_router.dispose()
         self._sessions.clear()
         await self._transport.close()
-
-
-async def spawn(
-    *,
-    mare_bin: str | None = None,
-    cwd: str | None = None,
-    home: str | None = None,
-    env: Mapping[str, str] | None = None,
-    args: Sequence[str] | None = None,
-    model: str | None = None,
-    permission: str | None = None,
-    approval_policy: str | None = None,
-    trust: bool | None = None,
-    persist: bool | None = None,
-    set_options: Mapping[str, str] | None = None,
-    events: EventsFilter | None = None,
-    client_info: ClientInfo | None = None,
-    callback_timeout_ms: int | None = None,
-    approval_timeout_ms: int | None = None,
-    shutdown_timeout_ms: int = DEFAULT_SHUTDOWN_TIMEOUT_MS,
-    kill_timeout_ms: int = DEFAULT_KILL_TIMEOUT_MS,
-    on_approval: ApprovalHandler | None = None,
-    on_elicitation: ElicitationHandler | None = None,
-    ui: UiHandlers | None = None,
-) -> Mare:
-    """Convenience wrapper for `Mare.spawn(...)`."""
-    return await Mare.spawn(
-        mare_bin=mare_bin,
-        cwd=cwd,
-        home=home,
-        env=env,
-        args=args,
-        model=model,
-        permission=permission,
-        approval_policy=approval_policy,
-        trust=trust,
-        persist=persist,
-        set_options=set_options,
-        events=events,
-        client_info=client_info,
-        callback_timeout_ms=callback_timeout_ms,
-        approval_timeout_ms=approval_timeout_ms,
-        shutdown_timeout_ms=shutdown_timeout_ms,
-        kill_timeout_ms=kill_timeout_ms,
-        on_approval=on_approval,
-        on_elicitation=on_elicitation,
-        ui=ui,
-    )
-
-
-async def from_transport(
-    transport: Transport,
-    *,
-    events: EventsFilter | None = None,
-    client_info: ClientInfo | None = None,
-    callback_timeout_ms: int | None = None,
-    approval_timeout_ms: int | None = None,
-    shutdown_timeout_ms: int = DEFAULT_SHUTDOWN_TIMEOUT_MS,
-    on_approval: ApprovalHandler | None = None,
-    on_elicitation: ElicitationHandler | None = None,
-    ui: UiHandlers | None = None,
-) -> Mare:
-    """Convenience wrapper for `Mare.from_transport(...)`."""
-    return await Mare.from_transport(
-        transport,
-        events=events,
-        client_info=client_info,
-        callback_timeout_ms=callback_timeout_ms,
-        approval_timeout_ms=approval_timeout_ms,
-        shutdown_timeout_ms=shutdown_timeout_ms,
-        on_approval=on_approval,
-        on_elicitation=on_elicitation,
-        ui=ui,
-    )
