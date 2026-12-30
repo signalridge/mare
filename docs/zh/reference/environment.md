@@ -36,6 +36,7 @@ mare 在所有平台（包括 Windows 和 macOS）上都使用 XDG 风格的位�
 | `MARE_TRUST_DEFAULT` | 没有任何记录时的默认项目信任：`ask`、`trust` 或 `distrust`（也接受 `always` 和 `never`）。 |
 | `MARE_WATCHDOG_MS` | 从不 yield 的 Lua 代码的单个回调时间限制，单位为毫秒。默认 10000。看门狗在 `init.lua` 之前启动，所以只能在这里或用 `--set watchdog_ms=...` 设置。 |
 | `MARE_LUA_MEMORY_MB` | Lua 虚拟机的内存上限（单位 MiB）。Lua 虚拟机在 `init.lua` 之前创建，所以只能在这里或用 `--set lua_memory_mb=...` 设置。 |
+| `MARE_DETACHABLE` | 设为 `1` 时，交互式会话在自己的进程中运行，终端关闭后继续运行（见[可分离的会话](../use/background.md)）。会话在 `init.lua` 之前启动，所以只能在这里或用 `--set detachable=true` 设置。 |
 | `MARE_APPROVAL_POLICY` | 覆盖 `approvals` 插件的 `policy` 审批策略（`ask`、`never`、`untrusted` 或细粒度 JSON）。 |
 | `MARE_APPROVAL_RECONNECT_GRACE_MS` | 应答连接的传输断开后，待处理的审批或 UI 请求等待 RPC 客户端重新接入的时长（毫秒，见 [RPC](../integrate/rpc.md)）。默认 5000；`0` 关闭等待；不是整数的值按默认值处理。 |
 | `MARE_WEB_SEARCH_PROVIDER`、`MARE_WEB_FETCH_PROVIDER` | 覆盖 `web` 插件的 `search_provider` 与 `fetch_provider` 选项。 |
@@ -162,6 +163,9 @@ mare.plugin("tools", {
 | `MARE_SESSION_ID` | 会话 id。 |
 | `MARE_SESSION_MODEL`、`MARE_SESSION_EFFORT` | 当前的模型引用和强度。它们命名为 `MARE_SESSION_*`，这样嵌套的 mare 不会把它们当作配置读取。 |
 | `MARE_PEER_SOCKET` | 本会话的对等套接字（如果有）。`mare peer send` 会使用它。 |
+| `MARE_DETACHED_PID` | 命令所在的[可分离会话](../use/background.md)的进程 id。`mare bg attach` 据此拒绝在会话内部接入该会话自己。 |
+
+可分离的会话启动时使用 `MARE_DETACH_WORKER`，它仅供 mare 内部使用，请不要设置。
 
 `status` 插件的命令（见[服务与事件](../extend/services-and-events.md)）还会收到 `MARE_STATE`、`MARE_MESSAGE`、`MARE_SESSION_ID`、`MARE_SESSION_PATH`、`MARE_CWD`、`MARE_SESSION_MODEL` 和 `MARE_PEER_SOCKET`。
 
