@@ -156,23 +156,56 @@ where
     StubServer { port, stop, handle: Some(handle) }
 }
 
+fn extract_value_text(val: Option<&Value>) -> String {
+    match val {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(arr)) => {
+            arr.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")
+        }
+        _ => String::new(),
+    }
+}
+
+fn item_text(item: &Value) -> String {
+    let from_content = extract_value_text(item.get("content"));
+    if !from_content.is_empty() { from_content } else { extract_value_text(item.get("output")) }
+}
+
 fn input_text(req: &Value) -> String {
     req.get("input")
         .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .map(|m| match m.get("content") {
-                    Some(Value::String(s)) => s.clone(),
-                    Some(Value::Array(arr)) => {
-                        arr.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")
-                    }
-                    _ => String::new(),
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
+        .map(|items| items.iter().map(item_text).collect::<Vec<_>>().join("\n"))
         .unwrap_or_default()
+}
+
+fn started_job_id(req: &Value) -> Option<String> {
+    let items = req.get("input").and_then(Value::as_array)?;
+    for item in items {
+        if item.get("type").and_then(Value::as_str) == Some("function_call_output") {
+            let out = item_text(item);
+            if let Some(rest) = out.split("Started background job ").nth(1) {
+                let id = rest.split(['.', ' ', '\n']).next().unwrap_or("");
+                if !id.is_empty() {
+                    return Some(id.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_job_completion_notice(req: &Value) -> bool {
+    let Some(last) = req.get("input").and_then(Value::as_array).and_then(|items| items.last()) else {
+        return false;
+    };
+    if last.get("type").and_then(Value::as_str) == Some("function_call_output") {
+        return false;
+    }
+    let text = item_text(last);
+    match started_job_id(req) {
+        Some(id) => text.contains(&format!("[background job {id} finished:")),
+        None => text.contains("[background job ") && text.contains(" finished:"),
+    }
 }
 
 fn last_is_tool_output(req: &Value) -> bool {
@@ -321,14 +354,15 @@ async fn read_only_subagent_wake_reaches_local_http_provider_and_saves_end_recor
 async fn read_only_background_job_wake_reaches_local_http_provider() {
     local(async {
         let env = TestEnv::new().await;
-        let flag_file = env.cwd.join("job_go.flag");
-        let flag_str = flag_file.to_string_lossy().to_string();
-        let flag_cmd = flag_str.clone();
+        // Use a relative flag filename (matching background_jobs.rs) so POSIX paths work under
+        // Git Bash on Windows as well as on Linux and macOS.
+        let flag_name = "job_go.flag";
+        let flag_file = env.cwd.join(flag_name);
         let server = start_stub(move |req| {
-            let txt = input_text(req);
-            if txt.contains("JOB_DONE_MARKER") {
+            if is_job_completion_notice(req) {
                 return (Some("PARENT_ANSWERED_JOB".into()), vec![], 60, 8);
             }
+            let txt = input_text(req);
             if last_is_tool_output(req) {
                 return (Some("Job started.".into()), vec![], 40, 4);
             }
@@ -338,7 +372,7 @@ async fn read_only_background_job_wake_reaches_local_http_provider() {
                     vec![(
                         "bash".into(),
                         json!({
-                            "command": format!("while [ ! -f '{}' ]; do sleep 0.05; done; echo JOB_DONE_MARKER", flag_cmd),
+                            "command": format!("while [ ! -f {flag_name} ]; do sleep 0.05; done; echo JOB_DONE_MARKER"),
                             "run_in_background": true,
                             "description": "marker job",
                         }),
@@ -353,7 +387,7 @@ async fn read_only_background_job_wake_reaches_local_http_provider() {
         write_stub_provider_init(&env, server.port, "read-only");
         let h = env.host().builtins(&["jobs"]).user_config(true).build().await;
         expose(&h);
-        global(&h, "FLAG_FILE", flag_str);
+        global(&h, "FLAG_FILE", flag_file.to_string_lossy().to_string());
 
         let report_raw: String = eval(
             &h,
@@ -396,6 +430,33 @@ async fn read_only_background_job_wake_reaches_local_http_provider() {
                     end
                 end
                 local job_list = J:list().data or {{}}
+                local job_id = job_list[1] and job_list[1].job_id or nil
+                local function find_job_notice(msgs)
+                    for _, m in ipairs(msgs or {{}}) do
+                        if m.notification then
+                            local text = ""
+                            if type(m.content) == "string" then
+                                text = m.content
+                            elseif type(m.content) == "table" then
+                                local parts = {{}}
+                                for _, b in ipairs(m.content) do
+                                    if type(b) == "table" and type(b.text) == "string" then
+                                        parts[#parts + 1] = b.text
+                                    end
+                                end
+                                text = table.concat(parts, "\n")
+                            end
+                            if
+                                (job_id and text:find("[background job " .. job_id .. " finished:", 1, true))
+                                or (not job_id and text:find("[background job ", 1, true) and text:find(" finished:", 1, true))
+                            then
+                                return text
+                            end
+                        end
+                    end
+                    return nil
+                end
+                local first_notice = find_job_notice(first.messages)
                 if not bash_result or bash_result.is_error or #job_list == 0 then
                     unsub_approve()
                     unsub_start()
@@ -405,6 +466,9 @@ async fn read_only_background_job_wake_reaches_local_http_provider() {
                         approvals = approvals,
                         bash_result = bash_result,
                         job_count = #job_list,
+                        job_id = job_id or "",
+                        first_turn_saw_notice = first_notice ~= nil,
+                        job_notice = first_notice or "",
                         wake_count = #wake_turns,
                         wake_status = "not_started",
                         wake_text = "",
@@ -422,6 +486,7 @@ async fn read_only_background_job_wake_reaches_local_http_provider() {
                 while mare.task.clock() < deadline and not wake_done do
                     mare.task.sleep(20)
                 end
+                local job_notice = first_notice or find_job_notice(A:list_messages().data) or ""
                 unsub_approve()
                 unsub_start()
                 unsub_end()
@@ -430,6 +495,9 @@ async fn read_only_background_job_wake_reaches_local_http_provider() {
                     approvals = approvals,
                     bash_result = bash_result,
                     job_count = #job_list,
+                    job_id = job_id or "",
+                    first_turn_saw_notice = first_notice ~= nil,
+                    job_notice = job_notice,
                     wake_count = #wake_turns,
                     wake_status = wake_done and wake_done.status or "missing",
                     wake_text = wake_done and wake_done.text or "",
@@ -451,10 +519,18 @@ async fn read_only_background_job_wake_reaches_local_http_provider() {
             report["job_count"].as_u64().unwrap_or(0) >= 1,
             "background job must be started before waiting for wake: {report}"
         );
+        assert_eq!(
+            report["first_turn_saw_notice"], false,
+            "background job completion notice joined the first turn before it went idle: {report}"
+        );
         assert_eq!(report["wake_error"], "", "woken turn must not fail with sandbox denial: {report}");
         assert_eq!(report["wake_count"], 1, "{report}");
         assert_eq!(report["wake_status"], "completed", "{report}");
         assert_eq!(report["wake_text"], "PARENT_ANSWERED_JOB", "{report}");
+        assert!(
+            !report["job_notice"].as_str().unwrap_or("").is_empty(),
+            "job completion notice text must be recorded: {report}"
+        );
     })
     .await;
 }
