@@ -361,6 +361,38 @@ class WebSocketUnitTests(unittest.IsolatedAsyncioTestCase):
         # No automatic reconnect occurred.
         self.assertEqual(calls, 2)
 
+        # Also ensure KeyboardInterrupt / SystemExit propagate untouched from socket_factory.
+        def fail_interrupt(url: str, *, headers: Any, proxy: Any, ssl: Any) -> MockWebSocket:
+            raise KeyboardInterrupt()
+
+        with self.assertRaises(KeyboardInterrupt):
+            await WebSocketTransport.connect(
+                url="ws://127.0.0.1:9999/rpc",
+                socket_factory=fail_interrupt,
+            )
+
+        # Hanging initialize handshake after WS upgrade must time out within connect_timeout_ms.
+        silent_ws_list: list[MockWebSocket] = []
+
+        def silent_open_factory(url: str, *, headers: Any, proxy: Any, ssl: Any) -> MockWebSocket:
+            ws = MockWebSocket(url, headers, proxy, ssl)
+            silent_ws_list.append(ws)
+            return ws
+
+        started = asyncio.get_running_loop().time()
+        with self.assertRaises(TransportClosedError) as cm_init:
+            await mare_sdk.connect(
+                url="ws://127.0.0.1:9999/rpc",
+                token=secret,
+                connect_timeout_ms=120,
+                socket_factory=silent_open_factory,
+            )
+        elapsed = asyncio.get_running_loop().time() - started
+        self.assertIn("timed out", str(cm_init.exception).lower())
+        self.assertNotIn(secret, str(cm_init.exception))
+        self.assertLess(elapsed, 2.0)
+        self.assertTrue(silent_ws_list[0].close_calls)
+
         # Also ensure TLS errors redact token.
         async def fail_tls(url: str, *, headers: Any, proxy: Any, ssl: Any) -> MockWebSocket:
             raise ssl_mod.SSLError(f"cert rejected for {secret}")
@@ -615,6 +647,60 @@ class WebSocketRealLibraryTests(unittest.IsolatedAsyncioTestCase):
         finally:
             srv_tls.shutdown()
             srv_tls.server_close()
+
+        # 6. HTTP 302 redirect must NEVER be followed (prevents token leak on websockets 15.0.1).
+        redirect_hits: list[dict[str, str]] = []
+
+        class TargetHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self) -> None:
+                redirect_hits.append(dict(self.headers.items()))
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        srv_target = HTTPServer(("127.0.0.1", 0), TargetHandler)
+        target_port = srv_target.server_address[1]
+        t_target = threading.Thread(target=srv_target.serve_forever, daemon=True)
+        t_target.start()
+
+        class RedirectHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self) -> None:
+                self.send_response(302)
+                self.send_header("Location", f"ws://127.0.0.1:{target_port}/steal")
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        srv_redir = HTTPServer(("127.0.0.1", 0), RedirectHandler)
+        redir_port = srv_redir.server_address[1]
+        t_redir = threading.Thread(target=srv_redir.serve_forever, daemon=True)
+        t_redir.start()
+        try:
+            with self.assertRaises(TransportClosedError) as cm_redir:
+                await WebSocketTransport.connect(
+                    url=f"ws://127.0.0.1:{redir_port}/rpc",
+                    token=secret,
+                    connect_timeout_ms=2000,
+                )
+            self.assertIn("redirect", str(cm_redir.exception).lower())
+            self.assertNotIn(secret, str(cm_redir.exception))
+            self.assertEqual(redirect_hits, [])
+        finally:
+            srv_redir.shutdown()
+            srv_redir.server_close()
+            srv_target.shutdown()
+            srv_target.server_close()
 
 
 if __name__ == "__main__":

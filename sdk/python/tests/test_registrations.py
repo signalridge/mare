@@ -225,6 +225,32 @@ class HostToolsTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.02)
             self.assertEqual(len(updates), 3)
 
+            # Progress must snapshot mutable dicts/lists when called.
+            snapshot_payload = {"step": "initial"}
+
+            def mutating_progress(_args: dict[str, Any], ctx: mare_sdk.ToolExecutionContext) -> str:
+                ctx.progress(snapshot_payload)
+                snapshot_payload["step"] = "mutated-after-call"
+                return "snap-ok"
+
+            snap_reg = await mare.tool(
+                name="snap_tool",
+                description="Mutates progress dict after call",
+                parameters={"type": "object"},
+                execute=mutating_progress,
+            )
+            before_count = len(updates)
+            _, snap_fut = server.send_callback(
+                "callback.call",
+                {
+                    "registration_id": snap_reg.id,
+                    "callback": "execute",
+                    "arguments": {"args": {}},
+                },
+            )
+            self.assertEqual((await snap_fut)["result"], "snap-ok")
+            self.assertEqual(updates[before_count]["partial"], {"step": "initial"})
+
             # Error bounding and user TimeoutError treated as normal tool error.
             async def boom(_args: dict[str, Any], _ctx: mare_sdk.ToolExecutionContext) -> str:
                 raise RuntimeError("boom-" + "x" * 900)
@@ -247,6 +273,31 @@ class HostToolsTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(payload["is_error"])
             self.assertLessEqual(len(payload["content"]), 512)
             self.assertNotIn("Traceback", payload["content"])
+
+            async def bad_stop(_args: dict[str, Any], _ctx: mare_sdk.ToolExecutionContext) -> str:
+                raise RuntimeError("unused")
+
+            def sync_stop_iter(_args: dict[str, Any], _ctx: mare_sdk.ToolExecutionContext) -> str:
+                return str(next(iter([])))
+
+            stop_reg = await mare.tool(
+                name="stop_iter_tool",
+                description="Raises StopIteration",
+                parameters={"type": "object"},
+                execute=sync_stop_iter,
+            )
+            _, stop_fut = server.send_callback(
+                "callback.call",
+                {
+                    "registration_id": stop_reg.id,
+                    "callback": "execute",
+                    "arguments": {"args": {}},
+                },
+            )
+            stop_payload = (await asyncio.wait_for(stop_fut, timeout=2.0))["result"]
+            self.assertTrue(stop_payload["is_error"])
+            self.assertIn("StopIteration", stop_payload["content"])
+            del bad_stop
 
             async def user_timeout(_args: dict[str, Any], _ctx: mare_sdk.ToolExecutionContext) -> str:
                 raise TimeoutError("upstream HTTP timed out")
