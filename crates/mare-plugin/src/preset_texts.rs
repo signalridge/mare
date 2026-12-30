@@ -161,6 +161,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         "mare_lib/context_overflow.lua",
         "mare_lib/dsml_strip.lua",
         "mare_lib/native_of.lua",
+        "mare_lib/reload_report.lua",
         "mare_lib/repair_tool_order.lua",
         "mare_lib/schema_sanitize.lua",
         "mare_lib/table_revision.lua",
