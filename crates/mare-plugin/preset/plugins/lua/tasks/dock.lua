@@ -313,11 +313,11 @@ return function(ctx, _cfg, store, view, svc)
 		elseif t.status == "interrupted" then
 			detail = T("interrupted · stopping")
 		elseif t.waiting then
-			detail = t.waiting_reason or T("Waiting for approval")
+			detail = fmt.waiting_text(t)
 		elseif t.phase then
-			detail = t.phase .. (t.last_action and (" · " .. t.last_action) or "")
+			detail = t.phase .. (t.last_action and (" · " .. fmt.last_action(t.last_action)) or "")
 		elseif t.last_action then
-			detail = t.last_action
+			detail = fmt.last_action(t.last_action)
 		elseif t.description and t.description ~= t.label then
 			detail = t.description
 		end

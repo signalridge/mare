@@ -140,7 +140,7 @@ return function(ctx, store, svc)
 			sym, hl = "●", "MareAccent"
 		end
 		local status_word = task._cancelling and T("cancelling")
-			or (task.waiting and (task.waiting_reason or T("waiting for approval")) or fmt.status_word(task.status))
+			or (task.waiting and fmt.waiting_text(task, true) or fmt.status_word(task.status))
 		local spans = {
 			ui.Span(" " .. sym .. " "):hl(hl),
 			ui.Span(task.label or task.id):hl("MareTitle"),
@@ -289,7 +289,8 @@ return function(ctx, store, svc)
 						ui.Span("  " .. fmt.status_word(child.status)):hl("MareDim"),
 					}
 					if child.last_action then
-						line[#line + 1] = ui.Span(" · " .. tostring(child.last_action)):hl("MareMuted")
+						line[#line + 1] = ui.Span(" · " .. tostring(fmt.last_action(child.last_action)))
+							:hl("MareMuted")
 					end
 					items[#items + 1] = ui.Line(line)
 				end

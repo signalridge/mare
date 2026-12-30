@@ -50,4 +50,29 @@ function M.status_word(status)
 	return tostring(status)
 end
 
+function M.waiting_text(t, lower)
+	local place = t._waiting_place
+	if place ~= nil then
+		if place == 0 then
+			return lower and T("waiting for approval") or T("Waiting for approval")
+		end
+		return lower and T("waiting for approval (#{place})", { place = place })
+			or T("Waiting for approval (#{place})", { place = place })
+	end
+	if t.waiting_reason == "Waiting for approval" then
+		return lower and T("waiting for approval") or T("Waiting for approval")
+	end
+	if t.waiting_reason then
+		return t.waiting_reason
+	end
+	return lower and T("waiting for approval") or T("Waiting for approval")
+end
+
+function M.last_action(action)
+	if action == "thinking" then
+		return T("thinking")
+	end
+	return action
+end
+
 return M

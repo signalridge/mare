@@ -21,5 +21,5 @@ return {
 	["sub-agent"] = "子代理",
 	["this rule: {rule}"] = "此规则：{rule}",
 	["{decision} {what}"] = "{decision}：{what}",
-	["{key} for agents"] = "{key} 查看代理",
+	["{key} for agents"] = "{key} 查看智能体",
 }

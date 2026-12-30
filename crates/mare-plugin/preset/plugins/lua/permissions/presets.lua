@@ -467,12 +467,35 @@ return function(D)
 		return norm, "config"
 	end
 
+	local function format_error_ui(err)
+		local msg = tostring(err)
+		local name, presets = msg:match("^unknown preset: (.-) %((.+)%)$")
+		if name and presets then
+			return T("unknown preset: {name} ({presets})", { name = name, presets = presets })
+		end
+		local ceiling = msg:match("^a sub%-agent can't widen permissions beyond (.+)$")
+		if ceiling then
+			return T("a sub-agent can't widen permissions beyond {ceiling}", { ceiling = ceiling })
+		end
+		if msg == "full access needs a confirmation the first time" then
+			return T("full access needs a confirmation the first time")
+		elseif msg == "full access needs a confirmation in an untrusted folder" then
+			return T("full access needs a confirmation in an untrusted folder")
+		end
+		local sb_err = msg:match("^permission sandbox could not be restored: (.+)$")
+		if sb_err then
+			return T("permission sandbox could not be restored: {err}", { err = sb_err })
+		end
+		return msg
+	end
+
 	return {
 		RANK = RANK,
 		LEVEL = LEVEL,
 		LABEL = LABEL,
 		DESC = DESC,
 		desc_ui = desc_ui,
+		format_error_ui = format_error_ui,
 		PRESETS = PRESETS,
 		LIKE = LIKE,
 		win_default = win_default,

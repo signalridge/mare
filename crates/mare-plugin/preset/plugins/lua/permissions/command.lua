@@ -50,7 +50,7 @@ return function(D)
 		if i and (PRESETS[i] ~= P.preset or not P.sandbox_ready) then
 			local ok, err = set_preset(PRESETS[i], { source = "user", confirm = true })
 			if not ok and err ~= "cancelled" then
-				mare.ui.notify(T("permission: {err}", { err = lib.sanitize_label(err) }), "warning")
+				mare.ui.notify(T("permission: {err}", { err = lib.sanitize_label(Pr.format_error_ui(err)) }), "warning")
 			end
 		end
 	end
@@ -69,7 +69,10 @@ return function(D)
 			end
 			local ok, err = set_preset(next_preset, { source = "user", confirm = true })
 			if not ok and err ~= "cancelled" then
-				mare.ui.notify(T("permission: {err}", { err = require("mare_lib").sanitize_label(err) }), "warning")
+				mare.ui.notify(
+					T("permission: {err}", { err = require("mare_lib").sanitize_label(Pr.format_error_ui(err)) }),
+					"warning"
+				)
 			end
 		end)
 	end, {
@@ -281,7 +284,9 @@ return function(D)
 					local ok, err = set_preset(args, { source = "user", confirm = true })
 					if not ok then
 						mare.ui.notify(
-							T("permission: {err}", { err = require("mare_lib").sanitize_label(err) }),
+							T("permission: {err}", {
+								err = require("mare_lib").sanitize_label(Pr.format_error_ui(err)),
+							}),
 							"warning"
 						)
 					end
@@ -296,7 +301,10 @@ return function(D)
 			run = function()
 				local ok, err = set_preset("full-access", { source = "user", confirm = true })
 				if not ok and err ~= "cancelled" then
-					mare.ui.notify(T("permission: {err}", { err = require("mare_lib").sanitize_label(err) }), "warning")
+					mare.ui.notify(
+						T("permission: {err}", { err = require("mare_lib").sanitize_label(Pr.format_error_ui(err)) }),
+						"warning"
+					)
 				end
 			end,
 		})

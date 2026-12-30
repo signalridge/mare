@@ -11,6 +11,6 @@ return {
 	["Then restart mare. Status per provider:"] = "然后重启 mare。各提供方状态：",
 	["Use an environment variable or a command"] = "使用环境变量或命令",
 	["Welcome to mare — pick a provider to log in"] = "欢迎使用 mare — 请选择要登录的提供方",
-	["no login stored"] = "不保存登录信息",
+	["no login stored"] = "无需保存登录信息",
 	["reload failed"] = "重载失败",
 }

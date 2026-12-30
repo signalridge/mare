@@ -20,7 +20,7 @@ return function(D)
 			word = T("stopped")
 		end
 		if job.stop_unconfirmed then
-			return T("{status}, stop unconfirmed", { status = word })
+			return T("{status}, stop_unconfirmed", { status = word })
 		end
 		if job.exit_code ~= nil and s ~= "running" then
 			return T("{status} (exit {code})", { status = word, code = job.exit_code })
@@ -61,7 +61,7 @@ return function(D)
 					end
 					local prefix = #list == 1 and T("  ⏵ {count} background job: ", { count = #list })
 						or T("  ⏵ {count} background jobs: ", { count = #list })
-					local reserve = math.max(30, mare.text.width(prefix) + 7)
+					local reserve = (mare.i18n.locale() == "en") and 30 or math.max(30, mare.text.width(prefix) + 7)
 					return ui.Line({
 						ui.Span(prefix):hl("MareAccent"),
 						ui.Span(mare.text.trunc_width(table.concat(names, " · "), math.max(10, width - reserve)))

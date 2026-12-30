@@ -11,6 +11,6 @@ return {
 	["Then restart mare. Status per provider:"] = "その後 mare を再起動してください。プロバイダーごとの状態:",
 	["Use an environment variable or a command"] = "環境変数またはコマンドを使う",
 	["Welcome to mare — pick a provider to log in"] = "mare へようこそ — ログインするプロバイダーを選んでください",
-	["no login stored"] = "ログイン情報を保存しません",
+	["no login stored"] = "ログイン情報の保存は不要",
 	["reload failed"] = "リロードに失敗しました",
 }

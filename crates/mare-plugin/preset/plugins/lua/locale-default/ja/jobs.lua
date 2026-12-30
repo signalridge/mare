@@ -16,5 +16,5 @@ return {
 	["stopped: {reason}"] = "停止: {reason}",
 	["{status} (exit {code})"] = "{status}（終了コード {code}）",
 	["{status} (signal {signal})"] = "{status}（シグナル {signal}）",
-	["{status}, stop unconfirmed"] = "{status}（停止未確認）",
+	["{status}, stop_unconfirmed"] = "{status}（停止未確認）",
 }

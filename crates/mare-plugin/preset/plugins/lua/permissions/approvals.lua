@@ -398,7 +398,7 @@ return function(D)
 				if choice == 1 then
 					local switched, err = D.presets.set_preset(target, { source = "user", confirm = true })
 					if not switched and err ~= "cancelled" then
-						mare.ui.notify(T("permission: {err}", { err = tostring(err) }), "warning")
+						mare.ui.notify(T("permission: {err}", { err = D.presets.format_error_ui(err) }), "warning")
 					end
 				elseif choice == 3 then
 					D.lib.save_state(ctx, SNOOZE_KEY, os.time() + SNOOZE_SECONDS, true)
