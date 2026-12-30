@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { JsonRpcConnection } from "./connection.js";
+import { JsonRpcConnection, type CallbackContext } from "./connection.js";
 import {
   IncompatibleServerError,
   MareRpcError,
@@ -18,12 +18,30 @@ import {
   type InitializeParams,
   type InitializeResult,
   type MareLiveSession,
+  type McpElicitationParams,
+  type McpElicitationResult,
   type Methods,
   type Notifications,
   type ServerInfo,
+  type SessionArchiveResult,
   type SessionCreateParams,
+  type SessionDeleteResult,
+  type SessionForkParams,
+  type SessionListParams,
+  type SessionListResult,
   type SessionLoadParams,
+  type SessionUnarchiveResult,
   type SetCapabilitiesParams,
+  type StrictClientCapabilities,
+  type UiConfirmParams,
+  type UiConfirmResult,
+  type UiEditorParams,
+  type UiInputParams,
+  type UiQuestionsParams,
+  type UiQuestionsResult,
+  type UiSelectParams,
+  type UiSelectResult,
+  type UiTextPromptResult,
 } from "./protocol.gen.js";
 import { Session, type ApprovalHandler, type SessionHost, type SessionOptions } from "./session.js";
 import { StdioTransport, type StdioLaunchOptions } from "./transport/stdio.js";
@@ -40,6 +58,19 @@ export interface CallOptions {
   signal?: AbortSignal;
 }
 
+export type ElicitationHandler = (
+  req: McpElicitationParams,
+  ctx: CallbackContext,
+) => McpElicitationResult | Promise<McpElicitationResult>;
+
+export interface UiHandlers {
+  select?: ((req: UiSelectParams, ctx: CallbackContext) => UiSelectResult | Promise<UiSelectResult>) | undefined;
+  input?: ((req: UiInputParams, ctx: CallbackContext) => UiTextPromptResult | Promise<UiTextPromptResult>) | undefined;
+  confirm?: ((req: UiConfirmParams, ctx: CallbackContext) => UiConfirmResult | Promise<UiConfirmResult>) | undefined;
+  editor?: ((req: UiEditorParams, ctx: CallbackContext) => UiTextPromptResult | Promise<UiTextPromptResult>) | undefined;
+  questions?: ((req: UiQuestionsParams, ctx: CallbackContext) => UiQuestionsResult | Promise<UiQuestionsResult>) | undefined;
+}
+
 export interface MareOptions {
   events?: EventsFilter;
   clientInfo?: ClientInfo;
@@ -47,6 +78,8 @@ export interface MareOptions {
   approvalTimeoutMs?: number;
   shutdownTimeoutMs?: number;
   onApproval?: ApprovalHandler;
+  onElicitation?: ElicitationHandler;
+  ui?: UiHandlers;
 }
 
 export type MareSpawnOptions = StdioLaunchOptions & MareOptions;
@@ -58,6 +91,15 @@ export interface StartSessionOptions extends SessionOptions {
 }
 
 export type ResumeSessionOptions = SessionOptions;
+
+export interface ForkSessionOptions extends SessionOptions {
+  beforeItemId?: string;
+  name?: string;
+  requestId?: string;
+}
+
+const UI_KEYS = ["select", "input", "confirm", "editor", "questions"] as const;
+type UiKey = (typeof UI_KEYS)[number];
 
 function isLiveSessionSnapshot(value: unknown): value is MareLiveSession {
   if (value === null || typeof value !== "object") return false;
@@ -75,24 +117,38 @@ function parseServerProtocol(err: MareRpcError): string {
   return "unknown";
 }
 
+function capabilitiesEqual(a: StrictClientCapabilities, b: StrictClientCapabilities): boolean {
+  return (
+    a.callbacks === b.callbacks &&
+    a.ui === b.ui &&
+    a.approvals === b.approvals &&
+    a.elicitation === b.elicitation
+  );
+}
+
 export class Mare implements AsyncDisposable {
   readonly connection: JsonRpcConnection;
   private readonly eventRouter: EventRouter;
   private readonly sessions = new Map<string, Session>();
   private readonly shutdownTimeoutMs: number;
-  private readonly clientApprovalHandler: ApprovalHandler | undefined;
-  private readonly capabilities = {
+  private clientApprovalHandler: ApprovalHandler | undefined;
+  private elicitationHandler: ElicitationHandler | undefined;
+  private readonly uiHandlers: Partial<UiHandlers> = {};
+  private sentCapabilities: StrictClientCapabilities = {
     callbacks: false,
     ui: false,
     approvals: false,
     elicitation: false,
   };
+  private callbacksEnabled = false;
+  private pendingSessionApprovals = 0;
 
   private _server: ServerInfo | undefined;
   private _protocolVersion: string | undefined;
   private _startupSession: Session | undefined;
   private methodSet = new Set<string>();
   private initialized = false;
+  private closing = false;
   private closePromise: Promise<void> | undefined;
   private pendingCapabilityUpdate: Promise<void> | undefined;
   private pendingCapabilityError: unknown = undefined;
@@ -106,15 +162,16 @@ export class Mare implements AsyncDisposable {
   ) {
     this.shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
     this.clientApprovalHandler = options.onApproval;
-    this.capabilities.approvals = options.onApproval !== undefined;
+    this.elicitationHandler = options.onElicitation;
 
     this.connection = new JsonRpcConnection(transport);
     this.eventRouter = new EventRouter(this.connection);
     this.hostAdapter = {
       connection: this.connection,
       supports: (method) => this.supports(method),
-      ensureApprovalsCapability: () => this.ensureApprovalsCapability(),
+      syncCapabilities: () => this.scheduleCapabilitySync(),
       awaitPendingCapabilities: () => this.awaitPendingCapabilities(),
+      onSessionClosed: (sessionId) => this.handleSessionClosed(sessionId),
     };
 
     this.connection.setCallbackHandler("approval.request", async (params, ctx) => {
@@ -126,6 +183,13 @@ export class Mare implements AsyncDisposable {
       }
       return handler(req, ctx);
     });
+
+    if (options.onElicitation !== undefined) {
+      this.applyElicitationHandler(options.onElicitation);
+    }
+    if (options.ui !== undefined) {
+      this.applyUiHandlers(options.ui);
+    }
   }
 
   static async spawn(options: MareSpawnOptions = {}): Promise<Mare> {
@@ -192,35 +256,57 @@ export class Mare implements AsyncDisposable {
     return this.connection.on(method, handler);
   }
 
+  onApproval(handler: ApprovalHandler | undefined): void {
+    this.clientApprovalHandler = handler;
+    this.scheduleCapabilitySync();
+  }
+
+  onElicitation(handler: ElicitationHandler | undefined): void {
+    this.applyElicitationHandler(handler);
+    this.scheduleCapabilitySync();
+  }
+
+  ui(handlers: UiHandlers): void {
+    this.applyUiHandlers(handlers);
+    this.scheduleCapabilitySync();
+  }
+
   async startSession(options: StartSessionOptions = {}): Promise<Session> {
     if (!this.supports("session.create")) {
       throw new UnsupportedError("session.create");
     }
-    if (options.onApproval) {
-      await this.ensureApprovalsCapability();
-    }
-    const requestId = options.requestId ?? randomUUID();
-    const params: SessionCreateParams = {
-      request_id: requestId,
-    };
-    if (options.cwd !== undefined) {
-      params.cwd = options.cwd;
-    }
-    if (options.name !== undefined) {
-      params.name = options.name;
-    }
-
-    let registered: Session | undefined;
+    const reservesApproval = options.onApproval !== undefined;
+    if (reservesApproval) this.pendingSessionApprovals += 1;
     try {
-      await this.connection.request("session.create", params, {
-        onResult: (result) => {
-          registered = this.registerSession(result as MareLiveSession, options);
-        },
-      });
-    } catch (err) {
-      throw attachRequestId(err, requestId);
+      await this.syncCapabilitiesForSessionOption(options);
+      const requestId = options.requestId ?? randomUUID();
+      const params: SessionCreateParams = {
+        request_id: requestId,
+      };
+      if (options.cwd !== undefined) {
+        params.cwd = options.cwd;
+      }
+      if (options.name !== undefined) {
+        params.name = options.name;
+      }
+
+      let registered: Session | undefined;
+      try {
+        await this.connection.request("session.create", params, {
+          onResult: (result) => {
+            registered = this.registerSession(result as MareLiveSession, options);
+          },
+        });
+      } catch (err) {
+        throw attachRequestId(err, requestId);
+      }
+      return registered!;
+    } finally {
+      if (reservesApproval) {
+        this.pendingSessionApprovals -= 1;
+        this.scheduleCapabilitySync();
+      }
     }
-    return registered!;
   }
 
   async resumeSession(
@@ -230,24 +316,109 @@ export class Mare implements AsyncDisposable {
     if (!this.supports("session.load")) {
       throw new UnsupportedError("session.load");
     }
-    if (options.onApproval) {
-      await this.ensureApprovalsCapability();
-    }
-    const params: SessionLoadParams = {
-      session_id: sessionId,
-    };
+    const reservesApproval = options.onApproval !== undefined;
+    if (reservesApproval) this.pendingSessionApprovals += 1;
+    try {
+      await this.syncCapabilitiesForSessionOption(options);
+      const params: SessionLoadParams = {
+        session_id: sessionId,
+      };
 
-    let registered: Session | undefined;
-    await this.connection.request("session.load", params, {
-      onResult: (result) => {
-        registered = this.registerSession(result as MareLiveSession, options);
-      },
-    });
-    return registered!;
+      let registered: Session | undefined;
+      await this.connection.request("session.load", params, {
+        onResult: (result) => {
+          registered = this.registerSession(result as MareLiveSession, options);
+        },
+      });
+      return registered!;
+    } finally {
+      if (reservesApproval) {
+        this.pendingSessionApprovals -= 1;
+        this.scheduleCapabilitySync();
+      }
+    }
+  }
+
+  async forkSession(
+    sessionId: string,
+    options: ForkSessionOptions = {},
+  ): Promise<Session> {
+    if (!this.supports("session.fork")) {
+      throw new UnsupportedError("session.fork");
+    }
+    const reservesApproval = options.onApproval !== undefined;
+    if (reservesApproval) this.pendingSessionApprovals += 1;
+    try {
+      await this.syncCapabilitiesForSessionOption(options);
+      const requestId = options.requestId ?? randomUUID();
+      const params: SessionForkParams = {
+        session_id: sessionId,
+        request_id: requestId,
+      };
+      if (options.beforeItemId !== undefined) {
+        params.before_item_id = options.beforeItemId;
+      }
+      if (options.name !== undefined) {
+        params.name = options.name;
+      }
+
+      let registered: Session | undefined;
+      try {
+        await this.connection.request("session.fork", params, {
+          onResult: (result) => {
+            registered = this.registerSession(result as MareLiveSession, options);
+          },
+        });
+      } catch (err) {
+        throw attachRequestId(err, requestId);
+      }
+      return registered!;
+    } finally {
+      if (reservesApproval) {
+        this.pendingSessionApprovals -= 1;
+        this.scheduleCapabilitySync();
+      }
+    }
+  }
+
+  listSessions(params?: SessionListParams): Promise<SessionListResult> {
+    if (!this.supports("session.list")) {
+      return Promise.reject(new UnsupportedError("session.list"));
+    }
+    return this.connection.request("session.list", params ?? {}) as Promise<SessionListResult>;
+  }
+
+  archiveSession(sessionId: string): Promise<SessionArchiveResult> {
+    if (!this.supports("session.archive")) {
+      return Promise.reject(new UnsupportedError("session.archive"));
+    }
+    return this.connection.request("session.archive", {
+      session_id: sessionId,
+    }) as Promise<SessionArchiveResult>;
+  }
+
+  unarchiveSession(sessionId: string): Promise<SessionUnarchiveResult> {
+    if (!this.supports("session.unarchive")) {
+      return Promise.reject(new UnsupportedError("session.unarchive"));
+    }
+    return this.connection.request("session.unarchive", {
+      session_id: sessionId,
+    }) as Promise<SessionUnarchiveResult>;
+  }
+
+  /** Irreversible: deletes the session directly with no client-side confirmation guard. */
+  deleteSession(sessionId: string): Promise<SessionDeleteResult> {
+    if (!this.supports("session.delete")) {
+      return Promise.reject(new UnsupportedError("session.delete"));
+    }
+    return this.connection.request("session.delete", {
+      session_id: sessionId,
+    }) as Promise<SessionDeleteResult>;
   }
 
   close(): Promise<void> {
     if (!this.closePromise) {
+      this.closing = true;
       this.closePromise = this.performClose();
     }
     return this.closePromise;
@@ -257,11 +428,60 @@ export class Mare implements AsyncDisposable {
     await this.close();
   }
 
+  private applyElicitationHandler(handler: ElicitationHandler | undefined): void {
+    this.elicitationHandler = handler;
+    this.connection.setCallbackHandler(
+      "mcp.elicitation",
+      handler ? (params, ctx) => handler(params as McpElicitationParams, ctx) : undefined,
+    );
+  }
+
+  private applyUiHandlers(handlers: UiHandlers): void {
+    for (const key of UI_KEYS) {
+      if (!Object.prototype.hasOwnProperty.call(handlers, key)) continue;
+      const fn = handlers[key];
+      if (fn) {
+        this.setUiCallback(key, fn);
+      } else {
+        delete this.uiHandlers[key];
+        this.connection.setCallbackHandler(`ui.${key}`, undefined);
+      }
+    }
+  }
+
+  private setUiCallback(key: UiKey, fn: NonNullable<UiHandlers[UiKey]>): void {
+    (this.uiHandlers as Record<UiKey, unknown>)[key] = fn;
+    this.connection.setCallbackHandler(`ui.${key}`, (params, ctx) =>
+      (fn as (req: unknown, ctx: CallbackContext) => unknown)(params, ctx),
+    );
+  }
+
+  private desiredCapabilities(): StrictClientCapabilities {
+    let hasApproval =
+      this.clientApprovalHandler !== undefined || this.pendingSessionApprovals > 0;
+    if (!hasApproval) {
+      for (const session of this.sessions.values()) {
+        if (session.approvalHandler !== undefined) {
+          hasApproval = true;
+          break;
+        }
+      }
+    }
+    const hasUi = UI_KEYS.some((key) => this.uiHandlers[key] !== undefined);
+    return {
+      callbacks: this.callbacksEnabled,
+      ui: hasUi,
+      approvals: hasApproval,
+      elicitation: this.elicitationHandler !== undefined,
+    };
+  }
+
   private async handshake(options: MareOptions): Promise<void> {
+    const initialCaps = this.desiredCapabilities();
     const params: InitializeParams = {
       protocol_version: PROTOCOL_VERSION,
       client: options.clientInfo ?? { name: "mare-sdk-typescript" },
-      capabilities: { ...this.capabilities },
+      capabilities: { ...initialCaps },
     };
     if (options.callbackTimeoutMs !== undefined) {
       params.callback_timeout_ms = options.callbackTimeoutMs;
@@ -290,6 +510,13 @@ export class Mare implements AsyncDisposable {
     this._protocolVersion = result.protocol_version;
     this._server = result.server;
     this.methodSet = new Set(result.capabilities?.methods ?? []);
+    const active = result.capabilities?.callbacks;
+    this.sentCapabilities = {
+      callbacks: active?.callbacks ?? initialCaps.callbacks,
+      ui: active?.ui ?? initialCaps.ui,
+      approvals: active?.approvals ?? initialCaps.approvals,
+      elicitation: active?.elicitation ?? initialCaps.elicitation,
+    };
     this.initialized = true;
   }
 
@@ -307,34 +534,72 @@ export class Mare implements AsyncDisposable {
     }
     const session = new Session(this.hostAdapter, snapshot, options);
     this.sessions.set(session.id, session);
-    this.eventRouter.register(session.id, (event) => {
-      session.dispatchEvent(event);
+    this.eventRouter.register(session.id, {
+      onEvent: (event) => session.dispatchEvent(event),
+      onLagged: (lagged) => session.dispatchLagged(lagged),
+      onSnapshot: (snap) => session.dispatchSnapshot(snap),
+      onClose: (err) => session.dispatchClose(err),
     });
     return session;
   }
 
-  private async ensureApprovalsCapability(): Promise<void> {
-    if (this.capabilities.approvals) {
-      return;
+  private handleSessionClosed(sessionId: string): void {
+    this.sessions.delete(sessionId);
+    this.eventRouter.unregister(sessionId);
+    this.scheduleCapabilitySync();
+  }
+
+  private async syncCapabilitiesForSessionOption(options: SessionOptions): Promise<void> {
+    if (!options.onApproval || this.sentCapabilities.approvals) return;
+    await this.flushCapabilities();
+  }
+
+  private scheduleCapabilitySync(): void {
+    if (!this.initialized || this.closing || this.connection.isClosed) return;
+    if (capabilitiesEqual(this.desiredCapabilities(), this.sentCapabilities)) return;
+    void this.flushCapabilities().catch(() => {
+      // Surfaced on the next awaited session/turn operation via awaitPendingCapabilities().
+    });
+  }
+
+  private flushCapabilities(override?: StrictClientCapabilities): Promise<void> {
+    if (!this.initialized || this.closing || this.connection.isClosed) {
+      return Promise.resolve();
+    }
+    const target = override ?? this.desiredCapabilities();
+    if (capabilitiesEqual(target, this.sentCapabilities) && !this.pendingCapabilityUpdate) {
+      return Promise.resolve();
     }
     if (this.pendingCapabilityUpdate) {
       return this.pendingCapabilityUpdate;
     }
     if (!this.supports("connection.set_capabilities")) {
-      throw new UnsupportedError("connection.set_capabilities");
+      const err = new UnsupportedError("connection.set_capabilities");
+      this.hasCapabilityError = true;
+      this.pendingCapabilityError = err;
+      return Promise.reject(err);
     }
+
     this.hasCapabilityError = false;
     this.pendingCapabilityError = undefined;
-    const nextCapabilities = { ...this.capabilities, approvals: true };
-    const params: SetCapabilitiesParams = {
-      capabilities: nextCapabilities,
+    let firstTarget: StrictClientCapabilities | undefined = target;
+
+    const runLoop = async (): Promise<void> => {
+      while (!this.closing && !this.connection.isClosed) {
+        const next = firstTarget ?? this.desiredCapabilities();
+        firstTarget = undefined;
+        if (capabilitiesEqual(next, this.sentCapabilities)) {
+          return;
+        }
+        const params: SetCapabilitiesParams = { capabilities: { ...next } };
+        await this.connection.request("connection.set_capabilities", params);
+        this.sentCapabilities = { ...next };
+      }
     };
-    const promise = this.connection
-      .request("connection.set_capabilities", params)
-      .then(() => {
-        this.capabilities.approvals = true;
-      })
+
+    const promise = runLoop()
       .catch((err: unknown) => {
+        if (this.closing || this.connection.isClosed) return;
         this.hasCapabilityError = true;
         this.pendingCapabilityError = err;
         throw err;
@@ -344,6 +609,7 @@ export class Mare implements AsyncDisposable {
           this.pendingCapabilityUpdate = undefined;
         }
       });
+
     this.pendingCapabilityUpdate = promise;
     return promise;
   }
@@ -375,8 +641,9 @@ export class Mare implements AsyncDisposable {
         if (timer !== undefined) clearTimeout(timer);
       }
     }
-    this.eventRouter.dispose();
     this.connection.dispose();
+    this.eventRouter.dispose();
+    this.sessions.clear();
     await this.transport.close();
   }
 }
