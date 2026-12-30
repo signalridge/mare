@@ -31,6 +31,7 @@ pub async fn serve(
     output: impl AsyncWrite + Unpin + Send + 'static,
     stop: impl Future<Output = ()>,
 ) -> Result<(), CodecError> {
+    crate::pgroups::spawn_stale_sweep();
     let (queue, lines) = mpsc::unbounded_channel();
     let out = Outbound(queue);
     let mut server = Server {

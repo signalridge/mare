@@ -69,7 +69,7 @@ Every command leads its own process group. A signal goes to the whole group, als
 
 At most 16 `process/output` notifications of one process wait to be written. Beyond that the executor stops reading the command's pipes, so a command that writes faster than the connection carries waits. The client takes every notification as it arrives and leaves limiting what it keeps to the caller.
 
-When its stdin ends, its stdout breaks, the client breaks the protocol, or it receives SIGTERM or SIGHUP, the executor ends every group it started, SIGTERM first and SIGKILL three seconds later, and exits.
+When its stdin ends, its stdout breaks, the client breaks the protocol, or it receives SIGTERM or SIGHUP, the executor ends every group it started, SIGTERM first and SIGKILL three seconds later, and exits. On macOS, which has no parent-death signal, live groups are recorded under `pgroups/` in the state directory; the executor sweeps groups left by killed predecessors in the background at start and removes its own entry on normal exit.
 
 ### Errors
 

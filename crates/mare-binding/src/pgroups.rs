@@ -183,6 +183,23 @@ pub fn sweep_stale() -> Vec<u32> {
     }
 }
 
+/// End process groups left by killed mare processes on a background thread (once per process,
+/// off the startup path; macOS only).
+pub(crate) fn spawn_stale_sweep() {
+    #[cfg(target_os = "macos")]
+    {
+        static SWEEP: std::sync::Once = std::sync::Once::new();
+        SWEEP.call_once(|| {
+            let _ = std::thread::Builder::new().name("mare-pgroup-sweep".into()).spawn(|| {
+                let ended = sweep_stale();
+                if !ended.is_empty() {
+                    tracing::info!("ended {} process group(s) left by a mare that was killed: {ended:?}", ended.len());
+                }
+            });
+        });
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::imp::*;

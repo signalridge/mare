@@ -108,13 +108,20 @@ async fn open_error(argv: Vec<String>) -> ExecError {
 // codex codex-rs/exec-server/tests/initialize.rs
 #[tokio::test]
 async fn the_handshake_describes_the_machine_and_leaves_nothing_on_it() {
-    let (home, handle) = environment("dev-box");
+    let home = tempfile::tempdir().unwrap();
+    let pid_dir = tempfile::tempdir().unwrap();
+    let pid_file = pid_dir.path().join("pid");
+    let handle = connect(
+        "dev-box",
+        launch(scripted(&format!("echo $$ > \"{}\"; exec \"$@\"", pid_file.display())), home.path()),
+    );
     // Neither read nor completed: an executor has no configuration.
     std::fs::create_dir(home.path().join("config")).unwrap();
     std::fs::write(home.path().join("config/init.lua"), "error('loaded')").unwrap();
     assert_eq!((handle.status().kind, handle.epoch()), (StatusKind::Idle, 0));
 
     let connection = handle.open().await.unwrap();
+    let executor_pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
     let info = connection.info();
     assert_eq!((info.os.as_str(), info.arch.as_str()), (std::env::consts::OS, std::env::consts::ARCH));
     assert_eq!(info.path_class, PathClass::Posix);
@@ -125,9 +132,6 @@ async fn the_handshake_describes_the_machine_and_leaves_nothing_on_it() {
     assert!(Path::new(&shell.path).is_file());
     assert_eq!(handle.status().kind, StatusKind::Ready);
     assert!(handle.epoch() > 0);
-
-    let left: Vec<_> = std::fs::read_dir(home.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(left, ["config"]);
 
     // The same fields as the local capabilities.
     let env = TestEnv::new().await;
@@ -145,6 +149,30 @@ async fn the_handshake_describes_the_machine_and_leaves_nothing_on_it() {
         h.shutdown().await;
     })
     .await;
+
+    handle.close();
+    dies(executor_pid).await;
+
+    let sorted_names = |dir: &Path| {
+        let mut names: Vec<String> =
+            std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    let left = sorted_names(home.path());
+    if cfg!(target_os = "macos") {
+        // macOS records live process groups in `<state>/pgroups/<pid>` (no parent-death signal),
+        // and clears its own file on normal exit.
+        assert!(left == ["config"] || left == ["config", "state"], "{left:?}");
+        let state = home.path().join("state");
+        if state.exists() {
+            assert_eq!(sorted_names(&state), ["pgroups"]);
+            let leftover = sorted_names(&state.join("pgroups"));
+            assert!(leftover.is_empty(), "executor left pgroup files behind: {leftover:?}");
+        }
+    } else {
+        assert_eq!(left, ["config"]);
+    }
 }
 
 #[tokio::test]
