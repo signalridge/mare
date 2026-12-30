@@ -1,6 +1,9 @@
 //! ACP `initialize`: agree on the protocol version, note whether the client renders compaction
 //! updates, and advertise what this server implements.
 
+#[path = "auth.rs"]
+mod auth;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -30,4 +33,5 @@ pub(super) fn response(init: &InitializeRequest, client_compaction: &AtomicBool)
     InitializeResponse::new(init.protocol_version.min(ProtocolVersion::LATEST))
         .agent_info(Implementation::new("mare", env!("CARGO_PKG_VERSION")))
         .agent_capabilities(caps)
+        .auth_methods(auth::methods(&init.client_capabilities))
 }

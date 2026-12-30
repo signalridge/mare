@@ -252,3 +252,94 @@ async fn acp_refused_fork_of_an_open_session_saves_nothing() {
     assert_eq!(saved(&mut rpc), before);
     rpc.kill_and_wait();
 }
+
+/// Terminal login is advertised only when the client requests it: standard `auth.terminal` gets
+/// the plain method without `_meta`; the legacy `_meta["terminal-auth"]` signal adds the legacy
+/// `mare login` entry naming the running binary and forwarding `MARE_HOME`.
+/// Port dim crates/dim-acp/tests/protocol_flow.rs:577-623 and
+/// Kimi packages/acp-server/test/initialize.test.ts:169-210.
+#[test]
+fn acp_terminal_auth_method_is_advertised_only_on_request() {
+    let cases = [
+        ("none", json!({}), None),
+        ("standard", json!({ "auth": { "terminal": true } }), Some(false)),
+        ("legacy", json!({ "_meta": { "terminal-auth": true } }), Some(true)),
+    ];
+    for (label, caps, expect_legacy) in cases {
+        let (mut rpc, home) = acp(json!([]));
+        let init = call(&mut rpc, "initialize", json!({ "protocolVersion": 1, "clientCapabilities": caps }));
+        let methods = init["result"]["authMethods"].as_array().unwrap_or_else(|| panic!("{label}: {init}"));
+        match expect_legacy {
+            None => assert!(methods.is_empty(), "{label}: expected no authMethods: {init}"),
+            Some(legacy) => {
+                assert_eq!(methods.len(), 1, "{label}: {init}");
+                let method = &methods[0];
+                assert_eq!(method["type"], "terminal", "{label}: {method}");
+                assert_eq!(method["id"], "mare-login", "{label}: {method}");
+                assert_eq!(method["args"], json!(["--login"]), "{label}: {method}");
+                assert!(method.get("env").is_none(), "{label}: top-level env stays unset: {method}");
+                if legacy {
+                    let meta = &method["_meta"]["terminal-auth"];
+                    assert_eq!(meta["type"], "terminal", "{label}: {method}");
+                    assert_eq!(meta["label"], method["name"], "{label}: {method}");
+                    assert_eq!(meta["args"], json!(["login"]), "{label}: {method}");
+                    let cmd = meta["command"].as_str().unwrap_or_else(|| panic!("{label}: {method}"));
+                    assert_eq!(
+                        dunce::canonicalize(cmd).unwrap(),
+                        dunce::canonicalize(mare_bin()).unwrap(),
+                        "{label}: {method}"
+                    );
+                    assert_eq!(meta["env"]["MARE_HOME"], home.path().to_str().unwrap(), "{label}: {method}");
+                } else {
+                    assert!(method.get("_meta").is_none(), "{label}: unexpected _meta: {method}");
+                }
+            }
+        }
+        rpc.kill_and_wait();
+    }
+}
+
+/// `mare acp --login` runs the CLI login flow instead of starting ACP on stdout: without a TTY
+/// and with no default model it exits 2, asks for a provider on stderr, and writes nothing to
+/// stdout.
+#[test]
+fn acp_login_flag_reaches_login_flow_without_tty() {
+    let compat = Compat::configured(tempfile::tempdir().unwrap(), "");
+    let mut cmd = compat.cmd(&["acp", "--login"]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = wait_output_timeout(ChildGroup::spawn(&mut cmd).unwrap(), DEFAULT_CMD_TIMEOUT);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stdout={stdout:?} stderr={stderr:?}");
+    assert!(stdout.is_empty(), "ACP must never write to stdout under --login: {stdout:?}");
+    assert!(stderr.contains("specify a provider"), "stderr={stderr:?}");
+}
+
+/// For an API-key-only default provider, both the ACP `-32000` error data and `mare acp --login`
+/// print the exact `printenv <VAR> | mare login <p> --with-api-key` command (naming the real
+/// variable, never a placeholder), with the restart note only for the env-var alternative in ACP.
+#[test]
+fn acp_api_key_only_default_prints_exact_command() {
+    let compat = Compat::new(Some("compat/chat"));
+    let expected = "printenv FIXTURE_KEY | mare login compat --with-api-key";
+
+    let mut rpc = compat.serve(&[], None);
+    let refused = compat.open(&mut rpc);
+    assert_eq!(refused["error"]["code"], AUTH_REQUIRED, "{refused}");
+    let data = refused["error"]["data"].as_str().unwrap_or_default();
+    assert!(data.contains(expected), "missing exact command in -32000 data: {data}");
+    assert!(data.contains("set FIXTURE_KEY and restart the agent server"), "missing restart note: {data}");
+    rpc.kill_and_wait();
+
+    let mut cmd = compat.cmd(&["acp", "--login"]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = wait_output_timeout(ChildGroup::spawn(&mut cmd).unwrap(), DEFAULT_CMD_TIMEOUT);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stdout={stdout:?} stderr={stderr:?}");
+    assert!(stdout.is_empty(), "ACP must never write to stdout under --login: {stdout:?}");
+    assert!(stderr.contains(expected), "missing exact command on stderr: {stderr}");
+    assert!(stderr.contains("without a restart"), "missing no-restart note on stderr: {stderr}");
+    assert!(!stderr.contains("specify a provider"), "must not fall through to picker: {stderr}");
+    assert!(!stderr.contains("printenv KEY "), "must not use placeholder KEY: {stderr}");
+}

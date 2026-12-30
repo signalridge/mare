@@ -296,7 +296,7 @@ fn use_multi_thread_runtime(cli: &Cli) -> bool {
 }
 
 fn resolve_mode(cli: &Cli) -> Mode {
-    if matches!(cli.command, Some(Cmd::Acp)) {
+    if matches!(cli.command, Some(Cmd::Acp { login: false })) {
         return Mode::Acp;
     }
     match (cli.mode.as_deref(), cli.json, cli.print) {

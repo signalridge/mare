@@ -187,7 +187,17 @@ pub(crate) async fn dispatch(
             }
         }
         Cmd::ExecServer { stdio: _ } => Ok(Some(crate::exec_server_cmd::run().await?)),
-        Cmd::Acp => Ok(None),
+        Cmd::Acp { login: true } => {
+            let opts = headless_no_session_opts(cli, cwd, cli_flags)?;
+            let req = crate::login_cmd::Request::Login {
+                provider: None,
+                with_api_key: false,
+                device_auth: false,
+                oauth: false,
+            };
+            Ok(Some(crate::login_cmd::run(opts, req).await?))
+        }
+        Cmd::Acp { login: false } => Ok(None),
     }
 }
 
