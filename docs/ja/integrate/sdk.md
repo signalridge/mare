@@ -1,8 +1,8 @@
-# TypeScript SDK
+# クライアント SDK（TypeScript・Python）
 
-公式 TypeScript SDK はこのリポジトリの [`sdk/typescript`](../../../sdk/typescript/README.md) に配置されており、`mare rpc schema` から直接生成したワイヤー型（`scripts/gen_sdk.py`）を使って [mare RPC 3.3](rpc.md) をラップします。**ランタイム依存はゼロ**で、**Node.js >= 22** が必要です。
+公式クライアント SDK はこのリポジトリの [`sdk/typescript`](../../../sdk/typescript/README.md) と [`sdk/python`](../../../sdk/python/README.md) に配置されており、`mare rpc schema` から直接生成したワイヤー型（`scripts/gen_sdk.py`）を使って [mare RPC 3.3](rpc.md) をラップします。どちらも**ランタイム依存はゼロ**で、TypeScript は **Node.js >= 22**、Python は **Python >= 3.11**（`asyncio` コア、`mare_sdk`）が必要です。
 
-> **ステータス（v3）:** このパッケージは現在リポジトリ内で非公開（`"private": true`）であり、npm への公開はまだ行われていません。stdio での mare 起動、WebSocket での `mare --web` 接続、カスタムトランスポート、型付き・型なしの `call()`、SDK 管理のイベント購読、`startSession`/`resumeSession`/`forkSession`、セッション操作（`list`/`archive`/`unarchive`/`delete`/`close`/`setOptions`/`setPermission`）、`Session.run`、ストリーミング `TurnHandle`（`stream`/`turn`/`events`/`steer`/`cancel`/`wait`）、動的な `approval`/`elicitation`/`ui.*` コールバック、ホストツール（`tool()`）、および実行時 `mode` に基づくフック（`hook()`）を対象とします。Python SDK は今後のフェーズで追加予定です。
+> **ステータス:** 両パッケージとも現在リポジトリ内に留まっており、npm・PyPI への公開はまだ行われていません。TypeScript SDK は stdio 起動、`mare --web` への WebSocket 接続、カスタムトランスポート、型付き・型なし `call()`、SDK 管理のイベント購読、`startSession`/`resumeSession`/`forkSession`、セッション操作、`Session.run`、ストリーミング `TurnHandle`、動的な `approval`/`elicitation`/`ui.*` コールバック、ホストツール（`tool()`）、および実行時 `mode` に基づくフック（`hook()`）を対象とします。Python SDK（`mare_sdk`）は同じ stdio・`call()`・購読・セッション操作・`run()`・ストリーミング `TurnHandle`・`approval`/`elicitation`/`ui.*` コールバック API を `snake_case` と `asyncio` で提供します。ホストツール・フック・WebSocket トランスポート・同期ファサード・パッケージングは今後のフェーズで追加予定です。
 
 ## ローカルでのビルドとテスト
 
@@ -20,7 +20,13 @@ npm run build
 npm test
 ```
 
-コンパイルされた JavaScript と `.d.ts` 型定義は `sdk/typescript/dist/` に出力されます。テストは `dist-test/` のコンパイル済み出力を実行し、このリポジトリの debug バイナリ（`MARE_BIN` または `target/debug/mare`）とスクリプト化された `faux` プロバイダーを使用します。
+Python のみ実行する場合（リポジトリルート）：
+
+```sh
+PYTHONPATH=sdk/python/src python3 -X dev -W error -m unittest discover -s sdk/python/tests
+```
+
+コンパイルされた TypeScript の JavaScript と `.d.ts` 型定義は `sdk/typescript/dist/` に出力されます。両方のテストスイートは、このリポジトリの debug バイナリ（`MARE_BIN` または `target/debug/mare`）とスクリプト化された `faux` プロバイダーを使用します。
 
 ## mare の起動とカスタムトランスポート
 
@@ -40,9 +46,24 @@ const result = await session.run("Summarize this repository.");
 console.log(result.text ?? "");
 ```
 
-バイナリの探索順序は `mareBin`、`$MARE_BIN`、`PATH` 上の `mare` です。起動オプションは既存の CLI フラグにそのまま対応します（`cwd` → `-C`、`model` → `--model`、`permission` → `--permission`、`approvalPolicy` → `--approval-policy`、`trust` → `--trust` / `--no-trust`、`persist: false` → `--no-session`、`set` → `--set k=v`、追加の `args`）。`home` は `MARE_HOME` を設定します。`env` を指定すると、子プロセスの環境変数を継承せず**置き換えます**。
+Python（`asyncio`、`snake_case`）：
 
-`{ send, onMessage, onClose, close }` を実装する任意のカスタムトランスポート上で同じハンドシェイクと JSON-RPC ピアを使うには、`Mare.fromTransport(transport, options)` を使います。
+```python
+import mare_sdk
+
+async with await mare_sdk.spawn(
+    model="faux/echo",
+    persist=False,
+    on_approval=lambda _req, _ctx: {"decision": "deny", "reason": "interactive approval disabled"},
+) as mare:
+    session = await mare.start_session()
+    result = await session.run("Summarize this repository.")
+    print(result.get("text") or "")
+```
+
+バイナリの探索順序は `mareBin`/`mare_bin`、`$MARE_BIN`、`PATH` 上の `mare`（Windows では `mare.exe`）です。起動オプションは既存の CLI フラグにそのまま対応します（`cwd` → `-C`、`model` → `--model`、`permission` → `--permission`、`approvalPolicy`/`approval_policy` → `--approval-policy`、`trust` → `--trust` / `--no-trust`、`persist: false`/`persist=False` → `--no-session`、`set`/`set_options` → `--set k=v`、追加の `args`）。`home` は `MARE_HOME` を設定します。`env` を指定すると、子プロセスの環境変数を継承せず**置き換えます**。
+
+`send`・`onMessage`/`on_message`・`onClose`/`on_close`・`close` を実装する任意のカスタムトランスポート上で同じハンドシェイクと JSON-RPC ピアを使うには、`Mare.fromTransport(transport, options)`（TypeScript）または `mare_sdk.from_transport(transport, ...)`（Python）を使います。
 
 ## WebSocket で `mare --web` に接続する
 
@@ -196,4 +217,18 @@ SDK は自動リトライを行いません。`agent.prompt`・`agent.steer`・`
 
 - [RPC ガイド](rpc.md) — プロトコル仕様と依存ゼロの Python 最小クライアント
 - [RPC リファレンス](../reference/rpc.md) — 生成されたメソッド・コールバック・通知・エラーコード一覧
-- [`sdk/typescript/README.md`](../../../sdk/typescript/README.md) — パッケージのクイックスタート（英語）
+- [`sdk/typescript/README.md`](../../../sdk/typescript/README.md) — TypeScript パッケージのクイックスタート（英語）
+- [`sdk/python/README.md`](../../../sdk/python/README.md) — Python パッケージのクイックスタート（英語）
+
+### Python API の命名
+
+Python SDK は同じカタログから生成された Python 3.11+ の `TypedDict` 定義（`py.typed` 同梱）を使い、`asyncio` と `snake_case` で TypeScript API をミラーします。
+
+- クライアント：`mare_sdk.spawn(...)`・`mare_sdk.from_transport(...)`・`start_session`・`resume_session`・`fork_session`・`list_sessions`・`archive_session`・`unarchive_session`・`delete_session`・`on_approval`・`on_elicitation`・`ui(select=..., input=..., confirm=..., editor=..., questions=...)`・`call`・`on`・`supports`・`close`。
+- セッション：`run`・`stream`・`turn`・`events`・`steer`・`cancel`・`set_options`・`set_permission`・`on_approval`・`close`。
+- ターンハンドル：`async for ev in handle`・`steer`・`cancel(halt=...)`・`wait`・`turn_id`・`input_id`・`complete`・`ended`・`status`。
+- 述語とエラー：`is_event`・`is_lagged_event`・`is_snapshot_event`・`MareError`・`MareRpcError`・`BusyError`・`TransportClosedError`・`IncompatibleServerError`・`UnsupportedError`・`UsageError`・`AbortError`・`AuthError`。
+- キャンセル：`call()` のキャンセルは `$/cancel_request` を送り、`run()` のキャンセルは `agent.cancel` を送ります。`async for ev in turn` の途中離脱やキャンセルはターンをキャンセルせずにリスナーを解除します。いずれの場合も `asyncio.CancelledError` はそのまま伝播します。
+- コールバックハンドラーは同期・非同期の両方に対応し、独立タスクで実行されるためクライアントへの再入呼び出しでもデッドロックしません。各コールバックへの応答は最大 1 回です。
+- 実行可能な例：[`examples/basic.py`](../../../sdk/python/examples/basic.py) と [`examples/stream_steer.py`](../../../sdk/python/examples/stream_steer.py)。
+- 今後のフェーズで追加予定：ホストツール、フック、WebSocket トランスポート、同期ファサード、PyPI パッケージング。

@@ -1,8 +1,8 @@
-# TypeScript SDK
+# 客户端 SDK（TypeScript 与 Python）
 
-官方 TypeScript SDK 位于本仓库的 [`sdk/typescript`](../../../sdk/typescript/README.md) 目录中，直接基于 `mare rpc schema` 生成的线缆类型（`scripts/gen_sdk.py`）封装 [mare RPC 3.3](rpc.md)。它**零运行时依赖**，要求 **Node.js >= 22**。
+官方客户端 SDK 位于本仓库的 [`sdk/typescript`](../../../sdk/typescript/README.md) 和 [`sdk/python`](../../../sdk/python/README.md) 目录中，直接基于 `mare rpc schema` 生成的线缆类型（`scripts/gen_sdk.py`）封装 [mare RPC 3.3](rpc.md)。两者均**零运行时依赖**：TypeScript 要求 **Node.js >= 22**；Python 要求 **Python >= 3.11**（`asyncio` 核心，导入名 `mare_sdk`）。
 
-> **状态（v3）：** 该包目前在仓库内保持私有（`"private": true`），尚未发布到 npm。当前覆盖通过 stdio 启动 mare、通过 WebSocket 连接 `mare --web`、自定义传输、带类型和无类型 `call()`、SDK 托管的事件订阅、`startSession`/`resumeSession`/`forkSession`、会话操作（`list`/`archive`/`unarchive`/`delete`/`close`/`setOptions`/`setPermission`）、`Session.run`、流式 `TurnHandle`（`stream`/`turn`/`events`/`steer`/`cancel`/`wait`）、动态 `approval`/`elicitation`/`ui.*` 回调、宿主工具（`tool()`）以及按运行时 `mode` 处理的钩子（`hook()`）。Python SDK 将在后续阶段提供。
+> **状态：** 两个包目前均保留在仓库内，尚未发布到 npm 或 PyPI。TypeScript SDK 覆盖 stdio 启动、`mare --web` WebSocket 连接、自定义传输、带类型和无类型 `call()`、SDK 托管的事件订阅、`startSession`/`resumeSession`/`forkSession`、会话操作、`Session.run`、流式 `TurnHandle`、动态 `approval`/`elicitation`/`ui.*` 回调、宿主工具（`tool()`）以及按运行时 `mode` 处理的钩子（`hook()`）。Python SDK（`mare_sdk`）以 `snake_case` 和 `asyncio` 镜像了相同的 stdio、`call()`、订阅、会话操作、`run()`、流式 `TurnHandle` 及 `approval`/`elicitation`/`ui.*` 回调接口；宿主工具、钩子、WebSocket 传输、同步外观与 PyPI 打包将在后续阶段提供。
 
 ## 本地构建与测试
 
@@ -20,7 +20,13 @@ npm run build
 npm test
 ```
 
-编译后的 JavaScript 和 `.d.ts` 类型声明输出到 `sdk/typescript/dist/`。测试运行在 `dist-test/` 的编译产物上，并使用本仓库的 debug 二进制（`MARE_BIN` 或 `target/debug/mare`）与脚本化的 `faux` 模型。
+仅运行 Python SDK 测试（仓库根目录）：
+
+```sh
+PYTHONPATH=sdk/python/src python3 -X dev -W error -m unittest discover -s sdk/python/tests
+```
+
+编译后的 TypeScript JavaScript 和 `.d.ts` 类型声明输出到 `sdk/typescript/dist/`。两套测试均使用本仓库的 debug 二进制（`MARE_BIN` 或 `target/debug/mare`）与脚本化的 `faux` 模型。
 
 ## 启动 mare 与自定义传输
 
@@ -40,9 +46,24 @@ const result = await session.run("Summarize this repository.");
 console.log(result.text ?? "");
 ```
 
-二进制查找顺序为 `mareBin`、`$MARE_BIN`、`PATH` 中的 `mare`。启动选项一一映射到现有 CLI 参数（`cwd` → `-C`、`model` → `--model`、`permission` → `--permission`、`approvalPolicy` → `--approval-policy`、`trust` → `--trust` / `--no-trust`、`persist: false` → `--no-session`、`set` → `--set k=v`，以及额外 `args`）。`home` 用于设置 `MARE_HOME`。传入 `env` 时会**替换**子进程环境，而不是继承父进程环境。
+Python（`asyncio`，`snake_case`）：
 
-使用 `Mare.fromTransport(transport, options)` 可以在实现 `{ send, onMessage, onClose, close }` 的任意自定义传输上运行相同的握手和 JSON-RPC 对端逻辑。
+```python
+import mare_sdk
+
+async with await mare_sdk.spawn(
+    model="faux/echo",
+    persist=False,
+    on_approval=lambda _req, _ctx: {"decision": "deny", "reason": "interactive approval disabled"},
+) as mare:
+    session = await mare.start_session()
+    result = await session.run("Summarize this repository.")
+    print(result.get("text") or "")
+```
+
+二进制查找顺序为 `mareBin`/`mare_bin`、`$MARE_BIN`、`PATH` 中的 `mare`（Windows 为 `mare.exe`）。启动选项一一映射到现有 CLI 参数（`cwd` → `-C`、`model` → `--model`、`permission` → `--permission`、`approvalPolicy`/`approval_policy` → `--approval-policy`、`trust` → `--trust` / `--no-trust`、`persist: false`/`persist=False` → `--no-session`、`set`/`set_options` → `--set k=v`，以及额外 `args`）。`home` 用于设置 `MARE_HOME`。传入 `env` 时会**替换**子进程环境，而不是继承父进程环境。
+
+使用 `Mare.fromTransport(transport, options)`（TypeScript）或 `mare_sdk.from_transport(transport, ...)`（Python）可以在实现 `send`、`onMessage`/`on_message`、`onClose`/`on_close`、`close` 的任意自定义传输上运行相同的握手和 JSON-RPC 对端逻辑。
 
 ## 通过 WebSocket 连接 `mare --web`
 
@@ -196,4 +217,18 @@ SDK 使用协议版本 `3.3`（`PROTOCOL_VERSION`）。主版本不同时握手�
 
 - [RPC 指南](rpc.md) — 完整协议说明与零依赖 Python 最小客户端
 - [RPC 参考](../reference/rpc.md) — 由 schema 生成的方法、回调、通知和错误码目录
-- [`sdk/typescript/README.md`](../../../sdk/typescript/README.md) — 包快速上手（英文）
+- [`sdk/typescript/README.md`](../../../sdk/typescript/README.md) — TypeScript 包快速上手（英文）
+- [`sdk/python/README.md`](../../../sdk/python/README.md) — Python 包快速上手（英文）
+
+### Python API 命名
+
+Python SDK 使用 `asyncio` 与同源生成的 Python 3.11+ `TypedDict` 定义（包含 `py.typed`），以 `snake_case` 镜像 TypeScript API：
+
+- 客户端：`mare_sdk.spawn(...)`、`mare_sdk.from_transport(...)`、`start_session`、`resume_session`、`fork_session`、`list_sessions`、`archive_session`、`unarchive_session`、`delete_session`、`on_approval`、`on_elicitation`、`ui(select=..., input=..., confirm=..., editor=..., questions=...)`、`call`、`on`、`supports`、`close`。
+- 会话：`run`、`stream`、`turn`、`events`、`steer`、`cancel`、`set_options`、`set_permission`、`on_approval`、`close`。
+- 轮次句柄：`async for ev in handle`、`steer`、`cancel(halt=...)`、`wait`、`turn_id`、`input_id`、`complete`、`ended`、`status`。
+- 谓词与错误：`is_event`、`is_lagged_event`、`is_snapshot_event`、`MareError`、`MareRpcError`、`BusyError`、`TransportClosedError`、`IncompatibleServerError`、`UnsupportedError`、`UsageError`、`AbortError`、`AuthError`。
+- 取消语义：取消等待中的 `call()` 会发送 `$/cancel_request`；取消 `run()` 会发送 `agent.cancel`；跳出或取消 `async for ev in turn` 会解除监听而不取消轮次。所有情况都会继续抛出 `asyncio.CancelledError`。
+- 回调处理器支持同步或异步，并在独立任务中运行，因此处理器内再次调用客户端不会死锁；每个回调最多只回答一次。
+- 可运行示例：[`examples/basic.py`](../../../sdk/python/examples/basic.py) 与 [`examples/stream_steer.py`](../../../sdk/python/examples/stream_steer.py)。
+- 后续阶段才会提供：宿主工具、钩子、WebSocket 传输、同步外观与 PyPI 打包。

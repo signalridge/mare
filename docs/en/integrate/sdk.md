@@ -1,8 +1,8 @@
-# TypeScript SDK
+# Client SDKs (TypeScript and Python)
 
-The official TypeScript SDK lives in [`sdk/typescript`](../../../sdk/typescript/README.md) inside the mare repository and wraps [mare RPC 3.3](rpc.md) with wire types generated directly from `mare rpc schema` (`scripts/gen_sdk.py`). It has **zero runtime dependencies** and requires **Node.js >= 22**.
+The official client SDKs live in [`sdk/typescript`](../../../sdk/typescript/README.md) and [`sdk/python`](../../../sdk/python/README.md) inside the mare repository and wrap [mare RPC 3.3](rpc.md) with wire types generated directly from `mare rpc schema` (`scripts/gen_sdk.py`). Both have **zero runtime dependencies**. TypeScript requires **Node.js >= 22**; Python requires **Python >= 3.11** (asyncio core, `mare_sdk`).
 
-> **Status (v3):** The package is currently private (`"private": true`) in this repository and is not yet published to npm. It covers spawning mare over stdio, connecting to `mare --web` over WebSocket, custom transports, typed and untyped `call()`, SDK-owned event subscription, `startSession`/`resumeSession`/`forkSession`, session lifecycle ops (`list`/`archive`/`unarchive`/`delete`/`close`/`setOptions`/`setPermission`), `Session.run`, streaming `TurnHandle` (`stream`/`turn`/`events`/`steer`/`cancel`/`wait`), dynamic `approval`/`elicitation`/`ui.*` callbacks, host tools (`tool()`), and runtime-mode hooks (`hook()`). The Python SDK is a planned follow-up step.
+> **Status:** Both packages are currently private in this repository and not yet published to npm or PyPI. The TypeScript SDK covers stdio spawn, WebSocket connect (`mare --web`), custom transports, typed and untyped `call()`, SDK-owned event subscription, `startSession`/`resumeSession`/`forkSession`, session lifecycle ops, `Session.run`, streaming `TurnHandle`, dynamic `approval`/`elicitation`/`ui.*` callbacks, host tools (`tool()`), and runtime-mode hooks (`hook()`). The Python SDK (`mare_sdk`) mirrors the same stdio, `call()`, subscription, session ops, `run()`, streaming `TurnHandle`, and `approval`/`elicitation`/`ui.*` callback API in `snake_case` and `asyncio`. Host tools, hooks, WebSocket transport, the synchronous facade, and packaging for Python are planned follow-up steps.
 
 ## Build and run locally
 
@@ -20,7 +20,13 @@ npm run build
 npm test
 ```
 
-Compiled JavaScript and `.d.ts` declarations are written to `sdk/typescript/dist/`. Tests run against the compiled output in `dist-test/` and use this repository's debug binary (`MARE_BIN` or `target/debug/mare`) with the scripted `faux` provider.
+For Python only (from the repository root):
+
+```sh
+PYTHONPATH=sdk/python/src python3 -X dev -W error -m unittest discover -s sdk/python/tests
+```
+
+Compiled TypeScript JavaScript and `.d.ts` declarations are written to `sdk/typescript/dist/`. Both test suites use this repository's debug binary (`MARE_BIN` or `target/debug/mare`) with the scripted `faux` provider.
 
 ## Spawning mare vs custom transports
 
@@ -40,9 +46,24 @@ const result = await session.run("Summarize this repository.");
 console.log(result.text ?? "");
 ```
 
-Binary lookup order is `mareBin`, then `$MARE_BIN`, then `mare` on `PATH`. Launch options map directly onto existing CLI flags (`cwd` → `-C`, `model` → `--model`, `permission` → `--permission`, `approvalPolicy` → `--approval-policy`, `trust` → `--trust` / `--no-trust`, `persist: false` → `--no-session`, `set` → `--set k=v`, plus extra `args`). `home` sets `MARE_HOME`. When `env` is supplied, it **replaces** the child environment instead of inheriting it.
+Python (`asyncio`, `snake_case`):
 
-Use `Mare.fromTransport(transport, options)` to run the same handshake and RPC peer over any custom transport implementing `{ send, onMessage, onClose, close }`.
+```python
+import mare_sdk
+
+async with await mare_sdk.spawn(
+    model="faux/echo",
+    persist=False,
+    on_approval=lambda _req, _ctx: {"decision": "deny", "reason": "interactive approval disabled"},
+) as mare:
+    session = await mare.start_session()
+    result = await session.run("Summarize this repository.")
+    print(result.get("text") or "")
+```
+
+Binary lookup order is `mareBin`/`mare_bin`, then `$MARE_BIN`, then `mare` on `PATH` (`mare.exe` on Windows). Launch options map directly onto existing CLI flags (`cwd` → `-C`, `model` → `--model`, `permission` → `--permission`, `approvalPolicy`/`approval_policy` → `--approval-policy`, `trust` → `--trust` / `--no-trust`, `persist: false`/`persist=False` → `--no-session`, `set`/`set_options` → `--set k=v`, plus extra `args`). `home` sets `MARE_HOME`. When `env` is supplied, it **replaces** the child environment instead of inheriting it.
+
+Use `Mare.fromTransport(transport, options)` (TypeScript) or `mare_sdk.from_transport(transport, ...)` (Python) to run the same handshake and RPC peer over any custom transport implementing `send`, `onMessage`/`on_message`, `onClose`/`on_close`, and `close`.
 
 ## Connecting to `mare --web` over WebSocket
 
@@ -196,4 +217,18 @@ The SDK speaks protocol `3.3` (`PROTOCOL_VERSION`). A server with a different ma
 
 - [RPC guide](rpc.md) — full protocol specification and minimal stdlib Python client
 - [RPC reference](../reference/rpc.md) — generated catalog of methods, callbacks, notifications, and error codes
-- [`sdk/typescript/README.md`](../../../sdk/typescript/README.md) — package quickstart
+- [`sdk/typescript/README.md`](../../../sdk/typescript/README.md) — TypeScript package quickstart
+- [`sdk/python/README.md`](../../../sdk/python/README.md) — Python package quickstart
+
+### Python API naming
+
+The Python SDK mirrors the TypeScript API in `snake_case` using `asyncio` and Python 3.11+ `TypedDict` definitions generated from the same catalog (with `py.typed` included):
+
+- Client: `mare_sdk.spawn(...)`, `mare_sdk.from_transport(...)`, `start_session`, `resume_session`, `fork_session`, `list_sessions`, `archive_session`, `unarchive_session`, `delete_session`, `on_approval`, `on_elicitation`, `ui(select=..., input=..., confirm=..., editor=..., questions=...)`, `call`, `on`, `supports`, `close`.
+- Session: `run`, `stream`, `turn`, `events`, `steer`, `cancel`, `set_options`, `set_permission`, `on_approval`, `close`.
+- Turn handle: `async for ev in handle`, `steer`, `cancel(halt=...)`, `wait`, `turn_id`, `input_id`, `complete`, `ended`, `status`.
+- Predicates and errors: `is_event`, `is_lagged_event`, `is_snapshot_event`, `MareError`, `MareRpcError`, `BusyError`, `TransportClosedError`, `IncompatibleServerError`, `UnsupportedError`, `UsageError`, `AbortError`, `AuthError`.
+- Cancellation: cancelling an awaited `call()` sends `$/cancel_request`; cancelling `run()` sends `agent.cancel`; breaking out of or cancelling `async for ev in turn` detaches the listener without cancelling the turn. In all cases `asyncio.CancelledError` propagates.
+- Callback handlers may be sync or async and run in their own task so calling back into the client does not deadlock. Each callback is answered at most once.
+- Runnable examples: [`examples/basic.py`](../../../sdk/python/examples/basic.py) and [`examples/stream_steer.py`](../../../sdk/python/examples/stream_steer.py).
+- Not yet included in Python (planned follow-ups): host tools, hooks, WebSocket transport, synchronous facade, and PyPI packaging.
