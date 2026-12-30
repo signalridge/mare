@@ -15,8 +15,15 @@ python3 examples/rpc/minimal_client.py --no-session --prompt "Summarize this rep
 
 Pass `--mare /path/to/mare` (or set `MARE_BIN`) to target a specific binary, `--model <provider/model>` to pick a model, and `--json` for machine-readable summary output.
 
+## Official SDK
+
+For typed sessions, `run()`, approval routing, and managed event subscriptions, use the official TypeScript SDK in [`sdk/typescript`](../../sdk/typescript/README.md).
+
 ## Documentation
 
 - [RPC guide (English)](../../docs/en/integrate/rpc.md)
 - [RPC 指南（简体中文）](../../docs/zh/integrate/rpc.md)
 - [RPC ガイド（日本語）](../../docs/ja/integrate/rpc.md)
+- [TypeScript SDK (English)](../../docs/en/integrate/sdk.md)
+- [TypeScript SDK（简体中文）](../../docs/zh/integrate/sdk.md)
+- [TypeScript SDK（日本語）](../../docs/ja/integrate/sdk.md)

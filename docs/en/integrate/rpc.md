@@ -1,6 +1,6 @@
 # RPC
 
-`mare --rpc` is mare's full bidirectional programmatic interface over JSON-RPC 2.0 on stdin and stdout (alongside [headless mode](../use/headless.md), [ACP](acp.md), and the [web listener](../use/web.md)), letting any program that can start a process and read lines drive sessions, register tools and hooks, and answer approvals without a language-specific SDK. This page covers the transport, the handshake, the method groups, the callbacks mare sends back, and the peer socket.
+`mare --rpc` is mare's full bidirectional programmatic interface over JSON-RPC 2.0 on stdin and stdout (alongside [headless mode](../use/headless.md), [ACP](acp.md), and the [web listener](../use/web.md)), letting any program that can start a process and read lines drive sessions, register tools and hooks, and answer approvals; the official [TypeScript SDK](sdk.md) wraps this protocol with generated types, and the stdlib minimal client below remains the no-dependency path. This page covers the transport, the handshake, the method groups, the callbacks mare sends back, and the peer socket.
 
 ## Start the server
 
@@ -83,7 +83,7 @@ call("shutdown")
 proc.wait()
 ```
 
-Requests from mare (callbacks) carry an `id` and a `method`; your client must answer each one. Notifications have a `method` and no `id`. The loop above handles both while it waits for its own response.
+Requests from mare (callbacks) carry an `id` and a `method`; your client must answer each one. Notifications have a `method` and no `id`. The loop above handles both while it waits for its own response. Note that a per-session `events.subscribe` narrows the whole connection to the explicitly subscribed sessions, and `session.create` already subscribes its caller by default.
 
 ## Handshake
 
