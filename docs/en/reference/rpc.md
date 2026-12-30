@@ -752,6 +752,7 @@ Result:
 | `edit_tool` | `"apply_patch" \| "replace"` |  |  |
 | `efforts` | `string[]` | yes |  |
 | `images` | `boolean` | yes |  |
+| `input` | `string[]` |  |  |
 | `max_output` | `integer` |  |  |
 | `model_id` | `string` | yes |  |
 | `name` | `string` |  |  |
@@ -881,6 +882,7 @@ Result:
 | `edit_tool` | `"apply_patch" \| "replace"` |  |  |
 | `efforts` | `string[]` | yes |  |
 | `images` | `boolean` | yes |  |
+| `input` | `string[]` |  |  |
 | `max_output` | `integer` |  |  |
 | `model_id` | `string` | yes |  |
 | `name` | `string` |  |  |

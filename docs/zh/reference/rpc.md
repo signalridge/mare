@@ -752,6 +752,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `edit_tool` | `"apply_patch" \| "replace"` |  |  |
 | `efforts` | `string[]` | 是 |  |
 | `images` | `boolean` | 是 |  |
+| `input` | `string[]` |  |  |
 | `max_output` | `integer` |  |  |
 | `model_id` | `string` | 是 |  |
 | `name` | `string` |  |  |
@@ -881,6 +882,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `edit_tool` | `"apply_patch" \| "replace"` |  |  |
 | `efforts` | `string[]` | 是 |  |
 | `images` | `boolean` | 是 |  |
+| `input` | `string[]` |  |  |
 | `max_output` | `integer` |  |  |
 | `model_id` | `string` | 是 |  |
 | `name` | `string` |  |  |

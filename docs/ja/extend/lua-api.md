@@ -273,6 +273,7 @@
 
 | | |
 |---|---|
+| `ctx.llm:accepts(kind, ref)` | Whether `model` (default: current) and its active wire accept `kind` (`"image"`, `"audio"`, or `"video"`). Returns `true` or `false, reason`. |
 | `ctx.llm:active_credential(provider, env_names)` | Return the winning credential descriptor for `provider` (`init.lua` &gt; `auth.json` &gt; env), or nil. |
 | `ctx.llm:active_scope()` | Return the currently active effort scope name, or nil. |
 | `ctx.llm:alias_target(name)` | Return what a model alias points to, or nil. |
