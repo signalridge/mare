@@ -91,9 +91,13 @@ pub(super) fn query_socket(path: &Path, pid: u32) -> io::Result<Option<Info>> {
     };
     let deadline = std::time::Instant::now() + QUERY_TIMEOUT;
     stream.set_write_timeout(Some(QUERY_TIMEOUT))?;
-    let hello =
-        Frame::Hello(Hello { v: frame::VERSION, purpose: PURPOSE_QUERY.into(), size: Size::default(), takeover: false })
-            .encode();
+    let hello = Frame::Hello(Hello {
+        v: frame::VERSION,
+        purpose: PURPOSE_QUERY.into(),
+        size: Size::default(),
+        takeover: false,
+    })
+    .encode();
     stream.write_all(&hello)?;
     let mut decoder = Decoder::default();
     let mut buf = [0u8; 4096];
@@ -125,18 +129,16 @@ pub(super) fn query_socket(path: &Path, pid: u32) -> io::Result<Option<Info>> {
 pub(super) fn stop_socket(pid: u32, label: &str) -> i32 {
     let mut stream = match connect(pid) {
         Ok(stream) => stream,
-        Err(e) => {
-            match e.kind() {
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
-                    eprintln!("mare: no detachable session with pid {pid}");
-                    return NOT_FOUND;
-                }
-                _ => {
-                    eprintln!("mare: cannot stop session {label} (pid {pid}): {e}");
-                    return 1;
-                }
+        Err(e) => match e.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+                eprintln!("mare: no detachable session with pid {pid}");
+                return NOT_FOUND;
             }
-        }
+            _ => {
+                eprintln!("mare: cannot stop session {label} (pid {pid}): {e}");
+                return 1;
+            }
+        },
     };
     let deadline = std::time::Instant::now() + STOP_WAIT;
     let hello =

@@ -346,8 +346,12 @@ fn pty_query_and_attach_answer_while_the_lua_vm_is_busy() {
   end,
 }}"#
     );
-    let mut first =
-        d.start(json!([])).args(["--set", "watchdog_ms=20000"]).plugin("busy-test", &plugin).no_term_probe().pty(COLS, ROWS);
+    let mut first = d
+        .start(json!([]))
+        .args(["--set", "watchdog_ms=20000"])
+        .plugin("busy-test", &plugin)
+        .no_term_probe()
+        .pty(COLS, ROWS);
     first.wait_screen("the input box", |s| s.contains(READY));
     let worker = d.worker();
     first.send(b"/busy");

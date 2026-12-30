@@ -20,7 +20,9 @@ use serde_json::Value as J;
 
 use super::TerminalEvent;
 use super::connection::{Connection, is_retry, peer_uid};
-use super::frame::{self, Detached, Exit, Frame, Hello, Info, PURPOSE_ATTACH, PURPOSE_QUERY, PURPOSE_STOP, Refused, Welcome};
+use super::frame::{
+    self, Detached, Exit, Frame, Hello, Info, PURPOSE_ATTACH, PURPOSE_QUERY, PURPOSE_STOP, Refused, Welcome,
+};
 use super::launch::WorkerSpec;
 
 /// How long a foreground worker waits for the relay that started it.
@@ -446,7 +448,8 @@ impl Server {
             let info = self.info.lock().unwrap_or_else(|e| e.into_inner());
             (info.name.clone(), info.session_id.clone())
         };
-        connection.out = Frame::Welcome(Welcome { v: frame::VERSION, name, pid: std::process::id(), session_id, version }).encode();
+        connection.out =
+            Frame::Welcome(Welcome { v: frame::VERSION, name, pid: std::process::id(), session_id, version }).encode();
         self.relay = Some(connection);
         if let Some(first) = self.first_attach.take() {
             let _ = first.send(());

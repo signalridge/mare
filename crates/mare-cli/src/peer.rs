@@ -55,12 +55,7 @@ fn default_name(host: &Host) -> String {
 
 /// Configured `peer.name` option, if non-empty.
 pub(crate) fn configured_name(host: &Host) -> Option<String> {
-    host.kernel
-        .config()
-        .pointer("/peer/name")
-        .and_then(J::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+    host.kernel.config().pointer("/peer/name").and_then(J::as_str).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
 /// `plugins`: what plugins published (`mare.peers.publish`), by namespace; no field while empty.
@@ -151,7 +146,9 @@ fn admit(stream: &mare_binding::platform::pipe::PipeStream) -> Option<Option<u32
 
 /// Start serving and register this session. Returns `Ok(false)` when disabled by config.
 pub fn start(host: &Arc<Host>) -> Result<bool> {
-    start_inner(host, None)
+    let started = start_inner(host, None);
+    crate::detach::observe_host(host);
+    started
 }
 
 /// Start serving and register this multi-session RPC process peer endpoint.
