@@ -558,7 +558,7 @@ return function(D)
 			-- API-key providers: the key comes from stdin, never typed visibly on a terminal
 			local env_name = primary_env_name()
 			return fail(
-				("pass the key on stdin: printenv %s | mare login %s --with-api-key (the agent server picks it up without a restart)"):format(
+				("pass the key on stdin: printenv %s | mare login %s --with-api-key (a running mare picks it up without a restart)"):format(
 					env_name,
 					name
 				),

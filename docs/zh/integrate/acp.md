@@ -85,7 +85,7 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 
 当客户端声明 `clientCapabilities.auth.terminal` 时，`initialize` 返回一个终端认证方式（`mare-login`），参数为 `args: ["--login"]`。如果客户端发送的是旧版 `_meta["terminal-auth"]: true`，该方式还会附带 `_meta["terminal-auth"]`，指向当前运行的 `mare` 可执行文件、参数 `args: ["login"]`（若设置了 `MARE_HOME` 也会放入 `env`）。两者均未声明时，`authMethods` 为空，`-32000` 错误仍会给出需要运行的命令。
 
-`mare acp --login` 运行与 `mare login` 相同的登录流程，并以 `mare login` 的退出码退出（绝不会在标准输出上说 ACP）。当默认模型的 provider 支持登录时直接选中它，否则在终端里打开选择器；在没有 TTY 且没有默认模型时以 `2` 退出。对于 OAuth 和设备码 provider，完成登录后退出码为 `0`。
+`mare acp --login` 运行与 `mare login` 相同的登录流程，并以 `mare login` 的退出码退出（不会向标准输出写任何 ACP 消息）。当默认模型的 provider 支持登录时直接选中它，否则在终端里打开选择器；在没有 TTY 且没有默认模型时以 `2` 退出。对于 OAuth 和设备码 provider，完成登录后退出码为 `0`。
 
 对于只接受 API 密钥的 provider，`mare login` 不会在终端里读取输入的密钥。`-32000` 错误文本和 `mare acp --login`（当该 provider 是默认模型时不显示选择器，以 `2` 退出）都会打印确切的命令：
 
