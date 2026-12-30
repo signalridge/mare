@@ -1,0 +1,119 @@
+name: Plugins compatibility (advisory)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - crates/**
+      - "!crates/mare-tui/**"
+      - Cargo.lock
+      - scripts/plugins-suite.sh
+      - scripts/suite-common.sh
+      - .github/workflows/plugins-compat.yml
+  workflow_dispatch:
+    inputs:
+      plugins_ref:
+        description: "mare-plugins branch or tag to test against"
+        required: false
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugins-compat-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  start:
+    name: start
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: pr-checks
+    steps:
+      - run: echo "approved"
+
+  plugins-compat:
+    name: plugins-compat
+    needs: [start]
+    if: "!cancelled() && (github.event_name == 'workflow_dispatch' || needs.start.result == 'success')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-rust
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
+
+      - name: Load pinned CI tool versions
+        id: tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          luals_ver="$(jq -er '.luals | strings' .github/ci-tools.json)"
+          ast_grep_ver="$(jq -er '.ast_grep | strings' .github/ci-tools.json)"
+          {
+            echo "luals=${luals_ver}"
+            echo "ast_grep=${ast_grep_ver}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install lua-language-server and ast-grep
+        shell: bash
+        env:
+          LUALS_VER: ${{ steps.tools.outputs.luals }}
+          AST_GREP_VER: ${{ steps.tools.outputs.ast_grep }}
+        run: |
+          set -euo pipefail
+          tools_dir="${RUNNER_TEMP}/plugins-compat-tools"
+          mkdir -p "${tools_dir}/luals" "${tools_dir}/bin"
+          luals_url="https://github.com/LuaLS/lua-language-server/releases/download"
+          curl -fsSL "${luals_url}/${LUALS_VER}/lua-language-server-${LUALS_VER}-linux-x64.tar.gz" \
+            | tar -xz -C "${tools_dir}/luals"
+          curl -fsSL -o "${tools_dir}/ast-grep.zip" \
+            "https://github.com/ast-grep/ast-grep/releases/download/${AST_GREP_VER}/app-x86_64-unknown-linux-gnu.zip"
+          unzip -q "${tools_dir}/ast-grep.zip" -d "${tools_dir}/bin"
+          rm -f "${tools_dir}/ast-grep.zip"
+          {
+            echo "${tools_dir}/luals/bin"
+            echo "${tools_dir}/bin"
+          } >> "$GITHUB_PATH"
+
+      - name: Build mare binary
+        run: cargo build -p mare-cli --bin mare
+
+      - name: Clone mare-plugins
+        shell: bash
+        env:
+          PLUGINS_REF: ${{ inputs.plugins_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$PLUGINS_REF" || "$PLUGINS_REF" == -* ]]; then
+            printf '::error::Invalid plugins_ref: %q\n' "$PLUGINS_REF"
+            exit 1
+          fi
+          dest="${RUNNER_TEMP}/mare-plugins"
+          rm -rf "$dest"
+          git clone --depth 1 --branch "$PLUGINS_REF" -- \
+            "https://github.com/signalridge/mare-plugins.git" "$dest"
+          {
+            echo "MARE_PLUGINS_REPO=$dest"
+            echo "MARE_PLUGINS_REF=HEAD"
+          } >> "$GITHUB_ENV"
+
+      - name: Run mare-plugins compatibility suite
+        run: bash scripts/plugins-suite.sh target/debug/mare
