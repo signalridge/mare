@@ -1028,7 +1028,7 @@ return {
     let list = rpc.call_raw("flags.list", json!({}), |_| json!(null));
     let names: Vec<&str> =
         list["result"]["data"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
-    assert_eq!(names, vec!["init-mode", "plugin-bool", "plugin-str"]);
+    assert_eq!(names, vec!["env", "env-cwd", "init-mode", "plugin-bool", "plugin-str"]);
     rpc.shutdown_and_wait();
 
     // 3. `--clean` does not discover user flags, so `--plugin-bool` fails as unknown.
