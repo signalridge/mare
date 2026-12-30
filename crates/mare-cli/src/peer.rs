@@ -202,7 +202,9 @@ impl Drop for BoundSocketGuard {
 }
 
 fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Result<bool> {
-    let Some(opt) = option(host) else { return Ok(false) };
+    if option(host).is_none() {
+        return Ok(false);
+    }
     let pid = std::process::id();
     // drop entries of sessions that are gone before adding ours
     let _ = peers::list();
@@ -212,7 +214,7 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
     let listener = <Ipc as IpcBackend>::bind(&sock, 0o600)?;
     let mut sock_guard = BoundSocketGuard::arm(sock.clone());
 
-    let session_name = match opt.get("name").and_then(J::as_str).filter(|s| !s.is_empty()).map(str::to_string) {
+    let session_name = match configured_name(host) {
         Some(name) => {
             if rpc.is_none() {
                 crate::detach::set_name(&name);
