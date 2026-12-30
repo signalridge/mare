@@ -126,6 +126,8 @@ return {
 
 Users can overlay any field of `acme` (such as `base_url`, `default_model`, `models`, or `wire_api`) with `mare.provider("acme", { ... })`, and unloading or disabling `vendor-acme` cleanly withdraws its providers and parameter rules.
 
+Set `plan = true` on a data-tier entry when its requests are covered by a subscription. The shared `mare_lib.provider_auth` helper wraps the provider's `stream` to set `subscription = true` on returned messages, so `/usage`, headless cost and `usage/changed` report `subscription, not billed` instead of per-token API cost.
+
 ### Signing requests
 
 A provider plugin that sends through a registered wire (`ctx.llm:wire(name)`) gives it an endpoint table, or a function returning one, with `url`, `key`, `auth`, `headers` and so on. A service that authenticates each request with a signature (AWS SigV4, HMAC gateways) needs one more field: `sign = function(wire)`. mare calls it just before each request goes out (the first send, the re-send after an `on_unauthorized` refresh, and every retry), after the `provider/request` listeners have run, with the final `wire` (`method`, `url`, `headers`, `body`). Add the signature headers to `wire.headers` in place. The body is sent exactly as `mare.json.encode(wire.body)` encodes it, so hash that string. An error raised by `sign` fails the request like any other send error, and nothing is sent. A request taken over by a custom transport (`provider/transport`) is not signed.

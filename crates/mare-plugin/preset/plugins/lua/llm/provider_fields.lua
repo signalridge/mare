@@ -146,6 +146,7 @@ local DATA_ONLY_STATIC_PROPS = {
 	connect_timeout_ms = POS_NUMBER,
 	login_hint = STRING,
 	list_models = BOOLEAN,
+	plan = BOOLEAN,
 	drop_fields = TABLE,
 	transport = STRING,
 }

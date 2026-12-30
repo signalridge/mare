@@ -15,7 +15,9 @@ local PRESET_PROVIDERS = {
 	"openrouter",
 	"xai",
 	"zai",
+	"zai-coding-plan",
 	"zhipu-cn",
+	"zhipuai-coding-plan",
 }
 
 local PROVIDER_FIELDS = {
