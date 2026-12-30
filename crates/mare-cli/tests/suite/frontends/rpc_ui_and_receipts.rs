@@ -1531,6 +1531,7 @@ fn repro_278_rpc_startup_responder_ready_lifecycle() {
       ui_ready_confirm_err = nil,
       ui_ready_done = false,
     }}
+    local settled = false -- the ui/ready handler wrote its state: two writes at once would mix in the file
     local function flush()
       mare.fs.write(out_path, mare.json.encode(state))
     end
@@ -1548,6 +1549,7 @@ fn repro_278_rpc_startup_responder_ready_lifecycle() {
       state.ui_ready_confirm_err = err
       state.ui_ready_done = true
       flush()
+      settled = true
     end)
     ctx.commands:register("probe-278", {{
       run = function()
@@ -1558,7 +1560,7 @@ fn repro_278_rpc_startup_responder_ready_lifecycle() {
     ctx.commands:register("wait-278", {{
       run = function()
         for _ = 1, 200 do
-          if state.ui_ready_done then break end
+          if settled then break end
           mare.task.sleep(10)
         end
         state.can_respond_now = mare.ui.can_respond()

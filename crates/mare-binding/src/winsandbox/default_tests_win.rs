@@ -493,7 +493,8 @@ mod pipe_handle_tests {
                     });
                 }
                 drop(output_tx);
-                let wait = WaitForSingleObject(process.as_raw_handle(), 30_000);
+                // Add-Type runs the C# compiler, which alone can take many seconds on a busy machine
+                let wait = WaitForSingleObject(process.as_raw_handle(), 80_000);
                 if wait != 0 {
                     windows_sys::Win32::System::Threading::TerminateProcess(process.as_raw_handle(), 1);
                     WaitForSingleObject(process.as_raw_handle(), 5_000);
