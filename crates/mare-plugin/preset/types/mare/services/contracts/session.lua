@@ -995,6 +995,7 @@ return {
 					path = string,
 					planned = string,
 					name = string,
+					origin = string,
 					leaf_entry_id = string,
 					count = integer,
 					ephemeral = boolean,

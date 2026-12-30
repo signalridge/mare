@@ -780,6 +780,10 @@ fn build_approval_presentation(
         body.push(tx.tr("Requester: Main session").into_owned());
         tx.trf("Allow {subject}?", &[("subject", &title_subject)])
     };
+    if let Some(environment) = snapshot.environment.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "local")
+    {
+        body.push(tx.trf("Environment: {environment}", &[("environment", &clean_one(environment))]));
+    }
 
     let clean_call_id = snapshot.call_id.as_deref().map(clean_one).filter(|s| !s.is_empty());
     let tool_line = match (snapshot.via_call_tool, clean_call_id.as_deref()) {

@@ -785,3 +785,21 @@ fn compaction_item_error_is_structured_and_inbound_ui_results_reject_unknown_fie
     assert!(serde_json::from_value::<UiQuestionAnswer>(serde_json::json!({ "selected": [], "extra": 1 })).is_err());
     assert!(serde_json::from_value::<UiQuestionsResult>(serde_json::json!({ "answers": {}, "extra": 1 })).is_err());
 }
+
+#[test]
+fn approval_request_params_environment_serializes_only_when_present() {
+    let local = ApprovalRequestParams {
+        session_id: "s1".into(),
+        kind: "tool".into(),
+        cwd: "/work".into(),
+        ..Default::default()
+    };
+    let local_json = serde_json::to_value(&local).unwrap();
+    assert!(local_json.get("environment").is_none(), "omitted when None: {local_json}");
+
+    let remote = ApprovalRequestParams { environment: Some("dev-box".into()), ..local };
+    let remote_json = serde_json::to_value(&remote).unwrap();
+    assert_eq!(remote_json["environment"], serde_json::json!("dev-box"));
+    let decoded: ApprovalRequestParams = serde_json::from_value(remote_json).unwrap();
+    assert_eq!(decoded.environment.as_deref(), Some("dev-box"));
+}

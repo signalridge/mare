@@ -133,7 +133,7 @@ function M:get_item(opts) end
 function M:identity() end
 
 --- Return live session identity, path, leaf entry id, message count, and status flags.
----@return {children_dir?: string, count: integer, crashed?: boolean, ephemeral?: boolean, leaf_entry_id?: string, name?: string, path?: string, planned?: string, readonly?: boolean, resume_error?: string, resume_error_code?: string, session_epoch: string, session_id: string, unstable?: boolean, [string]: any}
+---@return {children_dir?: string, count: integer, crashed?: boolean, ephemeral?: boolean, leaf_entry_id?: string, name?: string, origin?: string, path?: string, planned?: string, readonly?: boolean, resume_error?: string, resume_error_code?: string, session_epoch: string, session_id: string, unstable?: boolean, [string]: any}
 function M:info() end
 
 --- Set or clear a label on a session entry (defaults to the current leaf).

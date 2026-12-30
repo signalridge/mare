@@ -425,3 +425,22 @@ fn approval_presentation_sanitizes_external_labels_without_truncating_or_strippi
     // Frozen arguments on the snapshot remain completely untouched.
     assert_eq!(snap.arguments, orig_args);
 }
+
+#[test]
+fn approval_presentation_shows_environment_after_requester_only_when_non_local() {
+    let choices = vec!["allow".into(), "deny".into()];
+    let remote =
+        Snapshot { tool: "read".into(), environment: Some("dev-box\x1b[31m\nforged".into()), ..Default::default() };
+    let (_, body) = build_approval_presentation(&remote, &choices, false);
+    assert_eq!(body[0], "Requester: Main session");
+    assert_eq!(body[1], "Environment: dev-box forged", "{body:?}");
+
+    for skipped in [None, Some(String::new()), Some("local".into())] {
+        let local = Snapshot { tool: "read".into(), environment: skipped.clone(), ..Default::default() };
+        let (_, body) = build_approval_presentation(&local, &choices, false);
+        assert!(
+            !body.iter().any(|l| l.starts_with("Environment:")),
+            "unexpected Environment line for {skipped:?}: {body:?}"
+        );
+    }
+}
