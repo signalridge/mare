@@ -193,7 +193,7 @@ mare.o.locale = "ja"   -- "auto" (既定)、"en"、"zh-CN"、"ja"
 | `ui.tool_call`、`ui.stopping` | `{ spinner = "braille" }` / `{ spinner = true }` | ツール実行中・停止処理中のスピナー (`false` で静止ドット)。 |
 | `markdown` | `{ glyphs = {...}, code_line_numbers = false, math = true }` | Markdown の描画 (`icons = "nerd"` のときフェンスコードブロック見出しに言語アイコンが付く)。`math` は [TeX の数式](../use/tui.md#数式)を Unicode で表示します。`false` ではソースをコードのスタイルで表示します。 |
 | `logo` | `true`、`false`、`"compact"` | 起動時のロゴ。 |
-| `reduce_motion` | 真偽値 | アニメーションの代わりに静的なテキストにします。 |
+| `reduce_motion` | 真偽値 | アニメーションの代わりに静的なテキストにします。未設定時は OS に従い、スクリーンリーダーの実行中またはシステムの視差効果を減らす設定がオンのときに有効になります (macOS、Windows)。アニメーションを残すには `false` を設定します。 |
 | `images_protocol` | `kitty`、`iterm2`、`sixel`、`none` | ターミナルの画像プロトコル。未設定の場合は検出されます。 |
 | `char_widths` | `{ from, to, width }` または `{ char, width }` のリスト | 表示幅の上書き。 |
 
@@ -220,7 +220,7 @@ mare.setup {
 }
 ```
 
-`ui.working` の各項目は個別に設定できます: `glyph` (`ember`、`swell`、`braille`、`moon`、`phase`、`wave`、`sail`、`bullet`、`pulse`、`none` または `glyphs` のキー)、`label` (`accent`、`shimmer`、`glint`、`foam`、`dots`)、`elapsed` (`auto`、`seconds`、`off`)、`tokens`、`interrupt_hint`、`sep` (`dot`、`bullet`)、`tools` (`still`、`spin`)、`interval_ms`、`text_throttle_ms`、インライン `frames` / カスタム `glyphs`、および各フェーズ (`reasoning`、`responding`、`tool`、`shell`、`exploring`) のラベルを変える `verbs`。`reduce_motion` のもとでは、すべてが静止します。既定値を含む完全な一覧は [オプション](options.md) のページにあります。
+`ui.working` の各項目は個別に設定できます: `glyph` (`ember`、`swell`、`braille`、`moon`、`phase`、`wave`、`sail`、`bullet`、`pulse`、`none` または `glyphs` のキー)、`label` (`accent`、`shimmer`、`glint`、`foam`、`dots`)、`elapsed` (`auto`、`seconds`、`off`)、`tokens`、`interrupt_hint`、`sep` (`dot`、`bullet`)、`tools` (`still`、`spin`)、`interval_ms`、`text_throttle_ms`、インライン `frames` / カスタム `glyphs`、および各フェーズ (`reasoning`、`responding`、`tool`、`shell`、`exploring`) のラベルを変える `verbs`。`reduce_motion` のもとでは、すべてが静止します (未設定時も、macOS または Windows でスクリーンリーダーやシステムの視差効果を減らす設定が検出されると自動で静止します。アニメーションを残すには `reduce_motion = false` を設定します)。既定値を含む完全な一覧は [オプション](options.md) のページにあります。
 
 トランスクリプトに影響するプラグインのオプション、たとえば `preview_lines` (コンパクト表示でツール呼び出しごとに表示する出力の行数) や `diff_fold_lines` (コンパクト diff を折りたたむ前に残す行数。既定 `8`、`false` で全文表示) は、`ui` プラグインに属します。
 

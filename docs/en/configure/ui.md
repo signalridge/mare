@@ -193,7 +193,7 @@ In `mare acp` every session has its own language: a switch applies to that sessi
 | `ui.tool_call`, `ui.stopping` | `{ spinner = "braille" }` / `{ spinner = true }` | Tool-call and stopping spinners (`false` for static dot). |
 | `markdown` | `{ glyphs = {...}, code_line_numbers = false, math = true }` | Markdown rendering (fenced code blocks show Nerd Font language icons automatically when `icons = "nerd"`). `math` draws [TeX math](../use/tui.md#math) as Unicode; `false` shows their source as code. |
 | `logo` | `true`, `false`, `"compact"` | Startup logo. |
-| `reduce_motion` | boolean | Static text instead of animation. |
+| `reduce_motion` | boolean | Static text instead of animation. When unset, follows the OS: on when a screen reader runs or the system reduce-motion setting is on (macOS, Windows). Set `false` to keep animations. |
 | `images_protocol` | `kitty`, `iterm2`, `sixel`, `none` | Terminal image protocol. Detected when unset. |
 | `char_widths` | list of `{ from, to, width }` or `{ char, width }` | Display width overrides. |
 
@@ -220,7 +220,7 @@ mare.setup {
 }
 ```
 
-Each leaf of `ui.working` can be configured independently: `glyph` (`ember`, `swell`, `braille`, `moon`, `phase`, `wave`, `sail`, `bullet`, `pulse`, `none`, or a key in `glyphs`), `label` (`accent`, `shimmer`, `glint`, `foam`, `dots`), `elapsed` (`auto`, `seconds`, `off`), `tokens`, `interrupt_hint`, `sep` (`dot`, `bullet`), `tools` (`still`, `spin`), `interval_ms`, `text_throttle_ms`, inline `frames` / custom `glyphs`, and `verbs` to rename each phase (`reasoning`, `responding`, `tool`, `shell`, `exploring`). Everything holds still under `reduce_motion`. The [Options](options.md) page has the full list with defaults.
+Each leaf of `ui.working` can be configured independently: `glyph` (`ember`, `swell`, `braille`, `moon`, `phase`, `wave`, `sail`, `bullet`, `pulse`, `none`, or a key in `glyphs`), `label` (`accent`, `shimmer`, `glint`, `foam`, `dots`), `elapsed` (`auto`, `seconds`, `off`), `tokens`, `interrupt_hint`, `sep` (`dot`, `bullet`), `tools` (`still`, `spin`), `interval_ms`, `text_throttle_ms`, inline `frames` / custom `glyphs`, and `verbs` to rename each phase (`reasoning`, `responding`, `tool`, `shell`, `exploring`). Everything holds still under `reduce_motion` (and automatically when it is unset and the OS reports a screen reader or reduce-motion on macOS or Windows; set `reduce_motion = false` to keep animations). The [Options](options.md) page has the full list with defaults.
 
 Plugin options that affect the transcript, such as `preview_lines` (lines of output shown per tool call in compact view) and `diff_fold_lines` (rows kept in a compact diff before folding, default `8`, or `false` to show full diffs), belong to the `ui` plugin:
 
