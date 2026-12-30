@@ -19,6 +19,7 @@ pub use app::testkit;
 mod askpass;
 mod cli;
 mod commands;
+mod detach;
 mod diagnostics;
 mod doctor;
 mod editor_cmd;
@@ -32,6 +33,7 @@ mod peer;
 mod plain;
 mod plugins_cmd;
 mod protocol_stdout;
+mod relaunch;
 #[doc(hidden)]
 pub mod rpc;
 mod sandbox_cmd;
@@ -113,8 +115,10 @@ pub fn main() -> Result<()> {
     }
     // before any thread exists: no core dumps / debugger attach / LD_* or DYLD_* injection
     hardening::apply();
-    if !matches!(first_arg, Some(a) if a == "askpass" || a == "exec-server") {
-        maybe_relaunch_with_staged_update();
+    // The worker of a detachable session takes its own terminal here, still single-threaded. It
+    // never swaps in an update: the exec would close that terminal, and the launcher just did it.
+    if !detach::start_worker() && !matches!(first_arg, Some(a) if a == "askpass" || a == "exec-server") {
+        relaunch::maybe_relaunch_with_staged_update();
     }
     mare_shared::ui::install_hooks(mare_tui::hooks());
     mare_shared::profile::start();
@@ -126,6 +130,9 @@ pub fn main() -> Result<()> {
         disc_local.block_on(&disc_rt, mare_host::discover_cli_flags(pre_cwd, no_plugins, cli_trust))
     });
     mare_shared::profile::mark("cli parsed");
+    if let Some(code) = detach::launch(&parsed.cli) {
+        mare_binding::platform::exit(code);
+    }
     if parsed.cli.startuptime.is_some() || parsed.cli.profile_startup {
         mare_shared::profile::enable_startup_profile();
         let every = std::env::var("MARE_PROFILE_LUA_EVERY")
@@ -152,7 +159,10 @@ pub fn main() -> Result<()> {
     let code = match local.block_on(&rt, run(parsed.cli, parsed.flags)) {
         Ok(code) => code,
         Err(e) if signals::is_broken_pipe_err(&e) => signals::STDOUT_CLOSED_CODE,
-        Err(e) => return Err(e),
+        Err(e) => {
+            detach::fail(&e);
+            return Err(e);
+        }
     };
     rt.shutdown_timeout(std::time::Duration::from_millis(200));
     signals::finish_process(code);
@@ -953,37 +963,6 @@ fn report_peer_start(host: &std::sync::Arc<Host>, result: Result<bool>) {
         eprintln!("mare: warning: {msg}");
     } else if let Err(e) = notify() {
         tracing::warn!("peer socket notice: {e}");
-    }
-}
-
-/// Apply any staged standalone update at startup and re-exec the newly swapped binary.
-fn maybe_relaunch_with_staged_update() {
-    let applied = match mare_plugin::update::apply_staged_update() {
-        Ok(Some(applied)) => applied,
-        Ok(None) => return,
-        Err(e) => {
-            tracing::warn!("staged update swap skipped: {e:#}");
-            return;
-        }
-    };
-    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        let err =
-            std::process::Command::new(&applied.exe_path).args(&args).env(mare_plugin::update::REEXEC_ENV, "1").exec();
-        tracing::warn!("re-exec after staged update failed: {err}");
-    }
-    #[cfg(not(unix))]
-    {
-        match std::process::Command::new(&applied.exe_path)
-            .args(&args)
-            .env(mare_plugin::update::REEXEC_ENV, "1")
-            .status()
-        {
-            Ok(status) => std::process::exit(status.code().unwrap_or(1)),
-            Err(err) => tracing::warn!("re-exec after staged update failed: {err}"),
-        }
     }
 }
 

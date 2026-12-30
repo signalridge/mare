@@ -23,6 +23,9 @@ mod notify;
 pub mod pipe;
 mod process;
 #[cfg(unix)]
+#[path = "self_pty_unix.rs"]
+pub mod self_pty;
+#[cfg(unix)]
 mod session_tree;
 #[cfg(unix)]
 #[path = "term_unix.rs"]
@@ -34,6 +37,8 @@ mod term;
 #[path = "job_win.rs"]
 mod win;
 
+#[cfg(unix)]
+pub use ipc::bind_unix;
 pub use notify::notify_native;
 #[cfg(unix)]
 pub(crate) use process::signal_tree_verified;

@@ -255,6 +255,11 @@ pub(crate) enum Cmd {
         #[command(subcommand)]
         action: McpCmd,
     },
+    /// Sessions that keep running without a terminal (the `detachable` option; Linux and macOS)
+    Bg {
+        #[command(subcommand)]
+        action: BgCmd,
+    },
     /// Talk to mare sessions over their peer sockets
     Peer {
         #[command(subcommand)]
@@ -350,6 +355,15 @@ pub(crate) enum McpCmd {
     Disable { server: String },
     /// Log in to an OAuth server in the browser
     Login { server: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum BgCmd {
+    /// Show a running detachable session in this terminal
+    Attach {
+        /// the session's process id
+        pid: u32,
+    },
 }
 
 #[derive(Subcommand, Debug)]

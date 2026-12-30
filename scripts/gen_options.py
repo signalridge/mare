@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate config option artifacts from crates/mare-config/preset/config_api.lua (with config_api_appearance.lua).
+"""Generate config option artifacts from crates/mare-config/preset/config_api.lua (with config_api_appearance.lua and config_api_invocation.lua).
 
 Targets:
   crates/mare-config/src/options_gen.rs          CORE_OPTIONS
@@ -23,6 +23,7 @@ import plugin_options
 ROOT = Path(__file__).resolve().parent.parent
 OPTIONS_LUA = ROOT / "crates/mare-config/preset/config_api.lua"
 APPEARANCE_LUA = ROOT / "crates/mare-config/preset/config_api_appearance.lua"
+INVOCATION_LUA = ROOT / "crates/mare-config/preset/config_api_invocation.lua"
 RUST_OUT = ROOT / "crates/mare-config/src/options_gen.rs"
 LUALS_FILE = ROOT / "crates/mare-plugin/preset/types/mare/config.lua"
 
@@ -33,7 +34,8 @@ LUA_DUMP = r"""
 local mare = {}
 local chunk = assert(loadfile(arg[1]))
 local appearance = assert(loadfile(arg[2]))()
-pcall(chunk, mare, {}, nil, nil, nil, appearance)
+local invocation = assert(loadfile(arg[3]))()
+pcall(chunk, mare, {}, nil, nil, nil, appearance, invocation)
 local names = {}
 for name in pairs(mare.options) do names[#names + 1] = name end
 table.sort(names)
@@ -51,7 +53,13 @@ end
 
 def load_options(lua: str) -> list[tuple[str, str, str]]:
     dump = subprocess.run(
-        [lua, "-e", LUA_DUMP.replace("arg[1]", repr(str(OPTIONS_LUA))).replace("arg[2]", repr(str(APPEARANCE_LUA)))],
+        [
+            lua,
+            "-e",
+            LUA_DUMP.replace("arg[1]", repr(str(OPTIONS_LUA)))
+            .replace("arg[2]", repr(str(APPEARANCE_LUA)))
+            .replace("arg[3]", repr(str(INVOCATION_LUA))),
+        ],
         capture_output=True,
         text=True,
         check=True,

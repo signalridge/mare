@@ -163,6 +163,7 @@ export default defineConfig({
 						{ label: 'Skills and prompt templates', translations: { 'zh-CN': '技能与提示词模板', ja: 'スキルとプロンプトテンプレート' }, slug: 'use/skills' },
 						{ label: 'Subagents and side threads', translations: { 'zh-CN': '子代理与临时旁路对话', ja: 'サブエージェントとサイドスレッド' }, slug: 'use/subagents' },
 						{ label: 'Sessions', translations: { 'zh-CN': '会话', ja: 'セッション' }, slug: 'use/sessions' },
+						{ label: 'Detachable sessions', translations: { 'zh-CN': '可分离的会话', ja: 'デタッチ可能なセッション' }, slug: 'use/background' },
 						{ label: 'Checkpoints and review', translations: { 'zh-CN': '文件快照与代码审阅', ja: 'スナップショットとレビュー' }, slug: 'use/checkpoints-and-review' },
 						{ label: 'Usage and compaction', translations: { 'zh-CN': '用量统计与上下文压缩', ja: '使用量とコンパクション' }, slug: 'use/usage-and-compaction' },
 						{ label: 'Permissions and sandbox', translations: { 'zh-CN': '权限与沙箱', ja: '権限とサンドボックス' }, slug: 'use/permissions' },

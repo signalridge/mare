@@ -194,7 +194,8 @@ pub(in crate::app) fn apply_probe_update(
     if delta.grapheme_set.is_some() {
         app.probe_state.grapheme_set = delta.grapheme_set;
     }
-    if delta.truecolor.is_some() {
+    // asked under two names (`RGB`, `Tc`): one that is not known does not undo the other
+    if delta.truecolor.is_some() && app.probe_state.truecolor != Some(true) {
         app.probe_state.truecolor = delta.truecolor;
     }
     if delta.kitty.is_some() {
@@ -357,21 +358,45 @@ pub(in crate::app) fn schedule_theme_osc11_refresh(app: &mut App, now: Instant) 
     app.theme_osc11_due = Some(now + THEME_OSC11_COALESCE_DELAY);
 }
 
+/// Another terminal answers from now on: forget what the last one said and what was derived from
+/// it, back to what [`init_terminal`] knows before the startup probe.
+pub(in crate::app) fn forget_probe(app: &mut App) {
+    let env = |k: &str| std::env::var(k).ok();
+    app.probe_state = Default::default();
+    app.probe_state.cell_px = app.tty_cell_px;
+    app.probed_cell_px = None;
+    app.probe_complete = false;
+    app.theme_osc11_due = None;
+    app.renderer.caps = Default::default();
+    if app.tty_cell_px.is_none() {
+        mare_tui::image::reset_cell_px();
+    }
+    mare_shared::style::set_width_method(mare_tui::termcaps::width_method(&env, None));
+    app.publish_caps(&app.probe_state.clone());
+}
+
 /// If the startup probe timed out before receiving DA1, send one non-blocking in-band re-probe
 /// when the terminal regains focus or resizes (replies route through [`apply_inband_escape`]).
 pub(in crate::app) fn maybe_reprobe_inband(app: &mut App) {
     if !cfg!(unix) || mare_tui::modes::handed_off() || app.probe_complete || app.late_reprobed {
         return;
     }
+    reprobe_inband_full(app);
+}
+
+/// Ask the terminal everything the startup probe asks, without waiting: the replies route through
+/// [`apply_inband_escape`]. `false`: probing is off.
+pub(in crate::app) fn reprobe_inband_full(app: &mut App) -> bool {
     let (probe_enabled, osc11) = probe_settings(&app.host);
     if !probe_enabled {
-        return;
+        return false;
     }
     app.late_reprobed = true;
     let env = |k: &str| std::env::var(k).ok();
     let wl = mare_tui::term_input::query_whitelisted(&env);
     let scheme_owner = osc11 && mare_tui::term_input::multiplexer_owns_color_scheme(&env);
     mare_tui::out::write_own(mare_tui::term_input::probe_query(osc11, wl, scheme_owner));
+    true
 }
 
 /// Send one nonblocking in-band OSC 11 background query (and `CSI ?996n` when `include_scheme_query`

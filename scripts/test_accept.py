@@ -207,6 +207,7 @@ class AcceptanceTempTests(FixtureTestCase):
                     )
                     (scripts / "vendor-cordis.sh").write_text("exit 0\n")
                     (scripts / "cordis-suite.sh").write_text("exit 0\n")
+                    (scripts / "plugins-suite.sh").write_text("exit 0\n")
                     for py_stub in (
                         "check_seams.py", "check_notices.py", "check_file_size.py",
                         "check_i18n.py",
@@ -266,6 +267,7 @@ class AcceptanceTempTests(FixtureTestCase):
                         RESIDUE=shell_path(residue),
                     )
                     env.pop("CORDIS_LUA_REPO", None)
+                    env.pop("MARE_PLUGINS_REPO", None)
                     if leak == "triple":
                         env["CARGO_BUILD_TARGET"] = "x86_64-unknown-linux-gnu"
                     # a binary at the guessable debug/mare in every case, stale for "triple"
@@ -566,6 +568,7 @@ class AcceptanceCounterProofTests(FixtureTestCase):
                         "scripts/plugin_options.py",
                         "crates/mare-config/preset/config_api.lua",
                         "crates/mare-config/preset/config_api_appearance.lua",
+                        "crates/mare-config/preset/config_api_invocation.lua",
                         "crates/mare-config/preset/config_api_validate.lua",
                         "crates/mare-config/src/options_gen.rs",
                         "crates/mare-plugin/preset/types/mare/config.lua",
@@ -632,6 +635,7 @@ class AcceptanceCounterProofTests(FixtureTestCase):
             seam.write_text(seam.read_text(encoding="utf-8").replace("[str(binary),", "[sys.executable, str(binary),"), encoding="utf-8")
         (scripts / "vendor-cordis.sh").write_text("exit 0\n")
         (scripts / "cordis-suite.sh").write_text("exit 0\n")
+        (scripts / "plugins-suite.sh").write_text("exit 0\n")
         subprocess.run(["git", "init", "-q", str(root)], check=True)
 
         (root / "crates" / "a" / "src").mkdir(parents=True)
@@ -796,6 +800,10 @@ if "--rpc" in sys.argv:
                 "release faux absent", "debug seams active",
             ):
                 self.assertIn(f"| {step_name} | pass |", result.stdout)
+            if WINDOWS:
+                self.assertIn("| plugins suite | n/a (mare-plugins CI is Linux-only) |", result.stdout)
+            else:
+                self.assertIn("| plugins suite | pass |", result.stdout)
             invocations = (root / "commands").read_text(encoding="utf-8").splitlines()
             self.assertIn("check --release --workspace --all-targets", invocations)
             self.assertIn("build --release --locked -p mare-cli --bin mare", invocations)
@@ -841,6 +849,27 @@ if "--rpc" in sys.argv:
             no_bin = run(["sh", "scripts/accept.sh", "--steps", "cordis suite", "--selftest-legacy-tmp-dir", shell_path(root / "legacy-tmp")])
             self.assertNotEqual(no_bin.returncode, 0, no_bin.stdout + no_bin.stderr)
             self.assertIn("| cordis suite | FAIL (cargo reported no mare executable) |", no_bin.stdout)
+
+    def test_plugins_suite_enforced_in_standard_and_release_modes(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            scripts, env = self._prepare_release_mode_repo(root)
+            tail = ["--steps", "build mare,plugins suite", "--selftest-legacy-tmp-dir", shell_path(root / "legacy-tmp")]
+            run = lambda args: subprocess.run(args, cwd=root, check=False, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=(120 if WINDOWS else 30))
+            ok = run(["sh", "scripts/accept.sh"] + tail)
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            if WINDOWS:
+                self.assertIn("| plugins suite | n/a (mare-plugins CI is Linux-only) |", ok.stdout)
+                return
+            self.assertIn("| plugins suite | pass |", ok.stdout)
+            (scripts / "plugins-suite.sh").write_text("echo 'suite failed' >&2\nexit 1\n")
+            for extra in ([], ["--release"]):
+                fail = run(["sh", "scripts/accept.sh"] + extra + tail)
+                self.assertNotEqual(fail.returncode, 0, fail.stdout + fail.stderr)
+                self.assertIn("| plugins suite | FAIL |", fail.stdout)
+            no_bin = run(["sh", "scripts/accept.sh", "--steps", "plugins suite", "--selftest-legacy-tmp-dir", shell_path(root / "legacy-tmp")])
+            self.assertNotEqual(no_bin.returncode, 0, no_bin.stdout + no_bin.stderr)
+            self.assertIn("| plugins suite | FAIL (cargo reported no mare executable) |", no_bin.stdout)
 
     def test_release_mode_fails_when_offline_seam_misbehaves(self):
         for bug, failed_step in (

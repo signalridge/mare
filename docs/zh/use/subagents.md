@@ -19,7 +19,7 @@
 
 默认情况下，`subagent` 在后台启动子代理。结束后，mare 会向父会话投递一行完成摘要（`[subagent <id> finished: <status>...]`），仅在有输出正文或错误信息时附带 `<subagent-output agent="…">` 标签块。把 `wait = true` 传入就会同步等它跑完。`subagent_resume` 的行为相同。
 
-后台子代理属于启动它的 mare 进程。如果该进程在子代理完成前退出或崩溃，恢复父会话时未完成的子代理会被标为 `interrupted`：`subagent_list` 和 `subagent_wait` 可查到该状态，父会话会收到一条带子代理标识及其对话记录位置的通知，以便重新发起任务。
+后台子代理属于启动它的 mare 进程。关闭终端也会结束该进程，除非会话是[可分离的](background.md)。如果该进程在子代理完成前退出或崩溃，恢复父会话时未完成的子代理会被标为 `interrupted`：`subagent_list` 和 `subagent_wait` 可查到该状态，父会话会收到一条带子代理标识及其对话记录位置的通知，以便重新发起任务。
 
 子代理结束时，它的花费会计入父会话的费用，参见[子代理的花费](usage-and-compaction.md#子代理的花费)。
 

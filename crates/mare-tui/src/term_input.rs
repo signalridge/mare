@@ -252,7 +252,7 @@ pub fn parse_probe(buf: &[u8]) -> Probe {
     p
 }
 
-/// Capability update extracted from an in-band `termina::Event` escape reply (late replies
+/// Capability update extracted from an in-band escape reply (late replies
 /// arriving after the startup probe budget or replies to an in-band re-probe).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EscapeProbe {
@@ -263,10 +263,15 @@ pub struct EscapeProbe {
 
 /// Extract terminal capability / background / cursor-position data from a `tty::Event` escape reply.
 pub fn parse_escape_event(ev: &crate::tty::Event) -> Option<EscapeProbe> {
-    let crate::tty::Event::Termina(raw) = ev else {
-        return None;
-    };
-    parse_termina_escape(raw)
+    match ev {
+        crate::tty::Event::Termina(raw) => parse_termina_escape(raw),
+        crate::tty::Event::Reply(bytes) => {
+            let probe = parse_probe(bytes);
+            let saw_da1 = !probe.da1.is_empty();
+            (probe != Probe::default()).then_some(EscapeProbe { rgb: None, probe, saw_da1 })
+        }
+        _ => None,
+    }
 }
 
 /// Extract terminal capability / background / cursor-position data from a parsed `termina::Event`.

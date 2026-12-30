@@ -219,7 +219,7 @@ return {
 				data = object({ width = integer, height = integer }, nil, true),
 			},
 			["resume"] = {
-				doc = "Interactive UI resumed after suspend.",
+				doc = "The terminal came back (after suspend, or a detachable session was attached again).",
 				mode = "emit",
 				expose = "lua",
 			},

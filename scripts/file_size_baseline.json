@@ -17,13 +17,13 @@
   "crates/mare-cli/src/acp/helpers.rs": 2159,
   "crates/mare-cli/src/acp/mod.rs": 1693,
   "crates/mare-cli/src/acp/turns.rs": 2079,
-  "crates/mare-cli/src/app/event_loop.rs": 1634,
+  "crates/mare-cli/src/app/event_loop.rs": 1591,
   "crates/mare-cli/src/headless.rs": 1466,
-  "crates/mare-cli/src/main.rs": 1067,
+  "crates/mare-cli/src/main.rs": 1046,
   "crates/mare-cli/src/rpc/forward_ui.rs": 1442,
   "crates/mare-cli/src/rpc/services.rs": 1882,
   "crates/mare-cli/src/web/mod.rs": 1586,
-  "crates/mare-config/preset/config_api.lua": 1356,
+  "crates/mare-config/preset/config_api.lua": 1342,
   "crates/mare-host/src/config/txn.rs": 1609,
   "crates/mare-host/src/startup/lifecycle.rs": 1076,
   "crates/mare-kernel/lua/mare_kernel/boot.lua": 970,
@@ -65,8 +65,8 @@
   "crates/mare-plugin/preset/ui_components.lua": 1483,
   "crates/mare-protocol/src/lib.rs": 1459,
   "crates/mare-shared/src/bindings.rs": 1467,
-  "crates/mare-tui/src/image.rs": 1672,
+  "crates/mare-tui/src/image.rs": 1644,
   "crates/mare-tui/src/markdown/mod.rs": 1032,
   "crates/mare-tui/src/markdown/stream.rs": 1504,
-  "crates/mare-tui/src/tty.rs": 1363
+  "crates/mare-tui/src/tty.rs": 1278
 }

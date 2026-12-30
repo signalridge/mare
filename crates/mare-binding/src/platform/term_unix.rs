@@ -65,7 +65,7 @@ pub(crate) fn open_pty(cols: u16, rows: u16) -> io::Result<(File, File)> {
 
 /// Elsewhere openpty, then close-on-exec on both ends right away.
 #[cfg(not(target_os = "linux"))]
-fn open_pty(cols: u16, rows: u16) -> io::Result<(File, File)> {
+pub(crate) fn open_pty(cols: u16, rows: u16) -> io::Result<(File, File)> {
     let (mut m, mut s): (libc::c_int, libc::c_int) = (-1, -1);
     let mut ws = winsize(cols, rows);
     let r = unsafe {
@@ -201,7 +201,7 @@ unsafe fn cloexec_rlimit_fallback() {
 /// closing, as portable-pty did) keeps std's exec-error pipe working. Must be async-signal-safe
 /// (no heap allocations): Linux uses `close_range(CLOSE_RANGE_CLOEXEC)` (5.11+), then raw
 /// `getdents64` on `/proc/self/fd` or `/dev/fd`, then bounded `RLIMIT_NOFILE` sweep.
-fn cloexec_inherited() {
+pub(crate) fn cloexec_inherited() {
     #[cfg(target_os = "linux")]
     {
         const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;

@@ -64,6 +64,7 @@ mare が書き込む実行時状態です。再構築できるセッションイ
 | `spill-results/` | 復元可能なツール出力。所有するセッション専用です ([RPC](../integrate/rpc.md) の `spill.*` メソッドを参照)。 |
 | `host/token`、`host/.token.lock` | ローカル HTTP/WS Web リスナー用の Bearer トークン (`mare --web`、`mare token rotate` でローテーション、モード 0600) とそのロックファイル。 |
 | `web/<pid>-<id>.json` | 実行中のホスト Web リスナーのエンドポイント情報 (`host/` と同じく `fs_host_protect` で保護され、`mare web url` が参照。終了時に削除され、古いエントリは整理されます)。モード 0600。 |
+| `attach/<pid>.sock` | `mare bg attach` が[デタッチ可能なセッション](../use/background.md)を表示するためのソケット (`host/` と同じく `fs_host_protect` で保護され、終了時に削除されます)。モード 0600。 |
 | `quarantine/` | 通常のセッション永続化に失敗したとき退避保存される未保存セッション JSONL レコード。 |
 | `mcp.log` | MCP サーバーの出力。 |
 | `mcp-approvals.json` | 保存済みのプロジェクトおよび `$MARE_MCP_CONFIG` の MCP サーバー承認 (サーバー名と設定ハッシュでキー付け)。 |

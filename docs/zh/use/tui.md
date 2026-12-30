@@ -63,7 +63,7 @@ mare.setup { editor = "nvim" }
 | `Ctrl+V` | 粘贴剪贴板中的图片。在 Windows 上该键是 `Alt+V`。 |
 | `Ctrl+B` | 把智能体正在运行的 `bash` 工具命令移到后台（不适用于用户 `!cmd` shell 模式命令，后者按 `Esc` 中断）；没有运行中的命令时，光标左移。 |
 | `Ctrl+L` | 重绘屏幕。 |
-| `Ctrl+Z` | 挂起 mare（用 `fg` 恢复）。Windows 上不可用。 |
+| `Ctrl+Z` | 挂起 mare（用 `fg` 恢复）。[可分离的会话](background.md)会释放终端并继续运行。Windows 上不可用。 |
 | `Alt+S` | 选择模式：用鼠标在动态区域拖动选择文本；松开即复制。 |
 | `?` | 列出所有键位（在空输入上）。 |
 

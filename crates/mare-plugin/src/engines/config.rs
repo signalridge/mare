@@ -14,6 +14,8 @@ mod bytecode {
         include_bytes!(concat!(env!("OUT_DIR"), "/bytecode/config_api_ui_layout.luac"));
     pub const CONFIG_API_APPEARANCE: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/bytecode/config_api_appearance.luac"));
+    pub const CONFIG_API_INVOCATION: &[u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/bytecode/config_api_invocation.luac"));
     pub const CONFIG_API_VALIDATE: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/bytecode/config_api_validate.luac"));
     pub const CONFIG_PACKAGES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bytecode/config_packages.luac"));
@@ -27,6 +29,7 @@ mod bytecode {
     pub const CONFIG_API: &[u8] = mare_config::CONFIG_API.as_bytes();
     pub const CONFIG_API_UI_LAYOUT: &[u8] = mare_config::CONFIG_API_UI_LAYOUT.as_bytes();
     pub const CONFIG_API_APPEARANCE: &[u8] = mare_config::CONFIG_API_APPEARANCE.as_bytes();
+    pub const CONFIG_API_INVOCATION: &[u8] = mare_config::CONFIG_API_INVOCATION.as_bytes();
     pub const CONFIG_API_VALIDATE: &[u8] = mare_config::CONFIG_API_VALIDATE.as_bytes();
     pub const CONFIG_PACKAGES: &[u8] = mare_config::CONFIG_PACKAGES.as_bytes();
     pub const CONFIG_INTROSPECT: &[u8] = mare_config::CONFIG_INTROSPECT.as_bytes();
@@ -44,7 +47,7 @@ fn cached_chunk(lua: &Lua, cfg: &Table, key: &str, name: &str, bytes: &[u8]) -> 
 }
 
 /// Evaluate [`mare_config::CONFIG_API`] with
-/// `(mare, config, core, ui_layout_factory, validate_factory, appearance_factory)`
+/// `(mare, config, core, ui_layout_factory, validate_factory, appearance_factory, invocation_factory)`
 /// without touching `package.preload`.
 pub fn load_config_api(lua: &Lua, mare: &Table, config: &Table) -> mlua::Result<()> {
     let core = mare_shared::lua::core::ensure(lua)?;
@@ -74,8 +77,17 @@ pub fn load_config_api(lua: &Lua, mare: &Table, config: &Table) -> mlua::Result<
             f
         }
     };
+    let invocation: Function = match cfg.raw_get::<Value>("invocation_factory")? {
+        Value::Function(f) => f,
+        _ => {
+            let f: Function =
+                lua.load(bytecode::CONFIG_API_INVOCATION).set_name("@core/config_api_invocation").eval()?;
+            cfg.raw_set("invocation_factory", f.clone())?;
+            f
+        }
+    };
     let chunk = cached_chunk(lua, &cfg, "config_api_chunk", "@core/config_api", bytecode::CONFIG_API)?;
-    chunk.call::<()>((mare.clone(), config.clone(), core, ui_layout, validate, appearance))
+    chunk.call::<()>((mare.clone(), config.clone(), core, ui_layout, validate, appearance, invocation))
 }
 
 /// Evaluate [`mare_config::CONFIG_PACKAGES`] with `(mare, config, core)`.

@@ -36,6 +36,7 @@ Config layers apply in this order, later ones winning: option defaults, `state.j
 | `MARE_TRUST_DEFAULT` | Default project trust when nothing is recorded: `ask`, `trust` or `distrust` (`always` and `never` are accepted too). |
 | `MARE_WATCHDOG_MS` | Per-callback limit in milliseconds for Lua code that never yields. Default 10000. The watchdog starts before `init.lua`, so it can only be set here or with `--set watchdog_ms=...`. |
 | `MARE_LUA_MEMORY_MB` | Memory limit in MiB for the Lua VM. The VM is created before `init.lua`, so it only takes effect here or with `--set lua_memory_mb=...`. |
+| `MARE_DETACHABLE` | `1` runs the interactive session in its own process, so it keeps running when the terminal closes (see [Detachable sessions](../use/background.md)). The session is started before `init.lua`, so it can only be set here or with `--set detachable=true`. |
 | `MARE_APPROVAL_POLICY` | Overrides the `approvals` plugin's `policy` option (`ask`, `never`, `untrusted`, or JSON for granular policies). |
 | `MARE_APPROVAL_RECONNECT_GRACE_MS` | How long, in milliseconds, a pending approval or UI request waits for an RPC client to reattach after the answering connection's transport drops (see [RPC](../integrate/rpc.md)). Default 5000; `0` turns the wait off; a value that is not a whole number uses the default. |
 | `MARE_WEB_SEARCH_PROVIDER`, `MARE_WEB_FETCH_PROVIDER` | Override the `web` plugin's `search_provider` and `fetch_provider` options. |
@@ -162,6 +163,9 @@ Then mare adds these for tool commands:
 | `MARE_SESSION_ID` | The session id. |
 | `MARE_SESSION_MODEL`, `MARE_SESSION_EFFORT` | The current model reference and effort. They are named `MARE_SESSION_*` so a nested mare does not read them as config. |
 | `MARE_PEER_SOCKET` | This session's peer socket, when it has one. `mare peer send` uses it. |
+| `MARE_DETACHED_PID` | The process id of the [detachable session](../use/background.md) the command runs in. `mare bg attach` refuses to attach a session inside itself with it. |
+
+A detachable session is started with `MARE_DETACH_WORKER`, which is internal to mare: do not set it.
 
 The `status` plugin's command (see [Services and events](../extend/services-and-events.md)) also receives `MARE_STATE`, `MARE_MESSAGE`, `MARE_SESSION_ID`, `MARE_SESSION_PATH`, `MARE_CWD`, `MARE_SESSION_MODEL` and `MARE_PEER_SOCKET`.
 
