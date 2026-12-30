@@ -16,6 +16,18 @@ version, `## <version>`.
 - The agent can suggest an optional plugin when you ask for something mare has no tool for. It is installed only after you choose Enable, and mare reloads when the turn ends.
 - `/tui fullscreen` and `/tui inline` switch the screen mode of the running TUI for this session; `/tui` alone goes to the other mode.
 - The trust prompt, approval prompts and desktop notifications are available in Simplified Chinese and Japanese. mare follows the system language; `locale` (for example `"en"` or `"ja"`) sets it. Plugins can translate their own text with `mare.i18n`.
+- An interactive session can outlive its terminal on Linux and macOS: start it with `--set detachable=true` or `MARE_DETACHABLE=1`, and when the terminal closes or the connection drops it keeps running. `Ctrl+Z` leaves it, `mare bg` lists such sessions, `mare bg attach` shows one in the current terminal, also when another terminal still shows it, and `mare bg stop` ends one. Off by default.
+- Automatic compaction no longer has to stop the turn for its summary: close to the threshold mare writes it in the background, holds it, and swaps it in when compaction is due. `/usage` counts these requests. `mare.plugin("compact", { background = false })` turns it off.
+- `/language` lists the installed interface languages, previews the one under the cursor and saves the choice; `/language ja` sets one directly. Plugins can add languages through the `locale` service.
+- `\(…\)` and `\[…\]` are drawn as math, like `$…$` and `$$…$$`, and a `$$` inside a sentence stays as written.
+- ACP: when a login would fix a prompt or the opening of a session, editors get the authentication-required error (`-32000`) instead of an internal error.
+- `/report` writes a file for a bug report with the version, the terminal, the settings and the end of the log. Secrets are removed, and the conversation is left out; `/report session` adds the last messages.
+- Fullscreen: `Ctrl+Up` and `Ctrl+Down` jump to the previous and the next prompt, and the scrollbar can be dragged.
+- With an OpenAI API key, Flex (half price, slower) is offered as a speed for the models that support it, never by default. Estimated costs follow the tier a request was served with.
+- When `reduce_motion` is not set, mare draws no moving spinners if the system reports a screen reader or asks for reduced motion.
+- A `COMPACT.md` in the config directory, or `plugins.compact.summary_prompt`, replaces the format of the compaction summary. RPC clients and plugins can queue a compaction with `when_busy = "queue"`.
+- ACP: editors that support it can open a terminal to log in (`mare acp --login`).
+- For integrators: `sdk/typescript/src/protocol.gen.ts` holds TypeScript types for the RPC protocol, generated from `mare rpc schema`.
 
 ## 1.3.0
 

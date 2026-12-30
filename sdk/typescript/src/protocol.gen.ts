@@ -52,7 +52,7 @@ export interface Methods {
   "commands.register": { params: CommandsRegisterParams; result: CommandsRegisterResult };
   /** Run a slash command line (optionally targeting a loaded `session_id`); returns {result?} on success and throws a coded error on failure. */
   "commands.run": { params: CommandsRunParams; result: CommandsRunResult };
-  /** Compact the session's context now (`reason`: manual by default); `instructions` adds a focus to the summary. Returns `{status, tokens_before, tokens_after}` (or `{status = "summarized", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). A failure raises `compact.not_compacted`. */
+  /** Compact the session's context now (`reason`: manual by default); `instructions` adds a focus to the summary. `when_busy`: `"reject"` (default) raises `compact.not_compacted` when a turn is running; `"queue"` stores a single pending manual request per session (shared with `/compact`: a later request replaces the earlier focus and runs once) and returns `{status = "queued", tokens_before, tokens_after}` immediately — that is the whole reply. `compact/queued` with `queued = false` ends the wait for the queue; a request that runs emits `compact/started` and then `compact/completed` (except on a session error/close, which releases admission and re-raises without `compact/completed`). If no `compact/started` follows, the request was withdrawn or did not run (for example: `/compact --cancel`, `agent.cancel`, Lua `compact.cancel`, an interrupt, a session switch, a `compact/before` veto, no budget for the model, or a prepared request that cannot be mapped uniquely to history). If a compaction is already running, `compact.run` still raises `compact.not_compacted`. Returns `{status, tokens_before, tokens_after}` (or `{status = "summarized", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). A failure raises `compact.not_compacted`. */
   "compact.run": { params: CompactRunParams; result: CompactRunResult };
   "config.describe": { params: ConfigDescribeParams; result: ConfigDescribeResult };
   "connection.set_capabilities": { params: SetCapabilitiesParams; result: SetCapabilitiesResult };
@@ -101,6 +101,12 @@ export interface Methods {
   "llm.set_effort": { params: LlmSetEffortParams; result: LlmSetEffortResult };
   /** Select a model after admitting its context budget; target session keeps the default, global (the default) also saves it. A compaction error keeps the old selection. */
   "llm.set_model": { params: LlmSetModelParams; result: LlmSetModelResult };
+  /** The active language `locale`, the `locale` option as `preference`, and where the language comes from: the option, the system's locale variables, or neither ("default", English). */
+  "locale.get": { params: LocaleGetParams; result: LocaleGetResult };
+  /** Installed languages: English, then in the order they were added. `label` is the language's own name, `fallback` the language that fills its missing translations. */
+  "locale.list": { params: LocaleListParams; result: LocaleListResult };
+  /** Switch to an installed language, or to "auto" for the system language. save defaults to false (process only); a saved choice is used on the next start unless init.lua sets `locale`. */
+  "locale.select": { params: LocaleSelectParams; result: LocaleSelectResult };
   /** Connect one configured MCP server and return its status. */
   "mcp.connect": { params: McpConnectParams; result: MareMcpServerStatus };
   /** Expand a prompt on a configured MCP server. */
@@ -398,6 +404,7 @@ export type PublicEvent =
   | (EventEnvelope & { type: "approval/resolved"; data: ApprovalResolved })
   | (EventEnvelope & { type: "approval/review-result"; data: ApprovalReviewResultData })
   | (EventEnvelope & { type: "compact/completed"; data: CompactCompletedData })
+  | (EventEnvelope & { type: "compact/queued"; data: CompactQueuedData })
   | (EventEnvelope & { type: "compact/stage"; data: CompactStageData })
   | (EventEnvelope & { type: "compact/started"; data: CompactStartedData })
   | (EventEnvelope & { type: "host/notice"; data: Notice })
@@ -407,6 +414,7 @@ export type PublicEvent =
   | (EventEnvelope & { type: "item/delta"; data: ItemDelta })
   | (EventEnvelope & { type: "item/started"; data: ItemStarted })
   | (EventEnvelope & { type: "jobs/changed"; data: JobsChangedData })
+  | (EventEnvelope & { type: "locale/changed"; data: LocaleChangedData })
   | (EventEnvelope & { type: "model/changed"; data: ModelChangedData })
   | (EventEnvelope & { type: "permission/changed"; data: PermissionChangedData })
   | (EventEnvelope & { type: "queue/changed"; data: QueueChanged })
@@ -463,6 +471,7 @@ export interface BuiltinHookModes {
   "compact/completed": "emit";
   "compact/idle": "emit";
   "compact/overflow": "waterfall";
+  "compact/queued": "emit";
   "compact/stage": "emit";
   "compact/started": "emit";
   "compact/summary-error": "waterfall";
@@ -1051,6 +1060,8 @@ export type ApprovalRequestParams = {
   /** host:port (kind = network) */
   host?: string | null;
   cwd: string;
+  /** Non-local execution environment id, when the call targets a remote environment. */
+  environment?: string | null;
   /** why approval is needed (from the policy vote) */
   reason?: string | null;
   /** "read" | "write" | "external" */
@@ -1373,6 +1384,8 @@ export type CompactCompletedData = {
   };
   message?: string | null;
   offloaded_count?: number | null;
+  /** The summary was written in the background before compaction was due. */
+  precomputed?: boolean | null;
   pruned_count?: number | null;
   reason: string;
   stalled?: boolean | null;
@@ -1383,24 +1396,31 @@ export type CompactCompletedData = {
   tokens_before_measured?: boolean | null;
 };
 
+/** A manual compaction was queued for the next step boundary or turn end, replaced, or dropped/started. `queued = false` ends the wait for the queue: if the request runs it emits `compact/started` and then `compact/completed` (except on a session error/close, which skips `compact/completed`); if no `compact/started` follows, it was withdrawn or did not run (e.g. `/compact --cancel`, `agent.cancel`, Lua `compact.cancel`, interrupt, session switch, `compact/before` veto, missing model budget, or unmappable prepared request). */
+export type CompactQueuedData = {
+  focus?: string;
+  queued: boolean;
+};
+
 export type CompactRunParams = {
   instructions?: string;
   messages?: Array<Record<string, unknown>>;
   reason?: "manual";
   summarize_only?: boolean;
+  when_busy?: "reject" | "queue";
   session_id: string;
   expected_epoch?: string;
 };
 
 export type CompactRunResult = {
   dropped?: number;
-  status: "compacted" | "nothing_to_compact" | "unchanged" | "summarized";
+  status: "compacted" | "nothing_to_compact" | "unchanged" | "summarized" | "queued";
   summary?: string;
   tokens_after: number;
   tokens_before: number;
 };
 
-/** Best-effort compaction pipeline stage diagnostic. */
+/** Best-effort compaction pipeline stage diagnostic. `stage` is a name from the `stages` option, or `precomputed`: swapping in the summary written in the background, before the configured stages. */
 export type CompactStageData = {
   changed?: boolean;
   phase: string;
@@ -1816,6 +1836,8 @@ export type Item = {
   offloaded_count?: number | null;
   changed?: boolean | null;
   summary?: unknown;
+  /** The summary was written in the background before compaction was due. */
+  precomputed?: boolean | null;
   stalled?: boolean | null;
   error?: EventError | null;
   cancelled?: boolean | null;
@@ -2220,6 +2242,43 @@ export type LlmSetModelResult = {
   tool_update?: "addition_only";
   unavailable_reason?: string;
   wire_route?: string;
+};
+
+/** The active interface language changed. */
+export type LocaleChangedData = {
+  chain: Array<string>;
+  label: string;
+  locale: string;
+};
+
+export type LocaleGetParams = Record<string, never>;
+
+export type LocaleGetResult = {
+  locale: string;
+  preference: string;
+  source: "option" | "system" | "default";
+};
+
+export type LocaleListParams = Record<string, never>;
+
+export type LocaleListResult = {
+  data: Array<{
+    code: string;
+    fallback?: string;
+    label: string;
+    origin: string;
+  }>;
+};
+
+export type LocaleSelectParams = {
+  locale: string;
+  save?: boolean;
+};
+
+export type LocaleSelectResult = {
+  locale: string;
+  preference: string;
+  source: "option" | "system" | "default";
 };
 
 export type MareCellResult = {
