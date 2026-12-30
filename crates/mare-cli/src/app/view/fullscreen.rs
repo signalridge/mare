@@ -364,11 +364,8 @@ impl FullscreenState {
         let cur_top = if matches!(self.scroll, ScrollPos::FollowBottom) { max_top } else { self.last_top.min(max_top) };
         let bar = frame::thumb(frame::Scroll { top: cur_top, visible, total });
         if !bar.contains(&row) {
-            let len = bar.len();
-            let room = visible - len;
-            let target_pos = row.saturating_sub(len / 2).min(room);
-            let next_top = (target_pos * max_top + room / 2).checked_div(room).unwrap_or(0);
-            self.set_top(next_top);
+            let target_pos = row.saturating_sub(bar.len() / 2);
+            self.set_top(frame::top_for_thumb(target_pos, visible, total));
         }
         self.thumb_drag = Some((row, self.last_top.min(max_top)));
         true
@@ -383,22 +380,19 @@ impl FullscreenState {
             return false;
         }
         let max_top = total - visible;
-        let bar = frame::thumb(frame::Scroll { top: start_top, visible, total });
-        let room = visible - bar.len();
         let row = row as usize;
         let next = if row >= visible {
             max_top
-        } else if row == from || room == 0 {
+        } else if row == from {
             start_top
         } else if row == 0 {
             0
         } else if row + 1 == visible {
             max_top
         } else {
-            let delta_num = (row as isize - from as isize) * max_top as isize;
-            let r = room as isize;
-            let delta = (delta_num + delta_num.signum() * r / 2) / r;
-            (start_top as isize + delta).clamp(0, max_top as isize) as usize
+            let start_pos = frame::thumb(frame::Scroll { top: start_top, visible, total }).start;
+            let target_pos = (start_pos as isize + (row as isize - from as isize)).max(0) as usize;
+            frame::top_for_thumb(target_pos, visible, total)
         };
         self.set_top(next);
         true

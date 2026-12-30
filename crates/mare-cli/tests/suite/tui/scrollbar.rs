@@ -85,8 +85,18 @@ async fn dragging_the_scrollbar_thumb_moves_the_view_with_the_pointer() {
 #[tokio::test]
 async fn a_track_press_centres_the_thumb_and_a_lost_release_ends_the_drag() {
     local(async {
-        let mut t = fullscreen_with(&rows_fixture(40)).await;
-        assert!(t.screen().contains("row-39"));
+        let mut t = fullscreen_with(&rows_fixture(120)).await;
+        let vh = viewport_h(&t);
+        assert!(t.screen().contains("row-119"));
+
+        // Pressing every track row moves the thumb so it covers the pressed row.
+        for row in 0..vh {
+            t.vt.mouse(MouseEventKind::Down(MouseButton::Left), BAR_COL, row);
+            t.step().await;
+            let thumbs = thumb_rows(&t);
+            assert!(thumbs.contains(&row), "track press at row {row} drew thumb at {thumbs:?}:\n{}", t.screen());
+            t.vt.mouse(MouseEventKind::Up(MouseButton::Left), BAR_COL, row);
+        }
 
         // Pressing track row 0 jumps to the top.
         t.vt.mouse(MouseEventKind::Down(MouseButton::Left), BAR_COL, 0);
