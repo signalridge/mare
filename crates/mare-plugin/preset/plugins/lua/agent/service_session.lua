@@ -166,7 +166,7 @@ return function(S)
 			local expected_sid = A.session_id
 			local expected_req = rec.request_id
 			local expected_attempt = attempt
-			ctx:spawn(function()
+			S.spawn_turn(function()
 				mare.task.sleep(AUTO_RESUME_DELAY_MS)
 				if
 					A.session_seq == expected_seq
