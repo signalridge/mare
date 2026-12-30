@@ -11,6 +11,7 @@ mod images;
 mod model_switch;
 mod prepared_request;
 mod pressure;
+mod queued;
 mod remote;
 mod stages;
 mod summary;

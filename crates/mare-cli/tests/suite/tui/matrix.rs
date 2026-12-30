@@ -356,7 +356,7 @@ fn command_settled(cmd: &str, state: SessionState, snap: &CommandSnapshot, t: &m
         }
         "/compact" => {
             if state == SessionState::MidStream {
-                busy_refused
+                t.screen().contains("/compact") && t.screen().contains("queued · /compact --cancel")
             } else {
                 t.history().matches("Compacted").count() > snap.compacted_count
                     || has_notice_matching("Compaction skipped: nothing to compact")
