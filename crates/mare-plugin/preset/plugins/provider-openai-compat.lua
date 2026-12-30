@@ -2,24 +2,6 @@
 -- Custom providers are defined via `mare.provider(name, { base_url = ..., ... })` and materialized
 -- through the `openai-chat` wire's `provider` factory (`lua/provider-openai-compat/endpoint.lua`).
 
-local PRESET_PROVIDERS = {
-	"deepseek",
-	"kimi",
-	"kimi-cn",
-	"kimi-code",
-	"kimi-code-global",
-	"lmstudio",
-	"minimax",
-	"minimax-cn",
-	"ollama",
-	"openrouter",
-	"xai",
-	"zai",
-	"zai-coding-plan",
-	"zhipu-cn",
-	"zhipuai-coding-plan",
-}
-
 local PROVIDER_FIELDS = {
 	effort_param = "enum:openrouter|reasoning_effort",
 	reasoning_format = "enum:openrouter|reasoning_effort|deepseek|kimi|zai|together|qwen|qwen-chat-template|chat-template",
@@ -50,7 +32,23 @@ return {
 	-- a provider: the minimal profile keeps it
 	tags = { "provider" },
 	wires = { "openai-chat" },
-	providers = PRESET_PROVIDERS,
+	providers = {
+		"deepseek",
+		"kimi",
+		"kimi-cn",
+		"kimi-code",
+		"kimi-code-global",
+		"lmstudio",
+		"minimax",
+		"minimax-cn",
+		"ollama",
+		"openrouter",
+		"xai",
+		"zai",
+		"zai-coding-plan",
+		"zhipu-cn",
+		"zhipuai-coding-plan",
+	},
 	config_schema = {
 		headers = {
 			type = "map",
@@ -299,8 +297,13 @@ return {
 		})
 
 		local PRESETS = require("provider-openai-compat.presets")
+		local names = {}
+		for name in pairs(PRESETS) do
+			names[#names + 1] = name
+		end
+		table.sort(names)
 		local batch = {}
-		for _, name in ipairs(PRESET_PROVIDERS) do
+		for _, name in ipairs(names) do
 			local entry = table.copy(PRESETS[name])
 			entry.provider = name
 			batch[#batch + 1] = entry
