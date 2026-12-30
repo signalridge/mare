@@ -122,6 +122,7 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `auto` | boolean | `true` | Compact automatically when the threshold is reached. |
+| `background` | boolean | `true` | Summarize ahead of the threshold in the background so automatic compaction can swap it in. |
 | `failure_backoff_max_ms` | integer | `600000` | Largest backoff after repeated failures. |
 | `failure_backoff_ms` | integer | `30000` | Initial backoff after a failed compaction. |
 | `headroom_tokens` | integer | `32768` | Tokens kept free of the window besides the output reserve. |
