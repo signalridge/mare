@@ -379,6 +379,11 @@ return function(D)
 			and "network is not controlled; this command may access the network"
 		local function ask(reason, category)
 			local details = {}
+			if info.local_spill then
+				local local_note = "local session spill file (on this machine)"
+				reason = reason and (local_note .. " · " .. reason) or local_note
+				details[#details + 1] = local_note
+			end
 			if request then
 				local note = "requests " .. inc_text(request)
 				if not request_detail_shown(scope, note) then

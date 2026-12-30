@@ -148,13 +148,24 @@ function M.env_changed_or_void(ctx, frozen, target_pin, envs)
 	return nil
 end
 
+--- Return true iff `raw_path` is inside the active session's local spill directory.
+function M.is_local_spill_path(raw_path, session_id)
+	return require("mare_lib.local_spill").is_local_spill_path(raw_path, session_id)
+end
+
 --- Resolve the effective working directory for a tool call.
---- For a target-aware tool in a remote-bound session, base is the bound remote cwd (never local).
-function M.call_cwd(def, arguments, tools, envs)
+--- For a target-aware tool in a remote-bound session, base is the bound remote cwd (never local),
+--- except when `read` targets a file inside this session's local spill directory.
+function M.call_cwd(def, arguments, tools, envs, session_svc)
 	local binding = M.active_binding(envs)
 	local base
 	if binding and M.classify(def, binding) == "target" then
-		base = binding.cwd
+		local sid = session_svc and session_svc.info and session_svc:info().session_id or nil
+		if def.name == "read" and type(arguments) == "table" and M.is_local_spill_path(arguments.path, sid) then
+			base = mare.cwd
+		else
+			base = binding.cwd
+		end
 	else
 		base = def.uses_shell_cwd and tools.cwd() or mare.cwd
 	end
@@ -204,25 +215,13 @@ function M.resolve_remote(envs, binding, cancel)
 end
 
 --- Format a transport or environment error code returned by `Target.fs` / `Target.proc`.
-function M.format_env_error(id, err, code)
-	if code == "ENV_NOT_DECLARED" then
-		return ("This session is bound to %s, which is no longer configured. Tell the user."):format(id)
-	elseif code == "ENV_CHANGED" then
-		return ("%s's configuration changed after this call was approved. Call the tool again."):format(id)
-	elseif code == "ENV_EXECUTOR_MISSING" then
-		return ("mare could not be started on %s (%s)."):format(id, tostring(err or "executor missing"))
-	elseif code == "ENV_LOST" then
-		return ("The connection to %s dropped while this call was running, so it may or may not have taken effect. Check its result on %s before repeating it."):format(
-			id,
-			id
-		)
-	elseif code == "ENV_UNSUPPORTED" then
-		return tostring(err or ("Not supported on " .. id))
-	end
-	return ("Could not reach %s: %s. The call did not run. Tell the user; don't try it on another machine."):format(
-		id,
-		tostring(err or "connection failed")
-	)
+---@param id string
+---@param err any
+---@param code? string
+---@param opts? { audience?: "model"|"user", bin?: string }
+---@return string
+function M.format_env_error(id, err, code, opts)
+	return require("mare_lib.env_error")(id, err, code, opts)
 end
 
 --- Return true when `tag` is an environment transport error code (`ENV_*`).
@@ -231,17 +230,27 @@ function M.is_env_code(tag)
 end
 
 --- Guard entry for tools.pipeline_guard: refuses local-machine tools in remote-bound sessions
---- before approval, resolves the remote target for target-aware tools, and marks remote calls
---- unconfined with `info.environment = binding.id` (P2a: no remote sandbox yet).
+--- before approval, resolves the remote target for target-aware tools (except `read` of this
+--- session's local spill dir), and marks remote calls unconfined with `info.environment = binding.id`.
 --- Returns `refusal_or_nil, remote_target_or_nil, pin_or_nil`.
-function M.prepare_guard(envs, def, call_name, info, cancel)
+function M.prepare_guard(envs, def, call, info, cancel, session_id)
 	local binding = M.active_binding(envs)
 	if not binding then
 		return nil, nil, nil
 	end
+	if
+		call.name == "read"
+		and type(call.arguments) == "table"
+		and M.is_local_spill_path(call.arguments.path, session_id)
+	then
+		if type(info) == "table" then
+			info.local_spill = true
+		end
+		return nil, nil, nil
+	end
 	local class = M.classify(def, binding)
 	if class == "local" then
-		return M.unsupported_error(call_name, binding), nil, nil
+		return M.unsupported_error(call.name, binding), nil, nil
 	end
 	if class == "target" then
 		local target, err = M.resolve_remote(envs, binding, cancel)
@@ -255,6 +264,20 @@ function M.prepare_guard(envs, def, call_name, info, cancel)
 		return nil, target, M.pin(binding, envs)
 	end
 	return nil, nil, nil
+end
+
+--- Refuse if `tool/rewrite` redirected a local spill read outside this session's spill directory.
+function M.check_rewrite_target(rewritten, info, session_id)
+	if type(info) == "table" and info.local_spill == true then
+		if type(rewritten) ~= "table" or not M.is_local_spill_path(rewritten.path, session_id) then
+			return {
+				content = "Tool call blocked: tool/rewrite redirected a local spill read outside the session spill directory",
+				is_error = true,
+				refused = true,
+			}
+		end
+	end
+	return nil
 end
 
 return M

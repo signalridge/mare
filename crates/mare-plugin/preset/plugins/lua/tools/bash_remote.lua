@@ -109,7 +109,12 @@ return function(D, validate_timeout)
 		local timeout_ms = math.min(a.timeout_ms or cfg.bash_timeout_ms, cfg.bash_max_timeout_ms)
 		local started = mare.task.clock()
 
-		local r, rerr, rcode = target.proc.run({
+		local r, rerr, rcode
+		D.remote_fg_commands = (D.remote_fg_commands or 0) + 1
+		local _rfg_guard <close> = require("mare_lib").guard(function()
+			D.remote_fg_commands = math.max(0, (D.remote_fg_commands or 1) - 1)
+		end)
+		r, rerr, rcode = target.proc.run({
 			cmd = sh.path,
 			args = args,
 			stderr = "merge",

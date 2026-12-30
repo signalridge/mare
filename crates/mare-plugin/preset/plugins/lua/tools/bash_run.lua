@@ -29,6 +29,16 @@ return function(D)
 	local detach_gen, fg_commands = 0, 0
 	local function detach_background()
 		if fg_commands == 0 then
+			if (D.remote_fg_commands or 0) > 0 then
+				if mare.ui and mare.ui.connected and mare.ui.connected() and mare.ui.notify then
+					pcall(
+						mare.ui.notify,
+						"Cannot move a remote command to the background yet (foreground only).",
+						"info"
+					)
+				end
+				return true
+			end
 			return false
 		end
 		detach_gen = detach_gen + 1

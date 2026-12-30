@@ -584,7 +584,17 @@ return function(D)
 					local envs = ctx and ctx:get("environments") or nil
 					local b = envs and envs.child_binding and envs:child_binding() or nil
 					if b and b.env_id and b.env_id ~= "local" then
-						label = b.env_id .. ":" .. label
+						local sess = ctx and ctx:get("session") or nil
+						local sid = sess and sess.info and sess:info().session_id or nil
+						if
+							kind == "Read"
+							and type(call.arguments) == "table"
+							and require("mare_lib.local_spill").is_local_spill_path(call.arguments.path, sid)
+						then
+							label = "local:" .. label
+						else
+							label = b.env_id .. ":" .. label
+						end
 					end
 				end
 				-- joins (or starts) the exploration group; no separate block
@@ -625,7 +635,7 @@ return function(D)
 				default_label = U.ToolCall:verb(display_name, "running") or T("Running {name}", { name = display_name })
 			end
 			return W.verb(shell and "shell" or "tool", default_label)
-		end, shell)
+		end, shell and call.target == nil)
 	end)
 
 	on("turn/completed", function(res)

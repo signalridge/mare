@@ -45,10 +45,11 @@ return function(ctx, cfg, running, mark_end, retained)
 		return ok and type(ref) == "table" and ref or nil
 	end
 
-	local function output_footer(ref, total_lines, total_bytes)
+	local function output_footer(ref, total_lines, total_bytes, env_id)
 		local locator = type(ref) == "table" and (ref.path or ref.retrieval_hint)
 		if type(locator) == "string" and locator ~= "" then
-			return ("[full output (%d lines, %d bytes): %s]"):format(total_lines, total_bytes, locator)
+			local tag = env_id and ", saved locally" or ""
+			return ("[full output (%d lines, %d bytes%s): %s]"):format(total_lines, total_bytes, tag, locator)
 		end
 		return ("[output truncated (%d lines, %d bytes)]"):format(total_lines, total_bytes)
 	end
@@ -64,7 +65,7 @@ return function(ctx, cfg, running, mark_end, retained)
 			local body = shared_body(old.preview, old.code)
 			pcall(U.update, old.id, {
 				node = node(old.head, body, false, nil, old.omitted),
-				expanded = node(old.head, body, true, output_footer(ref, old.total_lines, old.total_bytes)),
+				expanded = node(old.head, body, true, output_footer(ref, old.total_lines, old.total_bytes, old.env_id)),
 			})
 		end
 	end
@@ -114,8 +115,12 @@ return function(ctx, cfg, running, mark_end, retained)
 			omitted = math.max(0, preview_info.total_lines - shown)
 		end
 		local collapsed = node(head, body, false, nil, omitted)
-		local expanded =
-			node(head, body, true, not inline and output_footer(spill_ref, preview_info.total_lines, #text) or nil)
+		local expanded = node(
+			head,
+			body,
+			true,
+			not inline and output_footer(spill_ref, preview_info.total_lines, #text, env_id) or nil
+		)
 		if is_current and not is_current() then
 			return false
 		end
@@ -133,26 +138,16 @@ return function(ctx, cfg, running, mark_end, retained)
 				total_bytes = #text,
 				text = inline and text or nil,
 				spill = spill_ref,
+				env_id = env_id,
 			}
 			evict_retained(max_blocks)
 		end
 		return true
 	end
 
+	local format_env_error = require("mare_lib.env_error")
 	local function format_remote_err(id, err, code)
-		if code == "ENV_LOST" then
-			return ("The connection to %s dropped while this call was running, so it may or may not have taken effect. Check its result on %s before repeating it."):format(
-				id,
-				id
-			)
-		elseif code == "ENV_NOT_DECLARED" then
-			return ("This session is bound to %s, which is no longer configured. Tell the user."):format(id)
-		elseif code == "ENV_CHANGED" then
-			return ("%s's configuration changed. Run the command again."):format(id)
-		elseif code == "ENV_EXECUTOR_MISSING" then
-			return ("mare could not be started on %s (%s)."):format(id, tostring(err or "executor missing"))
-		end
-		return ("Could not reach %s: %s. The command did not run."):format(id, tostring(err or "connection failed"))
+		return format_env_error(id, err, code, { audience = "user" })
 	end
 
 	-- `tok` is registered by the caller before "Running …" is shown: an Esc as soon as that
@@ -178,7 +173,7 @@ return function(ctx, cfg, running, mark_end, retained)
 				if rcode == "CANCELLED" or tok:is_cancelled() then
 					return finish("[command aborted]", -1)
 				end
-				return finish(tostring(rerr or format_remote_err(id, rerr, rcode)), -1)
+				return finish(format_remote_err(id, rerr, rcode), -1)
 			end
 			local sh, serr, scode = target.proc.shell({ login = true })
 			if not sh then

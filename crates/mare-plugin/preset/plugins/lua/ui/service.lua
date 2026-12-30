@@ -807,7 +807,7 @@ return function(D)
 			if lazy_working_proxy and rawequal(U.Working, lazy_working_proxy) then
 				U.Working = base_working
 			end
-			require("ui.working").apply(o or mare.o or mare.config or {})
+			require("ui.working").apply(o or mare.o or mare.config or {}, D.ctx)
 		end
 	end
 	local function apply_working_shell(o)
@@ -823,7 +823,7 @@ return function(D)
 				U.Working = base_working
 			end
 			working_applied = true
-			require("ui.working").apply(o)
+			require("ui.working").apply(o, D.ctx)
 			return
 		end
 		-- Default `ui.working` (`tools = "still"`): match `ui.working.apply` without loading

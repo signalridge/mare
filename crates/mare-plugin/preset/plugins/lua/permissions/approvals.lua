@@ -349,6 +349,10 @@ return function(D)
 				end
 			end
 		end
+		-- Remote calls always ask without a sandbox; never count them toward widening presets.
+		if (call and call.target ~= nil) or (v and v.info and v.info.environment ~= nil) then
+			return
+		end
 		-- consecutive approvals of the same kind: offer a wider preset (with 7-day snooze)
 		local kind = (call and call.arguments and call.arguments.sandbox_permissions) or (call and call.name)
 		if P.streak.key == kind then
