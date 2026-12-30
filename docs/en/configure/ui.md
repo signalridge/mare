@@ -191,7 +191,7 @@ In `mare acp` every session has its own language: a switch applies to that sessi
 | `spinner` | list of glyphs, or `{ frames = {...}, still = "•" }` | Glyphs of the spinners. |
 | `ui.working` | `{ glyph, label, elapsed, tokens, interrupt_hint, sep, tools, interval_ms, text_throttle_ms, frames, glyphs, verbs }` | Fine-grained working indicator options (default `{ glyph = "ember", label = "glint", elapsed = "auto", tokens = true, interrupt_hint = true, sep = "dot", tools = "still", text_throttle_ms = 250 }`). |
 | `ui.tool_call`, `ui.stopping` | `{ spinner = "braille" }` / `{ spinner = true }` | Tool-call and stopping spinners (`false` for static dot). |
-| `markdown` | `{ glyphs = {...}, code_line_numbers = false, math = true }` | Markdown rendering (fenced code blocks show Nerd Font language icons automatically when `icons = "nerd"`). `math` draws [`$…$` and `$$…$$`](../use/tui.md#math) as Unicode; `false` shows their source as code. |
+| `markdown` | `{ glyphs = {...}, code_line_numbers = false, math = true }` | Markdown rendering (fenced code blocks show Nerd Font language icons automatically when `icons = "nerd"`). `math` draws [TeX math](../use/tui.md#math) as Unicode; `false` shows their source as code. |
 | `logo` | `true`, `false`, `"compact"` | Startup logo. |
 | `reduce_motion` | boolean | Static text instead of animation. |
 | `images_protocol` | `kitty`, `iterm2`, `sixel`, `none` | Terminal image protocol. Detected when unset. |
