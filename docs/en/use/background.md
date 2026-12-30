@@ -29,7 +29,7 @@ If the worker fails before opening its own terminal, its stderr is printed and `
 
 ## Leaving and coming back
 
-Close the terminal, lose the connection, or press `Ctrl+Z` (in a detachable session the default binding runs the `detach` action; any key bound to `suspend` also releases the terminal here instead of stopping the process). The session prints how to come back when it still can:
+Close the terminal, lose the connection, press `Ctrl+Z`, or type `/detach` (in a detachable session the default binding of `Ctrl+Z` runs the `detach` action; any key bound to `suspend` also releases the terminal here instead of stopping the process). The session prints how to come back when it still can:
 
 ```text
 Detached. Reattach: mare bg attach myproject-a1b2
@@ -67,7 +67,7 @@ Queries are answered from a snapshot maintained outside the Lua thread, so `mare
 
 ## What keeps running
 
-Everything the process does: the current turn, tool commands, background jobs and subagents. A question such as a permission prompt stays open until you come back and answer it. Quitting the session (`Ctrl+D`, `/quit`) ends it as usual, whether it is detachable or not.
+Everything the process does: the current turn, tool commands, background jobs and subagents. A question such as a permission prompt stays open until you come back and answer it. Quitting a detachable session (`Ctrl+D`, `/quit`) while work is still running asks whether to keep it running in the background, to stop the work and quit, or to stay. With nothing running, the session ends as usual.
 
 `$EDITOR` started from the input box keeps running too, and has the terminal again after an attach.
 

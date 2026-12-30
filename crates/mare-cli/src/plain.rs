@@ -401,6 +401,7 @@ impl<W: Write> Plain<'_, W> {
             | UiCmd::Title { .. }
             | UiCmd::Clear
             | UiCmd::ExitGuard { .. }
+            | UiCmd::DetachTerminal
             | UiCmd::Layout(_)
             | UiCmd::ColorMode(_) => {}
         }
