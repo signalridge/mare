@@ -249,9 +249,72 @@ where
     out
 }
 
+/// Remove `--bg` flag occurrences before `--`, preserving every other argument verbatim (including
+/// option values that equal `"--bg"` and anything after `--`).
+#[cfg(any(unix, test))]
+pub(crate) fn strip_bg_flag<I, S>(args: I) -> Vec<OsString>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<OsString>,
+{
+    let g = grammar();
+    let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let s = args[i].as_os_str();
+        let next = args.get(i + 1).map(OsString::as_os_str);
+        if s == "--" {
+            out.extend(args[i..].iter().cloned());
+            break;
+        }
+        if let Some((name, attached)) = split_long(s) {
+            if name == Some("bg") && attached.is_none() {
+                i += 1;
+                continue;
+            }
+            out.push(args[i].clone());
+            let t = name.and_then(|n| g.long.get(n).copied()).unwrap_or(Takes::Nothing);
+            if attached.is_none() && value_follows(t, next) {
+                out.push(args[i + 1].clone());
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        out.push(args[i].clone());
+        let mut dummy = PreScan { cwd: None, no_plugins: false, cli_trust: None, skip_discovery: false, json: false };
+        if scan_short_cluster(s, &g, next, &mut dummy) {
+            out.push(args[i + 1].clone());
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::pre_scan_args;
+    use super::{pre_scan_args, strip_bg_flag};
+
+    #[test]
+    fn strip_bg_flag_preserves_values_and_double_dash_tail() {
+        let kept = |args: &[&str]| -> Vec<String> {
+            strip_bg_flag(args.iter().copied()).into_iter().map(|s| s.to_string_lossy().into_owned()).collect()
+        };
+        assert_eq!(kept(&["--bg", "hello"]), vec!["hello"]);
+        assert_eq!(
+            kept(&["--set", "foo=--bg", "--bg", "--", "--bg", "-n", "a\nb"]),
+            vec!["--set", "foo=--bg", "--", "--bg", "-n", "a\nb"]
+        );
+        assert_eq!(
+            kept(&["-C", "/tmp/dir", "--model=m1", "--bg", "hi there"]),
+            vec!["-C", "/tmp/dir", "--model=m1", "hi there"]
+        );
+        assert_eq!(kept(&["--append-system-prompt=--bg", "--bg"]), vec!["--append-system-prompt=--bg"]);
+    }
 
     #[test]
     fn pre_scan_json_stops_at_double_dash_and_subcommands() {

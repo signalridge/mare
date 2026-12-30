@@ -15,9 +15,23 @@ concurrency:
 
 jobs:
   update-npm:
-    name: Update docs-site npm dependencies
+    name: Update ${{ matrix.name }} npm dependencies
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: docs-site
+            dir: docs-site
+            branch: chore/update-docs-site-npm-dependencies
+            install: npm ci
+            verify: npm run build
+          - name: sdk-typescript
+            dir: sdk/typescript
+            branch: chore/update-sdk-typescript-npm-dependencies
+            install: npm ci --ignore-scripts
+            verify: npm run build
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -26,9 +40,9 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-          cache-dependency-path: docs-site/package-lock.json
+          cache-dependency-path: ${{ matrix.dir }}/package-lock.json
       - name: Update direct dependency ranges
-        working-directory: docs-site
+        working-directory: ${{ matrix.dir }}
         run: |
           node <<'NODE'
           const fs = require('node:fs');
@@ -62,18 +76,18 @@ jobs:
           }
           NODE
       - name: Refresh npm lockfile
-        working-directory: docs-site
+        working-directory: ${{ matrix.dir }}
         run: npm update --package-lock-only --ignore-scripts
       - name: Install refreshed dependencies
-        working-directory: docs-site
-        run: npm ci
-      - name: Build docs site
-        working-directory: docs-site
-        run: npm run build
+        working-directory: ${{ matrix.dir }}
+        run: ${{ matrix.install }}
+      - name: Verify build
+        working-directory: ${{ matrix.dir }}
+        run: ${{ matrix.verify }}
       - name: Check for dependency changes
         id: diff
         run: |
-          if git diff --quiet -- docs-site/package.json docs-site/package-lock.json; then
+          if git diff --quiet -- "${{ matrix.dir }}/package.json" "${{ matrix.dir }}/package-lock.json"; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -83,12 +97,12 @@ jobs:
         uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
         with:
           token: ${{ secrets.GH_PAT }}
-          branch: chore/update-docs-site-npm-dependencies
+          branch: ${{ matrix.branch }}
           delete-branch: true
-          commit-message: "chore(deps): update docs-site npm dependencies"
-          title: "chore(deps): update docs-site npm dependencies"
+          commit-message: "chore(deps): update ${{ matrix.name }} npm dependencies"
+          title: "chore(deps): update ${{ matrix.name }} npm dependencies"
           body: |
-            Automated refresh of `docs-site/package.json` and `docs-site/package-lock.json`.
+            Automated refresh of `${{ matrix.dir }}/package.json` and `${{ matrix.dir }}/package-lock.json`.
 
             This PR was created by `.github/workflows/npm-dependency-update.yaml`.
           labels: |

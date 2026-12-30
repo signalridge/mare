@@ -51,6 +51,7 @@ mare 写入的运行时状态。可重建的会话索引在下表单独标明；
 | `trust.json` | 项目信任决定，由 `mare trust` 和信任提示写入。 |
 | `sessions/` | 已保存的会话。见下文。 |
 | `log/mare.log` | 日志（在写入第一行日志时按需创建）。在 10 MiB 时轮转，保留五个旧文件，`mare.log.1` 到 `mare.log.5`。用 `MARE_LOG` 设置级别。 |
+| `log/bg-<pid>.out` | 在首次接入前就已结束的 `mare --bg` 会话的屏幕输出（上限 1 MiB，最多保留最新的 10 个文件，权限 0600）。 |
 | `crashes/<timestamp>/report.txt` | 脱敏的崩溃报告，在 panic 导致 mare 结束时写入。 |
 | `reports/<time>.md` | 由 `/report`（或带最近 10 条消息的 `/report session`）写入的脱敏错误报告，权限 0600，不会覆盖已有文件（同秒冲突时追加 `-2`、`-3` 等）。 |
 | `history.jsonl` | 编辑器的提示词历史。设置 `prompt_history = "memory"` 或在 `--no-session` 运行中不写入。 |

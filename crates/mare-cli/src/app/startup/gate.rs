@@ -29,7 +29,9 @@ pub(in crate::app) async fn complete_startup(
             let _ = tx.send(AppMsg::StartupStrictError(message));
             return;
         }
-        let _ = tx.send(AppMsg::StartupFailed(format!("{error:#}"), StartupFailure::Trust));
+        let message = format!("{error:#}");
+        crate::detach::fail_background_startup(&message);
+        let _ = tx.send(AppMsg::StartupFailed(message, StartupFailure::Trust));
         return;
     }
     host.emit_app_ready().await;
@@ -38,9 +40,11 @@ pub(in crate::app) async fn complete_startup(
         return;
     }
     if let Some(error) = crate::headless::resume_error(&host).await {
+        crate::detach::fail_background_startup(&error);
         let _ = tx.send(AppMsg::StartupFailed(error, StartupFailure::Resume));
         return;
     }
+    crate::detach::mark_startup_ready();
     let _ = tx.send(AppMsg::StartupReady);
     if yield_after_ready {
         tokio::task::yield_now().await;

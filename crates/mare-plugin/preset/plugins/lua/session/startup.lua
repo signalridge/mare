@@ -211,7 +211,7 @@ return function(D)
 			end
 		elseif args.resume ~= nil and args.resume ~= "" then
 			local search
-			target, known, search = resolve_resume(args.resume, args.all, interactive)
+			target, known, search = resolve_resume(args.resume, args.all, interactive and args.resume_picker ~= false)
 			if search then
 				-- not a full id (`-r <text>`): the picker opens with it as the
 				-- search text — "(no matches)" when nothing fits, Esc shows the whole list

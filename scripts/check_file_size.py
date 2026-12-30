@@ -28,7 +28,17 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = "scripts/file_size_baseline.json"
 LIMITS = {".rs": 1000, ".lua": 800}
-EXCLUDED_NAMES = ("*_test.rs", "*_tests.rs", "tests.rs", "*_spec.lua", "*.gen.lua")
+SCOPED_LIMITS = {"sdk/": {".ts": 1000, ".py": 1000}}
+EXCLUDED_NAMES = (
+    "*_test.rs",
+    "*_tests.rs",
+    "tests.rs",
+    "*_spec.lua",
+    "*.gen.lua",
+    "*.gen.ts",
+    "_protocol_gen.py",
+)
+EXCLUDED_DIRS = ("node_modules", "dist", "dist-test", "__pycache__")
 # preset/types are LuaLS declarations; cordis mirrors upstream cordis-lua file by file.
 EXCLUDED_PREFIXES = (
     "crates/mare-plugin/preset/types/",
@@ -52,24 +62,52 @@ def git(root: Path, *args: str) -> str:
 
 def excluded(path: str) -> bool:
     p = PurePosixPath(path)
-    if any(d == "tests" or d.endswith("_tests") for d in p.parts[:-1]):
+    if any(
+        d == "tests" or d.endswith("_tests") or d in EXCLUDED_DIRS
+        for d in p.parts[:-1]
+    ):
         return True
     return any(p.match(n) for n in EXCLUDED_NAMES) or path.startswith(EXCLUDED_PREFIXES)
+
+
+def limit_for(
+    path: str,
+    limits: dict[str, int],
+    scoped_limits: dict[str, dict[str, int]] = SCOPED_LIMITS,
+) -> int | None:
+    suffix = PurePosixPath(path).suffix
+    if suffix in limits:
+        return limits[suffix]
+    for prefix, prefix_limits in scoped_limits.items():
+        if path.startswith(prefix) and suffix in prefix_limits:
+            return prefix_limits[suffix]
+    return None
 
 
 def walk(root: Path) -> list[str]:
     """Files under root, minus dot directories and cargo target directories."""
     paths = []
     for top, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if not d.startswith((".", "target"))]
+        dirs[:] = [
+            d
+            for d in dirs
+            if not d.startswith((".", "target")) and d not in EXCLUDED_DIRS
+        ]
         rel = Path(top).relative_to(root)
         paths += [(rel / f).as_posix() for f in files]
     return paths
 
 
-def line_counts(root: Path, limits: dict[str, int]) -> dict[str, int]:
+def line_counts(
+    root: Path,
+    limits: dict[str, int],
+    scoped_limits: dict[str, dict[str, int]] = SCOPED_LIMITS,
+) -> dict[str, int]:
     """Lines (newline bytes, as `wc -l`) of every checked file, untracked ones included."""
-    globs = [f"*{ext}" for ext in limits]
+    all_exts = sorted(
+        set(limits) | {ext for table in scoped_limits.values() for ext in table}
+    )
+    globs = [f"*{ext}" for ext in all_exts]
     try:
         listed = git(
             root,
@@ -87,7 +125,7 @@ def line_counts(root: Path, limits: dict[str, int]) -> dict[str, int]:
     for path in sorted(set(filter(None, listed))):
         file = root / path
         if (
-            PurePosixPath(path).suffix in limits
+            limit_for(path, limits, scoped_limits) is not None
             and not excluded(path)
             and file.is_file()
         ):
@@ -139,8 +177,16 @@ def base_baseline(root: Path) -> dict[str, int] | None:
         raise SystemExit(f"{BASELINE} at merge-base {base[:12]}: {err}")
 
 
-def over_limit(counts: dict[str, int], limits: dict[str, int]) -> dict[str, int]:
-    return {p: n for p, n in counts.items() if n > limits[PurePosixPath(p).suffix]}
+def over_limit(
+    counts: dict[str, int],
+    limits: dict[str, int],
+    scoped_limits: dict[str, dict[str, int]] = SCOPED_LIMITS,
+) -> dict[str, int]:
+    return {
+        p: n
+        for p, n in counts.items()
+        if (limit := limit_for(p, limits, scoped_limits)) is not None and n > limit
+    }
 
 
 def check(
@@ -148,12 +194,13 @@ def check(
     baseline: dict[str, int],
     base: dict[str, int] | None,
     limits: dict[str, int],
+    scoped_limits: dict[str, dict[str, int]] = SCOPED_LIMITS,
 ) -> list[str]:
     errors = []
-    over = over_limit(counts, limits)
+    over = over_limit(counts, limits, scoped_limits)
     for path, lines in over.items():
         if path not in baseline:
-            limit = limits[PurePosixPath(path).suffix]
+            limit = limit_for(path, limits, scoped_limits)
             errors.append(
                 f"{path}: {lines} lines > {limit} limit and not in {BASELINE} (split it — {RULE})"
             )
@@ -167,7 +214,7 @@ def check(
                 f"{BASELINE}: stale entry {path} (file no longer exists); remove it"
             )
         elif path not in over:
-            limit = limits[PurePosixPath(path).suffix]
+            limit = limit_for(path, limits, scoped_limits)
             errors.append(
                 f"{BASELINE}: stale entry {path} (now {counts[path]} lines <= {limit}); remove it"
             )
@@ -201,19 +248,22 @@ def write_baseline(root: Path, entries: dict[str, int]) -> None:
 
 
 def run(
-    root: Path, limits: dict[str, int] = LIMITS, update: bool = False
+    root: Path,
+    limits: dict[str, int] = LIMITS,
+    update: bool = False,
+    scoped_limits: dict[str, dict[str, int]] = SCOPED_LIMITS,
 ) -> tuple[int, list[str]]:
-    counts = line_counts(root, limits)
+    counts = line_counts(root, limits, scoped_limits)
     base = base_baseline(root)
     if update:
-        entries = over_limit(counts, limits)
+        entries = over_limit(counts, limits, scoped_limits)
         if errors := against_base(entries, base):
             return 1, [*errors, f"{BASELINE}: not written"]
         write_baseline(root, entries)
         return 0, [f"file size: wrote {len(entries)} entries to {BASELINE}"]
     path = root / BASELINE
     baseline = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    if errors := check(counts, baseline, base, limits):
+    if errors := check(counts, baseline, base, limits, scoped_limits):
         return 1, errors
     return 0, [f"file size: ok ({len(counts)} files, {len(baseline)} baselined)"]
 
@@ -278,7 +328,12 @@ class FileSizeRatchetTests(unittest.TestCase):
         )
 
     def run_check(self, update: bool = False) -> tuple[int, str]:
-        code, lines = run(self.repo, {".rs": 3, ".lua": 3}, update)
+        code, lines = run(
+            self.repo,
+            {".rs": 3, ".lua": 3},
+            update,
+            scoped_limits={"sdk/": {".ts": 3, ".py": 3}},
+        )
         return code, "\n".join(lines)
 
     def assert_passes(self, update: bool = False) -> None:
@@ -413,6 +468,24 @@ class FileSizeRatchetTests(unittest.TestCase):
             json.loads((self.repo / BASELINE).read_text(encoding="utf-8")), {}
         )
         self.assert_passes()
+
+    def test_sdk_scoped_limits_exclude_generated_and_non_sdk(self) -> None:
+        self.bootstrap()
+        for path in (
+            "docs-site/large.ts",
+            "scripts/large.py",
+            "sdk/typescript/src/protocol.gen.ts",
+            "sdk/python/src/mare_sdk/_protocol_gen.py",
+            "sdk/typescript/node_modules/pkg/index.ts",
+            "sdk/typescript/dist/index.ts",
+        ):
+            self.write(path, 9)
+        self.assert_passes()
+        self.write("sdk/typescript/src/client.ts", 4)
+        self.assert_fails("sdk/typescript/src/client.ts: 4 lines > 3 limit")
+        (self.repo / "sdk/typescript/src/client.ts").unlink()
+        self.write("sdk/python/src/mare_sdk/client.py", 4)
+        self.assert_fails("sdk/python/src/mare_sdk/client.py: 4 lines > 3 limit")
 
 
 def main(argv: list[str] | None = None) -> int:

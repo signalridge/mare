@@ -638,3 +638,356 @@ fn pty_a_session_the_sandbox_cannot_protect_is_not_detachable() {
     p.hang_up();
     p.wait_exit(15);
 }
+
+fn write_user_init(home: &Path, body: &str) {
+    let cfg = home.join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(cfg.join("init.lua"), body).unwrap();
+}
+
+fn run_bg_cmd(
+    home: &Path,
+    cwd: Option<&Path>,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+    piped_stdin: Option<&[u8]>,
+) -> std::process::Output {
+    use std::io::Write;
+    let mare = mare_pty_program(&mut Vec::new()).to_string();
+    let tmp = home.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let mut cmd = std::process::Command::new(mare);
+    cmd.args(args)
+        .env("MARE_HOME", home)
+        .env("TMPDIR", &tmp)
+        .env("TMP", &tmp)
+        .env("TEMP", &tmp)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    if piped_stdin.is_some() {
+        cmd.stdin(std::process::Stdio::piped());
+    } else {
+        cmd.stdin(std::process::Stdio::null());
+    }
+    let mut child = cmd.spawn().unwrap();
+    if let Some(bytes) = piped_stdin {
+        let mut stdin = child.stdin.take().unwrap();
+        let _ = stdin.write_all(bytes);
+    }
+    child.wait_with_output().unwrap()
+}
+
+/// `mare --bg` in a trusted folder returns 0 immediately, passes argv (including spaces, newlines
+/// and a leading dash after `--`) and flags with piped stdin, lets a pending approval wait as
+/// `blocked` in `mare bg list`, lets attach answer it, and writes no `bg-<pid>.out` once attached.
+#[test]
+fn pty_bg_launches_trusted_session_and_completes_turn() {
+    let Some(d) = Detachable::new("pty_bg_launches_trusted_session_and_completes_turn") else { return };
+    let work = tempfile::tempdir().unwrap();
+    let script = json!([
+        { "tool_calls": [{ "name": "write", "arguments": { "path": "ok.txt", "content": "BG_WRITTEN" } }] },
+        { "text": "BG_APPROVAL_DONE" }
+    ]);
+    let script_lit = serde_json::to_string(&script.to_string()).unwrap();
+    write_user_init(
+        d.path(),
+        &format!(
+            "mare.setup {{ model = \"faux/wrong-default\", plugins = {{ onboarding = {{ plugins = false }}, permissions = {{ enabled = true, preset = \"read-only\" }}, [\"provider-faux\"] = {{ script_json = {script_lit} }} }} }}\n"
+        ),
+    );
+    let trust = d.run_bg(&["trust", &work.path().to_string_lossy()]);
+    assert!(trust.status.success(), "mare trust failed: {}", String::from_utf8_lossy(&trust.stderr));
+
+    let prompt = "-dash line1\nline2 with spaces";
+    let work_str = work.path().to_string_lossy().into_owned();
+    let out = run_bg_cmd(
+        d.path(),
+        None,
+        &[
+            "--bg",
+            "-C",
+            &work_str,
+            "--model",
+            "faux/echo",
+            "--set",
+            "peer.name=bg-demo",
+            "--set",
+            "plugins.onboarding.plugins=false",
+            "--",
+            prompt,
+        ],
+        &[],
+        Some(b"ignored piped stdin\n"),
+    );
+    assert!(out.status.success(), "mare --bg failed: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines, ["bg-demo", "mare bg attach bg-demo"], "stdout={stdout:?}");
+    let worker = d.worker();
+
+    // Wait until the unattached turn hits the approval prompt and `mare bg list` reports `blocked`.
+    wait_until("bg session to become blocked waiting for approval", || {
+        let list_out = d.run_bg(&["bg", "list", "--json"]);
+        if !list_out.status.success() {
+            return false;
+        }
+        let Ok(list) = serde_json::from_slice::<Value>(&list_out.stdout) else { return false };
+        list.as_array().is_some_and(|arr| {
+            arr.len() == 1
+                && arr[0]["name"] == json!("bg-demo")
+                && arr[0]["attached"] == json!(false)
+                && arr[0]["status"] == json!("blocked")
+        })
+    });
+
+    let mut attached = d
+        .cmd()
+        .no_init()
+        .args(["--set", "plugins.onboarding.plugins=false", "bg", "attach", "bg-demo"])
+        .no_term_probe()
+        .pty(COLS, ROWS);
+    attached.wait_screen("the pending approval", |s| s.contains("Allow write?"));
+    assert!(!work.path().join("ok.txt").exists(), "write must wait for approval");
+    attached.send(b"\r");
+    attached.wait_screen("the completed turn", |s| s.contains("BG_APPROVAL_DONE") && s.contains(READY));
+    assert_eq!(std::fs::read_to_string(work.path().join("ok.txt")).unwrap(), "BG_WRITTEN");
+    let expected_prompt = serde_json::to_string(prompt).unwrap();
+    let session_has_prompt = walk(&d.path().join("state/sessions"))
+        .into_iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .any(|s| s.contains(&expected_prompt) && s.contains("BG_APPROVAL_DONE"));
+    assert!(session_has_prompt, "expected exact prompt {expected_prompt} in session file");
+
+    attached.send(b"\x04");
+    assert_eq!(attached.wait_exit_code(15), Some(0));
+    wait_until("the worker to exit", || !pid_alive(worker));
+    assert!(
+        !d.path().join(format!("state/log/bg-{worker}.out")).exists(),
+        "bg-<pid>.out must not be written after the worker was attached"
+    );
+}
+
+/// `mare --bg` refuses undecided folder trust (exit 2, no worker, no trust write, project config
+/// never runs), starts untrusted when saved untrusted or with `--no-trust`, and loads project
+/// config with `--trust`.
+#[test]
+fn pty_bg_refuses_undecided_trust_and_respects_flags() {
+    let Some(d) = Detachable::new("pty_bg_refuses_undecided_trust_and_respects_flags") else { return };
+    let work = tempfile::tempdir().unwrap();
+    let marker = work.path().join("project-init-ran");
+    let proj_mare = work.path().join(".mare");
+    std::fs::create_dir_all(&proj_mare).unwrap();
+    std::fs::write(
+        proj_mare.join("init.lua"),
+        format!("local f = assert(io.open({marker:?}, \"w\"))\nf:write(\"ran\")\nf:close()\n"),
+    )
+    .unwrap();
+    write_user_init(d.path(), "mare.setup { model = \"faux/echo\", plugins = { onboarding = { plugins = false } } }\n");
+    let work_str = work.path().to_string_lossy().into_owned();
+    let trust_file = d.path().join("state/trust.json");
+
+    // Undecided trust -> exit 2 with hint, no worker, no trust store write, project config skipped.
+    let undecided = run_bg_cmd(d.path(), None, &["--bg", "-C", &work_str], &[], None);
+    assert_eq!(undecided.status.code(), Some(2), "stderr={}", String::from_utf8_lossy(&undecided.stderr));
+    let stderr = String::from_utf8_lossy(&undecided.stderr);
+    assert!(
+        stderr.contains("mare trust") && stderr.contains("--trust") && stderr.contains("--no-trust"),
+        "stderr={stderr:?}"
+    );
+    assert!(d.sockets().is_empty(), "undecided trust must not start a worker: {:?}", d.sockets());
+    assert!(!trust_file.exists(), "undecided trust must not write trust.json");
+    assert!(!marker.exists(), "undecided trust must not run project init.lua");
+
+    // `--no-trust` starts without running project config.
+    let no_trust = run_bg_cmd(
+        d.path(),
+        None,
+        &["--bg", "-C", &work_str, "--no-trust", "--set", "peer.name=bg-notrust"],
+        &[],
+        None,
+    );
+    assert!(no_trust.status.success(), "stderr={}", String::from_utf8_lossy(&no_trust.stderr));
+    assert!(!marker.exists(), "--no-trust must not run project init.lua");
+    let stop = d.run_bg(&["bg", "stop", "bg-notrust"]);
+    assert!(stop.status.success(), "stderr={}", String::from_utf8_lossy(&stop.stderr));
+
+    // Saved "not trusted" (`mare trust --revoke`) starts untrusted as in the TUI.
+    let revoke = d.run_bg(&["trust", "--revoke", &work_str]);
+    assert!(revoke.status.success(), "stderr={}", String::from_utf8_lossy(&revoke.stderr));
+    let saved_untrusted =
+        run_bg_cmd(d.path(), None, &["--bg", "-C", &work_str, "--set", "peer.name=bg-untrusted"], &[], None);
+    assert!(saved_untrusted.status.success(), "stderr={}", String::from_utf8_lossy(&saved_untrusted.stderr));
+    assert!(!marker.exists(), "saved untrusted must not run project init.lua");
+    let stop = d.run_bg(&["bg", "stop", "bg-untrusted"]);
+    assert!(stop.status.success(), "stderr={}", String::from_utf8_lossy(&stop.stderr));
+
+    // `--trust` runs project config.
+    let trusted =
+        run_bg_cmd(d.path(), None, &["--bg", "-C", &work_str, "--trust", "--set", "peer.name=bg-trusted"], &[], None);
+    assert!(trusted.status.success(), "stderr={}", String::from_utf8_lossy(&trusted.stderr));
+    wait_until("trusted project init.lua marker", || marker.exists());
+    let stop = d.run_bg(&["bg", "stop", "bg-trusted"]);
+    assert!(stop.status.success(), "stderr={}", String::from_utf8_lossy(&stop.stderr));
+}
+
+/// A `--bg` worker that fails after adopting its PTY writes `<log>/bg-<pid>.out` (mode 0600) with
+/// its error, and the launcher exits 1 naming that file. Incompatible flags exit 2 with a clear
+/// error and start no worker; `--no-session` starts cleanly.
+#[test]
+fn pty_bg_failed_start_writes_log_and_names_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(d) = Detachable::new("pty_bg_failed_start_writes_log_and_names_it") else { return };
+    let work = tempfile::tempdir().unwrap();
+    let work_str = work.path().to_string_lossy().into_owned();
+    write_user_init(d.path(), "mare.setup { no_such_option = 1 }\n");
+
+    let failed = run_bg_cmd(d.path(), None, &["--bg", "-C", &work_str, "--strict-config"], &[], None);
+    assert_eq!(failed.status.code(), Some(1), "stderr={}", String::from_utf8_lossy(&failed.stderr));
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    let log_dir = d.path().join("state/log");
+    let logs: Vec<PathBuf> = std::fs::read_dir(&log_dir)
+        .unwrap_or_else(|e| panic!("expected log dir {}: {e} (stderr={stderr})", log_dir.display()))
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("bg-") && n.ends_with(".out")))
+        .collect();
+    assert_eq!(logs.len(), 1, "expected one bg-<pid>.out in {}: {logs:?} (stderr={stderr})", log_dir.display());
+    let log_path = &logs[0];
+    assert!(stderr.contains(&log_path.to_string_lossy().into_owned()), "stderr must name log file: {stderr:?}");
+    assert_eq!(std::fs::metadata(log_path).unwrap().permissions().mode() & 0o777, 0o600);
+    let content = std::fs::read_to_string(log_path).unwrap();
+    assert!(content.contains("no_such_option"), "expected error in bg log: {content:?}");
+    assert!(d.sockets().is_empty(), "failed worker must leave no socket: {:?}", d.sockets());
+
+    // Conflicting flags are usage errors (exit 2) and start no worker.
+    for args in [vec!["--bg", "-p", "hi"], vec!["--bg", "--rpc"], vec!["--bg", "acp"], vec!["--bg", "--resume"]] {
+        let out = run_bg_cmd(d.path(), Some(work.path()), &args, &[], None);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "args={args:?} stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.stderr.is_empty(), "expected clear stderr for args={args:?}");
+        assert!(d.sockets().is_empty(), "usage error must not start a worker for args={args:?}");
+    }
+
+    // `--bg --no-session` starts cleanly even from a `TERM=dumb` shell and can be stopped.
+    write_user_init(d.path(), "mare.setup { model = \"faux/echo\", plugins = { onboarding = { plugins = false } } }\n");
+    let eph = run_bg_cmd(
+        d.path(),
+        None,
+        &["--bg", "-C", &work_str, "--no-session", "--set", "peer.name=bg-nosess"],
+        &[("TERM", "dumb")],
+        None,
+    );
+    assert!(eph.status.success(), "stderr={}", String::from_utf8_lossy(&eph.stderr));
+    let stop = d.run_bg(&["bg", "stop", "bg-nosess"]);
+    assert!(stop.status.success(), "stderr={}", String::from_utf8_lossy(&stop.stderr));
+}
+
+/// A session name with a space and quote keeps line 1 bare on stdout and quotes line 2 for POSIX
+/// `sh` so running the printed command verbatim via `sh -c` attaches to the worker.
+#[test]
+fn pty_bg_quotes_attach_command_for_shell() {
+    use std::os::unix::fs::symlink;
+    let Some(d) = Detachable::new("pty_bg_quotes_attach_command_for_shell") else { return };
+    let work = tempfile::tempdir().unwrap();
+    let work_str = work.path().to_string_lossy().into_owned();
+    let name = "my 'proj'";
+    write_user_init(d.path(), "mare.setup { model = \"faux/echo\", plugins = { onboarding = { plugins = false } } }\n");
+    let out = run_bg_cmd(d.path(), None, &["--bg", "-C", &work_str, "--set", &format!("peer.name={name}")], &[], None);
+    assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "stdout={stdout:?}");
+    assert_eq!(lines[0], name, "line 1 must stay bare name");
+    let attach_line = lines[1];
+    assert_eq!(attach_line, "mare bg attach 'my '\\''proj'\\'''");
+
+    // Put `mare` on PATH and run the exact printed line via `sh -c`.
+    let bin_dir = d.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let mare = mare_pty_program(&mut Vec::new()).to_string();
+    symlink(&mare, bin_dir.join("mare")).unwrap();
+    let path_env = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default());
+
+    let mut p = d
+        .cmd()
+        .no_init()
+        .env("PATH", &path_env)
+        .shell_wrap("sh", vec!["-c".into(), attach_line.to_string()])
+        .no_term_probe()
+        .pty(COLS, ROWS);
+    p.wait_screen("the session via printed attach command", |s| s.contains(READY));
+    p.send(b"\x1a");
+    assert_eq!(p.wait_exit_code(15), Some(0));
+    assert!(p.text().contains(attach_line), "detach hint should reuse quoted command: {:?}", tail(&p.text(), 400));
+
+    let stop = d.run_bg(&["bg", "stop", name]);
+    assert!(stop.status.success(), "stderr={}", String::from_utf8_lossy(&stop.stderr));
+}
+
+/// `--bg` exits 1 with the exact reason and leaves no worker behind when `--resume` matches no
+/// session or multiple sessions, or when a prompt is refused (unknown model or no model logged in).
+/// Without a prompt, missing login still starts cleanly so the user can attach and log in.
+#[test]
+fn pty_bg_refuses_unmatched_resume_and_unsent_prompt() {
+    let Some(d) = Detachable::new("pty_bg_refuses_unmatched_resume_and_unsent_prompt") else { return };
+    let work = tempfile::tempdir().unwrap();
+    let work_str = work.path().to_string_lossy().into_owned();
+    let script = json!([{ "text": "SEED_OK" }]);
+    let script_lit = serde_json::to_string(&script.to_string()).unwrap();
+    write_user_init(
+        d.path(),
+        &format!(
+            "mare.setup {{ model = \"faux/echo\", plugins = {{ onboarding = {{ plugins = false }}, [\"provider-faux\"] = {{ script_json = {script_lit} }} }} }}\n"
+        ),
+    );
+
+    // 1. `--resume` with no matching session exits 1 with the reason and leaves no worker.
+    let no_match = run_bg_cmd(d.path(), None, &["--bg", "-C", &work_str, "-r", "nosuchid", "go on"], &[], None);
+    assert_eq!(no_match.status.code(), Some(1), "stderr={}", String::from_utf8_lossy(&no_match.stderr));
+    let stderr = String::from_utf8_lossy(&no_match.stderr);
+    assert!(stderr.contains("nosuchid") && stderr.contains("no session matches"), "stderr={stderr:?}");
+    assert!(d.sockets().is_empty(), "no worker should remain after resume miss: {:?}", d.sockets());
+
+    // 2. `--resume` matching multiple sessions exits 1 with the reason and leaves no worker.
+    for id in ["ambig001-aaaa", "ambig001-bbbb"] {
+        let seed = run_bg_cmd(d.path(), None, &["-C", &work_str, "-p", "--session-id", id, "seed"], &[], None);
+        assert!(seed.status.success(), "seed {id} failed: {}", String::from_utf8_lossy(&seed.stderr));
+    }
+    let multi = run_bg_cmd(d.path(), None, &["--bg", "-C", &work_str, "-r", "ambig001"], &[], None);
+    assert_eq!(multi.status.code(), Some(1), "stderr={}", String::from_utf8_lossy(&multi.stderr));
+    let stderr = String::from_utf8_lossy(&multi.stderr);
+    assert!(stderr.contains("ambig001") && stderr.contains("matches 2 sessions"), "stderr={stderr:?}");
+    assert!(d.sockets().is_empty(), "no worker should remain after ambiguous resume: {:?}", d.sockets());
+
+    // 3. Prompt refused for an unknown model exits 1 with the exact reason and leaves no worker.
+    let bad_model = run_bg_cmd(d.path(), None, &["--bg", "-C", &work_str, "--model", "nosuch/x", "go"], &[], None);
+    assert_eq!(bad_model.status.code(), Some(1), "stderr={}", String::from_utf8_lossy(&bad_model.stderr));
+    let stderr = String::from_utf8_lossy(&bad_model.stderr);
+    assert!(stderr.contains("unknown model: nosuch/x"), "stderr={stderr:?}");
+    assert!(d.sockets().is_empty(), "no worker should remain after refused prompt: {:?}", d.sockets());
+
+    // 4. With no model configured: a prompt exits 1 with the reason; no prompt starts cleanly.
+    write_user_init(d.path(), "mare.setup { plugins = { onboarding = { plugins = false } } }\n");
+    let no_auth_prompt = run_bg_cmd(d.path(), None, &["--bg", "-C", &work_str, "go"], &[], None);
+    assert_eq!(no_auth_prompt.status.code(), Some(1), "stderr={}", String::from_utf8_lossy(&no_auth_prompt.stderr));
+    let stderr = String::from_utf8_lossy(&no_auth_prompt.stderr);
+    assert!(stderr.contains("no model"), "stderr={stderr:?}");
+    assert!(d.sockets().is_empty(), "no worker should remain after no-model refusal: {:?}", d.sockets());
+
+    let no_auth_idle =
+        run_bg_cmd(d.path(), None, &["--bg", "-C", &work_str, "--set", "peer.name=bg-nomodel"], &[], None);
+    assert!(no_auth_idle.status.success(), "stderr={}", String::from_utf8_lossy(&no_auth_idle.stderr));
+    let stop = d.run_bg(&["bg", "stop", "bg-nomodel"]);
+    assert!(stop.status.success(), "stderr={}", String::from_utf8_lossy(&stop.stderr));
+}
