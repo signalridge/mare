@@ -75,6 +75,15 @@ To turn background summaries off:
 mare.plugin("compact", { background = false })
 ```
 
+### Summary prompt
+
+The local summary stage's format and merge rules can be replaced with the `summary_prompt` option or a user-level `~/.config/mare/COMPACT.md` file (read from the user config directory only, never from a project). Precedence is `summary_prompt` > `COMPACT.md` > built-in. The file is read on each summary request (capped at 256 KiB), so edits and deletions apply on the next compaction without restarting.
+
+- **What stays fixed**: the system role line, the lead sentence, the `<previous-summary>` wrapper for incremental merges, the split-turn header, the `/compact` focus text, and the deterministic sections appended after the model's output (todo list, read/modified files, recovery footer, and dropped-range note).
+- **Fallback**: an empty, whitespace-only, oversized, or unreadable `COMPACT.md` falls back to the built-in text with a warning shown once. `mare doctor` reports when a replacement is active or when `COMPACT.md` cannot be used.
+- **Background summaries**: background jobs read the same policy text; if it changes before adoption, the held summary is discarded and the local stage re-runs with the new text.
+- **Remote stage**: with a provider that compacts on its own server (the `remote` stage, which runs before `local` by default — for example, on a ChatGPT login), `summary_prompt` and `COMPACT.md` have no effect. Set `remote = false` (or remove `"remote"` from `stages`) to disable the remote stage.
+
 ### Failures, backoff, and `stalled`
 
 Any single automatic compaction failure sets an exponential backoff (`failure_backoff_ms` doubling up to `failure_backoff_max_ms`) before automatic compaction retries. If local summary candidates are exhausted during automatic compaction and the context is still above the threshold, compaction marks the session `stalled` and stops the current run with a breakdown of system/summary/kept tokens, advising `/new`, a larger-window model, or trimming instructions.

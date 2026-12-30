@@ -38,9 +38,14 @@ local FORMAT = [[## Goal
 
 Keep each section concise. Preserve exact file paths, function names, and error messages.]]
 
-local SUMMARIZE = "The messages above are a conversation to summarize. Create a structured context checkpoint "
-	.. "summary that another LLM will use to continue the work.\n\nUse this EXACT format:\n\n"
-	.. FORMAT
+local SUMMARIZE_LEAD = "The messages above are a conversation to summarize. Create a structured context checkpoint "
+	.. "summary that another LLM will use to continue the work."
+
+local SUMMARIZE = SUMMARIZE_LEAD .. "\n\nUse this EXACT format:\n\n" .. FORMAT
+
+local UPDATE_LEAD = "The messages above are NEW conversation messages to incorporate into the existing summary "
+	.. "in <previous-summary> tags. Merge them into one updated summary, keeping what is still relevant from "
+	.. "the previous one."
 
 local UPDATE = [[The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.
 
@@ -74,10 +79,37 @@ Only summarize information explicitly present above. Do not infer or recreate la
 local REMOTE_PLACEHOLDER = "The earlier conversation was compacted by the model provider's server; its "
 	.. "content is only readable by that provider's models."
 
+--- Build the full summarization instruction. Protocol text (`SYSTEM`, lead sentences,
+--- `<previous-summary>` wrapper, and focus) is always preserved; `override` replaces only
+--- the summary format and format-specific merge rules.
+local function instruction(prev_text, focus, override)
+	local body
+	if type(override) == "string" and override ~= "" then
+		if prev_text then
+			body = "<previous-summary>\n"
+				.. prev_text
+				.. "\n</previous-summary>\n\n"
+				.. UPDATE_LEAD
+				.. "\n\n"
+				.. override
+		else
+			body = SUMMARIZE_LEAD .. "\n\n" .. override
+		end
+	else
+		if prev_text then
+			body = "<previous-summary>\n" .. prev_text .. "\n</previous-summary>\n\n" .. UPDATE
+		else
+			body = SUMMARIZE
+		end
+	end
+	return SYSTEM .. "\n\n" .. body .. (focus or "")
+end
+
 return {
 	SYSTEM = SYSTEM,
 	SUMMARIZE = SUMMARIZE,
 	UPDATE = UPDATE,
 	TURN_PREFIX = TURN_PREFIX,
 	REMOTE_PLACEHOLDER = REMOTE_PLACEHOLDER,
+	instruction = instruction,
 }

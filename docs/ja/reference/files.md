@@ -35,6 +35,7 @@ mare は、すべてのプラットフォームで XDG 形式のディレクト�
 | `AGENTS.md` | あなた自身の指示。すべてのセッションに読み込まれます。ディレクトリごとに、存在するものの中で `AGENTS.override.md`、`AGENTS.md`、`CLAUDE.md` の最初のものが読み込まれます。 |
 | `SYSTEM.md` | 既定のシステムプロンプトを置き換えます。 |
 | `APPEND_SYSTEM.md` | システムプロンプトの末尾に追加されるテキスト。 |
+| `COMPACT.md` | ローカルコンパクション要約の形式とマージ規則を置き換えます (ユーザー設定ディレクトリのみ。プロジェクトからは読み込みません)。 |
 | `mcp.json` | MCP サーバー。[MCP](../use/mcp.md) を参照。 |
 | `auth.json` | `mare login` が保存した認証情報。モード 0600。隣に、ログインや更新の実行中は `auth.json.lock`、修復後は `auth.json.bak` があります。 |
 | `mare-lock.json` | パッケージのロックファイル。インストール済みのすべてのパッケージの正確なリビジョン。[パッケージ](../configure/packages.md) を参照。 |

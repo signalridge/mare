@@ -456,8 +456,7 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact, start_background)
 			return false, "already compacting"
 		end
 		if ctx.agent:activity().busy then
-			S.pending_manual = { focus = focus }
-			ctx.bus:emit("compact/queued", { queued = true, focus = focus })
+			S.queue_pending_manual(focus)
 			return { status = "queued", focus = focus }
 		end
 		-- If a previous turn ended while S.busy was set, clear the leftover queued request so it

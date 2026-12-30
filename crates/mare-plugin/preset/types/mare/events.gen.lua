@@ -210,7 +210,7 @@
 --- `compact/overflow` (`mode = waterfall`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@alias mare.event.compact__overflow table<string, any>
 
---- A manual compaction was queued for the next step boundary or turn end, replaced, or dropped/started.
+--- A manual compaction was queued for the next step boundary or turn end, replaced, or dropped/started. `queued = false` ends the wait for the queue: if the request runs it emits `compact/started` and then `compact/completed` (except on a session error/close, which skips `compact/completed`); if no `compact/started` follows, it was withdrawn or did not run (e.g. `/compact --cancel`, `agent.cancel`, Lua `compact.cancel`, interrupt, session switch, `compact/before` veto, missing model budget, or unmappable prepared request).
 --- `compact/queued` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class (exact) mare.event.compact__queued
 ---@field focus? string

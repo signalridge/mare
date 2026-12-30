@@ -166,6 +166,14 @@ return function(D)
 				and ctx.agent
 				and ctx.agent:activity().busy
 			then
+				if opts.when_busy == "queue" then
+					local focus = (type(instructions) == "string" and instructions:find("%S"))
+							and instructions:match("^%s*(.-)%s*$")
+						or nil
+					local before = math.floor(measure())
+					S.queue_pending_manual(focus)
+					return { status = "queued", tokens_before = before, tokens_after = before }
+				end
 				return nil, "agent is busy"
 			end
 		end

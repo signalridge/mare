@@ -75,6 +75,7 @@
 ---@field stages? string[] Compaction stages, in order.
 ---@field summary_max_tokens? number Output cap of a summary request; default headroom.
 ---@field summary_model? string Model ref for local summaries, e.g. a cheaper one, or `auxiliary` (the `llm` option `auxiliary_model`).
+---@field summary_prompt? string Replaces the local summary format and merge rules (also ~/.config/mare/COMPACT.md). Ignored by the remote stage; set remote = false to disable it.
 ---@field threshold_ratio? number Share of the context window that triggers compaction.
 ---@field threshold_tokens? number Explicit trigger as a token count.
 

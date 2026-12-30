@@ -6,7 +6,7 @@ return function(D)
 	local wrap_summary_text = require("mare_lib").compaction_summary_wrap
 	local msg_tokens, estimate = D.msg_tokens, D.estimate
 	local P = D.prompts
-	local SYSTEM, SUMMARIZE, UPDATE, TURN_PREFIX = P.SYSTEM, P.SUMMARIZE, P.UPDATE, P.TURN_PREFIX
+	local SYSTEM, TURN_PREFIX = P.SYSTEM, P.TURN_PREFIX
 	local Z = D.summarize
 	local text_of, cp_head, units_of, repair_tool_order = Z.text_of, Z.cp_head, Z.units_of, Z.repair_tool_order
 	local cut_point, turn_start = D.cut.cut_point, D.cut.turn_start
@@ -483,10 +483,8 @@ return function(D)
 				or nil
 			prev_text = raw_prev or strip_summary(prev.summary or text_of(prev))
 		end
-		local instruction = SYSTEM
-			.. "\n\n"
-			.. (prev_text and ("<previous-summary>\n" .. prev_text .. "\n</previous-summary>\n\n" .. UPDATE) or SUMMARIZE)
-			.. focus
+		local override = D.S.summary_policy and D.S.summary_policy() or nil
+		local instruction = P.instruction(prev_text, focus, override)
 		local units = units_of(history)
 		local summary_prefix, summary_units, summary_history = prefix, units, history
 		if #units > 0 then

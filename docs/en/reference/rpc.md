@@ -440,6 +440,7 @@ Result:
 | `messages` | `object[]` |  |  |
 | `reason` | `"manual"` |  |  |
 | `summarize_only` | `boolean` |  |  |
+| `when_busy` | `"reject" \| "queue"` |  |  |
 | `session_id` | `string` | yes |  |
 | `expected_epoch` | `string` |  |  |
 
@@ -448,7 +449,7 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `dropped` | `integer` |  |  |
-| `status` | `"compacted" \| "nothing_to_compact" \| "unchanged" \| "summarized"` | yes |  |
+| `status` | `"compacted" \| "nothing_to_compact" \| "unchanged" \| "summarized" \| "queued"` | yes |  |
 | `summary` | `string` |  |  |
 | `tokens_after` | `integer` | yes |  |
 | `tokens_before` | `integer` | yes |  |

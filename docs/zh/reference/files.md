@@ -35,6 +35,7 @@ mare 在所有平台上都使用 XDG 风格的目录。macOS 和 Windows 不使�
 | `AGENTS.md` | 你自己的指令，加载到每个会话中。每个目录中，mare 加载 `AGENTS.override.md`、`AGENTS.md`、`CLAUDE.md` 中第一个存在的。 |
 | `SYSTEM.md` | 替换默认的系统提示词。 |
 | `APPEND_SYSTEM.md` | 追加到系统提示词的文本。 |
+| `COMPACT.md` | 替换本地压缩摘要的格式与合并规则（仅从用户配置目录读取，从不读取项目目录）。 |
 | `mcp.json` | MCP 服务器。见 [MCP](../use/mcp.md)。 |
 | `auth.json` | `mare login` 保存的凭据，权限 0600。旁边有：登录或刷新期间的 `auth.json.lock`，以及修复之后的 `auth.json.bak`。 |
 | `mare-lock.json` | 包锁定文件：每个已安装包的确切修订。见[包](../configure/packages.md)。 |

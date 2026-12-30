@@ -199,10 +199,13 @@ function M.create(ctx, cfg, S, metrics, on_stage_change)
 		return ok and (st.offloaded or 1) or 0, (not ok) and err or nil
 	end
 
-	--- cancel(): cancel a running compaction
+	--- cancel(): stop a running compaction, or drop a queued one
 	function compact.cancel(_, _)
 		if S.token then
 			S.token:cancel()
+		end
+		if S.pending_manual then
+			S.clear_pending_manual()
 		end
 	end
 
@@ -225,6 +228,7 @@ function M.create(ctx, cfg, S, metrics, on_stage_change)
 
 	--- run(instructions?, opts?) → {status, tokens_before, tokens_after, summary?, dropped?}
 	--- Public entrypoint: accepts manual compaction or `summarize_only` (`reason` may only be `"manual"`).
+	--- `opts.when_busy`: `"reject"` (default) or `"queue"`.
 	function compact.run(_, _, instructions, opts)
 		if instructions ~= nil and type(instructions) ~= "string" then
 			require("mare_lib").fail("invalid_arguments", "compact.run instructions must be a string")

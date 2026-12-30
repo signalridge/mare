@@ -75,6 +75,15 @@ mare 按会话累计 token 与费用并记录服务商额度窗口（`usage`）�
 mare.plugin("compact", { background = false })
 ```
 
+### 摘要提示词
+
+可以通过 `summary_prompt` 选项或用户级的 `~/.config/mare/COMPACT.md` 文件（只从用户配置目录读取，从不读取项目目录）替换本地摘要阶段的格式与合并规则。优先级为 `summary_prompt` > `COMPACT.md` > 内置文本。每次摘要请求都会重新读取该文件（上限 256 KiB），因此修改或删除会在下一次压缩时生效，无需重启。
+
+- **保持固定的部分**：系统角色行、引导句、增量合并的 `<previous-summary>` 包装、拆分回合的标题、`/compact` 的 focus 文本，以及附加在模型输出后的确定性段落（待办列表、已读/已改文件、恢复页脚、丢弃范围说明）。
+- **回退**：如果 `COMPACT.md` 为空、仅含空白、超出大小上限或无法读取，会回退到内置文本并提醒一次。`mare doctor` 会报告当前生效的替换来源或无法使用的 `COMPACT.md`。
+- **后台摘要**：后台摘要使用相同的策略文本；如果在采纳前文本发生变化，已暂存的摘要会被丢弃，本地阶段会用新文本重新生成。
+- **远端阶段**：对于在自身服务器上压缩的服务商（`remote` 阶段，默认在 `local` 之前执行，例如 ChatGPT 登录），`summary_prompt` 和 `COMPACT.md` 不生效。设置 `remote = false`（或从 `stages` 中移除 `"remote"`）可关闭远端阶段。
+
 ### 失败退避与停滞（`stalled`）
 
 自动压缩只要失败一次就会设置指数退避（从 `failure_backoff_ms` 逐次翻倍至 `failure_backoff_max_ms`）。若自动压缩耗尽本地摘要候选后上下文仍高于阈值，压缩会进入 `stalled` 状态并停止当前运行，同时输出系统提示词、摘要与保留消息各自的 token 占比，提示改用 `/new`、切换到更大窗口的模型或精简指令文件。
