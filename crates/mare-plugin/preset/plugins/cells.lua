@@ -148,6 +148,7 @@ return {
 			return require("cells.execute")(ctx, cfg, args, script_context, memory, pool)
 		end
 		ctx.tools:register("_sandbox_script", {
+			target = "local",
 			description = "Run an explicitly capability-bound Lua script",
 			allow_nested = false,
 			exposure = "nested",

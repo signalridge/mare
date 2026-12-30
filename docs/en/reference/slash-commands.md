@@ -24,6 +24,7 @@ Slash commands registered by the built-in plugins. Packages and your own plugins
 | `/doctor` | Check the installation, credentials, plugins and MCP servers |  |
 | `/earlier` | Show earlier messages of a resumed conversation (TUI only) |  |
 | `/effort [level]` | Set reasoning effort (/effort [level] [--session]; lists the model's levels) |  |
+| `/env [list\|status\|use <id> [cwd]\|reconnect]` | Show or switch the remote execution environment |  |
 | `/exit` | Exit mare | `/q`, `/quit` |
 | `/export [path]` | Export the conversation as Markdown (/export [path]) | `/export-md` |
 | `/fast [on\|off]` | Switch the model's Fast speed (/fast [on\|off] [--session]) |  |

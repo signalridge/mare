@@ -15,11 +15,12 @@ impl App {
         let chain = self.current_editor_chain();
         let chain_refs: Vec<&str> = chain.iter().map(String::as_str).collect();
         let key = *self.keymap.hint("background", &chain_refs).first()?;
+        let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
+        let label = mare_shared::bindings::key_label(key);
         Some(if self.in_tmux && key == "ctrl+b" {
-            let label = mare_shared::bindings::key_label(key);
-            format!("{label} {label} to run in background (tmux prefix)")
+            tx.trf("{key} {key} to run in background (tmux prefix)", &[("key", &label)])
         } else {
-            format!("{} to run in background", mare_shared::bindings::key_label(key))
+            tx.trf("{key} to run in background", &[("key", &label)])
         })
     }
 
@@ -45,7 +46,16 @@ impl App {
             let (block, expand, show_reasoning) =
                 (&mut self.blocks[idx], Expand::View(self.expand_all), self.show_reasoning);
             let (lines, settled) = self.image_hold.draw(block.id, mare_tui::render::clock_now(), || {
-                block.render_tail(w, theme, frame, expand, show_reasoning, self.height, expand_key.as_deref())
+                block.render_tail(
+                    w,
+                    theme,
+                    frame,
+                    expand,
+                    show_reasoning,
+                    self.height,
+                    expand_key.as_deref(),
+                    &self.ui.i18n,
+                )
             });
             if !settled {
                 break;
@@ -90,7 +100,7 @@ impl App {
         }
         let skip = b.partial;
         let waited = mare_tui::image::waited();
-        let lines = b.render_from(w, theme, frame, skip, show_reasoning);
+        let lines = b.render_from(w, theme, frame, skip, show_reasoning, &self.ui.i18n);
         let (stable, src) = b.md.as_ref().map(|m| (m.stable_lines(), m.stable_src())).unwrap_or((0, 0));
         b.sc.sync_from(&lines, skip, stable, src, now);
         // nothing moves to the scrollback while a picture in it is being prepared
@@ -139,6 +149,7 @@ impl App {
                             self.show_reasoning,
                             self.height,
                             expand_key.as_deref(),
+                            &self.ui.i18n,
                         )
                         .into_iter()
                         .skip(partial),
@@ -171,6 +182,7 @@ impl App {
         }
         let working_row = live.len();
         let now = mare_tui::render::clock_now();
+        let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
         let (label, detail, secs, bg) = match &self.working {
             Some((l, d, started, background)) => (
                 l.as_str(),
@@ -188,14 +200,14 @@ impl App {
             live.extend(render_node(&n, w, theme, frame).into_iter().take(1));
         } else {
             let text = if stopping {
-                STOP_HINT.to_string()
+                tx.tr("stopping… (Ctrl+C again to force)").into_owned()
             } else {
                 let mut extra = vec![format!("{secs}s")];
                 if let Some(d) = detail {
                     extra.push(d.to_string());
                 }
                 if let Some(key) = interrupt_key {
-                    extra.push(format!("{key} to interrupt"));
+                    extra.push(tx.trf("{key} to interrupt", &[("key", &key)]));
                 }
                 if let Some(h) = bg {
                     extra.push(h);
@@ -214,23 +226,24 @@ impl App {
         theme: &Theme,
         max_height: Option<usize>,
     ) -> (Vec<Line>, (usize, usize)) {
+        let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
         let placeholder = if self.working.is_some() {
             self.editor_busy_placeholder.clone().unwrap_or_else(|| {
-                let hints = [("steer", "steer now"), ("interrupt", "interrupt")]
+                let hints = [("steer", tx.tr("steer now")), ("interrupt", tx.tr("interrupt"))]
                     .into_iter()
                     .filter_map(|(action, description)| {
                         self.editor_action_key(action).map(|key| format!("{key} {description}"))
                     })
                     .collect::<Vec<_>>();
                 if hints.is_empty() {
-                    "Queue a message…".into()
+                    tx.tr("Queue a message…").into_owned()
                 } else {
-                    format!("Queue a message… ({})", hints.join(" · "))
+                    tx.trf("Queue a message… ({hints})", &[("hints", &hints.join(" · "))])
                 }
             })
         } else {
             let own = self.editor_suggestion.clone().or_else(|| self.editor_placeholder.clone());
-            own.unwrap_or_else(|| "Ask mare anything… (@ files, / commands, ? keys)".into())
+            own.unwrap_or_else(|| tx.tr("Ask mare anything… (@ files, / commands, ? keys)").into_owned())
         };
         // shell mode (look comes from the plugin that owns it): `!` on an empty input enters it
         let shell = self.ed().shell_level();

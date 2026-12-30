@@ -309,7 +309,7 @@ impl Term {
         t
     }
 
-    fn from_vt(owned: OwnedVt, parser: vt100::Parser) -> Self {
+    pub(in crate::suite) fn from_vt(owned: OwnedVt, parser: vt100::Parser) -> Self {
         Self { owned, parser, ended: 0, saw_welcome_banner: false }
     }
 

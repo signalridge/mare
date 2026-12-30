@@ -79,7 +79,8 @@ impl App {
         }
         fn confirm_btn_label(s: &str) -> String {
             match s.chars().next() {
-                Some(c) => format!("[{}]{}", c.to_uppercase(), &s[c.len_utf8()..]),
+                Some(c) if c.is_ascii_alphabetic() => format!("[{}]{}", c.to_uppercase(), &s[c.len_utf8()..]),
+                Some(_) => format!("[{s}]"),
                 None => String::new(),
             }
         }
@@ -298,24 +299,22 @@ impl App {
         let mut preview_scroll_max = 0;
         let mut info_scroll_max = 0;
         let mut help_page_height: Option<usize> = None;
+        let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
         match &self.modal {
             Some(Modal::Select { title, items, selected, kind, body_scroll, .. }) if kind == "confirm" => {
                 // centered dialog: title, then [Y]es [N]o with the current one reversed (Yazi
                 // confirm) — drawn by the Lua component `mare.ui.Confirm`, this as the fallback
                 pop_w = w.saturating_sub(4).clamp(24, 60).min(w.max(1));
-                let yes = items.first().map(|i| i.label.as_str()).unwrap_or("Yes");
-                let no = items.get(1).map(|i| i.label.as_str()).unwrap_or("No");
-                if let Some(rows) = self.confirm_rows(title, yes, no, *selected, pop_w, theme, frame)
+                let yes_raw = items.first().map(|i| i.label.as_str()).unwrap_or("Yes");
+                let no_raw = items.get(1).map(|i| i.label.as_str()).unwrap_or("No");
+                let yes = if yes_raw == "Yes" { tx.tr("Yes") } else { std::borrow::Cow::Borrowed(yes_raw) };
+                let no = if no_raw == "No" { tx.tr("No") } else { std::borrow::Cow::Borrowed(no_raw) };
+                if let Some(rows) = self.confirm_rows(title, yes_raw, no_raw, *selected, pop_w, theme, frame)
                     && rows.len() <= max_h
                 {
                     boxed = rows;
                 } else {
-                    let yes = items.first().map(|i| i.label.as_str()).unwrap_or("Yes");
-                    let no = items.get(1).map(|i| i.label.as_str()).unwrap_or("No");
-                    let fmt = |s: &str| match s.chars().next() {
-                        Some(c) => format!("[{}]{}", c.to_uppercase(), &s[c.len_utf8()..]),
-                        None => String::new(),
-                    };
+                    let confirm_title = tx.tr("Confirm").into_owned();
                     let inner = pop_w.saturating_sub(4).max(1);
                     let inner_max = max_h.saturating_sub(2).max(1);
                     let wrapped = wrap_line(&Line::raw(title.clone()), inner);
@@ -330,7 +329,7 @@ impl App {
                     let total_wrapped = wrapped.len();
                     if inner_max >= 4 && total_wrapped <= title_budget {
                         let fb = mare_tui::fallback::Fallback::frame(
-                            vec![Span::styled("Confirm", theme.style("MareTitle"))],
+                            vec![Span::styled(confirm_title, theme.style("MareTitle"))],
                             "MareBorderActive",
                             vec![
                                 mare_tui::fallback::Fallback::lines(vec![
@@ -338,13 +337,16 @@ impl App {
                                     Line::raw(title.clone()),
                                     Line::empty(),
                                 ]),
-                                mare_tui::fallback::Fallback::choice(vec![fmt(yes), fmt(no)], *selected),
+                                mare_tui::fallback::Fallback::choice(
+                                    vec![confirm_btn_label(&yes), confirm_btn_label(&no)],
+                                    *selected,
+                                ),
                             ],
                         );
                         boxed = mare_tui::fallback::render(&fb, pop_w, theme);
                     } else {
                         let buttons = mare_tui::fallback::choice_line(
-                            &[fmt(yes), fmt(no)],
+                            &[confirm_btn_label(&yes), confirm_btn_label(&no)],
                             *selected,
                             mare_tui::fallback::Fallback::DEFAULT_GAP,
                             inner,
@@ -363,7 +365,7 @@ impl App {
                         }
                         content.push(buttons);
                         let mut o = frame::BoxOpts::for_theme(theme, theme.style("MareBorderActive"));
-                        o.title = vec![Span::styled("Confirm", theme.style("MareTitle"))];
+                        o.title = vec![Span::styled(confirm_title, theme.style("MareTitle"))];
                         if total_wrapped > title_budget {
                             o.scroll = Some(frame::Scroll { top: sc, visible: title_budget, total: total_wrapped });
                             o.scrollbar_style = theme.style("MareScrollbar");
@@ -371,7 +373,7 @@ impl App {
                         boxed = frame::boxed(&content, pop_w, &o);
                     }
                 }
-                pop_cursor = confirm_button_cursor(&boxed, yes, no, *selected);
+                pop_cursor = confirm_button_cursor(&boxed, &yes, &no, *selected);
             }
             Some(Modal::Select {
                 title,
@@ -459,17 +461,21 @@ impl App {
                     let c = crate::app::input::select_chain(*searching, *vim, *approval);
                     let hint = match self.modal_hint_entry(&["select.body_up", "select.body_down"], c, "scroll") {
                         Some((keys, _)) => {
-                            let full = format!("… {more} more detail lines ({keys} scroll)");
-                            let medium = format!("… {more} more ({keys})");
+                            let more_s = more.to_string();
+                            let full = tx.trf(
+                                "… {count} more detail lines ({keys} scroll)",
+                                &[("count", &more_s), ("keys", &keys)],
+                            );
+                            let medium = tx.trf("… {count} more ({keys})", &[("count", &more_s), ("keys", &keys)]);
                             if mare_shared::style::str_width(&full) <= body_w {
                                 full
                             } else if mare_shared::style::str_width(&medium) <= body_w {
                                 medium
                             } else {
-                                format!("… {more} more detail lines")
+                                tx.trf("… {count} more detail lines", &[("count", &more_s)])
                             }
                         }
-                        None => format!("… {more} more detail lines"),
+                        None => tx.trf("… {count} more detail lines", &[("count", &more.to_string())]),
                     };
                     head.push(Line::styled(hint, theme.fg("MareDim")));
                 }
@@ -552,8 +558,15 @@ impl App {
                 let selectable_total = visible.iter().filter(|&&i| items[i].is_selectable()).count();
                 let selectable_pos =
                     visible.iter().take(selected.saturating_add(1)).filter(|&&i| items[i].is_selectable()).count();
-                o.footer = (selectable_total > 0)
-                    .then(|| format!("{} of {selectable_total}", selectable_pos.min(selectable_total)));
+                o.footer = (selectable_total > 0).then(|| {
+                    tx.trf(
+                        "{pos} of {total}",
+                        &[
+                            ("pos", &selectable_pos.min(selectable_total).to_string()),
+                            ("total", &selectable_total.to_string()),
+                        ],
+                    )
+                });
                 o.footer_style = theme.style(&fr.footer_style);
                 o.scroll = Some(scroll);
                 o.scrollbar_style = theme.style("MareScrollbar");
@@ -615,10 +628,12 @@ impl App {
                 let position =
                     visible.iter().take(selected.saturating_add(1)).filter(|&&i| items[i].is_selectable()).count();
                 let searching = !filter_str.is_empty();
+                let keys_title = tx.tr("Keys").into_owned();
                 let key = format!("{}|Help|{searching}", mare_shared::style::theme_gen());
-                let arg = serde_json::json!({ "title": "Keys", "tabs": [], "tab": 1, "searching": searching });
+                let arg = serde_json::json!({ "title": keys_title, "tabs": [], "tab": 1, "searching": searching });
                 let fr = super::super::lua_components::cached(&self.component_caches.modal_frame, key, || {
-                    self.lua_component("HelpModal", "frame", &[arg]).and_then(|v| decode_frame("HelpModal", "Keys", v))
+                    self.lua_component("HelpModal", "frame", &[arg])
+                        .and_then(|v| decode_frame("HelpModal", &keys_title, v))
                 });
                 let inner_w = pop_w.saturating_sub(4);
                 if let Some(fr) = fr {
@@ -636,7 +651,12 @@ impl App {
                     }
                     let mut o = frame::BoxOpts::for_theme(theme, theme.style(&fr.border));
                     o.title = fr.title;
-                    o.footer = (total > 0).then(|| format!("{} of {total}", position.min(total)));
+                    o.footer = (total > 0).then(|| {
+                        tx.trf(
+                            "{pos} of {total}",
+                            &[("pos", &position.min(total).to_string()), ("total", &total.to_string())],
+                        )
+                    });
                     o.footer_style = theme.style(&fr.footer_style);
                     o.scroll = Some(scroll);
                     o.scrollbar_style = theme.style("MareScrollbar");
@@ -652,7 +672,7 @@ impl App {
                     rows.insert(0, l);
                     pop_cursor = Some((0, col));
                     let fb = mare_tui::fallback::Fallback::frame(
-                        vec![Span::styled("Keys", theme.style("MareTitle"))],
+                        vec![Span::styled(keys_title, theme.style("MareTitle"))],
                         if searching { "MareBorderSearch" } else { "MareBorderActive" },
                         vec![mare_tui::fallback::Fallback::lines(rows)],
                     );
@@ -733,7 +753,10 @@ impl App {
                     if lines.len() > max {
                         o.scroll = Some(frame::Scroll { top: sc, visible: max, total: lines.len() });
                         o.scrollbar_style = theme.style("MareScrollbar");
-                        o.footer = Some(format!("{} of {}", (sc + max).min(lines.len()), lines.len()));
+                        o.footer = Some(tx.trf(
+                            "{pos} of {total}",
+                            &[("pos", &(sc + max).min(lines.len()).to_string()), ("total", &lines.len().to_string())],
+                        ));
                         o.footer_style = theme.style(&fr.footer_style);
                     }
                     boxed = frame::boxed(&shown, pop_w, &o);

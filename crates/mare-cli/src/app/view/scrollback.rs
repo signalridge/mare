@@ -63,6 +63,7 @@ impl App {
                 self.show_reasoning,
                 self.height,
                 expand_key.as_deref(),
+                &self.ui.i18n,
             );
             let mut tail: Vec<Line> = lines.into_iter().skip(partial).collect();
             if partial > 0 {
@@ -74,7 +75,8 @@ impl App {
             if partial_before == 0 && (idx > 0 || !out.is_empty()) {
                 out.push(Line::empty());
             }
-            let lines = self.blocks[idx].render_from(w, &theme, frame, partial_before, self.show_reasoning);
+            let lines =
+                self.blocks[idx].render_from(w, &theme, frame, partial_before, self.show_reasoning, &self.ui.i18n);
             out.extend(lines.into_iter().take(partial_after.saturating_sub(partial_before)));
         }
         out
@@ -283,7 +285,8 @@ impl App {
                 .min();
             let p = held_partial.map_or(self.blocks[idx].partial, |hp| hp.min(self.blocks[idx].partial));
             if p > 0 {
-                let mut r = self.blocks[idx].render(w, &theme, 0, expand, show_reasoning, expand_key.as_deref());
+                let mut r =
+                    self.blocks[idx].render(w, &theme, 0, expand, show_reasoning, expand_key.as_deref(), &self.ui.i18n);
                 r.truncate(p);
                 Some((idx, r))
             } else {
@@ -306,18 +309,18 @@ impl App {
             // Historical image payloads are materialized only for the current visible tail.
             // Ctrl+T has its own observable viewport for older rows.
             let r = if !self.blocks[idx].has_images(expand, show_reasoning) {
-                self.blocks[idx].render(w, &theme, 0, expand, show_reasoning, expand_key.as_deref())
+                self.blocks[idx].render(w, &theme, 0, expand, show_reasoning, expand_key.as_deref(), &self.ui.i18n)
             } else {
                 let measured = {
                     let _measure = mare_tui::image::measure_only();
-                    self.blocks[idx].render(w, &theme, 0, expand, show_reasoning, expand_key.as_deref())
+                    self.blocks[idx].render(w, &theme, 0, expand, show_reasoning, expand_key.as_deref(), &self.ui.i18n)
                 };
                 if total_rows < self.height {
                     let _window = mare_tui::image::window(
                         measured.len().saturating_sub(self.height - total_rows),
                         measured.len(),
                     );
-                    self.blocks[idx].render(w, &theme, 0, expand, show_reasoning, expand_key.as_deref())
+                    self.blocks[idx].render(w, &theme, 0, expand, show_reasoning, expand_key.as_deref(), &self.ui.i18n)
                 } else {
                     measured
                 }

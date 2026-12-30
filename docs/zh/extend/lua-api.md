@@ -193,6 +193,20 @@
 | `ctx.copy:text(text, target)` | Copy text to the clipboard, reporting the path used, and emit `copy/completed`. |
 | `ctx.copy:write(text, lang)` | Write text to `mare-copy-<time>.<ext>` in the working directory and return the path, or nil on error. |
 
+## ctx.environments
+
+定义于 `types/mare/services/environments.gen.lua`.
+
+| | |
+|---|---|
+| `ctx.environments:child_binding()` | Return the binding a subagent inherits from this session, or nil when running locally. |
+| `ctx.environments:current()` | Return the session's current environment binding and target handle (`local` when unbound). |
+| `ctx.environments:declare(env_id, decl)` | Declare a remote execution environment for this VM; returns an owner-scoped disposer. |
+| `ctx.environments:list()` | List declared environments with their cwd, status, fingerprint, and current flag. |
+| `ctx.environments:resolve(env_id, cancel)` | Open (if needed, bounded by connect_timeout_ms and optional cancel token) and return the target handle for `env_id` or the current binding. |
+| `ctx.environments:snapshot()` | Return the prefetched facts (`info`, `instructions`, `skills`, `status`) for the bound environment. |
+| `ctx.environments:use(env_id, cwd)` | Bind the current session to `env_id` (with optional `cwd`) before the first turn. |
+
 ## ctx.file_ref
 
 定义于 `types/mare/services/file_ref.gen.lua`.
@@ -304,6 +318,7 @@
 | `ctx.llm:efforts()` | Return the built-in effort levels, lowest first ("off" ... "max"). |
 | `ctx.llm:explain_lines(ref)` | Format human-readable explanation lines for the effective parameters of `ref`. |
 | `ctx.llm:explain_params(ref)` | Return the effective parameters, source layers, wire fields, and options for `ref`. |
+| `ctx.llm:generate_image(opts)` | Generate or edit an image through a provider's `images` method; returns `{images, model, provider}` or `nil, err, kind`. |
 | `ctx.llm:get_model(ref)` | The session's current model, or with ref any model the providers resolve (hidden ones and ids a provider serves without listing them included); never changes the selection. |
 | `ctx.llm:get_selection()` | Return the mutable session selection snapshot (`model`, `default_model`, `recent`, `params`) for resume comparison. |
 | `ctx.llm:global_effort(model)` | Return the global unscoped effort clamped to `model`, ignoring `active_scope`. |
@@ -312,6 +327,7 @@
 | `ctx.llm:has_credentials()` | Whether at least one provider has usable credentials (or the current model requires none). |
 | `ctx.llm:http_error(label, resp, opts)` | Build a classified provider error table from a non-2xx HTTP response. |
 | `ctx.llm:identify_key_provider(key)` | Identify a registered login-capable provider from a pasted API key using declared `key_prefixes`, or nil when unmatched or ambiguous. |
+| `ctx.llm:image_providers()` | Return names of ready providers that declare `images`. |
 | `ctx.llm:invalidate_api_key(provider)` | Drop the cached API key for a key-helper provider so the next call re-runs the command. |
 | `ctx.llm:invalidate_catalog(name)` | Invalidate in-memory catalog models for `name` (or all providers when omitted). |
 | `ctx.llm:list_auth_keys(prefix)` | Stored credential key names in `auth.json`, optionally filtered by literal prefix; never returns secret values. |

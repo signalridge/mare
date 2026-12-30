@@ -1,6 +1,6 @@
 -- tools.pipeline_guard: admission, snapshot freezing, policy vote, approval, and re-check loop;
 -- part of the `tools` plugin (plugins/tools.lua), loaded by tools.pipeline.
----@param D { ctx: mare.Ctx, results: table, registry: { tools: table, registry: table, command: table, resolve_binding: (fun(token: any): { model?: mare.Model, edit_mode?: string, step_id?: string, session_id?: string, session_generation?: string }?), ceiling_allows: function, excluded: function, is_admitted: function }, approval: { policy_version: function, snapshot_hash: function, approve: (fun(call: table, info: table, verdict: table, custom?: function, cancel?: mare.Token, version?: any, declaration?: any, provided_opts?: table): table, mare.HumanApprovalReceipt?, string?), granted: function, denied_text: function }, policy: mare.PolicyService, svc: { permissions?: mare.PermissionsService, approvals?: mare.ApprovalsService, agent?: mare.AgentService, session?: mare.SessionService }, file_guard: table, emit_state?: function }
+---@param D { ctx: mare.Ctx, results: table, registry: { tools: table, registry: table, command: table, resolve_binding: (fun(token: any): { model?: mare.Model, edit_mode?: string, step_id?: string, session_id?: string, session_generation?: string }?), ceiling_allows: function, excluded: function, is_admitted: function }, approval: { policy_version: function, snapshot_hash: function, approve: (fun(call: table, info: table, verdict: table, custom?: function, cancel?: mare.Token, version?: any, declaration?: any, provided_opts?: table): table, mare.HumanApprovalReceipt?, string?), granted: function, denied_text: function }, policy: mare.PolicyService, svc: { permissions?: mare.PermissionsService, approvals?: mare.ApprovalsService, agent?: mare.AgentService, session?: mare.SessionService, environments?: mare.EnvironmentsService }, file_guard: table, emit_state?: function }
 return function(D, projection)
 	local ctx = D.ctx
 	local tool_allowed = mare.subagent and mare.subagent.tool_allowed
@@ -12,6 +12,7 @@ return function(D, projection)
 	local policy_version, snapshot_hash = D.approval.policy_version, D.approval.snapshot_hash
 	local approve, granted, denied_text = D.approval.approve, D.approval.granted, D.approval.denied_text
 	local access = require("tools.access")(D)
+	local target_mod = require("tools.target")
 	local command_eval = D.registry.command
 	local same_state = mare_lib.same_state
 	local schema_fp_cache = setmetatable({}, { __mode = "k" })
@@ -58,11 +59,7 @@ return function(D, projection)
 	end
 
 	local function call_cwd(d, arguments)
-		local base = d.uses_shell_cwd and tools.cwd() or mare.cwd
-		if type(d.resolve_cwd) == "function" then
-			return d.resolve_cwd(arguments, base)
-		end
-		return base
+		return target_mod.call_cwd(d, arguments, tools, D.svc.environments)
 	end
 
 	local function definition_current(def)
@@ -77,53 +74,12 @@ return function(D, projection)
 		return ok and current == true
 	end
 
-	local function command_equal(a, b)
-		if a == b then
-			return true
-		end
-		if type(a) ~= "table" or type(b) ~= "table" then
-			return false
-		end
-		if a.shell ~= b.shell or a.arg ~= b.arg then
-			return false
-		end
-		local aa, ba = a.argv, b.argv
-		if (aa == nil) ~= (ba == nil) then
-			return false
-		end
-		if aa then
-			if #aa ~= #ba then
-				return false
-			end
-			for i = 1, #aa do
-				if aa[i] ~= ba[i] then
-					return false
-				end
-			end
-		end
-		local ad, bd = a.defaults, b.defaults
-		if (ad == nil) ~= (bd == nil) then
-			return false
-		end
-		if ad then
-			for k, v in pairs(ad) do
-				if bd[k] ~= v then
-					return false
-				end
-			end
-			for k in pairs(bd) do
-				if ad[k] == nil then
-					return false
-				end
-			end
-		end
-		return true
-	end
+	local command_equal = require("tools.command_equal")
 
 	local function metadata_current(def, info)
 		return info.side_effect == def.side_effect
 			and info.idempotent == def.idempotent
-			and info.unconfined == def.unconfined
+			and info.unconfined == (def.unconfined or info.environment ~= nil)
 			and info.permission_request == (def.permission_request == true)
 			and info.command_tool == (def.command_tool == true)
 			and (type(def.command) == "function" or command_equal(info.command, def.command))
@@ -175,6 +131,11 @@ return function(D, projection)
 				lock_slot.release = nil
 				release()
 			end
+		end
+		local env_refusal, remote_target, target_pin =
+			target_mod.prepare_guard(D.svc.environments, def, call.name, info, run_cancel)
+		if env_refusal then
+			return env_refusal
 		end
 		if not D.registry.ceiling_allows(call.name, def) then
 			return {
@@ -262,9 +223,10 @@ return function(D, projection)
 						_mare_not_denied = true,
 					}
 				end
-				local frozen_access = access.evaluate(def, rewritten, call_cwd(def, rewritten))
+				local frozen_access = access.evaluate(def, rewritten, call_cwd(def, rewritten), remote_target)
 				if
-					lock_slot
+					not remote_target
+					and lock_slot
 					and frozen_access.state == "declared"
 					and D.file_guard
 					and D.file_guard.acquire_pipeline_lock
@@ -318,6 +280,7 @@ return function(D, projection)
 					input_policy = clone(def.sensitive_inputs or {}),
 					access = frozen_access,
 					command = frozen_command,
+					target = target_pin,
 				}
 				snap.hash = snapshot_hash(snap)
 				local function stable_access_key(acc)
@@ -351,6 +314,7 @@ return function(D, projection)
 					input_policy = snap.input_policy,
 					access = stable_access_key(snap.access),
 					command = snap.command,
+					target = snap.target,
 				})
 				-- the frozen call: one table for the vote, the approval and its result event
 				local frozen = {
@@ -366,6 +330,7 @@ return function(D, projection)
 					protected_arguments = protected,
 					cwd = snap.cwd, -- permission rules with a `cwd` limit check this directory
 					access = clone(snap.access),
+					target = snap.target and clone(snap.target) or nil,
 				}
 				if registry[call.name] ~= def or not definition_current(def) then
 					return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true },
@@ -422,8 +387,9 @@ return function(D, projection)
 						policy_version = current_version,
 						tool_version = registry[call.name] and registry[call.name]._version,
 						schema = schema_fingerprint,
-						access = access.evaluate(def, frozen.arguments, call_cwd(def, frozen.arguments)),
+						access = access.evaluate(def, frozen.arguments, call_cwd(def, frozen.arguments), remote_target),
 						command = current_command,
+						target = target_pin and target_mod.pin(target_mod.active_binding(D.svc.environments)) or nil,
 					}
 					return snapshot_hash(cur) == snap.hash
 						and registry[call.name] == def
@@ -1002,7 +968,9 @@ return function(D, projection)
 						projection_authorization,
 						snap.policy_version,
 						accepted_rule_version,
-						sandbox_cap
+						sandbox_cap,
+						remote_target,
+						target_pin
 				end
 				if registry[call.name] ~= def or not definition_current(def) then
 					return {

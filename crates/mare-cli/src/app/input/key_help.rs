@@ -143,8 +143,12 @@ impl App {
         }
         let _ = std::fs::write(&path, &sig);
         let list: Vec<String> = c.iter().map(|c| format!("{} ({})", c.key, c.by)).collect();
+        let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
         self.push_notice((
-            format!("Some key bindings may never reach mare: {} — `?` shows how to fix them", list.join(", ")),
+            tx.trf(
+                "Some key bindings may never reach mare: {list} — `?` shows how to fix them",
+                &[("list", &list.join(", "))],
+            ),
             "warning".into(),
             Instant::now(),
         ));
@@ -157,11 +161,12 @@ impl App {
         let (descriptions, per_binding) = self.binding_descriptions();
         let conflicts = self.key_conflicts();
         let reserved = mare_tui::keys::ctrl_c_event();
+        let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
         let mut items = vec![
-            SelectItem { label: "Shortcuts".into(), header: true, ..Default::default() },
+            SelectItem { label: tx.tr("Shortcuts").into_owned(), header: true, ..Default::default() },
             SelectItem {
                 label: mare_shared::bindings::key_label(&key_to_string(&reserved)),
-                detail: Some("interrupt / clear input · twice to exit (reserved)".into()),
+                detail: Some(tx.tr("interrupt / clear input · twice to exit (reserved)").into_owned()),
                 ..Default::default()
             },
         ];
@@ -189,7 +194,11 @@ impl App {
         }
         for (group, entries) in entries.into_iter().enumerate() {
             if group == 1 && !entries.is_empty() {
-                items.push(SelectItem { label: "Input editor".into(), header: true, ..Default::default() });
+                items.push(SelectItem {
+                    label: tx.tr("Input editor").into_owned(),
+                    header: true,
+                    ..Default::default()
+                });
                 acts.push(HelpAct::Group);
             }
             for (item, action) in entries {

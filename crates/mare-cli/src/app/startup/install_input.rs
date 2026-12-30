@@ -26,11 +26,14 @@ impl StartupInput {
 
     pub(in crate::app) fn render(&mut self, ui: &UiShared) {
         let theme = ui.theme.read().unwrap().clone();
-        let opts = EditorRenderOpts { placeholder: "Type while plugins install".into(), ..Default::default() };
+        let tx = ui.i18n.bind(mare_shared::i18n::CORE_NS);
+        let opts =
+            EditorRenderOpts { placeholder: tx.tr("Type while plugins install").into_owned(), ..Default::default() };
         let edit = self.editor.render(self.renderer.width, &theme, &opts);
-        let what = self.progress.as_deref().unwrap_or("Installing required plugins…");
+        let default_what = tx.tr("Installing required plugins…");
+        let what = self.progress.as_deref().unwrap_or(default_what.as_ref());
         let status = if self.refused {
-            format!("{what} — startup is still in progress; press Enter once it's ready")
+            tx.trf("{what} — startup is still in progress; press Enter once it's ready", &[("what", what)])
         } else {
             what.to_string()
         };

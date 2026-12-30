@@ -178,6 +178,7 @@ impl App {
 
     pub(in crate::app) fn render(&mut self) {
         self.keymap.sync_from(&self.ui.keymap.read().unwrap());
+        self.sync_component_locale();
         let now = mare_tui::render::clock_now();
         self.maybe_show_delayed_prompts(now);
         if self.quit_armed.is_some_and(|t| self.modal.is_some() || now.saturating_duration_since(t) >= QUIT_WINDOW) {

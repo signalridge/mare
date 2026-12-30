@@ -125,6 +125,9 @@ return function(D)
 		end
 		local sr = sv and (sv.decision and sv.rule) or nil
 		local tr = tool_rule(call)
+		if info.environment and tr and tr.decision == "allow" then
+			tr = nil
+		end
 		local pr = R.path_verdict(call, info)
 		if repr ~= nil and not (sv and sv.parsed.analyzable) and tr and tr.decision == "allow" then
 			tr = nil
@@ -436,7 +439,9 @@ return function(D)
 				details[#details + 1] = scope_note
 			end
 			local amendment
-			if info.unconfined then
+			if info.environment then
+				amendment = nil -- P2b adds env-scoped rules; do not offer "always allow" on remote calls yet
+			elseif info.unconfined then
 				amendment = { tool = call.name, decision = "allow", description = "always allow " .. call.name }
 			elseif not info.command_tool then
 				-- an explicit, separate choice — never implied by approving one edit
@@ -492,7 +497,8 @@ return function(D)
 		if sensitive_reason then
 			local amendment
 			if
-				#sensitive == 1
+				not info.environment
+				and #sensitive == 1
 				and not sensitive[1].shell
 				and not sensitive[1].recursive
 				and not (rule and rule.decision == "prompt")

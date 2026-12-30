@@ -32,18 +32,19 @@ impl App {
                 || ["./", "../", "~/"].iter().any(|prefix| i.insert.starts_with(prefix))
                 || (!command_argument && i.label.contains('/'))
         });
+        let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
         let title = if commands {
-            "Commands"
+            tx.tr("Commands")
         } else if files {
-            "Files"
+            tx.tr("Files")
         } else {
-            "Completions"
+            tx.tr("Completions")
         };
         let bare_slash = self.ed().raw_text().trim() == "/" && c.selected == 0;
         let move_hint = {
             let movement: Vec<_> =
                 ["text.up", "text.down"].into_iter().filter_map(|action| self.editor_action_key(action)).collect();
-            (!movement.is_empty()).then(|| format!("{} move", movement.join("")))
+            (!movement.is_empty()).then(|| tx.trf("{keys} move", &[("keys", &movement.join(""))]))
         };
         let selected_item = c.items.get(c.selected);
         let exact_arg_match = command_argument
@@ -68,12 +69,12 @@ impl App {
                     && i.consume_trailing.as_deref().is_none_or(|t| !after.starts_with(t))
             });
         let submit_runs = selected_item.is_some_and(|i| i.insert.starts_with('/') && i.auto_execute) || exact_arg_match;
-        let submit_label = if submit_runs { "run" } else { "insert" };
-        let complete_hint = self.editor_action_key("complete").map(|k| format!("{k} complete"));
+        let submit_label = if submit_runs { tx.tr("run") } else { tx.tr("insert") };
+        let complete_hint = self.editor_action_key("complete").map(|k| tx.trf("{key} complete", &[("key", &k)]));
         let submit_hint = (!bare_slash)
             .then(|| self.editor_action_key("editor.submit").map(|k| format!("{k} {submit_label}")))
             .flatten();
-        let close_hint = self.editor_action_key("interrupt").map(|k| format!("{k} close"));
+        let close_hint = self.editor_action_key("interrupt").map(|k| tx.trf("{key} close", &[("key", &k)]));
         let count_hint = format!("{}/{}", c.selected + 1, c.items.len());
         let budget = cw.saturating_sub(6);
         let footer = (0..=3)
@@ -110,7 +111,7 @@ impl App {
                 parts.join(" · ")
             });
         if let Some(boxed) = self.completion_popup_lines(
-            title,
+            &title,
             commands,
             &c.items,
             c.selected,
@@ -150,7 +151,7 @@ impl App {
             })
             .collect();
         let mut opts = frame::BoxOpts::for_theme(theme, theme.style("MareBorder"));
-        opts.title = vec![Span::styled(title, theme.style("MareTitle"))];
+        opts.title = vec![Span::styled(title.into_owned(), theme.style("MareTitle"))];
         opts.footer = Some(footer);
         opts.footer_style = theme.style("MareDim");
         let mut boxed = frame::boxed(&fb_lines, cw, &opts);
@@ -222,11 +223,12 @@ impl App {
             KeyFocus::Transcript => "view.back",
             KeyFocus::Select => "select.back",
         };
+        let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
         let cancel = self
             .keymap
             .hint(cancel_action, &chain)
             .first()
-            .map(|key| format!("{} cancel", mare_shared::bindings::key_label(key)));
+            .map(|key| tx.trf("{key} cancel", &[("key", &mare_shared::bindings::key_label(key))]));
         let pop_w = w.saturating_sub(4).clamp(20, 96).min(w.max(1));
         let key_w = next.iter().map(|(key, _)| mare_shared::style::str_width(key)).max().unwrap_or(0);
         let action_w = next.iter().map(|(_, action)| mare_shared::style::str_width(action)).max().unwrap_or(0);
