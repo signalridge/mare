@@ -324,9 +324,9 @@ mare 内置了 `plugin-authoring` 技能（解压到 `~/.local/share/mare/runtim
    }
    ```
 
-3. **加载并在下一轮调用**：执行 `/reload` 让 mare 发现新插件，然后在下一轮模型对话中调用 `tag_text`（返回 `"v1:hello"`）。
-4. **修改并重载**：把 `"v1:"` 改为 `"v2:"` 并执行 `/reload local_tagger`（`/reload <name>` 会重新读取插件入口文件，以及它从自身 `lua/` 中 `require` 的模块；`require` 了这些模块的插件会随后重载。只有核心模块会保留缓存）。再次调用 `tag_text` 并观察到 `"v2:hello"`。
-5. **验证重载失败回滚**：故意在 `local_tagger.lua` 中制造语法错误并执行 `/reload local_tagger`。mare 会在通知和 `/plugins` 中报告加载错误，同时保留先前正常工作的 `v2` 工具继续服务，后续请求仍可调用 `tag_text`，直到你修复文件并再次重载。
+3. **加载并在下一轮调用**：调用 `plugins` 工具 `{ action = "reload", name = "local_tagger" }`（或手动运行 `/reload`）。你确认后，mare 会在本轮结束时执行重载（新文件会触发完整重新加载），并唤醒新的一轮带回结果，让 agent 调用 `tag_text`（返回 `"v1:hello"`）。
+4. **修改并重载**：把 `"v1:"` 改为 `"v2:"`，调用 `plugins` 工具 `{ action = "reload", name = "local_tagger" }`（或手动运行 `/reload local_tagger`）。重载已加载的插件会重新读取入口文件，以及它从自身 `lua/` 中 `require` 的模块；`require` 了这些模块的插件会随后重载。只有核心模块会保留缓存。再次调用 `tag_text` 并观察到 `"v2:hello"`。
+5. **验证重载失败回滚**：故意在 `local_tagger.lua` 中制造语法错误并重载 `local_tagger`。mare 会在唤醒的一轮、通知和 `/plugins` 中报告加载错误，同时保留先前正常工作的 `v2` 工具继续服务，后续请求仍可调用 `tag_text`，直到你修复文件并再次重载。
 
 ## 作为包发布
 
