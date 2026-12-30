@@ -421,6 +421,21 @@ async fn queued_compact_widget_renders_above_editor_in_tui() {
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.step().await;
         t.until_vt("turn busy", |t| t.vt.busy()).await;
+        // Wait until the turn's first request is held so /compact queues instead of running
+        // immediately inside that request's prepare_request.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(WAIT_SECS);
+        loop {
+            t.step().await;
+            if eval::<bool>(&t.vt.host, "return HOLD_REQ == true").await {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for turn request held; screen:\n{}",
+                t.screen()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
 
         t.vt.type_str("/compact keep schema");
         t.key(KeyCode::Enter, Modifiers::NONE);
