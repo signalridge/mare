@@ -244,6 +244,7 @@ return function(D, H)
 		}
 	end
 
+	---@param req { op: "generate"|"edit", prompt: string, images?: {data: string, mime: string}[], background?: string, size?: string, quality?: string, model?: string, cancel?: mare.Token }
 	local function images(req)
 		if is_cancelled(req) then
 			return nil, "cancelled", "cancelled"
