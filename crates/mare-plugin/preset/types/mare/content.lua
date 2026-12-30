@@ -19,3 +19,8 @@
 ---@field url? string
 ---@field path? string
 ---@field name? string
+---@field spill_id? string
+---@field sha256? string
+---@field size? integer
+---@field duration_secs? number
+---@field transcription? string

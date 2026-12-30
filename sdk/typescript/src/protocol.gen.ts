@@ -2002,6 +2002,7 @@ export type LlmGetModelResult = {
   edit_tool?: "apply_patch" | "replace";
   efforts: Array<string>;
   images: boolean;
+  input?: Array<string>;
   max_output?: number;
   model_id: string;
   name?: string;
@@ -2059,6 +2060,7 @@ export type LlmListModelsResult = {
     edit_tool?: "apply_patch" | "replace";
     efforts: Array<string>;
     images: boolean;
+    input?: Array<string>;
     max_output?: number;
     model_id: string;
     name?: string;
@@ -2212,6 +2214,7 @@ export type LlmSetModelResult = {
   edit_tool?: "apply_patch" | "replace";
   efforts: Array<string>;
   images: boolean;
+  input?: Array<string>;
   max_output?: number;
   model_id: string;
   name?: string;
