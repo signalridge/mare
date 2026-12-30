@@ -140,9 +140,13 @@ return {
 			local_at_usage = nil,
 			usage_at = nil, -- when the latest measured reply ended (mare.task.clock): its prompt cache's age
 			pending_request = nil,
+			---@type { model_ref: string, system: string|nil, tools: table|nil, output_schema: any, reserved: number|nil }|nil
+			last_request = nil, -- the last prepare_request's model/system/tools, reused by turn-end background starts
 			---@type table|nil
 			background = nil, -- the summary being written or held ahead of the threshold (lua/compact/background.lua)
 			background_failures = 0, -- background summaries that failed since the last compaction, model switch or session reset
+			---@type { focus: string|nil }|nil
+			pending_manual = nil, -- /compact requested during a turn, run at the next step boundary or turn end
 			overhead_epoch = 0,
 			overhead_cache = nil,
 			warned_near = false,
@@ -165,6 +169,15 @@ return {
 			if job then
 				job.token:cancel()
 			end
+		end
+		function S.clear_pending_manual()
+			local pending = S.pending_manual
+			if not pending then
+				return nil
+			end
+			S.pending_manual = nil
+			ctx.bus:emit("compact/queued", { queued = false })
+			return pending
 		end
 		function S.reset_compaction_guard()
 			S.warned_near = false
@@ -330,14 +343,43 @@ return {
 		end)
 		ctx:on("turn/completed", function(ev)
 			S.active_turn_id = nil
-			-- Esc stops the spending; a finished summary costs nothing to keep
-			if
-				type(ev) == "table"
-				and ev.termination_reason == "interrupted"
-				and S.background
-				and S.background.status == "running"
+			local reason = type(ev) == "table" and ev.termination_reason or nil
+			if reason == "interrupted" then
+				if S.pending_manual then
+					S.clear_pending_manual()
+					if mare.ui.connected() then
+						ui.notify("Queued compaction dropped", "info")
+					end
+				end
+				-- Esc stops the spending; a finished summary costs nothing to keep
+				if S.background and S.background.status == "running" then
+					S.discard_background(true)
+				end
+			elseif S.pending_manual and not S.busy then
+				local pending = S.pending_manual
+				local claim = mare.task.token()
+				-- Claim synchronously before yielding so wake_pending holds queued follow-ups.
+				S.busy = true
+				S.token = claim
+				S.pending_manual = nil
+				ctx.bus:emit("compact/queued", { queued = false })
+				local hooks = get_hooks()
+				ctx:spawn(function()
+					hooks.run_queued(pending.focus, claim)
+				end)
+			elseif
+				reason == "completed"
+				and cfg.background
+				and cfg.auto
+				and mare.mode ~= "print"
+				and mare.mode ~= "json"
+				and mare.mode ~= "child"
+				and S.last_request
+				and not S.busy
+				and not S.transaction
+				and not S.target_model
 			then
-				S.discard_background(true)
+				get_hooks().on_turn_completed()
 			end
 		end)
 		ctx:on("item/completed", function(ev)
@@ -391,7 +433,9 @@ return {
 			S.usage_version = -1
 			S.context_estimated = false
 			S.prepared = nil
+			S.last_request = nil
 			S.discard_background()
+			S.clear_pending_manual()
 			clear_provider_usage()
 			S.reset_compaction_guard()
 		end)
@@ -402,7 +446,9 @@ return {
 			-- assistant usage invalidates old provider usage so it must not become current again
 			-- when session restoration completes.
 			S.prepared = nil
+			S.last_request = nil
 			S.discard_background()
+			S.clear_pending_manual()
 			clear_provider_usage()
 			if mare_lib.session_usage_stale(S.svc.session, ev) then
 				S.usage_version = -1
@@ -440,6 +486,7 @@ return {
 				S.invalidate_overhead()
 				S.reset_compaction_guard()
 				S.prepared = nil
+				S.last_request = nil
 				S.discard_background()
 				local next_ref = type(ev) == "table" and type(ev.model) == "table" and ev.model.ref or nil
 				if S.usage_model and next_ref and S.usage_model ~= next_ref then
@@ -503,13 +550,38 @@ return {
 				end
 				return false
 			end)
+			sub.ui:widget("compact-queued", {
+				slot = "above-editor",
+				order = -11,
+				render = function(width)
+					local pending = S.pending_manual
+					if not pending then
+						return nil
+					end
+					local ascii = ui.icon_set and ui.icon_set() == "ascii"
+					local mark = ascii and "  > " or "  ↳ "
+					local note = "  (queued · /compact --cancel)"
+					local label = pending.focus and ("/compact " .. pending.focus:gsub("%s+", " ")) or "/compact"
+					local body = mare.text.trunc_width(
+						label,
+						math.max(10, width - mare.text.width(mark) - mare.text.width(note))
+					)
+					return ui.Line({
+						ui.Span(mark):hl("MareDim"),
+						ui.Span(body):hl("MareMuted"),
+						ui.Span(note):hl("MareDim"),
+					})
+				end,
+			})
+			sub:on("compact/queued", function()
+				sub.ui:invalidate("compact-queued")
+			end)
 		end)
 		ctx:inject({ "commands" }, function(sub)
 			sub.commands:register("compact", {
-				args = "[focus]",
+				args = "[focus|--cancel]",
 				auto_execute = true,
-				description = "Compact the conversation (/compact [focus])",
-				availability = "idle",
+				description = "Compact the conversation (/compact [focus|--cancel])",
 				run = function(args)
 					return get_hooks().run_command(args)
 				end,

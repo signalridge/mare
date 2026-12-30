@@ -42,6 +42,8 @@ Defaults are `threshold_ratio = 0.9` and `headroom_tokens = 32768` (when left at
 
 Messages sent while `/compact` or another compaction between turns is running are queued. They run when it finishes, or when you cancel it with `Esc`.
 
+Running `/compact` (with or without focus text) while a turn is active queues it instead of refusing: it shows above the editor as `(queued · /compact --cancel)` and runs at the next step boundary, or at the end of the turn before queued follow-up messages. Running `/compact` again replaces the focus text. Run `/compact --cancel` to remove a queued compaction without interrupting the turn; pressing `Esc` to interrupt the turn also drops a queued compaction.
+
 Usage compared with the threshold is the larger of two counts: the provider-reported size of the last request plus an estimate of what was added since, and mare's own estimate of the whole context. Without valid provider usage (a new session, right after compaction, or after a model or tool change), only the estimate counts. The estimate prices reasoning by its visible text; encrypted payloads (OpenAI `encrypted_content`, in reasoning and in provider compaction items) count as nothing, so right after a provider compaction the compacted history counts only by its visible messages until the next provider usage.
 
 ### The four stages

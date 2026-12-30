@@ -158,6 +158,20 @@ return {
 				expose = "process",
 				data = object({}),
 			},
+			["queued"] = {
+				doc = "A manual compaction was queued for the next step boundary or turn end, replaced, or dropped/started.",
+				mode = "emit",
+				expose = "both",
+				scope = "session",
+				delivery = "required",
+				ignorable = false,
+				on_error = "continue",
+				data = object({
+					queued = boolean,
+					focus = string,
+				}, { "queued" }),
+				example = { queued = true, focus = "keep migration ids" },
+			},
 			["overflow"] = {
 				doc = "Request overflow compaction recovery after a context-overflow response.",
 				mode = "waterfall",

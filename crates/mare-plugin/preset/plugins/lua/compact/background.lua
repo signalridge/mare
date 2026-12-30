@@ -13,6 +13,8 @@ local LEAD_TOKENS = 60000
 local CACHE_WARM_MS = 270000
 -- Failed jobs after which none starts until the next compaction.
 local MAX_FAILURES = 2
+-- Replace a ready summary once the verbatim tail after its cut exceeds this share of the message budget.
+local TAIL_SHARE = 0.4
 
 local function prefix_hash(raw, count)
 	local ok, hash = pcall(function()
@@ -88,9 +90,23 @@ function M.create(D)
 			and same_prefix(job, raw)
 	end
 
+	--- A ready summary whose verbatim tail grew past 40% of the message budget fell behind.
+	local function fell_behind(job, raw, req)
+		if job.status ~= "ready" then
+			return false
+		end
+		local reserved = req.params_overlay and req.params_overlay.reserved or req.max_tokens
+		local b = metrics.budgets(req.model, reserved)
+		if not b then
+			return false
+		end
+		local tail = table.move(raw, #job.prefix_ids + 1, #raw, 1, {})
+		return metrics.estimate(tail) > math.floor(b.message * TAIL_SHARE)
+	end
+
 	--- Start summarizing in the background when the prepared request is close to the limit.
 	--- `prepared()` builds the `S.prepared` of this request, so planning measures exactly it.
-	local function maybe_start(req, used, limit, prepared)
+	local function maybe_start(req, used, limit, prepared, opts)
 		if
 			not cfg.background
 			or mare.mode == "child"
@@ -100,10 +116,11 @@ function M.create(D)
 		then
 			return
 		end
-		-- over the limit without a compaction: automatic compaction is held back, so a summary
-		-- would find no use
+		local allow_over = type(opts) == "table" and opts.allow_over == true
+		-- On prepare_request, over the limit without a compaction means automatic compaction is
+		-- held back; at turn end the reply may just have crossed the threshold for the next turn.
 		local lead = math.min(LEAD_TOKENS, (limit - (S.last_compacted or 0)) / 2)
-		if used > limit or used < limit - lead or not metrics.usage_valid(req.model) then
+		if (not allow_over and used > limit) or used < limit - lead or not metrics.usage_valid(req.model) then
 			return
 		end
 		local raw = ctx.agent:messages()
@@ -113,7 +130,9 @@ function M.create(D)
 		end
 		if S.background then
 			if current(S.background, raw) then
-				return
+				if not fell_behind(S.background, raw, req) or S.background.cut_entry == anchor then
+					return
+				end
 			end
 			S.discard_background(true)
 		end
