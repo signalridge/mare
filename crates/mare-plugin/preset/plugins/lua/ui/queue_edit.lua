@@ -95,7 +95,7 @@ return function(deps)
 				local active = (selected and it.entry.input_id == selected.input_id)
 					or (editing and it.entry.input_id == editing.input_id)
 				local used_w = mare.text.width(mark) + mare.text.width(note)
-				local body = ui.Span(mare.text.trunc_width(text, math.max(10, width - used_w)))
+				local body = ui.Span(mare.text.trunc_width(text, math.max(10, width - math.max(24, used_w))))
 				lines[#lines + 1] = ui.Line({
 					ui.Span(mark):hl(active and "MareAccent" or "MareDim"),
 					active and body or body:hl("MareMuted"),

@@ -43,7 +43,7 @@ return {
 	["Resumed session"] = "セッションを再開しました",
 	["Resumed: {name}"] = "再開: {name}",
 	["Retrying ({count})"] = "再試行中 ({count})",
-	["Retrying ({count}) in {wait}"] = "再試行中 ({count})、{wait} 後",
+	["Retrying ({count}) in {wait}"] = "{wait} 後に再試行（{count}）",
 	["Run mare doctor — {err} — see /plugins"] = "mare doctor を実行してください — {err} — /plugins を参照",
 	["Running "] = "実行中 ",
 	["Running subagent"] = "サブエージェント実行中",

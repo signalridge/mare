@@ -640,12 +640,13 @@ impl App {
                 self.approval_unhandled_input = false;
             }
             if warn_approval_guard {
-                self.push_notice_for_id(
-                    "Approval active — press y/n or ↑/↓ then Enter to decide",
-                    "info",
-                    Duration::from_secs(3),
-                    "approval-focus",
-                );
+                let msg = self
+                    .ui
+                    .i18n
+                    .bind(mare_shared::i18n::CORE_NS)
+                    .tr("Approval active — press y/n or ↑/↓ then Enter to decide")
+                    .into_owned();
+                self.push_notice_for_id(&msg, "info", Duration::from_secs(3), "approval-focus");
             }
             // The key handler clears a consumed count after the action returns.
             self.finish_select_key(prev_selected, prev_tab, true);
