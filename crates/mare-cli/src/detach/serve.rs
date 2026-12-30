@@ -9,16 +9,18 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mare_binding::platform::self_pty::{self, Ready, wait_ready};
+use mare_host::Host;
+use serde_json::Value as J;
 
 use super::TerminalEvent;
 use super::connection::{Connection, is_retry, peer_uid};
-use super::frame::{self, Detached, Exit, Frame, Hello, PURPOSE_ATTACH, Refused, Welcome};
+use super::frame::{self, Detached, Exit, Frame, Hello, Info, PURPOSE_ATTACH, PURPOSE_QUERY, Refused, Welcome};
 use super::launch::WorkerSpec;
 
 /// How long a foreground worker waits for the relay that started it.
@@ -41,15 +43,140 @@ enum Request {
     Finish { code: i32, within: Duration, done: Sender<()> },
 }
 
+/// Snapshot served to `query` on the attach thread without touching Lua.
+struct AttachInfo {
+    name: Option<String>,
+    cwd: String,
+    session_id: Option<String>,
+    title: Option<String>,
+    status: String,
+    started_at_ms: u64,
+}
+
+impl AttachInfo {
+    fn to_frame(&self, attached: bool) -> Info {
+        Info {
+            name: self.name.clone(),
+            pid: std::process::id(),
+            cwd: self.cwd.clone(),
+            session_id: self.session_id.clone(),
+            title: self.title.clone(),
+            status: self.status.clone(),
+            attached,
+            started_at_ms: self.started_at_ms,
+            version: env!("CARGO_PKG_VERSION").into(),
+        }
+    }
+
+    fn apply_status(&mut self, value: &J) {
+        if let Some(state) = value.get("state").and_then(J::as_str).filter(|s| !s.is_empty()) {
+            self.status = state.to_string();
+        }
+        if let Some(sid) = value.pointer("/session/session_id").and_then(J::as_str).filter(|s| !s.is_empty()) {
+            self.session_id = Some(sid.to_string());
+        }
+    }
+
+    fn apply_event(&mut self, name: &str, payload: &J) {
+        match name {
+            "status/changed" => self.apply_status(payload),
+            "session/started" => {
+                if let Some(sid) = payload.get("session_id").and_then(J::as_str).filter(|s| !s.is_empty()) {
+                    self.session_id = Some(sid.to_string());
+                }
+            }
+            "session/new" => {
+                if let Some(sid) = payload.get("session_id").and_then(J::as_str).filter(|s| !s.is_empty()) {
+                    self.session_id = Some(sid.to_string());
+                }
+                self.title = None;
+            }
+            "session/loaded" => {
+                if let Some(sid) = payload.get("session_id").and_then(J::as_str).filter(|s| !s.is_empty()) {
+                    self.session_id = Some(sid.to_string());
+                }
+                if let Some(title) = payload.get("name").and_then(J::as_str) {
+                    self.title = (!title.is_empty()).then(|| title.to_string());
+                }
+            }
+            "session/named" => {
+                let title = payload.get("name").and_then(J::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+                self.title = title;
+            }
+            _ => {}
+        }
+    }
+}
+
 struct Handle {
     requests: Mutex<Sender<Request>>,
     wake: UnixStream,
+    info: Arc<Mutex<AttachInfo>>,
 }
 
 static WORKER: OnceLock<Handle> = OnceLock::new();
 
 pub(crate) fn is_worker() -> bool {
     WORKER.get().is_some()
+}
+
+/// Record the real working directory (after `-C`) and choose an initial session name before
+/// `init.lua` and plugins run. Returns the session name.
+pub(crate) fn init_session(cwd: &Path) -> Option<String> {
+    let worker = WORKER.get()?;
+    let mut info = worker.info.lock().unwrap_or_else(|e| e.into_inner());
+    info.cwd = cwd.to_string_lossy().into_owned();
+    if info.name.is_none() {
+        info.name = Some(crate::peer::default_name_for(cwd));
+    }
+    info.name.clone()
+}
+
+pub(crate) fn name() -> Option<String> {
+    WORKER.get()?.info.lock().unwrap_or_else(|e| e.into_inner()).name.clone()
+}
+
+pub(crate) fn set_name(name: &str) {
+    if let Some(worker) = WORKER.get() {
+        worker.info.lock().unwrap_or_else(|e| e.into_inner()).name = Some(name.to_string());
+    }
+}
+
+/// Keep the worker's `query` snapshot up to date from the host's event log on the local set
+/// (never on the attach thread).
+pub(crate) fn observe_host(host: &Arc<Host>) {
+    let Some(worker) = WORKER.get() else { return };
+    let info = worker.info.clone();
+    let initial_status = crate::peer::current_status(host);
+    {
+        let mut snap = info.lock().unwrap_or_else(|e| e.into_inner());
+        snap.cwd = host.cwd.to_string_lossy().into_owned();
+        if snap.name.is_none() {
+            snap.name =
+                Some(crate::peer::configured_name(host).unwrap_or_else(|| crate::peer::default_name_for(&host.cwd)));
+        }
+        snap.status = "idle".into();
+        snap.apply_status(&initial_status);
+    }
+    let mut cursor = host.kernel.open_cursor(Arc::new(|e| {
+        matches!(e, "status/changed" | "session/started" | "session/new" | "session/loaded" | "session/named")
+            .then_some(true)
+    }));
+    let tracked = host.clone();
+    tokio::task::spawn_local(async move {
+        while let Some(rec) = cursor.recv().await {
+            match rec {
+                mare_kernel::CursorRecord::Event { event, selected } if selected => {
+                    info.lock().unwrap_or_else(|e| e.into_inner()).apply_event(&event.name, &event.payload);
+                }
+                mare_kernel::CursorRecord::Lagged { .. } | mare_kernel::CursorRecord::Dropped { .. } => {
+                    let status = crate::peer::current_status(&tracked);
+                    info.lock().unwrap_or_else(|e| e.into_inner()).apply_status(&status);
+                }
+                mare_kernel::CursorRecord::Event { .. } => {}
+            }
+        }
+    });
 }
 
 fn send(request: Request) {
@@ -105,6 +232,14 @@ pub(super) fn start(spec: &WorkerSpec) -> anyhow::Result<()> {
 
     let master = self_pty::adopt(spec.size.into())?;
     set_nonblocking(&master)?;
+    let info = Arc::new(Mutex::new(AttachInfo {
+        name: None,
+        cwd: std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        session_id: None,
+        title: None,
+        status: "starting".into(),
+        started_at_ms: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
+    }));
     let server = Server {
         listener,
         socket,
@@ -118,9 +253,10 @@ pub(super) fn start(spec: &WorkerSpec) -> anyhow::Result<()> {
         reattached: false,
         first_attach: Some(attached),
         notify: None,
+        info: info.clone(),
     };
     std::thread::Builder::new().name("mare-attach".into()).spawn(move || server.run())?;
-    let _ = WORKER.set(Handle { requests: Mutex::new(requests), wake });
+    let _ = WORKER.set(Handle { requests: Mutex::new(requests), wake, info });
 
     // The TUI starts once the real terminal is behind the pseudo-terminal: the capability probe
     // is then answered within its time limit, and startup messages have a reader.
@@ -168,6 +304,7 @@ struct Server {
     /// releases the startup, which waits for the first relay
     first_attach: Option<Sender<()>>,
     notify: Option<Notify>,
+    info: Arc<Mutex<AttachInfo>>,
 }
 
 impl Server {
@@ -248,18 +385,38 @@ impl Server {
     }
 
     fn hello(&mut self, mut connection: Connection, hello: &Hello) {
-        let refusal = if hello.v != frame::VERSION || hello.purpose != PURPOSE_ATTACH {
-            Some("version")
-        } else if self.relay.is_some() {
-            Some("attached")
-        } else {
-            None
-        };
-        if let Some(reason) = refusal {
-            let version = env!("CARGO_PKG_VERSION").into();
-            connection.out = Frame::Refused(Refused { reason: reason.into(), version }).encode();
+        let version: String = env!("CARGO_PKG_VERSION").into();
+        if hello.v != frame::VERSION {
+            connection.out = Frame::Refused(Refused { reason: "version".into(), version }).encode();
             connection.flush(DETACH_FLUSH);
             return;
+        }
+        match hello.purpose.as_str() {
+            PURPOSE_QUERY => {
+                let info = self.info.lock().unwrap_or_else(|e| e.into_inner()).to_frame(self.relay.is_some());
+                connection.out = Frame::Info(info).encode();
+                connection.flush(DETACH_FLUSH);
+                return;
+            }
+            PURPOSE_ATTACH => {}
+            _ => {
+                connection.out = Frame::Refused(Refused { reason: "version".into(), version }).encode();
+                connection.flush(DETACH_FLUSH);
+                return;
+            }
+        }
+        if self.relay.is_some() {
+            if !hello.takeover {
+                connection.out = Frame::Refused(Refused { reason: "attached".into(), version }).encode();
+                connection.flush(DETACH_FLUSH);
+                return;
+            }
+            // Takeover replaces the old relay directly without a Detached -> Attached flicker.
+            self.forward_last_output();
+            if let Some(mut old) = self.relay.take() {
+                old.out.extend(Frame::Detached(Detached { reason: "taken_over".into() }).encode());
+                old.flush(DETACH_FLUSH);
+            }
         }
         // what the TUI drew for nobody is not for this terminal
         let mut dropped = 0;
@@ -269,12 +426,11 @@ impl Server {
             dropped += bytes.len();
         }
         let _ = self_pty::resize(&self.master, hello.size.into());
-        connection.out = Frame::Welcome(Welcome {
-            v: frame::VERSION,
-            pid: std::process::id(),
-            version: env!("CARGO_PKG_VERSION").into(),
-        })
-        .encode();
+        let (name, session_id) = {
+            let info = self.info.lock().unwrap_or_else(|e| e.into_inner());
+            (info.name.clone(), info.session_id.clone())
+        };
+        connection.out = Frame::Welcome(Welcome { v: frame::VERSION, name, pid: std::process::id(), session_id, version }).encode();
         self.relay = Some(connection);
         if let Some(first) = self.first_attach.take() {
             let _ = first.send(());
@@ -357,8 +513,8 @@ impl Server {
         }
     }
 
-    /// Forward the output already written to the terminal, then `last`.
-    fn close_relay(&mut self, last: &Frame, within: Duration) {
+    /// Forward any terminal output already written into the current relay's buffer.
+    fn forward_last_output(&mut self) {
         let mut forwarded = 0;
         while forwarded < LAST_OUTPUT_MAX
             && let Some(bytes) = self.take_output()
@@ -368,6 +524,11 @@ impl Server {
                 relay.out.extend(frame::output(&bytes));
             }
         }
+    }
+
+    /// Forward the output already written to the terminal, then `last`.
+    fn close_relay(&mut self, last: &Frame, within: Duration) {
+        self.forward_last_output();
         if let Some(relay) = self.relay.as_mut() {
             relay.out.extend(last.encode());
             relay.flush(within);

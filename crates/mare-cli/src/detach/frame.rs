@@ -17,12 +17,15 @@ const HEADER: usize = 5;
 
 /// `hello` with this purpose takes the terminal.
 pub(super) const PURPOSE_ATTACH: &str = "attach";
+/// `hello` with this purpose asks for the worker's info snapshot without touching the terminal.
+pub(super) const PURPOSE_QUERY: &str = "query";
 
 const HELLO: u8 = 0x01;
 const INPUT: u8 = 0x02;
 const RESIZE: u8 = 0x03;
 const WELCOME: u8 = 0x81;
 const OUTPUT: u8 = 0x82;
+const INFO: u8 = 0x83;
 const DETACHED: u8 = 0x84;
 const EXIT: u8 = 0x85;
 const REFUSED: u8 = 0x86;
@@ -48,13 +51,36 @@ pub(super) struct Hello {
     pub(super) purpose: String,
     #[serde(flatten)]
     pub(super) size: Size,
+    /// When another relay is already attached, detach it with `taken_over` and take the terminal.
+    #[serde(default)]
+    pub(super) takeover: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Welcome {
     pub(super) v: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) name: Option<String>,
     pub(super) pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) session_id: Option<String>,
     /// the worker's mare version
+    pub(super) version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Info {
+    #[serde(default)]
+    pub(super) name: Option<String>,
+    pub(super) pid: u32,
+    pub(super) cwd: String,
+    #[serde(default)]
+    pub(super) session_id: Option<String>,
+    #[serde(default)]
+    pub(super) title: Option<String>,
+    pub(super) status: String,
+    pub(super) attached: bool,
+    pub(super) started_at_ms: u64,
     pub(super) version: String,
 }
 
@@ -85,6 +111,7 @@ pub(super) enum Frame {
     // worker to relay
     Welcome(Welcome),
     Output(Vec<u8>),
+    Info(Info),
     Detached(Detached),
     Exit(Exit),
     Refused(Refused),
@@ -119,6 +146,7 @@ impl Frame {
             Self::Resize(p) => control(RESIZE, p),
             Self::Welcome(p) => control(WELCOME, p),
             Self::Output(b) => output(b),
+            Self::Info(p) => control(INFO, p),
             Self::Detached(p) => control(DETACHED, p),
             Self::Exit(p) => control(EXIT, p),
             Self::Refused(p) => control(REFUSED, p),
@@ -136,6 +164,7 @@ impl Frame {
             RESIZE => Self::Resize(control(payload)?),
             WELCOME => Self::Welcome(control(payload)?),
             OUTPUT => Self::Output(payload.to_vec()),
+            INFO => Self::Info(control(payload)?),
             DETACHED => Self::Detached(control(payload)?),
             EXIT => Self::Exit(control(payload)?),
             REFUSED => Self::Refused(control(payload)?),
@@ -185,12 +214,29 @@ mod tests {
     fn frames_round_trip_split_anywhere_and_unknown_types_are_skipped() {
         let size = Size { cols: 100, rows: 30, xpixel: 900, ypixel: 600 };
         let frames = [
-            Frame::Hello(Hello { v: VERSION, purpose: PURPOSE_ATTACH.into(), size }),
+            Frame::Hello(Hello { v: VERSION, purpose: PURPOSE_ATTACH.into(), size, takeover: true }),
             Frame::Input(b"\x1b[A\x00\xff".to_vec()),
             Frame::Resize(size),
-            Frame::Welcome(Welcome { v: VERSION, pid: 42, version: "1.2.3".into() }),
+            Frame::Welcome(Welcome {
+                v: VERSION,
+                name: Some("proj-1a2b".into()),
+                pid: 42,
+                session_id: Some("sess-123".into()),
+                version: "1.2.3".into(),
+            }),
             Frame::Output(vec![0xe2, 0x94]),
-            Frame::Detached(Detached { reason: "requested".into() }),
+            Frame::Info(Info {
+                name: Some("proj-1a2b".into()),
+                pid: 42,
+                cwd: "/work".into(),
+                session_id: Some("sess-123".into()),
+                title: Some("Fix bug".into()),
+                status: "working".into(),
+                attached: true,
+                started_at_ms: 1700000000000,
+                version: "1.2.3".into(),
+            }),
+            Frame::Detached(Detached { reason: "taken_over".into() }),
             Frame::Exit(Exit { code: 130 }),
             Frame::Refused(Refused { reason: "attached".into(), version: "1.2.3".into() }),
         ];
@@ -217,10 +263,19 @@ mod tests {
         let mut decoder = Decoder::default();
         decoder.feed(&raw(
             HELLO,
-            br#"{"v":1,"purpose":"attach","cols":80,"rows":24,"xpixel":0,"ypixel":0,"takeover":true}"#,
+            br#"{"v":1,"purpose":"attach","cols":80,"rows":24,"xpixel":0,"ypixel":0,"takeover":true,"future":1}"#,
         ));
         let size = Size { cols: 80, rows: 24, xpixel: 0, ypixel: 0 };
-        assert_eq!(decoder.next().unwrap(), Some(Frame::Hello(Hello { v: 1, purpose: PURPOSE_ATTACH.into(), size })));
+        assert_eq!(
+            decoder.next().unwrap(),
+            Some(Frame::Hello(Hello { v: 1, purpose: PURPOSE_ATTACH.into(), size, takeover: true }))
+        );
+        // omitted takeover defaults to false for older relays
+        decoder.feed(&raw(HELLO, br#"{"v":1,"purpose":"attach","cols":80,"rows":24}"#));
+        assert_eq!(
+            decoder.next().unwrap(),
+            Some(Frame::Hello(Hello { v: 1, purpose: PURPOSE_ATTACH.into(), size, takeover: false }))
+        );
     }
 
     #[test]

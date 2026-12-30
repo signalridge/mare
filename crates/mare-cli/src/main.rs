@@ -945,6 +945,7 @@ pub(crate) fn report_plugin_warnings(host: &Host) {
 /// holds its pipe's name): a notice in the TUI, stderr otherwise (stdout carries the protocol).
 pub(crate) fn start_peer(host: &std::sync::Arc<Host>) {
     report_peer_start(host, crate::peer::start(host));
+    crate::detach::observe_host(host);
 }
 
 pub(crate) fn start_peer_manager(rpc: &std::rc::Rc<crate::rpc::RpcRuntime>, host: &std::sync::Arc<Host>) {

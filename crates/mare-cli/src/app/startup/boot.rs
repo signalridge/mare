@@ -24,6 +24,9 @@ pub(in crate::app) async fn boot_host(
     mut interrupt: Pin<&mut impl Future<Output = ()>>,
 ) -> Result<BootOutcome> {
     let (w, h, margin) = (term.width, term.height, term.margin);
+    if crate::detach::is_worker() {
+        let _ = crate::detach::init_session(&opts.cwd);
+    }
     // project trust still undecided: the overlay comes after the first frame
     let (waiting_tx, mut waiting_rx) = oneshot::channel();
     let startup = Host::with_ui_first_frame(opts, ui.clone(), waiting_tx);

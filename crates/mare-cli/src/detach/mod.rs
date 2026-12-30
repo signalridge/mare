@@ -13,6 +13,8 @@
 //! the sandbox can hide it from the commands it confines.
 
 #[cfg(unix)]
+mod cli;
+#[cfg(unix)]
 mod connection;
 #[cfg(unix)]
 mod frame;
@@ -30,7 +32,7 @@ use mare_shared::ui::Mode;
 use crate::cli::{BgCmd, Cli, Cmd};
 
 #[cfg(unix)]
-pub(crate) use serve::{detach, is_worker, watch};
+pub(crate) use serve::{detach, init_session, is_worker, name, observe_host, set_name, watch};
 
 /// Set by the launcher for the worker, which removes it: the terminal size to start with.
 const WORKER_ENV: &str = "MARE_DETACH_WORKER";
@@ -125,7 +127,7 @@ fn start() -> Result<i32, String> {
 #[cfg(unix)]
 fn bg(action: &BgCmd) -> i32 {
     match action {
-        BgCmd::Attach { pid } => relay::attach(*pid),
+        BgCmd::Attach { target } => cli::attach(target.as_deref()),
     }
 }
 
@@ -174,6 +176,18 @@ mod unsupported {
         false
     }
 
+    pub(crate) fn init_session(_: &std::path::Path) -> Option<String> {
+        None
+    }
+
+    pub(crate) fn name() -> Option<String> {
+        None
+    }
+
+    pub(crate) fn set_name(_: &str) {}
+
+    pub(crate) fn observe_host(_: &std::sync::Arc<mare_host::Host>) {}
+
     pub(crate) fn watch(_: impl Fn(TerminalEvent) + Send + 'static) {}
 
     pub(crate) fn detach() {}
@@ -181,4 +195,4 @@ mod unsupported {
 #[cfg(not(unix))]
 use unsupported::{bg, start};
 #[cfg(not(unix))]
-pub(crate) use unsupported::{detach, is_worker, watch};
+pub(crate) use unsupported::{detach, init_session, is_worker, name, observe_host, set_name, watch};

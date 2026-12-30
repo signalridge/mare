@@ -361,8 +361,9 @@ pub(crate) enum McpCmd {
 pub(crate) enum BgCmd {
     /// Show a running detachable session in this terminal
     Attach {
-        /// the session's process id
-        pid: u32,
+        /// A session's pid, name, session id or unique id prefix; omit for the only detached
+        /// session in this directory
+        target: Option<String>,
     },
 }
 
