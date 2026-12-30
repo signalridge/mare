@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """Generate the client SDKs' wire types from the RPC catalog (`mare rpc schema`).
 
-  sdk/typescript/src/protocol.gen.ts   every built-in method, callback, notification and public event
+  sdk/typescript/src/protocol.gen.ts      every built-in method, callback, notification and public event
+  sdk/python/src/mare_sdk/_protocol_gen.py  matching Python 3.11+ TypedDict and Literal definitions
 
     scripts/gen_sdk.py --mare target/debug/mare           # write
     scripts/gen_sdk.py --mare target/debug/mare --check   # fail when a generated file is stale
 
-`Types` decides which schemas get a name; `TypeScript` renders them. A catalog that cannot be typed
-(a dangling `$ref`, two types that end up with one name) stops the run instead of losing a type.
+`Types` decides which schemas get a name; `TypeScript` and `Python` render them. A catalog that
+cannot be typed (a dangling `$ref`, two types that end up with one name) stops the run instead of
+losing a type.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import keyword
 import re
 import sys
 import tomllib
@@ -25,6 +28,7 @@ from gen_docs import default_mare, rpc_schema
 
 ROOT = Path(__file__).resolve().parent.parent
 TYPESCRIPT_OUT = "sdk/typescript/src/protocol.gen.ts"
+PYTHON_OUT = "sdk/python/src/mare_sdk/_protocol_gen.py"
 
 # Schema keywords the walk descends into; `not`/`if`/`then` only constrain values and carry no type.
 SCHEMA_MAPS = ("properties", "$defs")
@@ -382,6 +386,512 @@ class TypeScript:
         return "\n".join(out)
 
 
+PYTHON_TYPE_NAMES = frozenset({
+    "Any", "Final", "Generic", "Literal", "Never", "NotRequired", "Required",
+    "TypeAlias", "TypeVar", "TypedDict", "Union",
+    "bool", "dict", "float", "int", "list", "object", "str", "type",
+})  # fmt: skip
+
+
+def py_literal(value: object) -> str:
+    if value is None:
+        return "None"
+    if isinstance(value, bool):
+        return "True" if value else "False"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    return json.dumps(value, ensure_ascii=False)
+
+
+def py_union(parts: list[str]) -> str:
+    unique = [p for p in dict.fromkeys(parts) if p != "Never"]
+    if "Any" in unique:
+        return "Any"
+    if not unique:
+        return "Never"
+    if len(unique) == 1:
+        return unique[0]
+    return f"Union[{', '.join(unique)}]"
+
+
+def py_docstring(text: str, pad: str = "    ") -> list[str]:
+    cleaned = text.replace("\\", "\\\\").replace('"""', '\\"\\"\\"').strip()
+    if not cleaned:
+        return []
+    lines = cleaned.splitlines()
+    if len(lines) == 1:
+        line = lines[0]
+        if line.endswith('"'):
+            line += " "
+        return [f'{pad}"""{line}"""']
+    if lines[-1].endswith('"'):
+        lines[-1] += " "
+    return [f'{pad}"""{lines[0]}', *(f"{pad}{line}".rstrip() for line in lines[1:]), f'{pad}"""']
+
+
+def py_comment(text: str, pad: str = "") -> list[str]:
+    return [f"{pad}# {line}" for line in text.strip().splitlines() if line.strip()]
+
+
+def py_valid_class_key(key: str) -> bool:
+    return key.isidentifier() and not keyword.iskeyword(key) and key not in PYTHON_TYPE_NAMES
+
+
+def py_is_simple_object(schema: object) -> bool:
+    if not isinstance(schema, dict):
+        return False
+    if any(k in schema for k in ("$ref", "const", "enum", "oneOf", "anyOf", "allOf")):
+        return False
+    kinds = schema.get("type")
+    if kinds is not None and kinds != "object":
+        return False
+    return bool(schema.get("properties") or schema.get("required"))
+
+
+def py_extract_object_parts(schema: object) -> tuple[dict[str, object], set[str], bool] | None:
+    """If `schema` describes a plain object with properties, return `(props, required, has_extra)`."""
+    if not py_is_simple_object(schema):
+        return None
+    assert isinstance(schema, dict)
+    props: dict[str, object] = {**schema.get("properties", {})}
+    required = set(schema.get("required", []))
+    for key in required:
+        if key not in props:
+            props[key] = True
+    return props, required, bool(schema.get("additionalProperties"))
+
+
+class Python:
+    PRIMITIVES = {
+        "string": "str", "integer": "int", "number": "float",
+        "boolean": "bool", "null": "None",
+    }  # fmt: skip
+
+    def __init__(self, types: Types):
+        self.types = types
+        self.reserved: set[str] = set(FIXED_NAMES) | set(types.aliases.keys())
+        self.reserved.update(PYTHON_TYPE_NAMES)
+        self.helpers: list[str] = []
+        self.helper_names: set[str] = set()
+
+    def fresh_name(self, base: str) -> str:
+        clean = re.sub(r"[^A-Za-z0-9_]", "_", base)
+        if not clean or clean[0].isdigit():
+            clean = "_" + clean
+        if not clean.startswith("_"):
+            clean = "_" + clean
+        candidate = clean
+        counter = 1
+        while candidate in self.reserved or candidate in self.helper_names:
+            candidate = f"{clean}{counter}"
+            counter += 1
+        self.helper_names.add(candidate)
+        return candidate
+
+    def quote_ref(self, name: str, quote: bool) -> str:
+        return json.dumps(name) if quote else name
+
+    def type_expr(
+        self,
+        schema: object,
+        owner: str,
+        *,
+        quote: bool,
+        inlined: tuple[int, ...] = (),
+    ) -> str:
+        if isinstance(schema, dict) and (name := self.types.names.get(id(schema))):
+            return self.quote_ref(name, quote)
+        return self.body_expr(schema, owner, quote=quote, inlined=inlined)
+
+    def body_expr(
+        self,
+        schema: object,
+        owner: str,
+        *,
+        quote: bool,
+        inlined: tuple[int, ...] = (),
+    ) -> str:
+        if schema is False:
+            return "Never"
+        if not isinstance(schema, dict):
+            return "Any"
+        if id(schema) in inlined:
+            return "Any"  # unnamed cycle
+        inlined += (id(schema),)
+        parts: list[str] = []
+        if "$ref" in schema:
+            parts.append(self.type_expr(self.types.resolve(schema), owner, quote=quote, inlined=inlined))
+        if "const" in schema:
+            parts.append(f"Literal[{py_literal(schema['const'])}]")
+        elif "enum" in schema:
+            seen: list[tuple[type, object]] = []
+            items: list[str] = []
+            for v in schema["enum"]:
+                key = (type(v), v)
+                if key not in seen:
+                    seen.append(key)
+                    items.append(py_literal(v))
+            parts.append(f"Literal[{', '.join(items)}]" if items else "Never")
+        else:
+            parts.append(self.typed_expr(schema, owner, quote=quote, inlined=inlined))
+        for key in ("oneOf", "anyOf"):
+            if key in schema:
+                branches = [
+                    self.type_expr(s, f"{owner}Option{i + 1}", quote=quote, inlined=inlined)
+                    for i, s in enumerate(schema[key])
+                ]
+                parts.append(py_union(branches))
+        if "allOf" in schema:
+            for i, sub in enumerate(schema["allOf"]):
+                parts.append(self.type_expr(sub, f"{owner}Part{i + 1}", quote=quote, inlined=inlined))
+        unique = [p for p in dict.fromkeys(parts) if p != "Any"]
+        if not unique:
+            return "Any"
+        if len(unique) == 1:
+            return unique[0]
+        # Python has no general type intersection: object+union is distributed in render_alias.
+        return "Any"
+
+    def typed_expr(
+        self,
+        schema: dict,
+        owner: str,
+        *,
+        quote: bool,
+        inlined: tuple[int, ...],
+    ) -> str:
+        kinds = schema.get("type")
+        if kinds is None:
+            is_object = "properties" in schema or "additionalProperties" in schema
+            kinds = "object" if is_object else "array" if "items" in schema else []
+        out: list[str] = []
+        for kind in [kinds] if isinstance(kinds, str) else kinds:
+            if kind == "object":
+                out.append(self.object_expr(schema, owner, quote=quote, inlined=inlined))
+            elif kind == "array":
+                item = self.type_expr(schema.get("items", True), f"{owner}Item", quote=quote, inlined=inlined)
+                out.append(f"list[{item}]")
+            else:
+                out.append(self.PRIMITIVES[kind])
+        return py_union(out) if out else "Any"
+
+    def object_expr(
+        self,
+        schema: dict,
+        owner: str,
+        *,
+        quote: bool,
+        inlined: tuple[int, ...],
+    ) -> str:
+        extra = schema.get("additionalProperties")
+        props = {**schema.get("properties", {})}
+        required = set(schema.get("required", []))
+        for key in required:
+            if key not in props:
+                props[key] = True
+        if not props:
+            value = "Any" if extra is None else self.type_expr(extra, f"{owner}Value", quote=quote, inlined=inlined)
+            return f"dict[str, {value}]"
+        helper = self.fresh_name(owner)
+        self.helpers.append(
+            self.render_typed_dict(helper, props, required, bool(extra), "", inlined=inlined)
+        )
+        return self.quote_ref(helper, quote)
+
+    def render_typed_dict(
+        self,
+        name: str,
+        props: dict[str, object],
+        required: set[str],
+        has_extra: bool,
+        doc: str,
+        *,
+        base: str | None = None,
+        inlined: tuple[int, ...] = (),
+    ) -> str:
+        # Functional form handles Python keywords, non-identifier keys, and names that shadow builtins.
+        use_class = base is not None or all(py_valid_class_key(k) for k in props)
+        if use_class:
+            header = f"class {name}({base or 'TypedDict'}):"
+            lines = [header]
+            lines += py_docstring(doc, "    ")
+            if has_extra:
+                lines.append("    # Allows additional properties.")
+            if not props:
+                lines.append("    pass")
+            else:
+                for key, prop in props.items():
+                    field_owner = f"{name}{pascal(key)}"
+                    if isinstance(prop, dict):
+                        prop_doc = prop.get("description", "")
+                        if prop_doc:
+                            lines += py_comment(prop_doc, "    ")
+                    val_type = self.type_expr(prop, field_owner, quote=False, inlined=inlined)
+                    if key not in required:
+                        val_type = f"NotRequired[{val_type}]"
+                    lines.append(f"    {key}: {val_type}")
+            return "\n".join(lines)
+
+        lines: list[str] = []
+        if doc:
+            lines += py_comment(doc)
+        if has_extra:
+            lines.append("# Allows additional properties.")
+        lines.append(f"{name} = TypedDict(")
+        lines.append(f"    {json.dumps(name)},")
+        lines.append("    {")
+        for key, prop in props.items():
+            field_owner = f"{name}{pascal(key)}"
+            if isinstance(prop, dict):
+                prop_doc = prop.get("description", "")
+                if prop_doc:
+                    lines += py_comment(prop_doc, "        ")
+            val_type = self.type_expr(prop, field_owner, quote=False, inlined=inlined)
+            # Keep NotRequired[...] outside the quoted forward ref so TypedDict computes
+            # __required_keys__ and __optional_keys__ accurately at runtime.
+            rendered = f"NotRequired[{json.dumps(val_type)}]" if key not in required else json.dumps(val_type)
+            lines.append(f"        {json.dumps(key, ensure_ascii=False)}: {rendered},")
+        lines.append("    },")
+        lines.append("    total=True,")
+        lines.append(")")
+        return "\n".join(lines)
+
+    def render_alias(self, name: str, named: Named) -> str:
+        schema = named.schema
+        # Special case: base object intersected with a oneOf/anyOf of object variants (e.g. EventParams).
+        if isinstance(schema, dict) and "allOf" in schema and len(schema["allOf"]) == 1:
+            base_part = py_extract_object_parts(
+                {k: v for k, v in schema.items() if k != "allOf"}
+            )
+            sub = schema["allOf"][0]
+            union_key = (
+                "oneOf"
+                if isinstance(sub, dict) and "oneOf" in sub
+                else "anyOf"
+                if isinstance(sub, dict) and "anyOf" in sub
+                else None
+            )
+            if base_part is not None and union_key is not None:
+                base_props, base_req, base_extra = base_part
+                if all(py_extract_object_parts(b) is not None for b in sub[union_key]):
+                    variant_names: list[str] = []
+                    blocks: list[str] = []
+                    all_class_ok = all(py_valid_class_key(k) for k in base_props) and all(
+                        py_valid_class_key(k)
+                        for b in sub[union_key]
+                        for k in (py_extract_object_parts(b) or ({}, set(), False))[0]
+                    )
+                    if all_class_ok:
+                        base_name = self.fresh_name(f"{name}Base")
+                        blocks.append(
+                            self.render_typed_dict(base_name, base_props, base_req, base_extra, named.doc)
+                        )
+                        for i, branch in enumerate(sub[union_key]):
+                            b_props, b_req, b_extra = py_extract_object_parts(branch)  # type: ignore[misc]
+                            vname = self.fresh_name(f"{name}Variant{i + 1}")
+                            blocks.append(
+                                self.render_typed_dict(
+                                    vname, b_props, b_req, b_extra, "", base=base_name
+                                )
+                            )
+                            variant_names.append(json.dumps(vname))
+                    else:
+                        for i, branch in enumerate(sub[union_key]):
+                            b_props, b_req, b_extra = py_extract_object_parts(branch)  # type: ignore[misc]
+                            merged_props = {**base_props, **b_props}
+                            merged_req = (base_req - set(b_props.keys())) | b_req
+                            vname = self.fresh_name(f"{name}Variant{i + 1}")
+                            blocks.append(
+                                self.render_typed_dict(
+                                    vname, merged_props, merged_req, base_extra or b_extra, ""
+                                )
+                            )
+                            variant_names.append(json.dumps(vname))
+                    blocks.append(f"{name}: TypeAlias = {py_union(variant_names)}")
+                    return "\n\n".join(blocks)
+
+        if py_is_simple_object(schema):
+            extracted = py_extract_object_parts(schema)
+            assert extracted is not None
+            props, required, has_extra = extracted
+            return self.render_typed_dict(name, props, required, has_extra, named.doc)
+
+        lines: list[str] = []
+        if named.doc:
+            lines += py_comment(named.doc)
+        expr = self.body_expr(schema, name, quote=True)
+        lines.append(f"{name}: TypeAlias = {expr}")
+        return "\n".join(lines)
+
+    def render_map_typed_dict(self, name: str, doc: str, entries: list[tuple[str, str, str]]) -> str:
+        lines: list[str] = []
+        if doc:
+            lines += py_comment(doc)
+        lines.append(f"{name} = TypedDict(")
+        lines.append(f"    {json.dumps(name)},")
+        lines.append("    {")
+        for key, entry_doc, val_type in entries:
+            if entry_doc:
+                lines += py_comment(entry_doc, "        ")
+            lines.append(f"        {json.dumps(key, ensure_ascii=False)}: {json.dumps(val_type)},")
+        lines.append("    },")
+        lines.append("    total=True,")
+        lines.append(")")
+        return "\n".join(lines)
+
+    def root(self, schema: object, path_name: str) -> str:
+        return self.types.names.get(id(schema), path_name)
+
+    def render(self, mare_version: str) -> str:
+        catalog = self.types.catalog
+        alias_blocks: list[str] = []
+        for name, named in sorted(self.types.aliases.items()):
+            alias_blocks.append(self.render_alias(name, named))
+
+        method_entries = [
+            (
+                name,
+                spec.get("description", ""),
+                f"_CallSpec[{self.root(spec.get('params', True), pascal(name) + 'Params')}, "
+                f"{self.root(spec.get('result', True), pascal(name) + 'Result')}]",
+            )
+            for name, spec in sorted(catalog["methods"].items())
+        ]
+        callback_entries = [
+            (
+                name,
+                spec.get("description", ""),
+                f"_CallSpec[{self.root(spec.get('params', True), pascal(name) + 'Params')}, "
+                f"{self.root(spec.get('result', True), pascal(name) + 'Result')}]",
+            )
+            for name, spec in sorted(catalog["callbacks"].items())
+        ]
+        notification_entries = [
+            (name, "", self.root(schema, pascal(name) + "Params"))
+            for name, schema in sorted(catalog["notifications"].items())
+        ]
+        client_notification_entries = [
+            (name, "", self.root(schema, pascal(name) + "Params"))
+            for name, schema in sorted(catalog["client_notifications"].items())
+        ]
+        hook_mode_entries = [
+            (name, "", f"Literal[{py_literal(spec['mode'])}]")
+            for name, spec in sorted(catalog["events"].items())
+        ]
+
+        envelope = catalog["notifications"]["event"]
+        env_fields = {k: v for k, v in envelope["properties"].items() if k not in ("type", "data")}
+        event_envelope_block = self.render_typed_dict(
+            "EventEnvelope",
+            env_fields,
+            {"seq"},
+            False,
+            "Fields every event carries next to `type` and `data`.",
+        )
+
+        event_classes: list[str] = []
+        public_event_refs: list[str] = []
+        for name, spec in self.types.public_events():
+            cls_name = f"{pascal(name)}Event"
+            if cls_name in self.reserved or cls_name in self.helper_names:
+                cls_name = self.fresh_name(f"{pascal(name)}Event")
+            else:
+                self.helper_names.add(cls_name)
+            data_type = self.root(spec["data_schema"], pascal(name) + "Data")
+            ev_lines = [
+                f"class {cls_name}(EventEnvelope):",
+                f"    type: Literal[{py_literal(name)}]",
+                f"    data: {data_type}",
+            ]
+            event_classes.append("\n".join(ev_lines))
+            public_event_refs.append(json.dumps(cls_name))
+
+        unknown_event_block = "\n".join([
+            "class UnknownEvent(EventEnvelope):",
+            '    """An event this SDK has no type for: from a plugin, or from a newer mare."""',
+            "    type: str",
+            "    data: Any",
+        ])
+
+        codes = set(catalog["errors"])
+        codes.update(code for spec in catalog["methods"].values() for code in spec.get("errors", []))
+        sorted_codes = sorted(codes)
+        if sorted_codes:
+            code_lines = [
+                "# `error.data.code`. A service's own codes are `<service>.<name>`.",
+                "ErrorCode: TypeAlias = Union[",
+                "    Literal[",
+                *(f"        {py_literal(code)}," for code in sorted_codes),
+                "    ],",
+                "    str,",
+                "]",
+            ]
+        else:
+            code_lines = [
+                "# `error.data.code`. A service's own codes are `<service>.<name>`.",
+                "ErrorCode: TypeAlias = str",
+            ]
+
+        if len(public_event_refs) >= 2:
+            public_event_lines = [
+                "# Every built-in event that mare streams to clients, told apart by `type`.",
+                "PublicEvent: TypeAlias = Union[",
+                *(f"    {ref}," for ref in public_event_refs),
+                "]",
+            ]
+        elif len(public_event_refs) == 1:
+            public_event_lines = [
+                "# Every built-in event that mare streams to clients, told apart by `type`.",
+                f"PublicEvent: TypeAlias = {public_event_refs[0]}",
+            ]
+        else:
+            public_event_lines = [
+                "# Every built-in event that mare streams to clients, told apart by `type`.",
+                "PublicEvent: TypeAlias = Never",
+            ]
+
+        sections = [
+            '"""Generated by scripts/gen_sdk.py from `mare rpc schema`. Do not edit: run `just sdk-gen`."""',
+            "from __future__ import annotations\n\n"
+            "from typing import Any, Final, Generic, Literal, Never, NotRequired, TypeAlias, TypedDict, TypeVar, Union",
+            f"# The RPC protocol version these types describe.\n"
+            f"PROTOCOL_VERSION: Final[str] = {py_literal(catalog['protocol_version'])}\n"
+            f"# The mare version these types were generated from.\n"
+            f"MARE_VERSION: Final[str] = {py_literal(mare_version)}  # x-release-please-version",
+            "_ParamsT = TypeVar('_ParamsT')\n"
+            "_ResultT = TypeVar('_ResultT')\n\n\n"
+            "class _CallSpec(TypedDict, Generic[_ParamsT, _ResultT]):\n"
+            "    params: _ParamsT\n"
+            "    result: _ResultT",
+            *self.helpers,
+            *alias_blocks,
+            event_envelope_block,
+            *event_classes,
+            unknown_event_block,
+            "\n".join(public_event_lines),
+            self.render_map_typed_dict("Methods", "Client to mare requests.", method_entries),
+            self.render_map_typed_dict(
+                "Callbacks", "mare to client requests; the client answers each one.", callback_entries
+            ),
+            self.render_map_typed_dict(
+                "Notifications", "mare to client notifications and their params.", notification_entries
+            ),
+            self.render_map_typed_dict(
+                "ClientNotifications",
+                "Client to mare notifications and their params.",
+                client_notification_entries,
+            ),
+            self.render_map_typed_dict(
+                "BuiltinHookModes",
+                "Dispatch mode of each built-in event. Only a typing hint: the `mode` that arrives with a\n"
+                "`callback.call` decides how the answer is read.",
+                hook_mode_entries,
+            ),
+            "\n".join(code_lines),
+        ]
+        return "\n\n".join(sections) + "\n"
+
+
 def mare_version() -> str:
     cargo = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     return cargo["workspace"]["package"]["version"]
@@ -389,7 +899,11 @@ def mare_version() -> str:
 
 def generate(catalog: dict, version: str) -> dict[str, str]:
     """Generated files: path relative to the repository -> content."""
-    return {TYPESCRIPT_OUT: TypeScript(Types(catalog)).render(version)}
+    types = Types(catalog)
+    return {
+        TYPESCRIPT_OUT: TypeScript(types).render(version),
+        PYTHON_OUT: Python(types).render(version),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
