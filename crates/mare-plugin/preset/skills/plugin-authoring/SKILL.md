@@ -67,7 +67,7 @@ return {
 
 Rules:
 
-- **Permissions & safety:** Set `side_effect` accurately (`"read"`, `"write"`, or `"external"`). Set `readonly = true` only when the tool has no side effects. Validate `args` and return `{ content = "...", is_error = true }` on bad input.
+- **Permissions & safety:** Set `side_effect` accurately (`"read"`, `"write"`, or `"external"`). `"read"` marks the tool read-only (and allows parallel calls unless `concurrency_safe` overrides it); `ctx.tools:register` does not accept a `readonly` field. Validate `args` and return `{ content = "...", is_error = true }` on bad input.
 - **Lifetime & subagent child VMs:** Do no side-effectful work at module top level. Register tools, commands, and event listeners inside `apply(ctx)` so mare withdraws them automatically on dispose or reload. Subagents spawned in the same trusted workspace inherit project trust and run `apply(ctx)` again in a child VM (`mare.mode == "child"`). Register tools and permission hooks unconditionally so subagents can use and obey them, and guard parent-only startup actions (`app/ready`, background automation) with `if mare.mode == "child" then return end`.
 - **Reload boundary:** Reloading an already-loaded `<name>` re-reads its entry file (`plugins/<name>.lua` or `plugins/<name>/init.lua`) and the modules it `require`d from its own `lua/` directory; plugins that `require` its modules reload after it. A brand-new file, a new package, or `plugins` itself requires a full reload (the confirmation prompt says so). Only core modules (`cordis*`, `mare_kernel*`, `mare_lib*`, `mare.test`) stay cached.
 
@@ -100,7 +100,7 @@ Omit `name` only when `init.lua` or package declarations also changed (full relo
 
 Only if the user wants to see that mare protects the live session against broken edits:
 
-1. Introduce a deliberate syntax or load error in `plugins/local_tagger.lua` (for example `return { name = "local_tagger", broken syntax !!!`).
-2. Call `plugins` with `{ "action": "reload", "name": "local_tagger" }`. The woken turn reports the load error.
+1. Introduce a deliberate syntax error in `plugins/local_tagger.lua` (for example `return { name = "local_tagger", broken syntax !!!`).
+2. Call `plugins` with `{ "action": "reload", "name": "local_tagger" }`. The woken turn reports the load error (syntax errors abort before replacing the running plugin; an error inside `apply()` instead leaves the plugin inactive).
 3. Call `tag_text` again and confirm the **previous working version (v2)** is still active and returns `"v2:..."`.
 4. Restore valid Lua and call `plugins` with `{ "action": "reload", "name": "local_tagger" }` to resume iterating.

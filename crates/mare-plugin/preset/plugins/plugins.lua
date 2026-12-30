@@ -211,6 +211,11 @@ return {
 
 		-- a plugin the tool enabled waits here for the end of the turn; the table outlives reloads
 		local waiting = mare.shared("plugins.pending_reload")
+		ctx:on("turn/completed", function(ev)
+			if waiting.entry then
+				get_pending().on_turn_completed(ev)
+			end
+		end)
 		ctx:on("agent/settled", function(ev)
 			if waiting.entry and not ev.busy then
 				ctx:spawn(get_pending().attempt)

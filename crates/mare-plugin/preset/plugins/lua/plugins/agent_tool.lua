@@ -302,6 +302,12 @@ function M.create(ctx, run, pending)
 			return refuse("invalid_arguments", "`name` must be a string.")
 		end
 		local name = (args.name and args.name ~= "") and args.name or nil
+		if name and not safe_entry_name(name) then
+			return refuse(
+				"invalid_arguments",
+				"`name` must not contain path separators or control characters, or be `.` or `..`."
+			)
+		end
 		local row = name and existing_plugin_row(ctx, name) or nil
 		local kind = "full"
 		local title, body = "", {}

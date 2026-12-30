@@ -19,6 +19,18 @@ local function clean_error(err)
 	return cleaned ~= "" and cleaned or (msg:gsub("%s+$", ""))
 end
 
+local function first_new_problem(problems, start_after, name)
+	local prefix = "plugin " .. name .. " "
+	for i = start_after + 1, #problems do
+		local line = problems[i]
+		if type(line) == "string" and line:sub(1, #prefix) == prefix then
+			local body = line:sub(#prefix + 1)
+			return ("plugin %s %s"):format(name, clean_error(body))
+		end
+	end
+	return nil
+end
+
 local function add_unique(list, value)
 	for _, existing in ipairs(list) do
 		if existing == value then
@@ -37,6 +49,7 @@ function M.create(ctx)
 	---@field wake boolean
 	---@field session_id? string
 	---@field session_epoch? string
+	---@field turn_id? string
 	---@field tries integer
 	---@field phase "queued"|"reloading"
 
@@ -135,6 +148,7 @@ function M.create(ctx)
 		end
 		entry.session_id = agent and agent:get().session_id or nil
 		entry.session_epoch = ctx.kernel:session_epoch()
+		entry.turn_id = agent and agent:get().turn_id or nil
 		entry.tries, entry.phase = 0, "queued"
 		shared.entry = entry
 		return entry
@@ -143,6 +157,7 @@ function M.create(ctx)
 	local function attempt_plugin(entry)
 		while #entry.names > 0 do
 			local name = entry.names[1]
+			local prev_problems = #ctx.kernel:problems()
 			local ok, res = pcall(function()
 				return ctx.kernel:reload(name)
 			end)
@@ -167,10 +182,24 @@ function M.create(ctx)
 						detail
 					)
 				else
-					entry.done[#entry.done + 1] = ("%s reload failed: %s"):format(name, detail)
+					entry.done[#entry.done + 1] = ("%s reload failed (previous version is no longer active): %s"):format(
+						name,
+						detail
+					)
 				end
 			else
-				entry.done[#entry.done + 1] = name .. " reloaded"
+				local status = mare.plugins.status(name)
+				if status.active then
+					entry.done[#entry.done + 1] = name .. " reloaded"
+				else
+					local detail = first_new_problem(ctx.kernel:problems(), prev_problems, name)
+						or (status.failure and status.failure.summary)
+						or "plugin is not active; see /plugins"
+					entry.done[#entry.done + 1] = ("%s reload failed (previous version is no longer active): %s"):format(
+						name,
+						detail
+					)
+				end
 			end
 			table.remove(entry.names, 1)
 			entry.tries = 0
@@ -207,6 +236,21 @@ function M.create(ctx)
 			return give_up("busy", false)
 		end
 		wait_retry(entry)
+	end
+
+	--- If the turn that requested the reload was interrupted (Esc / cancel), keep the reload
+	--- running but deliver the notice without waking a new turn.
+	function pending.on_turn_completed(ev)
+		local entry = shared.entry
+		if not entry or not ev then
+			return
+		end
+		if entry.turn_id and ev.turn_id and ev.turn_id ~= entry.turn_id then
+			return
+		end
+		if ev.status == "cancelled" or ev.termination_reason == "interrupted" then
+			entry.wake = false
+		end
 	end
 
 	--- Ask for a full reload after enabling a catalog plugin; plugins enabled in one turn share it.

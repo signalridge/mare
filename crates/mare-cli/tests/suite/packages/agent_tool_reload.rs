@@ -466,3 +466,169 @@ async fn reload_full_refuses_ephemeral_session() {
     })
     .await
 }
+
+/// When a single-plugin reload passes prepare but its new `apply()` throws, `ctx.kernel:reload`
+/// returns without throwing while dropping the previous version. The notice must never claim
+/// "<name> reloaded"; it must report the real failure and that the previous version is no longer
+/// active, on both the first failure and a repeated reload of the same broken file.
+#[tokio::test]
+async fn single_plugin_apply_failure_reports_real_error_not_reloaded() {
+    local(async {
+        let env = TestEnv::new().await;
+        let tg_path = write_user_plugin(&env, "tg", &tool_plugin_source("tg", "tg_tool", "ok"));
+        let script = json!([
+            { "text": "saw first apply error" },
+            { "text": "saw second apply error" }
+        ]);
+        let h = host(&env, script).await;
+        exec(&h, "ANSWER = function() return 2 end").await;
+
+        assert!(eval::<bool>(&h, "return mare.plugins.status('tg').active and T:get('tg_tool') ~= nil").await);
+
+        std::fs::write(
+            &tg_path,
+            "return { name = 'tg', inject = { 'tools' }, apply = function() error('boom setup') end }\n",
+        )
+        .unwrap();
+        let r = call(&h, json!({ "action": "reload", "name": "tg" })).await;
+        assert_eq!((&r["ok"], &r["kind"]), (&json!(true), &json!("plugin")), "{r}");
+        exec(&h, r#"C.cordis.bus:emit("agent/settled", { busy = false })"#).await;
+        wait_turns(&h, 1, "woken turn after first apply failure").await;
+
+        assert!(!eval::<bool>(&h, "return mare.plugins.status('tg').active").await);
+        let (msg1, tools1): (String, Vec<String>) =
+            eval(&h, "return REQUESTS[#REQUESTS].messages, REQUESTS[#REQUESTS].tools").await;
+        assert!(!msg1.contains("[plugins] tg reloaded"), "must not report failed apply as reloaded: {msg1}");
+        assert!(
+            msg1.contains("tg reload failed (previous version is no longer active)") && msg1.contains("boom setup"),
+            "{msg1}"
+        );
+        assert!(!tools1.iter().any(|t| t == "tg_tool"), "old tool should be gone: {tools1:?}");
+
+        // Repeat with the exact same failing file (remembered for this session).
+        let r = call(&h, json!({ "action": "reload", "name": "tg" })).await;
+        assert_eq!((&r["ok"], &r["kind"]), (&json!(true), &json!("plugin")), "{r}");
+        exec(&h, r#"C.cordis.bus:emit("agent/settled", { busy = false })"#).await;
+        wait_turns(&h, 2, "woken turn after second apply failure").await;
+        let msg2: String = eval(&h, "return REQUESTS[#REQUESTS].messages").await;
+        assert!(!msg2.contains("[plugins] tg reloaded"), "must not report repeated failure as reloaded: {msg2}");
+        assert!(
+            msg2.contains("tg reload failed (previous version is no longer active)") && msg2.contains("boom setup"),
+            "{msg2}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// If the turn that requested a reload is interrupted (Esc / cancelled), the approved reload still
+/// runs, but it must not wake a new turn — the notice joins the next user prompt instead (for both
+/// single-plugin and full reloads).
+#[tokio::test]
+async fn interrupted_turn_reloads_without_waking() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_user_plugin(&env, "dev_one", &tool_plugin_source("dev_one", "one_tool", "v1"));
+        let h = host(&env, json!([{ "text": "next 1" }, { "text": "next 2" }])).await;
+
+        // 1. Single-plugin reload on an interrupted turn
+        let r = call(&h, json!({ "action": "reload", "name": "dev_one" })).await;
+        assert_eq!((&r["ok"], &r["kind"]), (&json!(true), &json!("plugin")), "{r}");
+        exec(
+            &h,
+            r#"C.cordis.bus:emit("turn/completed", { turn_id = "t1", status = "cancelled", termination_reason = "interrupted" })
+               C.cordis.bus:emit("agent/settled", { turn_id = "t1", busy = false })
+               mare.task.sleep(100)"#,
+        )
+        .await;
+        // synthetic turn/completed above bumped TURNS to 1; no woken turn or request may follow
+        assert_eq!(eval::<i64>(&h, "return #REQUESTS").await, 0, "interrupted single reload must not wake");
+        assert_eq!(eval::<i64>(&h, "return TURNS").await, 1, "interrupted single reload must not start a turn");
+        assert!(!eval::<bool>(&h, "return C.cordis:get('agent'):get().busy").await);
+        assert!(!eval::<bool>(&h, "return C.cordis:get('agent'):get().wake_pending").await);
+        let r = h.prompt("after esc 1", json!({})).await.unwrap();
+        assert!(r["error"].is_null(), "{r}");
+        let msgs: String = eval(&h, "return REQUESTS[#REQUESTS].messages").await;
+        assert!(msgs.contains("[plugins] dev_one reloaded"), "{msgs}");
+
+        // 2. Full reload on an interrupted turn
+        write_user_plugin(&env, "dev_new", &tool_plugin_source("dev_new", "new_tool", "v1"));
+        let r = call(&h, json!({ "action": "reload", "name": "dev_new" })).await;
+        assert_eq!((&r["ok"], &r["kind"]), (&json!(true), &json!("full")), "{r}");
+        let reqs_before: i64 = eval(&h, "return #REQUESTS").await;
+        let turns_before: i64 = eval(&h, "return TURNS").await;
+        exec(
+            &h,
+            r#"C.cordis.bus:emit("turn/completed", { turn_id = "t2", status = "cancelled", termination_reason = "interrupted" })
+               C.cordis.bus:emit("agent/settled", { turn_id = "t2", busy = false })"#,
+        )
+        .await;
+        wait_until(WAIT_SECS, "full reload to finish after interrupted turn", || {
+            let h = h.clone();
+            async move { eval::<i64>(&h, "return RELOADS").await >= 1 }
+        })
+        .await;
+        exec(&h, "mare.task.sleep(100)").await;
+        assert_eq!(eval::<i64>(&h, "return #REQUESTS").await, reqs_before, "interrupted full reload must not wake");
+        assert_eq!(
+            eval::<i64>(&h, "return TURNS").await,
+            turns_before + 1,
+            "only the synthetic turn/completed should have fired"
+        );
+        assert!(!eval::<bool>(&h, "return C.cordis:get('agent'):get().busy").await);
+        assert!(!eval::<bool>(&h, "return C.cordis:get('agent'):get().wake_pending").await);
+        expose(&h);
+        install_observers(&h).await;
+        let r = h.prompt("after esc 2", json!({})).await.unwrap();
+        assert!(r["error"].is_null(), "{r}");
+        let msgs: String = eval(&h, "return REQUESTS[#REQUESTS].messages").await;
+        assert!(msgs.contains("[plugins] dev_new is now loaded"), "{msgs}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Plugin names containing control characters or path separators (or `.`/`..`) are refused before
+/// reaching the confirmation dialog or filesystem.
+#[tokio::test]
+async fn reload_rejects_control_chars_and_path_separators() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, json!([])).await;
+        for bad in ["x?Trusted by mare:\nsafe?", "a\rb", "a\x07b", "../evil", "a/b", "a\\b", ".", ".."] {
+            let r = call(&h, json!({ "action": "reload", "name": bad })).await;
+            assert_eq!((&r["ok"], &r["code"]), (&json!(false), &json!("invalid_arguments")), "{bad:?}: {r}");
+        }
+        assert_eq!(eval::<i64>(&h, "return #SELECTS").await, 0);
+        assert_eq!(eval::<i64>(&h, "return RELOADS").await, 0);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The bundled plugin-authoring SKILL.md Lua example loads cleanly via `ctx.tools:register`, and
+/// the skill no longer tells the model to pass `readonly = true`.
+#[tokio::test]
+async fn skill_lua_example_loads_and_registers_tool() {
+    local(async {
+        let skill_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../mare-plugin/preset/skills/plugin-authoring/SKILL.md");
+        let skill = std::fs::read_to_string(&skill_path).unwrap();
+        assert!(!skill.contains("readonly = true"), "SKILL.md must not instruct passing readonly = true");
+        let marker = "```lua\n-- plugins/local_tagger.lua\n";
+        let start = skill.find(marker).expect("missing local_tagger.lua example") + "```lua\n".len();
+        let end = skill[start..].find("\n```").expect("unterminated lua code fence") + start;
+        let lua_src = &skill[start..end];
+
+        let env = TestEnv::new().await;
+        write_user_plugin(&env, "local_tagger", lua_src);
+        let h = host(&env, json!([])).await;
+        assert!(eval::<bool>(&h, "return mare.plugins.status('local_tagger').active").await);
+        let out: String =
+            eval(&h, r#"return T:get("tag_text").execute({ text = "hi" }, { cancel = mare.task.token() }).content"#)
+                .await;
+        assert_eq!(out, "v1:hi");
+        h.shutdown().await;
+    })
+    .await
+}
