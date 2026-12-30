@@ -128,6 +128,7 @@ impl App {
             win_appearance_due: None,
             last_win_console_bg: None,
             startup_strict_error: None,
+            caps_queue: Default::default(),
             detached: false,
             attach_pending: false,
         };

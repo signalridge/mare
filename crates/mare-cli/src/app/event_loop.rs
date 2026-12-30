@@ -530,7 +530,7 @@ pub(in crate::app) fn handle_app_msg(app: &mut App, msg: AppMsg) {
         }
         AppMsg::StartupRecovered => app.startup_recovered(),
         AppMsg::SetEditor(text) => app.apply_set_editor(text),
-        AppMsg::Caps(caps) => app.apply_caps(caps),
+        AppMsg::Caps(seq, caps) => app.handle_caps_result(seq, caps),
         AppMsg::CommitReady(id, lines) => app.commit_ready(id, lines),
         AppMsg::Completions(seq, items, hint) => app.apply_completions(seq, items, hint),
         AppMsg::CopyResult { chars, bytes, result } => app.handle_copy_result(chars, bytes, result),

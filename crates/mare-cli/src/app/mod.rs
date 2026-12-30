@@ -71,8 +71,9 @@ const PROMPT_TYPING_IDLE_DELAY: Duration = Duration::from_secs(1);
 enum AppMsg {
     Completions(u64, Vec<CompletionItem>, Option<(u64, String)>),
     SetEditor(String),
-    /// the `ui/caps` waterfall's result (plugins may add or override capabilities)
-    Caps(serde_json::Value),
+    /// the `ui/caps` waterfall's result for the given sequence (`None` if conversion failed or
+    /// the listener did not return an object)
+    Caps(u64, Option<serde_json::Value>),
     /// a held commit came back from `ui/commit-before` (None: keep the original lines)
     CommitReady(u64, Option<Vec<String>>),
     /// Trust and startup session work completed: prompts may be sent.
@@ -313,6 +314,8 @@ struct App {
     last_win_console_bg: Option<[u8; 3]>,
     /// Post-`app/ready` `--strict-config` failure message (triggers clean exit code 2).
     startup_strict_error: Option<String>,
+    /// Serialized `ui/caps` waterfall state (latest sequence, in-flight flag, coalesced pending update).
+    caps_queue: term::caps::CapsQueue,
     /// a detachable session without a terminal: nothing is drawn
     detached: bool,
     /// another terminal was attached while a program had it; drawn once that program is done
