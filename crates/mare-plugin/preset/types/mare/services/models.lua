@@ -160,6 +160,7 @@
 ---@field prepare? async fun(model: mare.Model, opts: {cancel?: any})
 ---@field tool_id_policy? {max?: integer}
 ---@field compact? fun(req: {model: mare.Model, system: string, tools: table[], messages: mare.Message[], session_id?: string, cancel?: any}): ({items: table[], model: string}|nil), string|nil
+---@field images? fun(req: {op: "generate"|"edit", prompt: string, images?: {data: string, mime: string}[], background?: "transparent"|"opaque"|"auto", size?: string, quality?: "low"|"medium"|"high"|"auto", model?: string, cancel?: mare.Token}): ({images: {data: string, mime: string}[], model: string, usage?: table, subscription?: boolean}|nil), string|nil, string|nil
 ---@field route? "responses"|"anthropic"|"chat"|"google"|string
 ---@field defer_loading? boolean
 ---@field no_key? boolean
