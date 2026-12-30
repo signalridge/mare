@@ -765,7 +765,8 @@ fn acp_available_commands_track_live_busy_state() {
           names[c.name] = true
         end
         assert(names["midturn-only"], "midturn-only must be available while busy")
-        assert(not names["compact"], "idle-only /compact must be excluded while busy")
+        assert(names["compact"], "/compact must remain available to queue while busy")
+        assert(not names["init"], "idle-only /init must be excluded while busy")
         local ok = mare.task.timeout(10000, function()
           return release_rx:recv()
         end)
@@ -799,7 +800,7 @@ fn acp_available_commands_track_live_busy_state() {
     let p1 =
         rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "run probe" }] }));
     let mut updates = Vec::new();
-    // Wait until turn 1 advertises `/midturn-only` (and drops `/compact`).
+    // Wait until turn 1 advertises `/midturn-only` (and drops `/init`).
     loop {
         let m = rpc.read();
         if m["method"] == "session/update" {
@@ -807,7 +808,7 @@ fn acp_available_commands_track_live_busy_state() {
             let has_midturn = u["sessionUpdate"] == "available_commands_update"
                 && u["availableCommands"].as_array().is_some_and(|arr| {
                     let names: Vec<&str> = arr.iter().filter_map(|c| c["name"].as_str()).collect();
-                    names.contains(&"midturn-only") && !names.contains(&"compact")
+                    names.contains(&"midturn-only") && names.contains(&"compact") && !names.contains(&"init")
                 });
             updates.push(u);
             if has_midturn {
@@ -818,9 +819,9 @@ fn acp_available_commands_track_live_busy_state() {
         }
     }
 
-    // Idle-only `/compact` must still be rejected while turn 1 is in flight.
+    // Idle-only `/init` must still be rejected while turn 1 is in flight.
     let p_idle =
-        rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "/compact" }] }));
+        rpc.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "/init" }] }));
     let r_idle = loop {
         let m = rpc.read();
         if m["method"] == "session/update" {
@@ -829,7 +830,7 @@ fn acp_available_commands_track_live_busy_state() {
             break m;
         }
     };
-    assert_eq!(r_idle["error"]["code"], -32602, "idle-only /compact must fail while busy: {r_idle}");
+    assert_eq!(r_idle["error"]["code"], -32602, "idle-only /init must fail while busy: {r_idle}");
 
     // Advertised `/midturn-only` MUST succeed mid-turn (releasing turn 1's probe tool).
     let p_mid = rpc.request(
