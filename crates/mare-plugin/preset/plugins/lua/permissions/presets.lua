@@ -1,5 +1,6 @@
 -- permissions.presets: the preset tables (built-ins < `presets` option), presets → sandbox specs
 -- and switching presets; part of the `permissions` plugin (plugins/permissions.lua), loaded at the start of its apply.
+local T = mare.i18n.bind("permissions")
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local P, lib, child = D.P, D.lib, D.child
@@ -21,6 +22,16 @@ return function(D)
 		auto = "write in this workspace and temp dirs; asks only when leaving the sandbox",
 		["full-access"] = "no sandbox, never asks",
 	}
+	local function desc_ui(name)
+		if name == "read-only" then
+			return T("read anywhere; writing files or going online needs your approval")
+		elseif name == "auto" then
+			return T("write in this workspace and temp dirs; asks only when leaving the sandbox")
+		elseif name == "full-access" then
+			return T("no sandbox, never asks")
+		end
+		return DESC[name]
+	end
 
 	local function same_policy(a, b)
 		if a == false then
@@ -362,8 +373,10 @@ return function(D)
 					return nil, why, "permissions.needs_ui"
 				end
 				local prompt = mare.trusted
-						and "Full access: commands run without a sandbox and nothing asks for approval. Continue?"
-					or "Full access (untrusted folder): commands run without a sandbox and nothing asks for approval. Continue?"
+						and T("Full access: commands run without a sandbox and nothing asks for approval. Continue?")
+					or T(
+						"Full access (untrusted folder): commands run without a sandbox and nothing asks for approval. Continue?"
+					)
 				local ok = mare.ui.confirm(prompt, false)
 				if not ok then
 					return nil, "cancelled", "cancelled"
@@ -459,6 +472,7 @@ return function(D)
 		LEVEL = LEVEL,
 		LABEL = LABEL,
 		DESC = DESC,
+		desc_ui = desc_ui,
 		PRESETS = PRESETS,
 		LIKE = LIKE,
 		win_default = win_default,

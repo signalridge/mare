@@ -1,0 +1,20 @@
+-- zh-CN: the text of the `jobs` plugin. English source text = translation, one entry per line.
+return {
+	["  ⏵ {count} background job: "] = "  ⏵ {count} 个后台任务：",
+	["  ⏵ {count} background jobs: "] = "  ⏵ {count} 个后台任务：",
+	["(no output)"] = "（无输出）",
+	["Background jobs"] = "后台任务",
+	["Job {id}"] = "任务 {id}",
+	["No background jobs"] = "没有后台任务",
+	["Stop"] = "停止",
+	["View output"] = "查看输出",
+	["cancelled"] = "已取消",
+	["completed"] = "已完成",
+	["failed"] = "失败",
+	["running"] = "运行中",
+	["stopped"] = "已停止",
+	["stopped: {reason}"] = "已停止：{reason}",
+	["{status} (exit {code})"] = "{status}（退出码 {code}）",
+	["{status} (signal {signal})"] = "{status}（信号 {signal}）",
+	["{status}, stop unconfirmed"] = "{status}，停止未确认",
+}

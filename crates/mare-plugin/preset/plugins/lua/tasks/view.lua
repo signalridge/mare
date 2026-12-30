@@ -1,6 +1,11 @@
 -- tasks.view: live and finished subagent/workflow child session view in `ui.transcript`,
 -- with per-view composer, steering receipt & single-echo reconciliation, child approval footer,
 -- cancel confirmation, and sibling navigation.
+local T = mare.i18n.bind("tasks")
+local fmt = require("tasks.fmt")
+local view_items = require("tasks.view_items")
+local partial_output_text = view_items.partial_output_text
+local normalize_active_item = view_items.normalize_active_item
 return function(ctx, store, svc)
 	local M = {}
 
@@ -36,26 +41,37 @@ return function(ctx, store, svc)
 		end
 	end
 
-	local parent_working_label = nil
+	local parent_working = nil -- { kind = "working"|"running"|"responding", name? }
 	local function parent_has_pending_turn()
-		return parent_working_label ~= nil
+		return parent_working ~= nil
+	end
+	local function format_parent_working()
+		if not parent_working then
+			return nil
+		end
+		if parent_working.kind == "running" then
+			return T("Running {name}", { name = parent_working.name })
+		elseif parent_working.kind == "responding" then
+			return T("Responding")
+		end
+		return T("Working")
 	end
 	ctx:on("turn/started", function()
-		parent_working_label = "Working"
+		parent_working = { kind = "working" }
 	end)
 	ctx:on("item/started", function(ev)
 		local item = type(ev) == "table" and ev.item
-		if item and item.type == "tool_call" and parent_working_label ~= nil then
-			parent_working_label = "Running " .. tostring(item.name or "tool")
+		if item and item.type == "tool_call" and parent_working ~= nil then
+			parent_working = { kind = "running", name = tostring(item.name or "tool") }
 		end
 	end)
 	ctx:on("item/delta", function()
-		if parent_working_label ~= nil then
-			parent_working_label = "Responding"
+		if parent_working ~= nil then
+			parent_working = { kind = "responding" }
 		end
 	end)
 	ctx:on("turn/completed", function()
-		parent_working_label = nil
+		parent_working = nil
 	end)
 
 	local function get_projector()
@@ -70,16 +86,6 @@ return function(ctx, store, svc)
 		return s ~= "" and s or nil
 	end
 
-	local function fmt_duration(ms)
-		local s = math.max(0, math.floor((ms or 0) / 1000))
-		if s < 60 then
-			return s .. "s"
-		elseif s < 3600 then
-			return ("%dm%02ds"):format(s // 60, s % 60)
-		end
-		return ("%dh%02dm"):format(s // 3600, (s % 3600) // 60)
-	end
-
 	local function view_id_for(task)
 		if task.subagent_id and task.subagent_id ~= "" then
 			return "subagent:" .. task.subagent_id
@@ -90,13 +96,13 @@ return function(ctx, store, svc)
 	---@return string
 	local function readonly_reason_for(task)
 		if task._cancelling then
-			return "Cancelling subagent… (read-only until stopped)"
+			return T("Cancelling subagent… (read-only until stopped)")
 		end
 		if task.kind == "workflow" and not task.subagent_id then
-			return "Workflow overview (read-only — open a member subagent to steer)"
+			return T("Workflow overview (read-only — open a member subagent to steer)")
 		end
-		local st = tostring(task.status or "finished")
-		return ("Read-only — subagent %s (send a prompt in parent chat to continue)"):format(st)
+		local st = fmt.status_word(tostring(task.status or "finished"))
+		return T("Read-only — subagent {status} (send a prompt in parent chat to continue)", { status = st })
 	end
 
 	---@return {prompt?: string, placeholder?: string, submit_action?: string, readonly_reason?: string}
@@ -109,8 +115,9 @@ return function(ctx, store, svc)
 		then
 			return {
 				prompt = "› ",
-				placeholder = ("Steer %s… (Enter send · Shift+Enter newline · Esc back)"):format(
-					task.label or task.subagent_id
+				placeholder = T(
+					"Steer {name}… (Enter send · Shift+Enter newline · Esc back)",
+					{ name = task.label or task.subagent_id }
 				),
 				submit_action = "tasks.steer",
 			}
@@ -132,8 +139,8 @@ return function(ctx, store, svc)
 		else
 			sym, hl = "●", "MareAccent"
 		end
-		local status_word = task._cancelling and "cancelling"
-			or (task.waiting and (task.waiting_reason or "waiting for approval") or tostring(task.status))
+		local status_word = task._cancelling and T("cancelling")
+			or (task.waiting and (task.waiting_reason or T("waiting for approval")) or fmt.status_word(task.status))
 		local spans = {
 			ui.Span(" " .. sym .. " "):hl(hl),
 			ui.Span(task.label or task.id):hl("MareTitle"),
@@ -143,11 +150,11 @@ return function(ctx, store, svc)
 		end
 		spans[#spans + 1] = ui.Span(" · " .. status_word):hl(task.waiting and "MareError" or hl)
 		if tc > 0 then
-			spans[#spans + 1] = ui.Span((" · %d %s"):format(tc, tc == 1 and "tool" or "tools")):hl("MareDim")
+			spans[#spans + 1] = ui.Span(" · " .. fmt.tools(tc)):hl("MareDim")
 		end
-		if tok > 0 then
-			local tk = tok >= 1000 and ("%.1fk"):format(tok / 1000) or tostring(tok)
-			spans[#spans + 1] = ui.Span((" · %s tok"):format(tk)):hl("MareDim")
+		local tk = fmt.tokens(tok)
+		if tk then
+			spans[#spans + 1] = ui.Span(" · " .. tk):hl("MareDim")
 		end
 		---@type mare.Node[]
 		local items = { ui.Line(spans) }
@@ -157,7 +164,7 @@ return function(ctx, store, svc)
 			items[#items + 1] = ui.Elapsed(math.max(0, now_ms - task.started_at_ms), { style = "MareDim" })
 		elseif task.ended_at_ms and task.started_at_ms then
 			items[#items + 1] = ui.Span(" · "):hl("MareDim")
-			items[#items + 1] = ui.Span(fmt_duration(task.ended_at_ms - task.started_at_ms)):hl("MareDim")
+			items[#items + 1] = ui.Span(fmt.duration(task.ended_at_ms - task.started_at_ms)):hl("MareDim")
 		end
 		return ui.Row(items)
 	end
@@ -166,15 +173,18 @@ return function(ctx, store, svc)
 		local spans = {}
 		local active_ap = store.active_approval()
 		if active_ap and active_ap.subagent_id ~= task.subagent_id then
-			spans[#spans + 1] = ui.Span("! Approval needed on " .. tostring(active_ap.label) .. " (Esc to return)")
-				:hl("MareError")
+			spans[#spans + 1] = ui.Span(
+				T("! Approval needed on {label} (Esc to return)", { label = tostring(active_ap.label) })
+			):hl("MareError")
 		elseif parent_has_pending_turn() then
-			spans[#spans + 1] = ui.Span("Parent: " .. tostring(parent_working_label)):hl("MareMuted")
+			spans[#spans + 1] = ui.Span(T("Parent: {state}", { state = format_parent_working() or "" })):hl("MareMuted")
 		else
-			spans[#spans + 1] = ui.Span("Parent: idle"):hl("MareDim")
+			spans[#spans + 1] = ui.Span(T("Parent: idle")):hl("MareDim")
 		end
 		if task.error and store.is_terminal(task.status) then
-			spans[#spans + 1] = ui.Span(" · Error: " .. mare.text.trunc_width(task.error, 80)):hl("MareError")
+			spans[#spans + 1] =
+				ui.Span(" · " .. T("Error: {error}", { error = mare.text.trunc_width(task.error, 80) }))
+					:hl("MareError")
 		end
 		return ui.Line(spans)
 	end
@@ -276,7 +286,7 @@ return function(ctx, store, svc)
 					local line = {
 						ui.Span(sym .. " "):hl(hl),
 						ui.Span(child.label or child.id):hl("MareTitle"),
-						ui.Span("  " .. tostring(child.status)):hl("MareDim"),
+						ui.Span("  " .. fmt.status_word(child.status)):hl("MareDim"),
 					}
 					if child.last_action then
 						line[#line + 1] = ui.Span(" · " .. tostring(child.last_action)):hl("MareMuted")
@@ -285,7 +295,7 @@ return function(ctx, store, svc)
 				end
 			end
 			if #items == 0 then
-				items[1] = ui.Line({ ui.Span("(no workflow members recorded yet)"):hl("MareDim") })
+				items[1] = ui.Line({ ui.Span(T("(no workflow members recorded yet)")):hl("MareDim") })
 			end
 			return ui.Lines(items)
 		end
@@ -303,13 +313,13 @@ return function(ctx, store, svc)
 				active_items = v.active_items or {},
 				queue = v.queue or {},
 				pending_steers = pending,
-				empty_label = v.live and "(starting…)" or "(empty)",
+				empty_label = v.live and T("(starting…)") or T("(empty)"),
 				width = ui.width(),
 				ctx = ctx,
 				cache = v._proj_cache,
 			})
 		end
-		return ui.Line({ ui.Span("(transcript renderer unavailable)"):hl("MareDim") })
+		return ui.Line({ ui.Span(T("(transcript renderer unavailable)")):hl("MareDim") })
 	end
 
 	draw_view = function(v, initial)
@@ -332,16 +342,16 @@ return function(ctx, store, svc)
 		---@type {action: string|string[], label: string}[]
 		local keys = v.from_agents
 				and {
-					{ action = "agents.back", label = "list" },
-					{ action = { "agents.prev", "agents.next" }, label = "agent" },
-					{ action = "view.close", label = "close" },
+					{ action = "agents.back", label = T("list") },
+					{ action = { "agents.prev", "agents.next" }, label = T("agent") },
+					{ action = "view.close", label = T("close") },
 				}
 			or {
-				{ action = { "view.back", "tasks.parent" }, label = "parent" },
-				{ action = { "agents.prev", "agents.next" }, label = "sibling" },
+				{ action = { "view.back", "tasks.parent" }, label = T("parent") },
+				{ action = { "agents.prev", "agents.next" }, label = T("sibling") },
 			}
 		if store.can_cancel(task) then
-			keys[#keys + 1] = { action = "tasks.cancel", label = "cancel" }
+			keys[#keys + 1] = { action = "tasks.cancel", label = T("cancel") }
 		end
 		ui.transcript(task.label or task.id, render_child_body(v, task), {
 			id = v.view_id,
@@ -358,72 +368,6 @@ return function(ctx, store, svc)
 			pcall(v.reader.close, v.reader)
 			v.reader = nil
 		end
-	end
-
-	local function partial_output_text(partial)
-		if type(partial) ~= "table" then
-			return nil, false
-		end
-		local raw = partial.content ~= nil and partial.content or partial.output
-		if raw ~= nil then
-			if type(raw) == "string" then
-				return raw, true
-			end
-			if type(raw) == "table" then
-				local parts = {}
-				for _, b in ipairs(raw) do
-					if type(b) == "table" and b.type == "text" and type(b.text) == "string" then
-						parts[#parts + 1] = b.text
-					end
-				end
-				return table.concat(parts, "\n"), true
-			end
-		end
-		if type(partial.delta) == "string" then
-			return partial.delta, false
-		end
-		return nil, false
-	end
-
-	local function normalize_active_item(raw, envelope_id)
-		if type(raw) ~= "table" then
-			return nil
-		end
-		local inner = type(raw.item) == "table" and raw.item or raw
-		local iid = envelope_id or raw.item_id or raw.id or inner.item_id
-		local itype = inner.type or raw.type
-		if not itype and (inner.role == "assistant" or type(inner.message) == "table") then
-			itype = "assistant_message"
-		end
-		local tcid = inner.tool_call_id or raw.tool_call_id
-		local norm = {
-			item_id = iid,
-			id = raw.id,
-			type = itype,
-			tool_call_id = tcid,
-			name = inner.name or raw.name,
-			arguments = inner.arguments or raw.arguments,
-			text = type(raw.text) == "string" and raw.text or "",
-			reasoning = type(raw.reasoning) == "string" and raw.reasoning or "",
-			output = type(raw.output) == "string" and raw.output or "",
-		}
-		if type(raw.content) == "table" then
-			for _, blk in ipairs(raw.content) do
-				if type(blk) == "table" and type(blk.text) == "string" then
-					if blk.kind == "reasoning" then
-						norm.reasoning = norm.reasoning .. blk.text
-					elseif
-						blk.kind == "tool_output" or (itype == "tool_call" and blk.kind == nil and blk.type == "text")
-					then
-						norm.output = (norm.output ~= "" and blk.kind == nil) and (norm.output .. "\n" .. blk.text)
-							or blk.text
-					elseif blk.kind == "text" then
-						norm.text = norm.text .. blk.text
-					end
-				end
-			end
-		end
-		return norm
 	end
 
 	local function apply_snapshot(v, snap)
@@ -701,7 +645,7 @@ return function(ctx, store, svc)
 		end
 		local task = store.internal_get(v.task_id)
 		if not task or store.is_terminal(task.status) or task._cancelling then
-			ui.notify("Subagent already finished — draft preserved", "warning")
+			ui.notify(T("Subagent already finished — draft preserved"), "warning")
 			return true
 		end
 		local revision = ev.revision
@@ -769,8 +713,9 @@ return function(ctx, store, svc)
 					end
 				end
 				ui.notify(
-					"Could not steer subagent: "
-						.. tostring((type(receipt) == "table" and receipt.error) or receipt or "rejected"),
+					T("Could not steer subagent: {err}", {
+						err = tostring((type(receipt) == "table" and receipt.error) or receipt or "rejected"),
+					}),
 					"warning"
 				)
 			end
@@ -793,7 +738,7 @@ return function(ctx, store, svc)
 		end
 		if not store.can_cancel(task) then
 			if not task._cancelling then
-				ui.notify(("Task %q cannot be stopped"):format(task.label or task.id), "warning")
+				ui.notify(T('Task "{name}" cannot be stopped', { name = task.label or task.id }), "warning")
 			end
 			return true
 		end
@@ -803,12 +748,12 @@ return function(ctx, store, svc)
 		local task_kind = task.kind or "task"
 		local task_name = task.label or task.id
 		local pick = ui.select({
-			title = ("Cancel task? Stop running %s %q"):format(task_kind, task_name),
+			title = T('Cancel task? Stop running {kind} "{name}"', { kind = task_kind, name = task_name }),
 			kind = "confirm",
-			accept_label = "stop",
+			accept_label = T("stop"),
 			items = {
-				{ label = "Yes", detail = "request cooperative stop" },
-				{ label = "No", detail = "return without stopping" },
+				{ label = T("Yes"), detail = T("request cooperative stop") },
+				{ label = T("No"), detail = T("return without stopping") },
 			},
 			selected = 2,
 			cancel = cancel_tok,
@@ -844,7 +789,7 @@ return function(ctx, store, svc)
 			and mare.subagent ~= nil
 			and type(mare.subagent.cancel) == "function"
 		if not cb and not has_sub then
-			ui.notify(("Task %q cannot be stopped"):format(task.label or task.id), "warning")
+			ui.notify(T('Task "{name}" cannot be stopped', { name = task.label or task.id }), "warning")
 			M.refresh_if_open(task.id)
 			return true
 		end
@@ -863,7 +808,10 @@ return function(ctx, store, svc)
 			store.set_cancelling(task.id, false)
 			M.refresh_if_open(task.id)
 			ui.notify(
-				("Could not stop %q: %s"):format(task.label or task.id, tostring(res or "cancel rejected")),
+				T('Could not stop "{name}": {err}', {
+					name = task.label or task.id,
+					err = tostring(res or "cancel rejected"),
+				}),
 				"warning"
 			)
 		end
@@ -939,6 +887,9 @@ return function(ctx, store, svc)
 		M.refresh_if_open()
 	end)
 	ctx:on("turn/completed", function()
+		M.refresh_if_open()
+	end)
+	ctx:on("locale/changed", function()
 		M.refresh_if_open()
 	end)
 

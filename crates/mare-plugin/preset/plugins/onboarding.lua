@@ -19,6 +19,7 @@ return {
 		plugins = { type = "boolean", default = true, desc = "Offer optional plugins on first open (TUI)." },
 	},
 	apply = function(ctx, cfg)
+		local T = mare.i18n.bind("onboarding")
 		--- A frontend that can show the guide: the TUI, or an RPC host with a UI (mare-web).
 		local function interactive()
 			return (mare.mode == "tui" or mare.mode == "rpc") and mare.ui.connected()
@@ -48,8 +49,8 @@ return {
 			for i, p in ipairs(list) do
 				items[i] = { label = p.name, detail = p.login_label }
 			end
-			items[#items + 1] = { label = "Use an environment variable or a command", detail = "no login stored" }
-			local i = mare.ui.select({ title = "Welcome to mare — pick a provider to log in", items = items })
+			items[#items + 1] = { label = T("Use an environment variable or a command"), detail = T("no login stored") }
+			local i = mare.ui.select({ title = T("Welcome to mare — pick a provider to log in"), items = items })
 			if i == #items then
 				local envs = {}
 				for _, l in ipairs(ctx.llm:status_lines()) do
@@ -59,14 +60,18 @@ return {
 				end
 				local U = mare.ui
 				local lines = {
-					U.Line({ U.Span("Provide a key without logging in:"):hl("MareTitle") }),
-					U.Line({ U.Span("  • set the provider's variable (OPENAI_API_KEY, ANTHROPIC_API_KEY, …), or") }),
+					U.Line({ U.Span(T("Provide a key without logging in:")):hl("MareTitle") }),
+					U.Line({
+						U.Span(T("  • set the provider's variable (OPENAI_API_KEY, ANTHROPIC_API_KEY, …), or")),
+					}),
 					U.Line({
 						U.Span(
-							'  • in init.lua: mare.provider("openai", { api_key = { cmd = { "pass", "show", "openai" } } })'
+							T(
+								'  • in init.lua: mare.provider("openai", { api_key = { cmd = { "pass", "show", "openai" } } })'
+							)
 						),
 					}),
-					U.Line({ U.Span("Then restart mare. Status per provider:"):hl("MareMuted") }),
+					U.Line({ U.Span(T("Then restart mare. Status per provider:")):hl("MareMuted") }),
 				}
 				for _, e in ipairs(envs) do
 					lines[#lines + 1] = U.Line({ U.Span(e):hl("MareMuted") })
@@ -85,7 +90,9 @@ return {
 					and (err.code == "cancelled" or (type(err.data) == "table" and err.data.cancelled == true))
 				if not cancelled then
 					mare.ui.notify(
-						"Login failed: " .. require("mare_lib").error_message(err) .. " — try /login later",
+						T("Login failed: {err} — try /login later", {
+							err = require("mare_lib").error_message(err) or "",
+						}),
 						"error"
 					)
 				end
@@ -109,12 +116,12 @@ return {
 				for k, m in ipairs(models) do
 					mi[k] = { label = m.id, detail = m.name }
 				end
-				local j = mare.ui.select({ title = "Default model", items = mi })
+				local j = mare.ui.select({ title = T("Default model"), items = mi })
 				ref = j and models[j].ref
 			end
 			if ref then
 				ctx.llm:set_model(ref)
-				mare.ui.notify("Ready: " .. ref .. " — /model and /login change it later", "success")
+				mare.ui.notify(T("Ready: {ref} — /model and /login change it later", { ref = ref }), "success")
 			end
 			return ref
 		end
@@ -149,15 +156,17 @@ return {
 						local ok, err = pcall(mare.reload)
 						if not ok then
 							mare.ui.notify(
-								"New plugins not loaded yet ("
-									.. (require("mare_lib").error_message(err) or "reload failed")
-									.. ") — run /reload when ready",
+								T("New plugins not loaded yet ({err}) — run /reload when ready", {
+									err = require("mare_lib").error_message(err) or T("reload failed"),
+								}),
 								"warning"
 							)
 						end
 					else
 						mare.ui.notify(
-							"Plugins selection saved — new plugins not loaded yet; run /plugins sync or /reload later",
+							T(
+								"Plugins selection saved — new plugins not loaded yet; run /plugins sync or /reload later"
+							),
 							"warning"
 						)
 					end

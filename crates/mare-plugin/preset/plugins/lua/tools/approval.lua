@@ -1,5 +1,6 @@
 -- tools.approval: policy version, snapshot hashing and the one-at-a-time approval prompt;
 -- part of the `tools` plugin (plugins/tools.lua), loaded at the start of its apply.
+local T = mare.i18n.bind("tools")
 ---@param D { ctx: mare.Ctx, cfg: table, registry: table, policy: mare.PolicyService, svc: { approvals?: mare.ApprovalsService, permissions?: mare.PermissionsService, agent?: mare.AgentService } }
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
@@ -517,7 +518,7 @@ return function(D)
 				preview = raw_preview,
 				cancel = cancel,
 				wait_kind = "approval", -- ui/wait-start {kind = "approval"} (status, notify, status hooks)
-				wait_title = ("Allow %s?"):format(tostring(call.name)),
+				wait_title = T("Allow {tool}?", { tool = tostring(call.name) }),
 			})
 			if cancel and cancel:is_cancelled() then
 				return {
@@ -534,8 +535,8 @@ return function(D)
 			-- differently"); Enter on an empty line or Esc skips it
 			if d == "deny" and answered then
 				local why = mare.ui.input({
-					title = "Tell the model why (optional — Enter to skip)",
-					placeholder = "e.g. use the staging database instead",
+					title = T("Tell the model why (optional — Enter to skip)"),
+					placeholder = T("e.g. use the staging database instead"),
 					cancel = cancel,
 				})
 				if cancel and cancel:is_cancelled() then

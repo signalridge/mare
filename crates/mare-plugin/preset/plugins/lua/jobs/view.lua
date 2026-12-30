@@ -1,8 +1,34 @@
 -- jobs.view: the running-jobs widget and the /jobs output view; part of the `jobs` plugin (plugins/jobs.lua), loaded at the start of its apply.
+local T = mare.i18n.bind("jobs")
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local status_text, elapsed = D.format.status_text, D.format.elapsed
 	local service = D.registry.service
+
+	local function display_status(job)
+		local s = job.status
+		local word = s
+		if s == "running" then
+			word = T("running")
+		elseif s == "completed" then
+			word = T("completed")
+		elseif s == "failed" then
+			word = T("failed")
+		elseif s == "cancelled" then
+			word = T("cancelled")
+		elseif s == "stopped" then
+			word = T("stopped")
+		end
+		if job.stop_unconfirmed then
+			return T("{status}, stop unconfirmed", { status = word })
+		end
+		if job.exit_code ~= nil and s ~= "running" then
+			return T("{status} (exit {code})", { status = word, code = job.exit_code })
+		elseif job.exit_signal and s ~= "running" then
+			return T("{status} (signal {signal})", { status = word, signal = job.exit_signal })
+		end
+		return word
+	end
 
 	-- ---- UI ------------------------------------------------------------------------------
 
@@ -33,10 +59,12 @@ return function(D)
 					for _, j in ipairs(list) do
 						names[#names + 1] = ("%s (%s)"):format(j.description or j.job_id, elapsed(j))
 					end
+					local prefix = #list == 1 and T("  ⏵ {count} background job: ", { count = #list })
+						or T("  ⏵ {count} background jobs: ", { count = #list })
+					local reserve = math.max(30, mare.text.width(prefix) + 7)
 					return ui.Line({
-						ui.Span(("  ⏵ %d background job%s: "):format(#list, #list == 1 and "" or "s"))
-							:hl("MareAccent"),
-						ui.Span(mare.text.trunc_width(table.concat(names, " · "), math.max(10, width - 30)))
+						ui.Span(prefix):hl("MareAccent"),
+						ui.Span(mare.text.trunc_width(table.concat(names, " · "), math.max(10, width - reserve)))
 							:hl("MareMuted"),
 						ui.Span("  /jobs"):hl("MareDim"),
 					})
@@ -58,6 +86,9 @@ return function(D)
 				end
 			end
 			c:on("jobs/changed", refresh)
+			c:on("locale/changed", function()
+				ui_svc:invalidate("jobs")
+			end)
 		end)
 	end
 
@@ -67,16 +98,19 @@ return function(D)
 
 	--- place while it stays open, with the status, elapsed time and kill reason on top
 	function view_job(j)
-		local title = "Job " .. j.job_id
+		local title = T("Job {id}", { id = j.job_id })
 		local function node()
-			local head = ("%s — %s · %s"):format(j.description or j.kind, status_text(j), elapsed(j))
+			local head = ("%s — %s · %s"):format(j.description or j.kind, display_status(j), elapsed(j))
 			---@type mare.Node[]
 			local lines = { ui.Line({ ui.Span(head):hl("MareAccent") }) }
 			if j.kill_reason then
-				lines[#lines + 1] = ui.Line({ ui.Span("stopped: " .. j.kill_reason):hl("MareWarning") })
+				lines[#lines + 1] = ui.Line({
+					ui.Span(T("stopped: {reason}", { reason = j.kill_reason })):hl("MareWarning"),
+				})
 			end
 			local out = mare.text.sanitize(j.handle:tail(VIEW_TAIL_BYTES) or "")
-			lines[#lines + 1] = ui.Paragraph(ui.Line({ ui.Span(out ~= "" and out or "(no output)"):hl("MareMuted") }))
+			lines[#lines + 1] =
+				ui.Paragraph(ui.Line({ ui.Span(out ~= "" and out or T("(no output)")):hl("MareMuted") }))
 			return ui.Lines(lines)
 		end
 		ui.transcript(title, node())
@@ -105,30 +139,30 @@ return function(D)
 			run = function()
 				local list = D.registry.raw_list()
 				if #list == 0 then
-					ui.notify("No background jobs")
+					ui.notify(T("No background jobs"))
 					return
 				end
 				---@type mare.SelectItem[]
 				local items = {}
 				for i, j in ipairs(list) do
 					items[i] = {
-						label = ("%s  %s"):format(j.description or j.kind, status_text(j)),
+						label = ("%s  %s"):format(j.description or j.kind, display_status(j)),
 						detail = ("%s · %s%s"):format(
 							j.job_id,
 							elapsed(j),
-							j.kill_reason and (" · stopped: " .. j.kill_reason) or ""
+							j.kill_reason and (" · " .. T("stopped: {reason}", { reason = j.kill_reason })) or ""
 						),
 					}
 				end
-				local i = ui.select({ title = "Background jobs", items = items })
+				local i = ui.select({ title = T("Background jobs"), items = items })
 				if not i then
 					return
 				end
 				local j = list[i]
 				---@type mare.SelectItem[]
-				local actions = { "View output" }
+				local actions = { T("View output") }
 				if j.status == "running" then
-					actions[#actions + 1] = "Stop"
+					actions[#actions + 1] = T("Stop")
 				end
 				local a = ui.select({ title = j.job_id, items = actions })
 				if a == 1 then

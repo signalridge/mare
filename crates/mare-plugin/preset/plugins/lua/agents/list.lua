@@ -4,6 +4,7 @@
 -- conversation read-only and live (session:open_transcript), Esc there comes back here and
 -- Alt+←/→ steps to the previous / next sub-agent — only in a
 -- view this plugin opened. Look: structured marks in mare's colours.
+local T = mare.i18n.bind("agents")
 ---@param ctx mare.Ctx
 ---@param cfg mare.PluginOpts.Agents
 ---@param peers { items: (fun(list: any): (mare.SelectItem[], table)), preview: (fun(peer: any): mare.Node), message: fun(peer: any) }
@@ -27,13 +28,32 @@ return function(ctx, cfg, store, peers, svc)
 		return ("%dh%02dm"):format(s // 3600, (s % 3600) // 60)
 	end
 
-	-- state -> symbol, highlight, word
-	local STATE = {
-		running = { "●", "MareAccent", "running" },
-		done = { "✓", "MareSuccess", "done" },
-		failed = { "✗", "MareError", "failed" },
-		crashed = { "⚠", "MareWarning", "never closed" },
-	}
+	-- state -> symbol, highlight, localized word
+	local function state_info(state)
+		if state == "done" then
+			return "✓", "MareSuccess", T("done")
+		elseif state == "failed" then
+			return "✗", "MareError", T("failed")
+		elseif state == "crashed" then
+			return "⚠", "MareWarning", T("never closed")
+		end
+		return "●", "MareAccent", T("running")
+	end
+
+	local function job_status_word(status)
+		if status == "running" then
+			return T("running")
+		elseif status == "completed" then
+			return T("completed")
+		elseif status == "failed" then
+			return T("failed")
+		elseif status == "cancelled" then
+			return T("cancelled")
+		elseif status == "stopped" then
+			return T("stopped")
+		end
+		return tostring(status)
+	end
 
 	--- the title of a member's view: unique per member, so another member is another view
 	local function view_title(m)
@@ -44,17 +64,18 @@ return function(ctx, cfg, store, peers, svc)
 	--- order, so the place is shown)
 	---@return mare.SelectItem
 	local function member_item(m, depth, name_w)
-		local st = STATE[m.state] or STATE.running
-		local sym, hl, word = st[1], st[2], st[3]
+		local sym, hl, word = state_info(m.state)
 		if m.waiting then
 			sym, hl = "!", "MareError"
-			word = m.waiting == 0 and "waiting for approval" or ("waiting for approval #" .. m.waiting)
+			word = m.waiting == 0 and T("waiting for approval")
+				or T("waiting for approval #{place}", { place = m.waiting })
 		end
 		-- the row: `● name [type] state · what it did last · 42s`
 		local name = m.label .. (m.type and (" [" .. m.type .. "]") or "")
-		local what = m.activity or (not m.path and "no transcript" or nil)
+		local what = m.activity or (not m.path and T("no transcript") or nil)
 		if m.unassociated then
-			what = "unassociated" .. (what and (" · " .. what) or "")
+			local tag = T("unassociated")
+			what = what and (tag .. " · " .. what) or tag
 		end
 		local age = m.started and dur(mare.task.now() - m.started) or nil
 		local detail = word .. (what and (" · " .. what) or "") .. (age and (" · " .. age) or "")
@@ -77,7 +98,7 @@ return function(ctx, cfg, store, peers, svc)
 	---@return mare.SelectItem
 	local function job_item(j)
 		local secs = ((j.ended_at_ms or mare.task.now()) - (j.started_at_ms or mare.task.now()))
-		local detail = tostring(j.status) .. " · " .. dur(secs)
+		local detail = job_status_word(j.status) .. " · " .. dur(secs)
 		return {
 			item_id = "job/" .. tostring(j.job_id),
 			label = j.label or j.description or j.job_id,
@@ -156,21 +177,22 @@ return function(ctx, cfg, store, peers, svc)
 	--- highlighted row only:16-19 shows the last few too)
 	local function member_preview(m)
 		local function meta(k, v)
-			return ui.Line({ ui.Span(("%-8s"):format(k)):hl("MareDim"), ui.Span(tostring(v)) })
+			local pad = string.rep(" ", math.max(0, 8 - mare.text.width(k)))
+			return ui.Line({ ui.Span(k .. pad):hl("MareDim"), ui.Span(tostring(v)) })
 		end
-		local st = STATE[m.state] or STATE.running
+		local _, hl, word = state_info(m.state)
 		---@type mare.Node[]
 		local out = {
-			ui.Line({ ui.Span(m.label):hl("MareTitle"), ui.Span("  " .. st[3]):hl(st[2]) }),
+			ui.Line({ ui.Span(m.label):hl("MareTitle"), ui.Span("  " .. word):hl(hl) }),
 		}
 		if m.task then
-			out[#out + 1] = meta("task", m.task)
+			out[#out + 1] = meta(T("task"), m.task)
 		end
 		if m.run_id then
-			out[#out + 1] = meta("run", m.run_id .. (m.phase and (" · " .. m.phase) or ""))
+			out[#out + 1] = meta(T("run"), m.run_id .. (m.phase and (" · " .. m.phase) or ""))
 		end
 		if m.started then
-			out[#out + 1] = meta("started", mare.date("%H:%M:%S", m.started))
+			out[#out + 1] = meta(T("started"), mare.date("%H:%M:%S", m.started))
 		end
 		if m.path then
 			local ok, tail = pcall(mare.store.read_tail, m.path, 12)
@@ -205,8 +227,8 @@ return function(ctx, cfg, store, peers, svc)
 		local maps = { a_map, p_map }
 		---@type {name: string, items: mare.SelectItem[], selected?: integer}[]
 		local tabs = {
-			{ name = "This session", items = a_items, selected = 1 },
-			{ name = "Peers", items = p_items, selected = 1 },
+			{ name = T("This session"), items = a_items, selected = 1 },
+			{ name = T("Peers"), items = p_items, selected = 1 },
 		}
 		for t, map in ipairs(maps) do
 			for i, a in pairs(map) do
@@ -228,26 +250,28 @@ return function(ctx, cfg, store, peers, svc)
 		end
 		-- header counts aligned with SPEC (`N agents · M waiting · R running · K sessions · J held`)
 		local parts = {
-			("%d agent%s"):format(#snap.members, #snap.members == 1 and "" or "s"),
+			#snap.members == 1 and T("{count} agent", { count = #snap.members })
+				or T("{count} agents", { count = #snap.members }),
 		}
 		if snap.waiting > 0 then
-			parts[#parts + 1] = ("%d waiting"):format(snap.waiting)
+			parts[#parts + 1] = T("{count} waiting", { count = snap.waiting })
 		end
 		if running > 0 then
-			parts[#parts + 1] = ("%d running"):format(running)
+			parts[#parts + 1] = T("{count} running", { count = running })
 		end
-		parts[#parts + 1] = ("%d session%s"):format(#peer_list, #peer_list == 1 and "" or "s")
+		parts[#parts + 1] = #peer_list == 1 and T("{count} session", { count = #peer_list })
+			or T("{count} sessions", { count = #peer_list })
 		if held > 0 then
-			parts[#parts + 1] = ("%d held"):format(held)
+			parts[#parts + 1] = T("{count} held", { count = held })
 		end
 		local right = table.concat(parts, " · ")
 		return {
-			title = "Agents",
+			title = T("Agents"),
 			title_right = right,
 			split = cfg.split or { ratio = 0.5, min = 80 },
 			tabs = tabs,
 			tab = st.tab,
-			keys = { { key = "ctrl+g", label = "sessions (/resume)", allow_empty = true } },
+			keys = { { key = "ctrl+g", label = T("sessions (/resume)"), allow_empty = true } },
 		},
 			maps
 	end
@@ -259,11 +283,13 @@ return function(ctx, cfg, store, peers, svc)
 	end
 
 	-- the view's header names its own keys by their current bindings (a rebind changes it)
-	local VIEW_KEYS = {
-		{ action = "agents.back", label = "list" },
-		{ action = { "agents.prev", "agents.next" }, label = "agent" },
-		{ action = "view.close", label = "close" },
-	}
+	local function view_keys()
+		return {
+			{ action = "agents.back", label = T("list") },
+			{ action = { "agents.prev", "agents.next" }, label = T("agent") },
+			{ action = "view.close", label = T("close") },
+		}
+	end
 
 	--- open a member's conversation via `tasks` when tracked, else read-only file transcript
 	local function watch(m, opts)
@@ -283,7 +309,7 @@ return function(ctx, cfg, store, peers, svc)
 			end
 		end
 		if not m.path then
-			ui.notify(("%s left no transcript (its runner doesn't record one)"):format(m.label))
+			ui.notify(T("{name} left no transcript (its runner doesn't record one)", { name = m.label }))
 			return
 		end
 		local cur_v = tsvc and tsvc.current_view and tsvc:current_view()
@@ -292,7 +318,7 @@ return function(ctx, cfg, store, peers, svc)
 		end
 		local title = view_title(m)
 		views[title] = m.key
-		svc.session:load_transcript(m.path, title, { keys = VIEW_KEYS })
+		svc.session:load_transcript(m.path, title, { keys = view_keys() })
 	end
 
 	--- the /agents screen; `focus` = the member key (or "peer/<pid>") to start on
@@ -330,7 +356,7 @@ return function(ctx, cfg, store, peers, svc)
 					end
 					local s2, p2 = store.snapshot(), store.peers()
 					local n_spec, n_maps = build(s2, p2, st)
-					local parts = { n_spec.title_right }
+					local parts = { mare.i18n.locale(), n_spec.title_right }
 					for _, tb in ipairs(n_spec.tabs) do
 						for _, it in ipairs(tb.items) do
 							parts[#parts + 1] = (it.label or "") .. "\0" .. (it.detail or "")
@@ -349,7 +375,7 @@ return function(ctx, cfg, store, peers, svc)
 		local i, tab, key = ui.select(spec)
 		if key == "ctrl+g" then
 			if not (svc.commands and pcall(svc.commands.run, svc.commands, "/resume")) then
-				ui.notify("/resume needs the session plugin", "warning")
+				ui.notify(T("/resume needs the session plugin"), "warning")
 			end
 			return
 		end
@@ -369,10 +395,10 @@ return function(ctx, cfg, store, peers, svc)
 			if has_task or (a.member.path and svc.session) then
 				return watch(a.member)
 			end
-			ui.notify(("%s left no transcript (its runner doesn't record one)"):format(a.member.label))
+			ui.notify(T("{name} left no transcript (its runner doesn't record one)", { name = a.member.label }))
 		elseif a.job then
 			if not (svc.commands and pcall(svc.commands.run, svc.commands, "/jobs")) then
-				ui.notify("/jobs needs the jobs plugin", "warning")
+				ui.notify(T("/jobs needs the jobs plugin"), "warning")
 			end
 		elseif a.peer then
 			peers.message(a.peer)

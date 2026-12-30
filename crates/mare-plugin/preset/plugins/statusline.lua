@@ -67,6 +67,7 @@ return {
 		looks = { type = "map", desc = "Adds or replaces named looks." },
 	},
 	apply = function(ctx, cfg)
+		local T = mare.i18n.bind("statusline")
 		local hidden = {}
 		for _, n in ipairs(type(cfg.hidden) == "table" and cfg.hidden or {}) do
 			hidden[n] = true
@@ -269,6 +270,10 @@ return {
 			label_cache_box.map = {}
 		end
 		ctx:on("ui/keymap-changed", clear_label_cache)
+		ctx:on("locale/changed", function()
+			clear_label_cache()
+			redraw_both()
+		end)
 
 		ctx:on("session/changed", function()
 			if S.carried then
@@ -303,7 +308,7 @@ return {
 			if not (cfg.command and cfg.command_replaces) then
 				local raw = ev --[[@as table<string, any>]]
 				local name = type(raw) == "table" and (raw.name or raw.server) or nil
-				show_flash("MCP " .. (name and (name .. " ") or "") .. "ready")
+				show_flash(name and T("MCP {name} ready", { name = name }) or T("MCP ready"))
 			end
 		end)
 		ctx:on("permission/changed", function(ev)
@@ -361,9 +366,9 @@ return {
 			local m, e, ref, win = now_model()
 			if not (cfg.command and cfg.command_replaces) then
 				if m ~= last_model and m then
-					show_flash("model → " .. m)
+					show_flash(T("model → {model}", { model = m }))
 				elseif e ~= last_effort and e then
-					show_flash("effort → " .. e)
+					show_flash(T("effort → {effort}", { effort = e }))
 				end
 			end
 			last_model, last_effort, last_ref, last_window = m, e, ref, win
@@ -374,7 +379,7 @@ return {
 			end
 			redraw_both()
 			if not (cfg.command and cfg.command_replaces) then
-				show_flash("speed → " .. (speed_name() or "Standard"))
+				show_flash(T("speed → {speed}", { speed = speed_name() or T("Standard") }))
 			end
 		end)
 		ctx:on("llm/providers-changed", function()
