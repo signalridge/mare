@@ -245,12 +245,12 @@ class TurnHandle:
 
     async def wait(self, *, timeout_ms: int | None = None) -> AgentWaitResult:
         """Wait for this turn to settle and return the authoritative `agent.wait` result."""
+        if self._terminal_error is not None:
+            raise self._terminal_error
         if not self._host.supports("agent.wait"):
             raise UnsupportedError("agent.wait")
         turn_id = self._turn_id
         if turn_id is None:
-            if self._terminal_error is not None:
-                raise self._terminal_error
             fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
             self._bind_waiters.append(fut)
             try:

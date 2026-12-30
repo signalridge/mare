@@ -35,20 +35,47 @@ def _cancel_wait_task(
     connection: JsonRpcConnection,
     session_id: str,
     turn_id: str,
+    *,
+    wait_for_settle: bool = False,
 ) -> asyncio.Task[None]:
+    loop = asyncio.get_running_loop()
+
     async def run() -> None:
+        deadline = loop.time() + CANCEL_WAIT_TIMEOUT_S
         try:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return
             await asyncio.wait_for(
                 connection.request(
                     "agent.cancel",
                     {"session_id": session_id, "turn_id": turn_id},
                 ),
-                timeout=CANCEL_WAIT_TIMEOUT_S,
+                timeout=remaining,
+            )
+        except Exception:
+            return
+        if not wait_for_settle or connection.is_closed:
+            return
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return
+        try:
+            await asyncio.wait_for(
+                connection.request(
+                    "agent.wait",
+                    {
+                        "session_id": session_id,
+                        "turn_id": turn_id,
+                        "timeout_ms": max(1, int(remaining * 1000)),
+                    },
+                ),
+                timeout=remaining,
             )
         except Exception:
             return
 
-    return asyncio.get_running_loop().create_task(run())
+    return loop.create_task(run())
 
 
 def _delete_queued_task(
@@ -378,7 +405,12 @@ class Session:
     async def _best_effort_cancel(self, turn_id: str) -> None:
         if not self._host.supports("agent.cancel") or self._host.connection.is_closed:
             return
-        task = _cancel_wait_task(self._host.connection, self.id, turn_id)
+        task = _cancel_wait_task(
+            self._host.connection,
+            self.id,
+            turn_id,
+            wait_for_settle=self._host.supports("agent.wait"),
+        )
         self._track_bg(task)
         try:
             await asyncio.shield(task)
@@ -427,34 +459,56 @@ class Session:
         try:
             prompt_result: AgentPromptResult = await asyncio.shield(prompt_task)
         except asyncio.CancelledError:
-            if not prompt_task.done():
-                def cancel_late(finished: asyncio.Task[Any]) -> None:
-                    if finished.cancelled():
-                        return
-                    exc = finished.exception()
-                    if exc is not None:
-                        return
-                    res = finished.result()
-                    late_turn_id = res.get("turn_id") if isinstance(res, dict) else None
-                    if isinstance(late_turn_id, str) and self._host.supports("agent.cancel"):
-                        if not self._host.connection.is_closed:
-                            self._track_bg(_cancel_wait_task(self._host.connection, self.id, late_turn_id))
+            # Register the late cancel callback BEFORE awaiting so a second CancelledError
+            # during cleanup cannot drop the cancellation and leave the turn running.
+            cancel_started = False
+            late_cancel_task: asyncio.Task[None] | None = None
 
+            def start_late_cancel(finished: asyncio.Task[Any]) -> None:
+                nonlocal cancel_started, late_cancel_task
+                if cancel_started or finished.cancelled() or finished.exception() is not None:
+                    return
+                res = finished.result()
+                late_turn_id = res.get("turn_id") if isinstance(res, dict) else None
+                if (
+                    isinstance(late_turn_id, str)
+                    and late_turn_id
+                    and self._host.supports("agent.cancel")
+                    and not self._host.connection.is_closed
+                ):
+                    cancel_started = True
+                    late_cancel_task = _cancel_wait_task(
+                        self._host.connection,
+                        self.id,
+                        late_turn_id,
+                        wait_for_settle=self._host.supports("agent.wait"),
+                    )
+                    self._track_bg(late_cancel_task)
+
+            if not prompt_task.done():
+                prompt_task.add_done_callback(start_late_cancel)
                 try:
-                    res = await asyncio.wait_for(asyncio.shield(prompt_task), timeout=CANCEL_WAIT_TIMEOUT_S)
+                    res = await asyncio.wait_for(
+                        asyncio.shield(prompt_task), timeout=CANCEL_WAIT_TIMEOUT_S
+                    )
                 except TimeoutError:
-                    prompt_task.add_done_callback(cancel_late)
+                    pass
                 except Exception:
                     pass
                 else:
-                    late_turn_id = res.get("turn_id") if isinstance(res, dict) else None
-                    if isinstance(late_turn_id, str):
-                        await self._best_effort_cancel(late_turn_id)
+                    if late_cancel_task is not None:
+                        await asyncio.shield(late_cancel_task)
+                    elif not cancel_started:
+                        late_turn_id = res.get("turn_id") if isinstance(res, dict) else None
+                        if isinstance(late_turn_id, str) and late_turn_id:
+                            cancel_started = True
+                            await self._best_effort_cancel(late_turn_id)
             else:
                 if not prompt_task.cancelled() and prompt_task.exception() is None:
                     res = prompt_task.result()
                     late_turn_id = res.get("turn_id") if isinstance(res, dict) else None
-                    if isinstance(late_turn_id, str):
+                    if isinstance(late_turn_id, str) and late_turn_id:
+                        cancel_started = True
                         await self._best_effort_cancel(late_turn_id)
             raise
         except Exception as exc:

@@ -63,13 +63,25 @@ class StdioLaunchOptions:
     kill_timeout_ms: int = DEFAULT_KILL_TIMEOUT_MS
 
 
+def _has_path_sep(path: str) -> bool:
+    return (
+        os.sep in path
+        or (os.altsep is not None and os.altsep in path)
+        or os.path.isabs(path)
+    )
+
+
 def resolve_mare_bin(mare_bin: str | None = None) -> str:
-    """Resolve the mare executable: explicit `mare_bin`, `$MARE_BIN`, then `mare` on `PATH`."""
+    """Resolve the mare executable: explicit `mare_bin`, `$MARE_BIN`, then `mare` on `PATH`.
+
+    Relative paths containing a separator (for example `./target/debug/mare`) are resolved
+    against the caller's working directory so a child `cwd` option does not break lookup.
+    """
     if mare_bin:
-        return mare_bin
+        return os.path.abspath(mare_bin) if _has_path_sep(mare_bin) else mare_bin
     from_env = os.environ.get("MARE_BIN")
     if from_env:
-        return from_env
+        return os.path.abspath(from_env) if _has_path_sep(from_env) else from_env
     return "mare.exe" if sys.platform == "win32" else "mare"
 
 
@@ -77,7 +89,7 @@ def build_mare_args(options: StdioLaunchOptions) -> list[str]:
     """Build CLI flags for `mare --rpc`."""
     args: list[str] = ["--rpc"]
     if options.cwd is not None:
-        args.extend(["-C", options.cwd])
+        args.extend(["-C", os.path.abspath(options.cwd)])
     if options.model is not None:
         args.extend(["--model", options.model])
     if options.permission is not None:
@@ -102,7 +114,7 @@ def build_child_env(options: StdioLaunchOptions) -> dict[str, str]:
     """Return the child environment; explicit `env` replaces the inherited environment."""
     env = dict(options.env) if options.env is not None else dict(os.environ)
     if options.home is not None:
-        env["MARE_HOME"] = options.home
+        env["MARE_HOME"] = os.path.abspath(options.home)
     return env
 
 
@@ -184,6 +196,7 @@ class StdioTransport:
         args = build_mare_args(opts)
         env = build_child_env(opts)
         executable = _locate_executable(command, env)
+        child_cwd = os.path.abspath(opts.cwd) if opts.cwd is not None else None
 
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -192,7 +205,7 @@ class StdioTransport:
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                cwd=opts.cwd,
+                cwd=child_cwd,
                 env=env,
             )
         except OSError as exc:

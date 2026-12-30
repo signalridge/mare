@@ -15,6 +15,7 @@ from .errors import (
     BusyError,
     MareRpcError,
     TransportClosedError,
+    UsageError,
     bound_error_message,
 )
 
@@ -62,6 +63,25 @@ class _InFlightCallback:
     ctx: CallbackContext
     task: asyncio.Task[None] | None = None
     finished: bool = False
+
+
+def _sanitize_utf8(text: str) -> str:
+    return text.encode("utf-8", errors="replace").decode("utf-8")
+
+
+def _encode_frame(frame: dict[str, Any]) -> str:
+    """Serialize a JSON-RPC frame strictly (reject NaN/Infinity, unencodable values, lone surrogates)."""
+    try:
+        payload = json.dumps(frame, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise UsageError(f"cannot encode JSON-RPC message: {bound_error_message(exc)}") from exc
+    try:
+        payload.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise UsageError(
+            f"cannot encode JSON-RPC message as UTF-8: {bound_error_message(exc)}"
+        ) from exc
+    return payload
 
 
 def _is_request_id(value: Any) -> bool:
@@ -135,16 +155,16 @@ class JsonRpcConnection:
             raise self._close_error or TransportClosedError("transport is closed")
 
         req_id = self._next_id
-        self._next_id += 1
-        payload = json.dumps(
+        # Encode strictly before mutating pending state or writing to the transport.
+        payload = _encode_frame(
             {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "method": method,
                 "params": {} if params is None else params,
-            },
-            ensure_ascii=False,
+            }
         )
+        self._next_id += 1
         fut: asyncio.Future[Any] = self._loop.create_future()
         self._pending[req_id] = _PendingRequest(future=fut, on_result=on_result)
 
@@ -177,13 +197,12 @@ class JsonRpcConnection:
         """Send a best-effort JSON-RPC notification."""
         if self._closed:
             return
-        payload = json.dumps(
+        payload = _encode_frame(
             {
                 "jsonrpc": "2.0",
                 "method": method,
                 "params": {} if params is None else params,
-            },
-            ensure_ascii=False,
+            }
         )
         self._send_raw_line(payload)
 
@@ -411,27 +430,43 @@ class JsonRpcConnection:
                 return await outcome
             return outcome
 
+        cm: asyncio.Timeout | None = None
         try:
             if timeout_s is not None:
-                result = await asyncio.wait_for(invoke(), timeout=timeout_s)
+                async with asyncio.timeout(timeout_s) as cm:
+                    result = await invoke()
             else:
                 result = await invoke()
         except asyncio.CancelledError:
             self._finish_callback_cancelled(req_id, cb)
             return
-        except TimeoutError:
-            self._finish_callback_error(
-                req_id, cb, f'callback "{method}" timed out'
-            )
-            cb.ctx._trigger_cancel()
+        except TimeoutError as exc:
+            if cm is not None and cm.expired():
+                self._finish_callback_error(
+                    req_id, cb, f'callback "{method}" timed out'
+                )
+                cb.ctx._trigger_cancel()
+                return
+            msg = bound_error_message(exc) or type(exc).__name__
+            self._finish_callback_error(req_id, cb, msg)
             return
         except Exception as exc:
-            self._finish_callback_error(req_id, cb, bound_error_message(exc))
+            msg = bound_error_message(exc) or type(exc).__name__
+            self._finish_callback_error(req_id, cb, msg)
+            return
+
+        # Encode before claiming so an unencodable result answers with an error instead of hanging.
+        try:
+            payload = _encode_frame({"jsonrpc": "2.0", "id": req_id, "result": result})
+        except UsageError as exc:
+            self._finish_callback_error(
+                req_id, cb, f'callback "{method}" result invalid: {bound_error_message(exc)}'
+            )
             return
 
         if not self._claim_callback(req_id, cb):
             return
-        self._send_raw({"jsonrpc": "2.0", "id": req_id, "result": result})
+        self._send_raw_line(payload)
 
     def _claim_callback(self, req_id: RequestId, cb: _InFlightCallback) -> bool:
         if cb.finished or cb.ctx.cancelled.is_set() or self._closed:
@@ -450,18 +485,19 @@ class JsonRpcConnection:
     def _finish_callback_error(self, req_id: RequestId, cb: _InFlightCallback, message: str) -> None:
         if not self._claim_callback(req_id, cb):
             return
+        safe_message = _sanitize_utf8(message)
         self._send_raw(
             {
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "error": {"code": -32603, "message": message},
+                "error": {"code": -32603, "message": safe_message},
             }
         )
 
     def _send_raw(self, frame: dict[str, Any]) -> None:
         if self._closed:
             return
-        self._send_raw_line(json.dumps(frame, ensure_ascii=False))
+        self._send_raw_line(_encode_frame(frame))
 
     def _send_raw_line(self, payload: str) -> None:
         if self._closed:

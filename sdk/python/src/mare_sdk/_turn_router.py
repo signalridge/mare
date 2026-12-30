@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, Literal
 
 from ._connection import JsonRpcConnection
 from ._event_queue import (
@@ -79,6 +79,8 @@ class SessionTurnRouter:
         self._dropped_unknown = DropRange()
         self._pending_prompts = 0
         self._bg_tasks: set[asyncio.Task[None]] = set()
+        self._closed_mode: Literal["session", "transport"] | None = None
+        self._closed_error: BaseException | None = None
 
     def supports(self, method: str) -> bool:
         return bool(self._supports_fn(method))
@@ -142,6 +144,10 @@ class SessionTurnRouter:
             is_late_join=True,
             max_buffer=cap,
         )
+        if self._closed_mode is not None:
+            assert self._closed_error is not None
+            handle._fail(self._closed_error)
+            return handle
         self._add_active_handle(turn_id, handle)
         return handle
 
@@ -152,7 +158,13 @@ class SessionTurnRouter:
             get_session_event_seq,
             get_session_event_meta,
         )
-        self._event_subscribers.append(queue)
+        if self._closed_mode == "session":
+            queue.finish()
+        elif self._closed_mode == "transport":
+            assert self._closed_error is not None
+            queue.fail(self._closed_error)
+        else:
+            self._event_subscribers.append(queue)
 
         def cleanup() -> None:
             queue.close_early()
@@ -279,6 +291,9 @@ class SessionTurnRouter:
             sub.push(marker)
 
     def handle_session_closed(self, err: BaseException) -> None:
+        if self._closed_mode is None:
+            self._closed_mode = "session"
+            self._closed_error = err
         subs = list(self._event_subscribers)
         self._event_subscribers.clear()
         for sub in subs:
@@ -286,6 +301,9 @@ class SessionTurnRouter:
         self._fail_all_turns(err)
 
     def handle_transport_closed(self, err: BaseException) -> None:
+        if self._closed_mode is None:
+            self._closed_mode = "transport"
+            self._closed_error = err
         subs = list(self._event_subscribers)
         self._event_subscribers.clear()
         for sub in subs:
