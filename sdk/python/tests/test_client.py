@@ -283,6 +283,143 @@ class ClientCoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len([m for m in server.received if m.get("method") == "shutdown"]), 1)
         self.assertEqual(server.close_calls, 1)
 
+    async def test_unencodable_callback_answers_error_and_does_not_hang(self) -> None:
+        server = FakeServer()
+
+        def bad_approval(req: Any, _ctx: Any) -> Any:
+            tool = req.get("tool")
+            if tool == "set-tool":
+                return {"decision": "allow", "x": {1, 2}}
+            if tool == "surrogate-tool":
+                return {"decision": "allow", "reason": "\udcff"}
+            return {"decision": "deny"}
+
+        async with await Mare.from_transport(server, on_approval=bad_approval) as mare:
+            for tool, expected in (
+                ("set-tool", "not JSON serializable"),
+                ("surrogate-tool", "UTF-8"),
+            ):
+                _cid, fut = server.send_callback(
+                    "approval.request",
+                    {"session_id": "sess-1", "kind": "tool", "tool": tool, "cwd": "/tmp"},
+                )
+                res = await asyncio.wait_for(fut, timeout=2.0)
+                self.assertEqual(res["error"]["code"], -32603)
+                self.assertIn(expected, res["error"]["message"])
+            self.assertEqual((await mare.call("session.list", {}))["data"], [])
+
+    async def test_unencodable_request_raises_usage_error_before_sending(self) -> None:
+        server = FakeServer()
+        async with await Mare.from_transport(server) as mare:
+            before = len(server.received)
+            for bad_params in (
+                {"x": float("nan")},
+                {"x": float("inf")},
+                {"x": {1, 2}},
+                {"x": "\udcff"},
+            ):
+                with self.assertRaises(UsageError):
+                    await mare.call("custom.op", bad_params)
+            self.assertEqual(len(server.received), before)
+            self.assertEqual((await mare.call("session.list", {}))["data"], [])
+
+    async def test_handler_timeout_error_is_distinct_from_sdk_timeout(self) -> None:
+        server = FakeServer()
+
+        async def on_approval(req: Any, _ctx: Any) -> Any:
+            raise TimeoutError("inner db timeout")
+
+        # No SDK timeout configured -> must not say "callback ... timed out".
+        async with await Mare.from_transport(server, on_approval=on_approval):
+            _cid, fut = server.send_callback(
+                "approval.request",
+                {"session_id": "sess-1", "kind": "tool", "tool": "db", "cwd": "/tmp"},
+            )
+            res = await asyncio.wait_for(fut, timeout=2.0)
+            self.assertEqual(res["error"]["code"], -32603)
+            self.assertEqual(res["error"]["message"], "inner db timeout")
+
+        # SDK timeout configured but not expired -> still reports the handler's own error.
+        server2 = FakeServer()
+        async with await Mare.from_transport(
+            server2, approval_timeout_ms=5000, on_approval=on_approval
+        ):
+            _cid2, fut2 = server2.send_callback(
+                "approval.request",
+                {"session_id": "sess-1", "kind": "tool", "tool": "db", "cwd": "/tmp"},
+            )
+            res2 = await asyncio.wait_for(fut2, timeout=2.0)
+            self.assertEqual(res2["error"]["code"], -32603)
+            self.assertEqual(res2["error"]["message"], "inner db timeout")
+
+    async def test_second_cancel_during_run_cleanup_still_cancels_late_turn(self) -> None:
+        prompt_fut: list[asyncio.Future[Any]] = []
+        prompt_seen = asyncio.Event()
+        cancel_seen = asyncio.Event()
+
+        def handler(req: dict[str, Any], srv: FakeServer) -> Any:
+            if req.get("method") == "agent.prompt":
+                fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+                prompt_fut.append(fut)
+                prompt_seen.set()
+                return fut
+            if req.get("method") == "agent.cancel":
+                cancel_seen.set()
+                return {"removed": [], "turn_id": (req.get("params") or {}).get("turn_id")}
+            if req.get("method") == "agent.wait":
+                return {"turn_id": "t-late", "status": "cancelled", "started_at_ms": 1}
+            return srv.default_handle(req)
+
+        server = FakeServer(handler)
+        async with await Mare.from_transport(server) as mare:
+            session = await mare.start_session()
+            run_task = asyncio.create_task(session.run("slow"))
+            await asyncio.wait_for(prompt_seen.wait(), timeout=2.0)
+            # First cancel starts the bounded cleanup wait on prompt_task.
+            run_task.cancel()
+            await asyncio.sleep(0)
+            # Second cancel interrupts wait_for(shield(prompt_task)).
+            run_task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await run_task
+            # Turn reply arrives after both cancels.
+            prompt_fut[0].set_result({"status": "started", "turn_id": "t-late"})
+            await asyncio.wait_for(cancel_seen.wait(), timeout=2.0)
+
+    async def test_cancelled_run_waits_for_agent_wait_before_returning(self) -> None:
+        wait_started = asyncio.Event()
+        settle_gate = asyncio.Event()
+        wait_calls = 0
+
+        def handler(req: dict[str, Any], srv: FakeServer) -> Any:
+            nonlocal wait_calls
+            method = req.get("method")
+            if method == "agent.prompt":
+                return {"status": "started", "turn_id": "t-settle"}
+            if method == "agent.cancel":
+                return {"removed": [], "turn_id": "t-settle"}
+            if method == "agent.wait":
+                wait_calls += 1
+                if wait_calls == 1:
+                    wait_started.set()
+                    return asyncio.get_running_loop().create_future()
+                return settle_gate.wait()
+            return srv.default_handle(req)
+
+        server = FakeServer(handler)
+        async with await Mare.from_transport(server) as mare:
+            session = await mare.start_session()
+            run_task = asyncio.create_task(session.run("slow"))
+            await asyncio.wait_for(wait_started.wait(), timeout=2.0)
+            run_task.cancel()
+            await asyncio.sleep(0.05)
+            # Must still be waiting for the cancel-settle agent.wait before raising.
+            self.assertFalse(run_task.done())
+            self.assertEqual(wait_calls, 2)
+            settle_gate.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(run_task, timeout=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

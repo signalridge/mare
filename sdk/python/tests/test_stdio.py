@@ -234,6 +234,65 @@ class LineLimitTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(closed_info[0].error, TransportClosedError)
             self.assertIn("exceeded 128 byte limit", str(closed_info[0].error))
 
+    async def test_relative_cwd_mare_bin_and_home_resolve_against_caller_cwd(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from mare_sdk._transport import resolve_mare_bin
+
+        self.assertEqual(resolve_mare_bin("mare"), "mare")
+
+        with tempfile.TemporaryDirectory(prefix="mare-rel-") as tmp:
+            root = Path(tmp)
+            bindir = root / "bin"
+            proj = root / "proj"
+            home = root / "home"
+            bindir.mkdir()
+            proj.mkdir()
+            home.mkdir()
+            script = bindir / "child.py"
+            script.write_text(
+                f"#!{sys.executable}\n"
+                "import json, os, sys\n"
+                "sys.stdout.write(json.dumps({'cwd': os.getcwd(), 'args': sys.argv[1:], 'home': os.environ.get('MARE_HOME')}) + '\\n')\n"
+                "sys.stdout.flush()\n",
+                encoding="utf-8",
+            )
+            if sys.platform != "win32":
+                script.chmod(0o755)
+
+            prev_cwd = os.getcwd()
+            prev_bin = os.environ.get("MARE_BIN")
+            os.chdir(root)
+            try:
+                for explicit_bin in ("./bin/child.py", None):
+                    if explicit_bin is None:
+                        os.environ["MARE_BIN"] = "./bin/child.py"
+                    lines: list[str] = []
+                    closed = asyncio.Event()
+                    transport = await StdioTransport.spawn(
+                        StdioLaunchOptions(
+                            mare_bin=explicit_bin,
+                            cwd="proj",
+                            home="home",
+                        )
+                    )
+                    transport.on_message(lines.append)
+                    transport.on_close(lambda _info: closed.set())
+                    await asyncio.wait_for(closed.wait(), timeout=5.0)
+                    await transport.close()
+                    info = json.loads(lines[0])
+                    self.assertEqual(Path(info["cwd"]).resolve(), proj.resolve())
+                    self.assertEqual(Path(info["home"]).resolve(), home.resolve())
+                    c_idx = info["args"].index("-C")
+                    self.assertEqual(Path(info["args"][c_idx + 1]).resolve(), proj.resolve())
+            finally:
+                os.chdir(prev_cwd)
+                if prev_bin is None:
+                    os.environ.pop("MARE_BIN", None)
+                else:
+                    os.environ["MARE_BIN"] = prev_bin
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -456,6 +456,36 @@ class StreamRoutingTests(unittest.IsolatedAsyncioTestCase):
                 ["turn/started#1", "item/started#2", "turn/completed#3"],
             )
 
+    async def test_events_and_turn_after_close_finish_immediately(self) -> None:
+        server = FakeServer()
+        async with await Mare.from_transport(server) as mare:
+            s = await mare.start_session()
+            await s.close()
+            # session.events() after session.close() finishes cleanly instead of hanging.
+            seen = [item async for item in s.events()]
+            self.assertEqual(seen, [])
+            # session.turn(id) after session.close() raises TransportClosedError immediately.
+            closed_turn = s.turn("turn-after-session-close")
+            with self.assertRaises(TransportClosedError):
+                async for _ in closed_turn:
+                    pass
+            with self.assertRaises(TransportClosedError):
+                await closed_turn.wait()
+
+        server2 = FakeServer()
+        mare2 = await Mare.from_transport(server2)
+        s2 = await mare2.start_session()
+        await mare2.close()
+        with self.assertRaises(TransportClosedError):
+            async for _ in s2.events():
+                pass
+        closed_turn2 = s2.turn("turn-after-client-close")
+        with self.assertRaises(TransportClosedError):
+            async for _ in closed_turn2:
+                pass
+        with self.assertRaises(TransportClosedError):
+            await closed_turn2.wait()
+
 
 if __name__ == "__main__":
     unittest.main()

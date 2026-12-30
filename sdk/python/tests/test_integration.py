@@ -158,6 +158,26 @@ class IntegrationP5aTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("hello from basic example", proc.stdout)
 
+    async def test_cancelled_run_settles_so_next_run_does_not_raise_busy(self) -> None:
+        turns = [{"text": "x" * 400, "delay_ms": 150} for _ in range(5)]
+        with faux_env(turns) as (mare_bin, home, cwd, env):
+            async with await mare_sdk.spawn(
+                mare_bin=mare_bin,
+                home=home,
+                cwd=cwd,
+                env=env,
+                model="faux/echo",
+                persist=False,
+                args=["--clean"],
+            ) as mare:
+                session = await mare.start_session(name="py-it-cancel-rerun")
+                with self.assertRaises(TimeoutError):
+                    async with asyncio.timeout(0.08):
+                        await session.run("slow-first")
+                # Immediately submit the next run without polling; must not hit BusyError.
+                second = await session.run("fast-second")
+                self.assertEqual(second["status"], "completed")
+
 
 if __name__ == "__main__":
     unittest.main()
