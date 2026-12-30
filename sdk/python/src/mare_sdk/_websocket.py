@@ -198,6 +198,11 @@ def _format_connect_error(
         invalid_status = getattr(ws_exceptions, "InvalidStatus", ())
         if invalid_status and isinstance(exc, invalid_status):
             status = _extract_http_status(exc)
+            if status is not None and 300 <= status < 400:
+                return TransportClosedError(
+                    f"WebSocket handshake to {sanitized_url} failed with HTTP {status} "
+                    "(redirects are not followed)"
+                )
             if status is not None:
                 return TransportClosedError(
                     f"WebSocket handshake to {sanitized_url} failed with HTTP {status}"
@@ -377,13 +382,20 @@ class WebSocketTransport:
                 }
                 if ssl is not None:
                     kwargs["ssl"] = ssl
+
+                # Refuse all redirects (same-origin and cross-origin) so auth tokens are
+                # never forwarded on 3xx responses (websockets 15.0.1 forwarded Authorization).
+                class _NoRedirectConnect(ws_client.connect):  # type: ignore[name-defined,misc]
+                    def process_redirect(self, exc: Exception) -> Exception:
+                        return exc
+
                 ws = await asyncio.wait_for(
-                    ws_client.connect(connect_url, **kwargs),
+                    _NoRedirectConnect(connect_url, **kwargs),
                     timeout=timeout_s,
                 )
         except asyncio.CancelledError:
             raise
-        except BaseException as exc:
+        except Exception as exc:
             raise _format_connect_error(
                 exc,
                 sanitized_url,

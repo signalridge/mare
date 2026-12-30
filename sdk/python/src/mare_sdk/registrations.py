@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import json
 import math
@@ -175,6 +176,53 @@ class RegistrationHost(Protocol):
 def _consume_task_exception(task: asyncio.Task[Any]) -> None:
     if not task.cancelled():
         task.exception()
+
+
+def _run_in_daemon_thread(
+    loop: asyncio.AbstractEventLoop,
+    fn: Callable[..., Any],
+    *args: Any,
+    thread_name: str = "mare-sdk-worker",
+) -> asyncio.Future[Any]:
+    """Run a sync callable on its own daemon thread with copied contextvars.
+
+    Converts StopIteration to RuntimeError so Python 3.11 futures never hang the caller.
+    """
+    ctx = contextvars.copy_context()
+    fut: asyncio.Future[Any] = loop.create_future()
+
+    def target() -> None:
+        try:
+            result = ctx.run(fn, *args)
+        except BaseException as exc:
+            err: BaseException = (
+                RuntimeError(f"StopIteration raised in sync handler: {exc}")
+                if isinstance(exc, StopIteration)
+                else exc
+            )
+
+            def set_exc() -> None:
+                if not fut.done():
+                    fut.set_exception(err)
+
+            try:
+                loop.call_soon_threadsafe(set_exc)
+            except RuntimeError:
+                pass
+        else:
+
+            def set_res() -> None:
+                if not fut.done():
+                    fut.set_result(result)
+
+            try:
+                loop.call_soon_threadsafe(set_res)
+            except RuntimeError:
+                pass
+
+    thread = threading.Thread(target=target, name=thread_name, daemon=True)
+    thread.start()
+    return fut
 
 
 def _validate_positive_timeout_ms(timeout_ms: int | float | None) -> int | None:
@@ -720,19 +768,24 @@ class RegistrationRegistry:
                 if progress_sent >= spec.max_progress_updates:
                     return
                 progress_sent += 1
+            # Encode/snapshot immediately on the caller thread so subsequent mutations
+            # to `partial` do not alter the update sent on the event loop.
+            try:
+                payload = _check_json_utf8(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "callback.update",
+                        "params": {"id": req_id, "partial": partial},
+                    }
+                )
+            except (TypeError, ValueError, UnicodeEncodeError):
+                return
 
             def send_update() -> None:
                 with lock:
                     if ended or sig.thread_event.is_set() or self._connection.is_closed:
                         return
-                try:
-                    self._connection.notify(
-                        "callback.update",
-                        {"id": req_id, "partial": partial},
-                    )
-                except UsageError:
-                    # Drop unencodable progress payload rather than breaking the tool call.
-                    pass
+                self._connection.notify_raw(payload)
 
             if threading.current_thread() is self._loop_thread:
                 send_update()
@@ -782,7 +835,9 @@ class RegistrationRegistry:
         async def run_execute() -> Any:
             if inspect.iscoroutinefunction(spec.execute):
                 return await spec.execute(tool_args, exec_ctx)
-            outcome = await self._loop.run_in_executor(None, spec.execute, tool_args, exec_ctx)
+            outcome = await _run_in_daemon_thread(
+                self._loop, spec.execute, tool_args, exec_ctx, thread_name="mare-sdk-tool"
+            )
             if inspect.isawaitable(outcome):
                 return await outcome
             return outcome

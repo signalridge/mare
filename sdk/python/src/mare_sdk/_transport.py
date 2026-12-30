@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import signal
+import subprocess
 import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from .errors import TransportClosedError
 
@@ -198,15 +200,23 @@ class StdioTransport:
         executable = _locate_executable(command, env)
         child_cwd = os.path.abspath(opts.cwd) if opts.cwd is not None else None
 
+        spawn_kwargs: dict[str, Any] = {
+            "stdin": asyncio.subprocess.PIPE,
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.PIPE,
+            "cwd": child_cwd,
+            "env": env,
+        }
+        if sys.platform == "win32":
+            spawn_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            spawn_kwargs["start_new_session"] = True
+
         try:
             proc = await asyncio.create_subprocess_exec(
                 executable,
                 *args,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=child_cwd,
-                env=env,
+                **spawn_kwargs,
             )
         except OSError as exc:
             detail = exc.strerror or type(exc).__name__
@@ -482,20 +492,34 @@ class StdioTransport:
         except TimeoutError:
             return self._proc.returncode is not None
 
+    def _signal_process_tree(self, sig: int) -> None:
+        if self._proc.returncode is not None:
+            return
+        pid = self._proc.pid
+        if sys.platform != "win32" and pid is not None:
+            try:
+                os.killpg(pid, sig)
+                return
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                pass
+        try:
+            if sig == signal.SIGTERM:
+                self._proc.terminate()
+            else:
+                self._proc.kill()
+        except ProcessLookupError:
+            pass
+
     async def _run_close_ladder(self) -> None:
         self._close_stdin()
         if not await self._wait_exit(self._shutdown_timeout_s):
             if sys.platform != "win32" and self._proc.returncode is None:
-                try:
-                    self._proc.terminate()
-                except ProcessLookupError:
-                    pass
+                self._signal_process_tree(signal.SIGTERM)
                 await self._wait_exit(self._kill_timeout_s)
             if self._proc.returncode is None:
-                try:
-                    self._proc.kill()
-                except ProcessLookupError:
-                    pass
+                self._signal_process_tree(signal.SIGKILL)
                 await self._wait_exit(self._kill_timeout_s)
 
         # Ensure reader tasks and exit waiter finish so no pending task leaks at loop end.

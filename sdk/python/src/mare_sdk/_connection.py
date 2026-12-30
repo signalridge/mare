@@ -206,6 +206,12 @@ class JsonRpcConnection:
         )
         self._send_raw_line(payload)
 
+    def notify_raw(self, payload: str) -> None:
+        """Send an already-encoded best-effort JSON-RPC notification frame."""
+        if self._closed:
+            return
+        self._send_raw_line(payload)
+
     def on(self, method: str, handler: NotificationHandler) -> Callable[[], None]:
         """Subscribe to incoming notifications for `method`; returns an unsubscribe function."""
         handlers = self._notification_handlers.setdefault(method, [])

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import ssl as ssl_mod
+import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal, overload
@@ -66,6 +67,7 @@ from ._websocket import (
 from .errors import (
     IncompatibleServerError,
     MareRpcError,
+    TransportClosedError,
     UnsupportedError,
     UsageError,
     attach_request_id,
@@ -314,6 +316,7 @@ class Mare:
         ui: UiHandlers | None = None,
     ) -> Mare:
         """Connect to a running `mare --web` WebSocket RPC endpoint (`mare-sdk[ws]`)."""
+        deadline = time.monotonic() + (float(connect_timeout_ms) / 1000.0)
         transport = await WebSocketTransport.connect(
             url=url,
             token=token,
@@ -328,17 +331,32 @@ class Mare:
             proxy=proxy,
             ssl=ssl,
         )
-        return await cls.from_transport(
-            transport,
-            events=events,
-            client_info=client_info,
-            callback_timeout_ms=callback_timeout_ms,
-            approval_timeout_ms=approval_timeout_ms,
-            shutdown_timeout_ms=shutdown_timeout_ms,
-            on_approval=on_approval,
-            on_elicitation=on_elicitation,
-            ui=ui,
-        )
+        remaining_s = deadline - time.monotonic()
+        if remaining_s <= 0:
+            await transport.close()
+            raise TransportClosedError(
+                f"WebSocket handshake to {transport} timed out after {int(connect_timeout_ms)}ms"
+            )
+        try:
+            return await asyncio.wait_for(
+                cls.from_transport(
+                    transport,
+                    events=events,
+                    client_info=client_info,
+                    callback_timeout_ms=callback_timeout_ms,
+                    approval_timeout_ms=approval_timeout_ms,
+                    shutdown_timeout_ms=shutdown_timeout_ms,
+                    on_approval=on_approval,
+                    on_elicitation=on_elicitation,
+                    ui=ui,
+                ),
+                timeout=remaining_s,
+            )
+        except TimeoutError:
+            await transport.close()
+            raise TransportClosedError(
+                f"WebSocket handshake to {transport} timed out after {int(connect_timeout_ms)}ms"
+            ) from None
 
     @classmethod
     async def from_transport(

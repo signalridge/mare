@@ -1,5 +1,10 @@
 """Synchronous facade driving the asyncio `mare_sdk` client on a private event-loop thread.
 
+Sync approval, elicitation, UI, hook, and tool handlers run on their own daemon threads so
+they never stall the event loop (for example, `input()` in an approval handler lets other
+threads call the client, keeps WebSocket keepalives running, and allows re-entrant calls
+like `session.set_permission()`).
+
 WARNING: A `mare_sdk.sync.Mare` client owns a background thread, pipes or a WebSocket,
 and (for `spawn`) a child process handle. Do not share a live client across `os.fork()`
 or `multiprocessing` with the `"fork"` start method; create a client inside each worker
@@ -8,15 +13,12 @@ process or use `"spawn"`.
 
 from __future__ import annotations
 
-import asyncio
 import atexit
-import concurrent.futures
 import ssl as ssl_mod
 import threading
-import time
 import weakref
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
-from typing import Any, Literal, TypeVar
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, Literal
 
 from ._connection import NotificationHandler
 from ._events import EventsFilter
@@ -33,6 +35,15 @@ from ._protocol_gen import (
     SessionListParams,
     SessionListResult,
     SessionUnarchiveResult,
+)
+from ._sync_loop import (
+    _CLOSE_JOIN_TIMEOUT_S,
+    LoopThread,
+    SyncAsyncIterator,
+    call_sync,
+    ensure_no_running_loop,
+    wrap_sync_handler,
+    wrap_ui_handlers,
 )
 from ._transport import DEFAULT_KILL_TIMEOUT_MS, DEFAULT_SHUTDOWN_TIMEOUT_MS, Transport
 from ._websocket import (
@@ -66,10 +77,6 @@ from .session import Session as AsyncSession
 from .turn import SessionEvent, TurnEvent
 from .turn import TurnHandle as AsyncTurnHandle
 
-_T = TypeVar("_T")
-_INTERRUPT_POLL_S = 0.05
-_INTERRUPT_SETTLE_TIMEOUT_S = 2.5
-_CLOSE_JOIN_TIMEOUT_S = 5.0
 _UNSET: Any = object()
 
 _LIVE_CLIENTS: weakref.WeakSet[Mare] = weakref.WeakSet()
@@ -89,230 +96,10 @@ def _close_live_clients_at_exit() -> None:
 atexit.register(_close_live_clients_at_exit)
 
 
-class _LoopThread:
-    """Private daemon thread running a dedicated asyncio event loop."""
-
-    def __init__(self) -> None:
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._ready = threading.Event()
-        self._stopped = threading.Event()
-        self._lock = threading.Lock()
-        self._closed = False
-        self._thread = threading.Thread(
-            target=self._main,
-            name="mare-sdk-loop",
-            daemon=True,
-        )
-        self._thread.start()
-        self._ready.wait(timeout=5.0)
-        if self._loop is None:
-            raise RuntimeError("failed to start mare_sdk.sync event-loop thread")
-
-    def _main(self) -> None:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        self._loop = loop
-        self._ready.set()
-        try:
-            loop.run_forever()
-        finally:
-            try:
-                pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
-                for task in pending:
-                    task.cancel()
-                if pending:
-                    loop.run_until_complete(asyncio.wait(pending, timeout=0.5))
-                loop.run_until_complete(loop.shutdown_asyncgens())
-                loop.run_until_complete(loop.shutdown_default_executor())
-            except Exception:
-                pass
-            finally:
-                asyncio.set_event_loop(None)
-                loop.close()
-                self._stopped.set()
-
-    def _check_caller_thread(self) -> None:
-        if threading.current_thread() is self._thread:
-            raise UsageError(
-                "cannot call mare_sdk.sync from inside a callback running on the SDK "
-                "event-loop thread; use the async Mare client or run the call in another thread"
-            )
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        raise UsageError(
-            "mare_sdk.sync cannot be called from inside a running asyncio event loop; "
-            "use the async mare_sdk API instead"
-        )
-
-    def run(self, coro: Any, *, timeout: float | None = None) -> Any:
-        try:
-            self._check_caller_thread()
-        except BaseException:
-            coro.close()
-            raise
-        with self._lock:
-            loop = self._loop
-            if self._closed or loop is None or loop.is_closed():
-                coro.close()
-                raise UsageError("mare_sdk.sync client is closed")
-            task_holder: list[asyncio.Task[Any] | None] = [None]
-            done_fut: concurrent.futures.Future[Any] = concurrent.futures.Future()
-
-            def start() -> None:
-                if done_fut.cancelled():
-                    coro.close()
-                    return
-                task = loop.create_task(coro)
-                task_holder[0] = task
-
-                def on_done(finished: asyncio.Task[Any]) -> None:
-                    if done_fut.done():
-                        return
-                    if finished.cancelled():
-                        done_fut.cancel()
-                        return
-                    exc = finished.exception()
-                    if exc is not None:
-                        done_fut.set_exception(exc)
-                    else:
-                        done_fut.set_result(finished.result())
-
-                task.add_done_callback(on_done)
-
-            loop.call_soon_threadsafe(start)
-
-        deadline = None if timeout is None else (time.monotonic() + timeout)
-        try:
-            while True:
-                wait_slice = _INTERRUPT_POLL_S
-                if deadline is not None:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        self._cancel_and_settle(loop, task_holder, done_fut)
-                        raise TimeoutError("mare_sdk.sync operation timed out")
-                    wait_slice = min(wait_slice, remaining)
-                try:
-                    return done_fut.result(timeout=wait_slice)
-                except concurrent.futures.TimeoutError:
-                    continue
-        except KeyboardInterrupt:
-            self._cancel_and_settle(loop, task_holder, done_fut)
-            raise
-
-    @staticmethod
-    def _cancel_and_settle(
-        loop: asyncio.AbstractEventLoop,
-        task_holder: list[asyncio.Task[Any] | None],
-        done_fut: concurrent.futures.Future[Any],
-    ) -> None:
-        def cancel_task() -> None:
-            task = task_holder[0]
-            if task is not None and not task.done():
-                task.cancel()
-            elif not done_fut.done():
-                done_fut.cancel()
-
-        try:
-            if not loop.is_closed():
-                loop.call_soon_threadsafe(cancel_task)
-        except RuntimeError:
-            return
-        try:
-            done_fut.result(timeout=_INTERRUPT_SETTLE_TIMEOUT_S)
-        except (
-            concurrent.futures.TimeoutError,
-            concurrent.futures.CancelledError,
-            asyncio.CancelledError,
-            Exception,
-        ):
-            pass
-
-    def stop(self) -> None:
-        with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            loop = self._loop
-        if loop is None:
-            return
-        if threading.current_thread() is self._thread:
-            loop.call_soon(loop.stop)
-            return
-        try:
-            if not loop.is_closed():
-                loop.call_soon_threadsafe(loop.stop)
-        except RuntimeError:
-            pass
-        self._thread.join(timeout=_CLOSE_JOIN_TIMEOUT_S)
-
-
-class _SyncAsyncIterator(Iterator[_T]):
-    """Synchronous iterator wrapper over an async iterator with early-close cleanup."""
-
-    def __init__(self, loop_thread: _LoopThread, aiter: AsyncIterator[_T]) -> None:
-        self._loop = loop_thread
-        self._aiter = aiter
-        self._closed = False
-
-    def __iter__(self) -> _SyncAsyncIterator[_T]:
-        return self
-
-    def __next__(self) -> _T:
-        if self._closed:
-            raise StopIteration
-        try:
-            return self._loop.run(self._aiter.__anext__())  # type: ignore[no-any-return]
-        except StopAsyncIteration:
-            self._closed = True
-            raise StopIteration from None
-        except BaseException:
-            self.close()
-            raise
-
-    def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        aclose = getattr(self._aiter, "aclose", None)
-        if aclose is None:
-            return
-        try:
-            self._loop.run(aclose(), timeout=1.0)
-        except (UsageError, TimeoutError, Exception):
-            pass
-
-    def __enter__(self) -> _SyncAsyncIterator[_T]:
-        return self
-
-    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        del exc_type, exc, tb
-        self.close()
-
-    def __del__(self) -> None:
-        # Best-effort detach if caller stopped iterating early without calling close().
-        if self._closed:
-            return
-        try:
-            loop = self._loop._loop
-            if loop is not None and not loop.is_closed():
-                aclose = getattr(self._aiter, "aclose", None)
-                if aclose is not None:
-
-                    def schedule() -> None:
-                        task = loop.create_task(aclose())
-                        task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
-
-                    loop.call_soon_threadsafe(schedule)
-        except Exception:
-            pass
-
-
 class Registration:
     """Synchronous handle for a host tool or hook registration."""
 
-    def __init__(self, loop_thread: _LoopThread, inner: AsyncRegistration) -> None:
+    def __init__(self, loop_thread: LoopThread, inner: AsyncRegistration) -> None:
         self._loop = loop_thread
         self._inner = inner
 
@@ -334,7 +121,7 @@ class Registration:
 class TurnHandle:
     """Synchronous single-reader iterable and control handle for one turn."""
 
-    def __init__(self, loop_thread: _LoopThread, inner: AsyncTurnHandle) -> None:
+    def __init__(self, loop_thread: LoopThread, inner: AsyncTurnHandle) -> None:
         self._loop = loop_thread
         self._inner = inner
 
@@ -395,15 +182,15 @@ class TurnHandle:
     def wait(self, *, timeout_ms: int | None = None) -> AgentWaitResult:
         return self._loop.run(self._inner.wait(timeout_ms=timeout_ms))  # type: ignore[no-any-return]
 
-    def __iter__(self) -> _SyncAsyncIterator[TurnEvent]:
-        aiter = self._loop.run(_call_sync(self._inner.__aiter__))
-        return _SyncAsyncIterator(self._loop, aiter)
+    def __iter__(self) -> SyncAsyncIterator[TurnEvent]:
+        aiter = self._loop.run(call_sync(self._inner.__aiter__))
+        return SyncAsyncIterator(self._loop, aiter)
 
 
 class Session:
     """Synchronous wrapper for a live mare session."""
 
-    def __init__(self, loop_thread: _LoopThread, inner: AsyncSession) -> None:
+    def __init__(self, loop_thread: LoopThread, inner: AsyncSession) -> None:
         self._loop = loop_thread
         self._inner = inner
 
@@ -424,14 +211,16 @@ class Session:
         return self._inner.is_closed
 
     def on_approval(self, handler: ApprovalHandler | None) -> None:
-        self._loop.run(_call_sync(lambda: self._inner.on_approval(handler)))
+        wrapped = wrap_sync_handler(handler)
+        self._loop.run(call_sync(lambda: self._inner.on_approval(wrapped)))
 
     def turn(self, turn_id: str, *, max_buffer: int | None = None) -> TurnHandle:
-        return TurnHandle(self._loop, self._inner.turn(turn_id, max_buffer=max_buffer))
+        inner = self._loop.run(call_sync(lambda: self._inner.turn(turn_id, max_buffer=max_buffer)))
+        return TurnHandle(self._loop, inner)
 
-    def events(self, *, max_buffer: int | None = None) -> _SyncAsyncIterator[SessionEvent]:
-        aiter = self._loop.run(_call_sync(lambda: self._inner.events(max_buffer=max_buffer)))
-        return _SyncAsyncIterator(self._loop, aiter)
+    def events(self, *, max_buffer: int | None = None) -> SyncAsyncIterator[SessionEvent]:
+        aiter = self._loop.run(call_sync(lambda: self._inner.events(max_buffer=max_buffer)))
+        return SyncAsyncIterator(self._loop, aiter)
 
     def run(
         self,
@@ -562,10 +351,12 @@ class Session:
         prepend: bool | None = None,
         timeout_ms: int | float | None = None,
     ) -> Registration:
+        wrapped = wrap_sync_handler(handler)
+        assert wrapped is not None
         reg = self._loop.run(
             self._inner.hook(
                 event,
-                handler,
+                wrapped,
                 prepend=prepend,
                 timeout_ms=timeout_ms,
             )
@@ -579,7 +370,7 @@ class Session:
 class Mare:
     """Synchronous client facade driving the async `mare_sdk.Mare` on a private loop thread."""
 
-    def __init__(self, loop_thread: _LoopThread, inner: AsyncMare) -> None:
+    def __init__(self, loop_thread: LoopThread, inner: AsyncMare) -> None:
         self._loop = loop_thread
         self._inner = inner
         self._close_lock = threading.Lock()
@@ -613,8 +404,8 @@ class Mare:
         ui: UiHandlers | None = None,
     ) -> Mare:
         """Spawn `mare --rpc` over stdio and return a synchronous `Mare` client."""
-        _ensure_no_running_loop()
-        loop_thread = _LoopThread()
+        ensure_no_running_loop()
+        loop_thread = LoopThread()
         try:
             inner = loop_thread.run(
                 AsyncMare.spawn(
@@ -635,9 +426,9 @@ class Mare:
                     approval_timeout_ms=approval_timeout_ms,
                     shutdown_timeout_ms=shutdown_timeout_ms,
                     kill_timeout_ms=kill_timeout_ms,
-                    on_approval=on_approval,
-                    on_elicitation=on_elicitation,
-                    ui=ui,
+                    on_approval=wrap_sync_handler(on_approval),
+                    on_elicitation=wrap_sync_handler(on_elicitation),
+                    ui=wrap_ui_handlers(ui),
                 )
             )
             return cls(loop_thread, inner)
@@ -670,8 +461,8 @@ class Mare:
         ui: UiHandlers | None = None,
     ) -> Mare:
         """Connect to `mare --web` over WebSocket (`mare-sdk[ws]`) synchronously."""
-        _ensure_no_running_loop()
-        loop_thread = _LoopThread()
+        ensure_no_running_loop()
+        loop_thread = LoopThread()
         try:
             inner = loop_thread.run(
                 AsyncMare.connect(
@@ -691,9 +482,9 @@ class Mare:
                     callback_timeout_ms=callback_timeout_ms,
                     approval_timeout_ms=approval_timeout_ms,
                     shutdown_timeout_ms=shutdown_timeout_ms,
-                    on_approval=on_approval,
-                    on_elicitation=on_elicitation,
-                    ui=ui,
+                    on_approval=wrap_sync_handler(on_approval),
+                    on_elicitation=wrap_sync_handler(on_elicitation),
+                    ui=wrap_ui_handlers(ui),
                 )
             )
             return cls(loop_thread, inner)
@@ -720,8 +511,8 @@ class Mare:
         Prefer passing a zero-arg `transport_factory` callable so the transport is
         constructed on the private event-loop thread.
         """
-        _ensure_no_running_loop()
-        loop_thread = _LoopThread()
+        ensure_no_running_loop()
+        loop_thread = LoopThread()
         try:
 
             async def init() -> AsyncMare:
@@ -733,9 +524,9 @@ class Mare:
                     callback_timeout_ms=callback_timeout_ms,
                     approval_timeout_ms=approval_timeout_ms,
                     shutdown_timeout_ms=shutdown_timeout_ms,
-                    on_approval=on_approval,
-                    on_elicitation=on_elicitation,
-                    ui=ui,
+                    on_approval=wrap_sync_handler(on_approval),
+                    on_elicitation=wrap_sync_handler(on_elicitation),
+                    ui=wrap_ui_handlers(ui),
                 )
 
             inner = loop_thread.run(init())
@@ -771,23 +562,23 @@ class Mare:
         return self._loop.run(self._inner.call(method, params))
 
     def on(self, method: str, handler: NotificationHandler) -> Callable[[], None]:
-        off = self._loop.run(_call_sync(lambda: self._inner.on(method, handler)))
+        off = self._loop.run(call_sync(lambda: self._inner.on(method, handler)))
 
         def unsubscribe() -> None:
             try:
-                self._loop.run(_call_sync(off))
+                self._loop.run(call_sync(off))
             except UsageError:
                 pass
 
         return unsubscribe
 
     def on_approval(self, handler: ApprovalHandler | None) -> None:
-        self._loop._check_caller_thread()
-        self._loop.run(_call_sync(lambda: self._inner.on_approval(handler)))
+        wrapped = wrap_sync_handler(handler)
+        self._loop.run(call_sync(lambda: self._inner.on_approval(wrapped)))
 
     def on_elicitation(self, handler: ElicitationHandler | None) -> None:
-        self._loop._check_caller_thread()
-        self._loop.run(_call_sync(lambda: self._inner.on_elicitation(handler)))
+        wrapped = wrap_sync_handler(handler)
+        self._loop.run(call_sync(lambda: self._inner.on_elicitation(wrapped)))
 
     def ui(
         self,
@@ -799,16 +590,21 @@ class Mare:
         editor: UiHandler | None = _UNSET,
         questions: UiHandler | None = _UNSET,
     ) -> None:
-        self._loop._check_caller_thread()
+        wrapped_handlers = wrap_ui_handlers(handlers)
+        w_select = _UNSET if select is _UNSET else wrap_sync_handler(select)
+        w_input = _UNSET if input is _UNSET else wrap_sync_handler(input)
+        w_confirm = _UNSET if confirm is _UNSET else wrap_sync_handler(confirm)
+        w_editor = _UNSET if editor is _UNSET else wrap_sync_handler(editor)
+        w_questions = _UNSET if questions is _UNSET else wrap_sync_handler(questions)
         self._loop.run(
-            _call_sync(
+            call_sync(
                 lambda: self._inner.ui(
-                    handlers,
-                    select=select,
-                    input=input,
-                    confirm=confirm,
-                    editor=editor,
-                    questions=questions,
+                    wrapped_handlers,
+                    select=w_select,
+                    input=w_input,
+                    confirm=w_confirm,
+                    editor=w_editor,
+                    questions=w_questions,
                 )
             )
         )
@@ -860,10 +656,12 @@ class Mare:
         timeout_ms: int | float | None = None,
         session: Session | None = None,
     ) -> Registration:
+        wrapped = wrap_sync_handler(handler)
+        assert wrapped is not None
         reg = self._loop.run(
             self._inner.hook(
                 event,
-                handler,
+                wrapped,
                 prepend=prepend,
                 timeout_ms=timeout_ms,
                 session=session._inner if session is not None else None,
@@ -884,7 +682,7 @@ class Mare:
                 cwd=cwd,
                 name=name,
                 request_id=request_id,
-                on_approval=on_approval,
+                on_approval=wrap_sync_handler(on_approval),
             )
         )
         return Session(self._loop, session)
@@ -896,7 +694,7 @@ class Mare:
         on_approval: ApprovalHandler | None = None,
     ) -> Session:
         session = self._loop.run(
-            self._inner.resume_session(session_id, on_approval=on_approval)
+            self._inner.resume_session(session_id, on_approval=wrap_sync_handler(on_approval))
         )
         return Session(self._loop, session)
 
@@ -915,7 +713,7 @@ class Mare:
                 before_item_id=before_item_id,
                 name=name,
                 request_id=request_id,
-                on_approval=on_approval,
+                on_approval=wrap_sync_handler(on_approval),
             )
         )
         return Session(self._loop, session)
@@ -944,28 +742,13 @@ class Mare:
         with _LIVE_LOCK:
             _LIVE_CLIENTS.discard(self)
         try:
-            if threading.current_thread() is not self._loop._thread:
+            if threading.current_thread() is not self._loop.thread:
                 try:
                     self._loop.run(self._inner.close(), timeout=_CLOSE_JOIN_TIMEOUT_S)
                 except (UsageError, TimeoutError, Exception):
                     pass
         finally:
             self._loop.stop()
-
-
-def _ensure_no_running_loop() -> None:
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return
-    raise UsageError(
-        "mare_sdk.sync cannot be called from inside a running asyncio event loop; "
-        "use the async mare_sdk API instead"
-    )
-
-
-async def _call_sync(fn: Callable[[], _T]) -> _T:
-    return fn()
 
 
 spawn = Mare.spawn

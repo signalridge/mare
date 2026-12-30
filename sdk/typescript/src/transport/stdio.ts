@@ -149,6 +149,9 @@ export class StdioTransport implements Transport {
       cwd: childCwd,
       env,
       windowsHide: true,
+      // Keep mare in its own process group on POSIX so terminal Ctrl+C lets a host
+      // handling SIGINT cancel the turn instead of killing mare.
+      detached: process.platform !== "win32",
     });
 
     this.child.stdin.on("error", () => {
@@ -356,6 +359,23 @@ export class StdioTransport implements Transport {
     });
   }
 
+  private signalProcessTree(sig: NodeJS.Signals): void {
+    if (this.exited) return;
+    if (process.platform !== "win32" && this.child.pid !== undefined) {
+      try {
+        process.kill(-this.child.pid, sig);
+        return;
+      } catch {
+        // Fall through to signalling the direct child if group kill fails.
+      }
+    }
+    try {
+      this.child.kill(sig);
+    } catch {
+      // Process may have exited between the check and signal.
+    }
+  }
+
   private async runCloseLadder(): Promise<void> {
     if (!this.exited) {
       this.stdinClosed = true;
@@ -366,21 +386,13 @@ export class StdioTransport implements Transport {
         return;
       }
       if (process.platform !== "win32" && !this.exited) {
-        try {
-          this.child.kill("SIGTERM");
-        } catch {
-          // Process may have exited between the check and signal.
-        }
+        this.signalProcessTree("SIGTERM");
         if (await this.waitForExit(this.killTimeoutMs)) {
           return;
         }
       }
       if (!this.exited) {
-        try {
-          this.child.kill("SIGKILL");
-        } catch {
-          // Process may have exited between the check and signal.
-        }
+        this.signalProcessTree("SIGKILL");
         await this.waitForExit(this.killTimeoutMs);
       }
     }
