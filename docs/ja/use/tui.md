@@ -80,7 +80,7 @@ mare.setup { editor = "nvim" }
 | コンテキスト | `/init`、`/memory`、`/context`、`/add-dir` |
 | 安全性 | `/permission` (`/permissions`)、`/yolo`、`/approval` |
 | 確認 | `/status`、`/usage`、`/diff`、`/jobs`、`/mcp`、`/doctor`、`/config`、`/debug` |
-| インターフェース | `/theme`、`/statusline`、`/hotkeys`、`/terminal-setup`、`/show-reasoning`、`/notifications` |
+| インターフェース | `/theme`、`/language`、`/statusline`、`/hotkeys`、`/terminal-setup`、`/show-reasoning`、`/notifications` |
 | その他 | `/btw`、`/reload`、`/plugins`、`/exit` (`/quit`) |
 
 コマンド一覧はどのプラグインが有効かによって変わります。お使いの環境での正確な一覧は `/help` で確認してください。完全なリファレンスは [スラッシュコマンド](../reference/slash-commands.md) にあります。
@@ -184,7 +184,7 @@ mare.plugin("file-ref", { max_bytes = 200 * 1024 })
 
 ## 数式
 
-回答中の `$…$` と `$$…$$` は Unicode で表示されます。`$\alpha^2 + \frac{a}{b}$` は α² + a/b となり、`$$…$$` は字下げした独立の行になります。ギリシャ文字、演算子、矢印、上付きと下付き、`\frac`、`\sqrt`、`\mathbb`、`\mathcal`、`\mathbf`、`\text`、`\left`/`\right` に対応しています。それ以外を含む数式や 4096 バイトを超える数式は、ソースをコードのスタイルで表示します。`$5$`、`$PATH$`、`$x$y` のように数式ではないドル記号はそのまま残ります。
+回答中の `$…$` または `\(…\)` で囲んだ TeX は Unicode で表示されます。`$\alpha^2 + \frac{a}{b}$` は α² + a/b となります。別行の数式 `$$…$$` と `\[…\]` は字下げした独立の行になります。同じ行にほかの文字がなく、途中に空行がないことが条件です。ギリシャ文字、演算子、矢印、上付きと下付き、`\frac`、`\sqrt`、`\mathbb`、`\mathcal`、`\mathbf`、`\text`、`\left`/`\right` に対応しています。それ以外を含む数式や 4096 バイトを超える数式は、ソースをコードのスタイルで表示します。`$5$`、`$PATH$`、`$x$y`、文中の `$$` のように数式ではないドル記号はそのまま残ります。
 
 `/copy` とトランスクリプトビューの `y` は TeX のソースをコピーし、マウスの選択は画面に見えている内容をコピーします。無効にするには [`mare.setup`](../configure/ui.md#その他の外観オプション) で `markdown = { math = false }` を指定します。
 

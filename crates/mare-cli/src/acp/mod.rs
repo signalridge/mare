@@ -10,8 +10,10 @@ mod error;
 mod fork;
 mod helpers;
 mod initialize;
+mod outcome;
 mod replay;
 mod session_info;
+mod startup;
 mod sync;
 mod turns;
 mod wire;
@@ -57,10 +59,12 @@ use helpers::{
     list_sessions, resolve_available_command, resolve_cwd, same_directory, translate_mcp_servers,
 };
 use mare_shared::wire_projection::WireProjector;
+use outcome::map_turn_result;
+use startup::{check_started_host, require_ready};
 use sync::ConfigSync;
 use turns::{
-    AcpSessionAliases, ForwarderTarget, PROMPT_DRAIN_TIMEOUT, SessionForwarders, TurnCancels, map_turn_result,
-    wait_for_queued_input, wait_for_started_turn,
+    AcpSessionAliases, ForwarderTarget, PROMPT_DRAIN_TIMEOUT, SessionForwarders, TurnCancels, wait_for_queued_input,
+    wait_for_started_turn,
 };
 use wire::{send_reply, send_update};
 
@@ -683,42 +687,6 @@ fn session_host_options(
         args,
         no_user_plugins: base_opts.no_user_plugins,
     }
-}
-
-/// The startup checks every ACP session host passes before the client gets its id: config
-/// errors and warnings, headless trust settling, and (for a host opened from `resumed`'s file)
-/// the session plugin's resume error. The caller disposes of the host on error.
-async fn check_started_host(host: &Arc<Host>, strict_config: bool, resumed: Option<&str>) -> Result<(), AcpErr> {
-    if strict_config {
-        if let Some(msg) = crate::strict_startup_error(host).await {
-            return Err(AcpErr::InvalidParams(msg).with_projector(host));
-        }
-    } else {
-        if let Err(msg) = crate::report_config_warnings(host, false).await {
-            return Err(AcpErr::InvalidParams(msg).with_projector(host));
-        }
-        if let Some(msg) = host.config_error() {
-            return Err(AcpErr::Internal(msg).with_projector(host));
-        }
-        crate::report_plugin_warnings(host);
-    }
-    if let Err(e) = crate::settle_headless_trust(host).await {
-        return Err(AcpErr::Internal(format!("{e:#}")).with_projector(host));
-    }
-    if strict_config && let Some(msg) = crate::strict_startup_error(host).await {
-        return Err(AcpErr::InvalidParams(msg).with_projector(host));
-    }
-    if let Some(session_id) = resumed
-        && let Some((err, code)) = crate::headless::resume_error_details(host).await
-    {
-        let err = if code.as_deref() == Some("busy") {
-            AcpErr::SessionBusy { session_id: session_id.to_string(), reason: "locked", message: err }
-        } else {
-            AcpErr::InvalidParams(err)
-        };
-        return Err(err.with_projector(host));
-    }
-    Ok(())
 }
 
 fn map_additional_directories_error(err: anyhow::Error) -> AcpErr {

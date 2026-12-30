@@ -168,7 +168,7 @@ mare.plugin("statusline", { command = "~/bin/statusline.sh", command_timeout_ms 
 
 ## 语言
 
-mare 跟随系统语言：`LC_ALL`、`LC_MESSAGES`、`LANG` 中设置了的第一个。内置英语、简体中文（`zh-CN`）和日语（`ja`）；其他语言显示英语。要自行选择，请在 `/config` 或 `init.lua` 中设置 `locale` 选项：
+mare 跟随系统语言：`LC_ALL`、`LC_MESSAGES`、`LANG` 中设置了的第一个。内置英语、简体中文（`zh-CN`）和日语（`ja`）；其他语言显示英语。要自行选择，请运行 `/language`：在列表中移动时会立即以该语言显示，Enter 将其保存到 `state.json`，Esc 恢复之前的语言。`/language ja` 直接设置，`/language auto` 重新跟随系统。同一设置也是 `locale` 选项，可以在 `/config` 或 `init.lua` 中设置；下次启动时 `init.lua` 优先于已保存的选择：
 
 ```lua
 mare.o.locale = "ja"   -- "auto"（默认）、"en"、"zh-CN"、"ja"
@@ -177,6 +177,8 @@ mare.o.locale = "ja"   -- "auto"（默认）、"en"、"zh-CN"、"ja"
 `MARE_LOCALE=ja mare` 只对这一次运行生效。在 Windows 上，以及没有设置这些变量的环境中，请设置 `locale`。
 
 目前已翻译的有项目信任提示、审批提示和桌面通知；界面的其余部分是英语。语言不会改变模型看到的内容、命令名和选项名、日志，以及 `--json` 和 RPC 输出。模型用你书写的语言回答。
+
+在 `mare acp` 中，每个会话有自己的语言：切换只作用于该会话，其他会话在下次启动时使用已保存的选择。插件可以添加更多语言，参见[编写插件](../extend/writing-a-plugin.md#翻译插件的文本)。
 
 ## 其他外观选项
 
@@ -189,7 +191,7 @@ mare.o.locale = "ja"   -- "auto"（默认）、"en"、"zh-CN"、"ja"
 | `spinner` | 字形列表，或 `{ frames = {...}, still = "•" }` | 旋转指示器的字形。 |
 | `ui.working` | `{ glyph, label, elapsed, tokens, interrupt_hint, sep, tools, interval_ms, text_throttle_ms, frames, glyphs, verbs }` | 工作状态行细粒度外观（默认 `{ glyph = "ember", label = "glint", elapsed = "auto", tokens = true, interrupt_hint = true, sep = "dot", tools = "still", text_throttle_ms = 250 }`）。 |
 | `ui.tool_call`、`ui.stopping` | `{ spinner = "braille" }` / `{ spinner = true }` | 工具调用与停止阶段的旋转指示器（设为 `false` 时显示静态圆点）。 |
-| `markdown` | `{ glyphs = {...}, code_line_numbers = false, math = true }` | Markdown 渲染（当 `icons = "nerd"` 时，围栏代码块标题自动附带语言图标）。`math` 把 [`$…$` 和 `$$…$$`](../use/tui.md#数学公式) 显示为 Unicode；设为 `false` 则以代码样式显示源码。 |
+| `markdown` | `{ glyphs = {...}, code_line_numbers = false, math = true }` | Markdown 渲染（当 `icons = "nerd"` 时，围栏代码块标题自动附带语言图标）。`math` 把 [TeX 公式](../use/tui.md#数学公式)显示为 Unicode；设为 `false` 则以代码样式显示源码。 |
 | `logo` | `true`、`false`、`"compact"` | 启动标志。 |
 | `reduce_motion` | 布尔值 | 用静态文本代替动画。 |
 | `images_protocol` | `kitty`、`iterm2`、`sixel`、`none` | 终端图像协议。未设置时自动检测。 |

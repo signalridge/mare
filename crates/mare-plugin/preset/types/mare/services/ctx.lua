@@ -36,6 +36,7 @@
 ---@field compact mare.CompactService
 ---@field usage mare.UsageService
 ---@field theme mare.ThemeService
+---@field locale mare.LocaleService
 ---@field query mare.QueryService
 ---@field ui mare.UiService
 ---@field status mare.StatusService
@@ -92,6 +93,7 @@ function Ctx:spawn_detached(fn, ...) end
 ---@overload fun(self: mare.Ctx, name: "jobs"): mare.JobsService|nil
 ---@overload fun(self: mare.Ctx, name: "kernel"): mare.host.KernelService|nil
 ---@overload fun(self: mare.Ctx, name: "llm"): mare.LlmService|nil
+---@overload fun(self: mare.Ctx, name: "locale"): mare.LocaleService|nil
 ---@overload fun(self: mare.Ctx, name: "mcp"): mare.McpService|nil
 ---@overload fun(self: mare.Ctx, name: "message"): mare.MessageService|nil
 ---@overload fun(self: mare.Ctx, name: "options"): mare.OptionsService|nil

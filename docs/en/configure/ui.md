@@ -168,7 +168,7 @@ To add a segment from your own plugin, use the `ui` service: `ctx.ui:status(id, 
 
 ## Language
 
-mare follows your system language: the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set. English, Simplified Chinese (`zh-CN`) and Japanese (`ja`) are built in; any other language shows English. To choose one yourself, set the `locale` option, in `/config` or in `init.lua`:
+mare follows your system language: the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set. English, Simplified Chinese (`zh-CN`) and Japanese (`ja`) are built in; any other language shows English. To choose one yourself, run `/language`: moving through the list shows each language at once, Enter saves it to `state.json`, and Esc brings the previous one back. `/language ja` sets one directly, and `/language auto` follows the system again. The same setting is the `locale` option, in `/config` or in `init.lua`, which wins over the saved choice on the next start:
 
 ```lua
 mare.o.locale = "ja"   -- "auto" (default), "en", "zh-CN", "ja"
@@ -177,6 +177,8 @@ mare.o.locale = "ja"   -- "auto" (default), "en", "zh-CN", "ja"
 `MARE_LOCALE=ja mare` does the same for one run. On Windows, and wherever those variables are not set, set `locale`.
 
 The project trust prompt, the approval prompts and the desktop notifications are translated so far; the rest of the interface is in English. The language never changes what the model sees, command and option names, logs, or `--json` and RPC output. The model answers in the language you write in.
+
+In `mare acp` every session has its own language: a switch applies to that session, and the others use a saved choice from their next start. A plugin can add more languages; see [Writing a plugin](../extend/writing-a-plugin.md#translate-your-plugins-text).
 
 ## Other appearance options
 
@@ -189,7 +191,7 @@ The project trust prompt, the approval prompts and the desktop notifications are
 | `spinner` | list of glyphs, or `{ frames = {...}, still = "•" }` | Glyphs of the spinners. |
 | `ui.working` | `{ glyph, label, elapsed, tokens, interrupt_hint, sep, tools, interval_ms, text_throttle_ms, frames, glyphs, verbs }` | Fine-grained working indicator options (default `{ glyph = "ember", label = "glint", elapsed = "auto", tokens = true, interrupt_hint = true, sep = "dot", tools = "still", text_throttle_ms = 250 }`). |
 | `ui.tool_call`, `ui.stopping` | `{ spinner = "braille" }` / `{ spinner = true }` | Tool-call and stopping spinners (`false` for static dot). |
-| `markdown` | `{ glyphs = {...}, code_line_numbers = false, math = true }` | Markdown rendering (fenced code blocks show Nerd Font language icons automatically when `icons = "nerd"`). `math` draws [`$…$` and `$$…$$`](../use/tui.md#math) as Unicode; `false` shows their source as code. |
+| `markdown` | `{ glyphs = {...}, code_line_numbers = false, math = true }` | Markdown rendering (fenced code blocks show Nerd Font language icons automatically when `icons = "nerd"`). `math` draws [TeX math](../use/tui.md#math) as Unicode; `false` shows their source as code. |
 | `logo` | `true`, `false`, `"compact"` | Startup logo. |
 | `reduce_motion` | boolean | Static text instead of animation. |
 | `images_protocol` | `kitty`, `iterm2`, `sixel`, `none` | Terminal image protocol. Detected when unset. |

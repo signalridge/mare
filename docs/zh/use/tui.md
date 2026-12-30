@@ -80,7 +80,7 @@ mare.setup { editor = "nvim" }
 | 上下文 | `/init`、`/memory`、`/context`、`/add-dir` |
 | 安全 | `/permission`（`/permissions`）、`/yolo`、`/approval` |
 | 检查 | `/status`、`/usage`、`/diff`、`/jobs`、`/mcp`、`/doctor`、`/config`、`/debug` |
-| 界面 | `/theme`、`/statusline`、`/hotkeys`、`/terminal-setup`、`/show-reasoning`、`/notifications` |
+| 界面 | `/theme`、`/language`、`/statusline`、`/hotkeys`、`/terminal-setup`、`/show-reasoning`、`/notifications` |
 | 其他 | `/btw`、`/reload`、`/plugins`、`/exit`（`/quit`） |
 
 命令列表取决于启用了哪些插件，所以请以 `/help` 为准查看你安装中的权威列表。完整参考见[斜杠命令](../reference/slash-commands.md)。
@@ -184,7 +184,7 @@ mare.plugin("file-ref", { max_bytes = 200 * 1024 })
 
 ## 数学公式
 
-回答中的 `$…$` 和 `$$…$$` 会显示为 Unicode：`$\alpha^2 + \frac{a}{b}$` 显示为 α² + a/b，`$$…$$` 单独占一个缩进行。支持希腊字母、运算符、箭头、上标和下标、`\frac`、`\sqrt`、`\mathbb`、`\mathcal`、`\mathbf`、`\text` 以及 `\left`/`\right`。含有其他内容或超过 4096 字节的公式以代码样式显示源码。不是公式的美元符号，例如 `$5$`、`$PATH$` 或 `$x$y`，保持原样。
+回答中 `$…$` 或 `\(…\)` 之间的 TeX 会显示为 Unicode：`$\alpha^2 + \frac{a}{b}$` 显示为 α² + a/b。独立公式 `$$…$$` 或 `\[…\]` 单独占一个缩进行；它所在的行不能有其他文字，中间也不能有空行。支持希腊字母、运算符、箭头、上标和下标、`\frac`、`\sqrt`、`\mathbb`、`\mathcal`、`\mathbf`、`\text` 以及 `\left`/`\right`。含有其他内容或超过 4096 字节的公式以代码样式显示源码。不是公式的美元符号，例如 `$5$`、`$PATH$`、`$x$y` 或句子中的 `$$`，保持原样。
 
 `/copy` 和对话记录视图中的 `y` 复制 TeX 源码；鼠标选择复制屏幕上显示的内容。在 [`mare.setup`](../configure/ui.md#其他外观选项) 中设置 `markdown = { math = false }` 可以关闭此功能。
 

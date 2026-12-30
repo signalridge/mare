@@ -11,7 +11,7 @@ Configure mare with Lua: where init.lua lives, how configuration layers combine,
 | `~/.config/mare/plugins/` | Your own plugins. See [Plugins](../extend/plugins.md). |
 | `<project>/.mare/init.lua` | Project configuration in the project resource root (nearest `.mare/` or `.mcp.json`, up to the git root). Runs only in a trusted project. |
 | `<project>/.mare/lua/`, `<project>/.mare/plugins/` | Project modules and plugins. |
-| `~/.local/state/mare/state.json` | Choices made at runtime (`/model`, `/effort`, `/theme`, `/config` edits). Never edit it by hand. |
+| `~/.local/state/mare/state.json` | Choices made at runtime (`/model`, `/effort`, `/theme`, `/language`, `/config` edits). Never edit it by hand. |
 | `~/.config/mare/mare-lock.json` | Package lock file. See [Packages](packages.md). |
 
 `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME` replace `~/.config` and `~/.local/state` when they are set. `MARE_HOME=<dir>` moves everything under `<dir>/config`, `<dir>/state`, `<dir>/data` and `<dir>/cache`, which is useful for a throwaway setup.
@@ -25,7 +25,7 @@ Every option can come from six layers. A later layer wins over an earlier one.
 | # | Layer | Example |
 |---|---|---|
 | 1 | Defaults | The value listed in [Options](options.md). |
-| 2 | `state.json` | Saved by `/model`, `/effort`, `/theme`. |
+| 2 | `state.json` | Saved by `/model`, `/effort`, `/theme`, `/language`. |
 | 3 | User `init.lua` | `mare.setup { model = "..." }` |
 | 4 | Project `.mare/init.lua` | Same API, trusted projects only. |
 | 5 | Environment | `MARE_BORDER=single` |

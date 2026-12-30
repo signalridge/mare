@@ -15,8 +15,8 @@
   "crates/mare-binding/src/ui/chrome.rs": 1144,
   "crates/mare-binding/src/winsandbox/enhanced_win.rs": 1067,
   "crates/mare-cli/src/acp/helpers.rs": 2159,
-  "crates/mare-cli/src/acp/mod.rs": 1725,
-  "crates/mare-cli/src/acp/turns.rs": 2232,
+  "crates/mare-cli/src/acp/mod.rs": 1693,
+  "crates/mare-cli/src/acp/turns.rs": 2079,
   "crates/mare-cli/src/app/event_loop.rs": 1591,
   "crates/mare-cli/src/headless.rs": 1470,
   "crates/mare-cli/src/main.rs": 1103,
@@ -66,7 +66,7 @@
   "crates/mare-protocol/src/lib.rs": 1459,
   "crates/mare-shared/src/bindings.rs": 1467,
   "crates/mare-tui/src/image.rs": 1644,
-  "crates/mare-tui/src/markdown/mod.rs": 1036,
+  "crates/mare-tui/src/markdown/mod.rs": 1032,
   "crates/mare-tui/src/markdown/stream.rs": 1504,
   "crates/mare-tui/src/tty.rs": 1278
 }

@@ -895,6 +895,45 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `unavailable_reason` | `string` |  |  |
 | `wire_route` | `string` |  |  |
 
+### locale
+
+#### `locale.get`
+
+无参数。
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `locale` | `string` | 是 |  |
+| `preference` | `string` | 是 |  |
+| `source` | `"option" \| "system" \| "default"` | 是 |  |
+
+#### `locale.list`
+
+无参数。
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `{ code: string, fallback?: string, label: string, origin: string }[]` | 是 |  |
+
+#### `locale.select`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `locale` | `string` | 是 |  |
+| `save` | `boolean` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `locale` | `string` | 是 |  |
+| `preference` | `string` | 是 |  |
+| `source` | `"option" \| "system" \| "default"` | 是 |  |
+
 ### mcp
 
 #### `mcp.connect`
