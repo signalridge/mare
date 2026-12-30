@@ -348,6 +348,25 @@ describe("hooks", () => {
     assert.match(unknown.error.message, /future_mode/);
   });
 
+  it("rejects stop() at compile time for non-waterfall built-in hook modes", async () => {
+    const { server } = createToolHookServer();
+    await using mare = await Mare.fromTransport(server);
+
+    // @ts-expect-error stop() is not allowed in policy hooks
+    await mare.hook("tool/before", () => stop({ decision: "allow" }));
+    // @ts-expect-error stop() is not allowed in async policy hooks
+    await mare.hook("tool/before", async () => stop({ decision: "allow" }));
+    // @ts-expect-error stop() is not allowed in emit hooks
+    await mare.hook("turn/started", () => stop("nope"));
+    // @ts-expect-error stop() is not allowed in serial hooks
+    await mare.hook("request/prepare", () => stop({ model: "x" }));
+    // Valid usages must still typecheck.
+    await mare.hook("tool/before", () => ({ decision: "allow" }));
+    await mare.hook("tool/before", async () => undefined);
+    await mare.hook("tool/rewrite", () => stop({ id: "1", name: "t", arguments: {} }));
+    await mare.hook("custom/untyped", () => stop({ ok: true }));
+  });
+
   it("handles a hook callback arriving before hooks.subscribe replies", async () => {
     let subId: number | string | undefined;
     const server = new FakeServer((req, srv) => {

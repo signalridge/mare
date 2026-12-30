@@ -96,13 +96,23 @@ export interface HookOptions {
 
 export type HookHandler<R = unknown> = (args: unknown[], ctx: HookContext) => R;
 
+/** Non-`stop()` return value allowed in `serial`, `parallel`, and `policy` hooks. */
+export type HookNonStopValue =
+  | (object & { readonly [STOP_MARKER]?: never; readonly then?: never })
+  | string
+  | number
+  | boolean
+  | null
+  | undefined
+  | void;
+
 export type HookReturnForMode<M extends string> = M extends "emit"
-  ? void | Promise<void>
+  ? void | PromiseLike<void>
   : M extends "waterfall"
-    ? unknown | HookStop<unknown> | void | Promise<unknown | HookStop<unknown> | void>
+    ? unknown | HookStop<unknown> | void | PromiseLike<unknown | HookStop<unknown> | void>
     : M extends "serial" | "parallel" | "policy"
-      ? unknown | void | Promise<unknown | void>
-      : unknown | HookStop<unknown> | void | Promise<unknown | HookStop<unknown> | void>;
+      ? HookNonStopValue | PromiseLike<HookNonStopValue>
+      : HookNonStopValue | HookStop<unknown> | PromiseLike<HookNonStopValue | HookStop<unknown>>;
 
 export interface Registration extends AsyncDisposable {
   readonly id: string;

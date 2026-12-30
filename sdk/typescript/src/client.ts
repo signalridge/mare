@@ -46,8 +46,8 @@ import {
 } from "./protocol.gen.js";
 import {
   RegistrationRegistry,
-  type HookContext,
   type HookHandler,
+  type HookNonStopValue,
   type HookOptions,
   type HookReturnForMode,
   type HookStop,
@@ -195,7 +195,7 @@ export class Mare implements AsyncDisposable {
       awaitPendingCapabilities: () => this.awaitPendingCapabilities(),
       onSessionClosed: (sessionId) => this.handleSessionClosed(sessionId),
       registerTool: (def) => this.tool(def),
-      registerHook: (event, handler, opts) => this.hook(event, handler, opts),
+      registerHook: (event, handler, opts) => this.registrations.registerHook(event, handler, opts),
     };
 
     this.connection.setCallbackHandler("approval.request", async (params, ctx) => {
@@ -304,19 +304,13 @@ export class Mare implements AsyncDisposable {
     return this.registrations.registerTool(def);
   }
 
-  hook<E extends keyof BuiltinHookModes>(
+  hook<E extends string>(
     event: E,
-    handler: HookHandler<HookReturnForMode<BuiltinHookModes[E]>>,
-    options?: HookOptions,
-  ): Promise<Registration>;
-  hook(
-    event: string,
-    handler: HookHandler<unknown | HookStop<unknown> | void | Promise<unknown | HookStop<unknown> | void>>,
-    options?: HookOptions,
-  ): Promise<Registration>;
-  hook(
-    event: string,
-    handler: HookHandler<unknown>,
+    handler: HookHandler<
+      E extends keyof BuiltinHookModes
+        ? HookReturnForMode<BuiltinHookModes[E]>
+        : HookNonStopValue | HookStop<unknown> | PromiseLike<HookNonStopValue | HookStop<unknown>>
+    >,
     options?: HookOptions,
   ): Promise<Registration> {
     return this.registrations.registerHook(event, handler, options);

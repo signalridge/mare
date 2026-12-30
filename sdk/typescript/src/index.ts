@@ -35,6 +35,7 @@ export {
   stop,
   type HookContext,
   type HookHandler,
+  type HookNonStopValue,
   type HookOptions,
   type HookReturnForMode,
   type HookStop,
