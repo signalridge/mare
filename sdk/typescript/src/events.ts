@@ -11,6 +11,28 @@ export interface EventsFilter {
   exclude?: string[];
 }
 
+function matchesEventPattern(pattern: string, eventType: string): boolean {
+  if (pattern.endsWith("*")) {
+    return eventType.startsWith(pattern.slice(0, -1));
+  }
+  return pattern === eventType;
+}
+
+/** Return whether mare's `events.subscribe` filter delivers `eventType`. */
+export function eventFilterAllows(
+  filter: EventsFilter | undefined,
+  eventType: string,
+): boolean {
+  if (!filter) return true;
+  if (filter.include !== undefined && !filter.include.some((p) => matchesEventPattern(p, eventType))) {
+    return false;
+  }
+  if (filter.exclude !== undefined && filter.exclude.some((p) => matchesEventPattern(p, eventType))) {
+    return false;
+  }
+  return true;
+}
+
 export interface SessionEventSink {
   onEvent(event: EventParams): void;
   onLagged(lagged: Lagged): void;

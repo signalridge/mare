@@ -168,6 +168,7 @@ export class Mare implements AsyncDisposable {
     this.eventRouter = new EventRouter(this.connection);
     this.hostAdapter = {
       connection: this.connection,
+      eventsFilter: options.events,
       supports: (method) => this.supports(method),
       syncCapabilities: () => this.scheduleCapabilitySync(),
       awaitPendingCapabilities: () => this.awaitPendingCapabilities(),

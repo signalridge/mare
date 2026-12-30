@@ -30,6 +30,7 @@ import type {
   SessionCloseParams,
   SessionCloseResult,
 } from "./protocol.gen.js";
+import type { EventsFilter } from "./events.js";
 import {
   SessionTurnRouter,
   type SessionEvent,
@@ -93,6 +94,7 @@ export type TurnResult<T = unknown> = AgentWaitResult & {
 
 export interface SessionHost {
   readonly connection: JsonRpcConnection;
+  readonly eventsFilter?: EventsFilter;
   supports(method: string): boolean;
   syncCapabilities(): void;
   awaitPendingCapabilities(): Promise<void>;
@@ -166,6 +168,7 @@ export class Session {
       this.id,
       this.host.connection,
       (method) => this.host.supports(method),
+      this.host.eventsFilter,
     );
   }
 

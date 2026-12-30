@@ -16,7 +16,7 @@ export function assertValidMaxBuffer(maxBuffer: number | undefined): number {
   return value;
 }
 
-function isLaggedMarker(value: unknown): value is LaggedEvent {
+export function isLaggedMarker(value: unknown): value is LaggedEvent {
   return (
     value !== null &&
     typeof value === "object" &&
@@ -26,7 +26,7 @@ function isLaggedMarker(value: unknown): value is LaggedEvent {
   );
 }
 
-interface DropRange {
+export interface DropRange {
   hasDropped: boolean;
   fromSeq: number | undefined;
   toSeq: number | undefined;
@@ -34,7 +34,7 @@ interface DropRange {
   sessionEpoch: string | null | undefined;
 }
 
-function emptyDropRange(): DropRange {
+export function emptyDropRange(): DropRange {
   return {
     hasDropped: false,
     fromSeq: undefined,
@@ -44,15 +44,33 @@ function emptyDropRange(): DropRange {
   };
 }
 
-function mergeSeq(range: DropRange, seq: number | undefined): void {
+export function resetDropRange(range: DropRange): void {
+  range.hasDropped = false;
+  range.fromSeq = undefined;
+  range.toSeq = undefined;
+  range.sessionId = undefined;
+  range.sessionEpoch = undefined;
+}
+
+export function mergeDropSeq(
+  range: DropRange,
+  seq: number | undefined,
+  meta?: { session_id?: string | null; session_epoch?: string | null },
+): void {
   range.hasDropped = true;
   if (typeof seq === "number") {
     range.fromSeq = range.fromSeq === undefined ? seq : Math.min(range.fromSeq, seq);
     range.toSeq = range.toSeq === undefined ? seq : Math.max(range.toSeq, seq);
   }
+  if (range.sessionId === undefined && meta?.session_id !== undefined) {
+    range.sessionId = meta.session_id;
+  }
+  if (range.sessionEpoch === undefined && meta?.session_epoch !== undefined) {
+    range.sessionEpoch = meta.session_epoch;
+  }
 }
 
-function mergeLaggedInto(range: DropRange, lagged: LaggedEvent): void {
+export function mergeLaggedIntoRange(range: DropRange, lagged: LaggedEvent): void {
   range.hasDropped = true;
   range.fromSeq =
     range.fromSeq === undefined ? lagged.from_seq : Math.min(range.fromSeq, lagged.from_seq);
@@ -65,7 +83,8 @@ function mergeLaggedInto(range: DropRange, lagged: LaggedEvent): void {
   }
 }
 
-function toLaggedEvent(range: DropRange): LaggedEvent {
+export function rangeToLaggedEvent(range: DropRange): LaggedEvent | undefined {
+  if (!range.hasDropped) return undefined;
   const marker: LaggedEvent = {
     type: "lagged",
     from_seq: range.fromSeq ?? 0,
@@ -79,6 +98,7 @@ function toLaggedEvent(range: DropRange): LaggedEvent {
 /**
  * Bounded single-consumer async queue with merged `lagged` gap tracking and a
  * reserved terminal slot so completion events are never evicted under pressure.
+ * Buffered items drain before any terminal error is thrown.
  */
 export class BoundedEventQueue<T extends LaggedEvent | object> {
   private readonly items: T[] = [];
@@ -123,7 +143,7 @@ export class BoundedEventQueue<T extends LaggedEvent | object> {
   pushLagged(lagged: LaggedEvent): void {
     if (this.ended || this.closed) return;
     if (this.items.length === 0) {
-      mergeLaggedInto(this.headDrop, lagged);
+      mergeLaggedIntoRange(this.headDrop, lagged);
       this.wake();
       return;
     }
@@ -162,10 +182,8 @@ export class BoundedEventQueue<T extends LaggedEvent | object> {
     this.ended = true;
     this.errorValue = err;
     this.hasError = true;
-    this.terminalItem = undefined;
-    this.hasTerminal = false;
-    this.items.length = 0;
-    this.resetHeadDrop();
+    // Keep buffered items, headDrop, and any terminal item so readers drain
+    // already-received events before observing the failure.
     this.wake();
   }
 
@@ -178,7 +196,7 @@ export class BoundedEventQueue<T extends LaggedEvent | object> {
     this.hasTerminal = false;
     this.hasError = false;
     this.errorValue = undefined;
-    this.resetHeadDrop();
+    resetDropRange(this.headDrop);
     this.wake();
   }
 
@@ -188,8 +206,8 @@ export class BoundedEventQueue<T extends LaggedEvent | object> {
         return { value: undefined, done: true };
       }
       if (this.headDrop.hasDropped) {
-        const marker = toLaggedEvent(this.headDrop);
-        this.resetHeadDrop();
+        const marker = rangeToLaggedEvent(this.headDrop)!;
+        resetDropRange(this.headDrop);
         return { value: marker as T, done: false };
       }
       if (this.items.length > 0) {
@@ -223,26 +241,11 @@ export class BoundedEventQueue<T extends LaggedEvent | object> {
     const oldest = this.items.shift();
     if (oldest === undefined) return;
     if (isLaggedMarker(oldest)) {
-      mergeLaggedInto(this.headDrop, oldest);
+      mergeLaggedIntoRange(this.headDrop, oldest);
     } else {
-      mergeSeq(this.headDrop, this.getSeq(oldest));
-      const meta = this.getMeta(oldest);
-      if (this.headDrop.sessionId === undefined && meta.session_id !== undefined) {
-        this.headDrop.sessionId = meta.session_id;
-      }
-      if (this.headDrop.sessionEpoch === undefined && meta.session_epoch !== undefined) {
-        this.headDrop.sessionEpoch = meta.session_epoch;
-      }
+      mergeDropSeq(this.headDrop, this.getSeq(oldest), this.getMeta(oldest));
     }
-    this.onOverflow?.(toLaggedEvent(this.headDrop));
-  }
-
-  private resetHeadDrop(): void {
-    this.headDrop.hasDropped = false;
-    this.headDrop.fromSeq = undefined;
-    this.headDrop.toSeq = undefined;
-    this.headDrop.sessionId = undefined;
-    this.headDrop.sessionEpoch = undefined;
+    this.onOverflow?.(rangeToLaggedEvent(this.headDrop)!);
   }
 
   private wake(): void {

@@ -7,23 +7,16 @@ import {
   UsageError,
   attachRequestId,
 } from "./errors.js";
-import {
-  BoundedEventQueue,
-  DEFAULT_MAX_BUFFER_SIZE,
-  assertValidMaxBuffer,
-  type LaggedEvent,
-} from "./event-queue.js";
+import { BoundedEventQueue, type LaggedEvent } from "./event-queue.js";
 import type {
   AgentCancelParams,
   AgentCancelResult,
-  AgentDeleteQueuedParams,
   AgentSteerParams,
   AgentSteerResult,
   AgentWaitParams,
   AgentWaitResult,
   BaselineSnapshotParams,
   EventParams,
-  Lagged,
   PublicEvent,
   UnknownEvent,
 } from "./protocol.gen.js";
@@ -67,9 +60,8 @@ export interface TurnHandleHost {
   supports(method: string): boolean;
   detachHandle(handle: TurnHandle): void;
   cancelQueuedHandle(handle: TurnHandle, inputId: string): Promise<AgentCancelResult>;
+  recoverQueuedHandle(handle: TurnHandle, inputId: string): void;
 }
-
-const MAX_CANDIDATE_QUEUED_TURNS = 8;
 
 export function isSnapshotEvent(item: SessionEvent): item is SnapshotEvent {
   return item.type === "snapshot" && "snapshot" in item;
@@ -92,13 +84,13 @@ export function isEvent<K extends PublicEvent["type"]>(
   return item.type === type;
 }
 
-function getEventSeq(item: SessionEvent): number | undefined {
+export function getSessionEventSeq(item: SessionEvent): number | undefined {
   if (isSnapshotEvent(item)) return item.snapshot.seq;
   if (isLaggedEvent(item)) return item.from_seq;
   return typeof item.seq === "number" ? item.seq : undefined;
 }
 
-function getEventMeta(item: SessionEvent): {
+export function getSessionEventMeta(item: SessionEvent): {
   session_id?: string | null;
   session_epoch?: string | null;
 } {
@@ -112,32 +104,6 @@ function getEventMeta(item: SessionEvent): {
     session_id: item.session_id,
     session_epoch: item.session_epoch,
   };
-}
-
-function extractMessageInputId(event: EventParams): string | undefined {
-  if (event.type !== "item/started" && event.type !== "item/completed") {
-    return undefined;
-  }
-  const data = event.data as { item?: { message?: { input_id?: unknown } } } | undefined;
-  const id = data?.item?.message?.input_id;
-  return typeof id === "string" && id.length > 0 ? id : undefined;
-}
-
-function isQueuedTurnStarted(event: EventParams): boolean {
-  if (event.type !== "turn/started") return false;
-  const data = event.data as { trigger?: unknown } | undefined;
-  return data?.trigger === "queued";
-}
-
-function toLaggedEvent(lagged: Lagged): LaggedEvent {
-  const out: LaggedEvent = {
-    type: "lagged",
-    from_seq: lagged.from_seq,
-    to_seq: lagged.to_seq,
-  };
-  if (lagged.session_id !== undefined) out.session_id = lagged.session_id;
-  if (lagged.session_epoch !== undefined) out.session_epoch = lagged.session_epoch;
-  return out;
 }
 
 export class TurnHandle implements AsyncIterable<TurnEvent> {
@@ -157,6 +123,8 @@ export class TurnHandle implements AsyncIterable<TurnEvent> {
   }> = [];
   private probeAbort: AbortController | undefined;
   private probeStarted = false;
+  private waitFallbackAbort: AbortController | undefined;
+  private waitFallbackStarted = false;
 
   constructor(
     private readonly host: TurnHandleHost,
@@ -174,8 +142,8 @@ export class TurnHandle implements AsyncIterable<TurnEvent> {
     this.isLateJoin = init.isLateJoin;
     this.queue = new BoundedEventQueue<TurnEvent>(
       init.maxBuffer,
-      getEventSeq,
-      getEventMeta,
+      getSessionEventSeq,
+      getSessionEventMeta,
       () => {
         this._complete = false;
       },
@@ -212,11 +180,11 @@ export class TurnHandle implements AsyncIterable<TurnEvent> {
     for (const w of waiters) {
       w.resolve(turnId);
     }
-  }
-
-  /** @internal */
-  markIncomplete(): void {
-    this._complete = false;
+    if (!this._complete && !this._ended) {
+      this.startWaitFallback(turnId);
+    } else if (this._iteratorStarted && !this.isLateJoin && !this._ended) {
+      this.startWaitFallback(turnId);
+    }
   }
 
   /** @internal */
@@ -231,6 +199,11 @@ export class TurnHandle implements AsyncIterable<TurnEvent> {
     if (this._ended) return;
     this._complete = false;
     this.queue.pushLagged(lagged);
+    if (this._turnId !== undefined) {
+      this.startWaitFallback(this._turnId);
+    } else if (this._inputId !== undefined) {
+      this.host.recoverQueuedHandle(this, this._inputId);
+    }
   }
 
   /** @internal */
@@ -238,7 +211,7 @@ export class TurnHandle implements AsyncIterable<TurnEvent> {
     if (this._ended) return;
     this._receivedEvent = true;
     this._ended = true;
-    this.abortProbe();
+    this.abortRequests();
     this.queue.finish(event as TurnEvent);
   }
 
@@ -248,12 +221,17 @@ export class TurnHandle implements AsyncIterable<TurnEvent> {
     this._ended = true;
     this._terminalError = err;
     this._hasTerminalError = true;
-    this.abortProbe();
+    this.abortRequests();
     this.queue.fail(err);
     const waiters = this.bindWaiters.splice(0);
     for (const w of waiters) {
       w.reject(err);
     }
+  }
+
+  /** @internal */
+  resolveAfterGap(turnId: string): void {
+    this.startWaitFallback(turnId);
   }
 
   async steer(
@@ -326,17 +304,21 @@ export class TurnHandle implements AsyncIterable<TurnEvent> {
 
   [Symbol.asyncIterator](): AsyncIterator<TurnEvent> {
     if (this._iteratorStarted) {
-      return {
-        next: async () => ({ value: undefined, done: true }),
-      };
+      throw new UsageError(
+        "TurnHandle supports a single reader; use session.events() or session.turn(id) for another reader",
+      );
     }
     this._iteratorStarted = true;
-    if (this.isLateJoin && !this._ended && this._turnId !== undefined) {
-      this.startLateJoinProbe(this._turnId);
+    if (!this._ended && this._turnId !== undefined) {
+      if (this.isLateJoin) {
+        this.startLateJoinProbe(this._turnId);
+      } else {
+        this.startWaitFallback(this._turnId);
+      }
     }
 
     const cleanup = (): void => {
-      this.abortProbe();
+      this.abortRequests();
       this.queue.closeEarly();
       this.host.detachHandle(this);
     };
@@ -377,20 +359,60 @@ export class TurnHandle implements AsyncIterable<TurnEvent> {
         const result = raw as AgentWaitResult;
         if (result.status !== "running") {
           this._ended = true;
+          this.abortWaitFallback();
           this.queue.finish();
           this.host.detachHandle(this);
+          return;
         }
+        this.startWaitFallback(turnId);
       },
       (err: unknown) => {
         if (ac.signal.aborted || this._ended) return;
         if (err instanceof AbortError) return;
-        // If events arrived for this turn while the probe was in flight, keep streaming.
         if (err instanceof MareRpcError && !this._receivedEvent) {
           this.fail(err);
           this.host.detachHandle(this);
         }
       },
     );
+  }
+
+  private startWaitFallback(turnId: string): void {
+    if (this.waitFallbackStarted || this._ended) return;
+    if (!this.host.supports("agent.wait")) {
+      this.fail(new UnsupportedError("agent.wait"));
+      this.host.detachHandle(this);
+      return;
+    }
+    this.waitFallbackStarted = true;
+    const ac = new AbortController();
+    this.waitFallbackAbort = ac;
+    const params: AgentWaitParams = {
+      session_id: this.host.sessionId,
+      turn_id: turnId,
+    };
+    this.host.connection.request("agent.wait", params, { signal: ac.signal }).then(
+      () => {
+        if (ac.signal.aborted || this._ended) return;
+        this._ended = true;
+        this.abortProbe();
+        this.queue.finish();
+        this.host.detachHandle(this);
+      },
+      (err: unknown) => {
+        if (ac.signal.aborted || this._ended) return;
+        if (err instanceof AbortError) return;
+        if (err instanceof MareRpcError) {
+          this.fail(err);
+          this.host.detachHandle(this);
+        }
+      },
+    );
+  }
+
+  private abortRequests(): void {
+    this.abortProbe();
+    this.abortWaitFallback();
   }
 
   private abortProbe(): void {
@@ -400,464 +422,14 @@ export class TurnHandle implements AsyncIterable<TurnEvent> {
       ac.abort();
     }
   }
-}
 
-interface BufferedCandidateTurn {
-  events: EventParams[];
-  lagged: LaggedEvent | undefined;
-  completed: boolean;
-}
-
-export class SessionTurnRouter implements TurnHandleHost {
-  private readonly activeTurns = new Map<string, Set<TurnHandle>>();
-  private readonly queuedWatchers = new Map<string, TurnHandle>();
-  private readonly eventSubscribers = new Set<BoundedEventQueue<SessionEvent>>();
-  private readonly preReplyBuffer: EventParams[] = [];
-  private readonly preReplyDroppedByTurn = new Map<string, LaggedEvent>();
-  private preReplyOverflowUnknown: LaggedEvent | undefined;
-  private readonly candidateQueuedTurns = new Map<string, BufferedCandidateTurn>();
-  private pendingPrompts = 0;
-
-  constructor(
-    readonly sessionId: string,
-    readonly connection: JsonRpcConnection,
-    private readonly supportsFn: (method: string) => boolean,
-  ) {}
-
-  supports(method: string): boolean {
-    return this.supportsFn(method);
-  }
-
-  beginPendingPrompt(): void {
-    this.pendingPrompts += 1;
-  }
-
-  endPendingPrompt(): void {
-    if (this.pendingPrompts > 0) {
-      this.pendingPrompts -= 1;
+  private abortWaitFallback(): void {
+    if (this.waitFallbackAbort) {
+      const ac = this.waitFallbackAbort;
+      this.waitFallbackAbort = undefined;
+      ac.abort();
     }
-    if (this.pendingPrompts === 0) {
-      this.clearPreReplyBuffer();
-    }
-  }
-
-  createStartedHandle(turnId: string, maxBuffer?: number): TurnHandle {
-    const cap = assertValidMaxBuffer(maxBuffer);
-    const handle = new TurnHandle(this, {
-      turnId,
-      complete: true,
-      isLateJoin: false,
-      maxBuffer: cap,
-    });
-
-    const lagged = this.mergePreReplyLagged(turnId);
-    if (lagged) {
-      handle.pushLagged(lagged);
-    }
-
-    for (const event of this.preReplyBuffer) {
-      if (event.turn_id !== turnId) continue;
-      if (event.type === "turn/completed") {
-        handle.pushTerminal(event);
-      } else {
-        handle.pushEvent(event);
-      }
-    }
-
-    if (!handle.ended) {
-      this.addActiveHandle(turnId, handle);
-    }
-    return handle;
-  }
-
-  createQueuedHandle(inputId: string, maxBuffer?: number): TurnHandle {
-    const cap = assertValidMaxBuffer(maxBuffer);
-    const handle = new TurnHandle(this, {
-      inputId,
-      complete: true,
-      isLateJoin: false,
-      maxBuffer: cap,
-    });
-
-    // Check if the queued input already started and emitted item/started before the prompt reply.
-    let matchedTurnId: string | undefined;
-    for (const event of this.preReplyBuffer) {
-      if (extractMessageInputId(event) === inputId && typeof event.turn_id === "string") {
-        matchedTurnId = event.turn_id;
-        break;
-      }
-    }
-
-    if (matchedTurnId !== undefined) {
-      const lagged = this.mergePreReplyLagged(matchedTurnId);
-      if (lagged) {
-        handle.pushLagged(lagged);
-      }
-      handle.bindTurn(matchedTurnId);
-      for (const event of this.preReplyBuffer) {
-        if (event.turn_id !== matchedTurnId) continue;
-        if (event.type === "turn/completed") {
-          handle.pushTerminal(event);
-        } else {
-          handle.pushEvent(event);
-        }
-      }
-      if (!handle.ended) {
-        this.addActiveHandle(matchedTurnId, handle);
-      }
-      return handle;
-    }
-
-    // Preserve any queued turns that started during the pre-reply window.
-    this.queuedWatchers.set(inputId, handle);
-    for (const event of this.preReplyBuffer) {
-      if (typeof event.turn_id !== "string") continue;
-      if (isQueuedTurnStarted(event) || this.candidateQueuedTurns.has(event.turn_id)) {
-        this.appendCandidateEvent(event.turn_id, event);
-      }
-    }
-    return handle;
-  }
-
-  joinTurn(turnId: string, options?: TurnOptions): TurnHandle {
-    const cap = assertValidMaxBuffer(options?.maxBuffer);
-    const handle = new TurnHandle(this, {
-      turnId,
-      complete: false,
-      isLateJoin: true,
-      maxBuffer: cap,
-    });
-    this.addActiveHandle(turnId, handle);
-    return handle;
-  }
-
-  subscribeEvents(options?: SessionEventsOptions): AsyncIterable<SessionEvent> {
-    const cap = assertValidMaxBuffer(options?.maxBuffer);
-    return {
-      [Symbol.asyncIterator]: (): AsyncIterator<SessionEvent> => {
-        const queue = new BoundedEventQueue<SessionEvent>(cap, getEventSeq, getEventMeta);
-        this.eventSubscribers.add(queue);
-        const cleanup = (): void => {
-          queue.closeEarly();
-          this.eventSubscribers.delete(queue);
-        };
-        return {
-          next: async (): Promise<IteratorResult<SessionEvent>> => {
-            try {
-              const result = await queue.next();
-              if (result.done) {
-                cleanup();
-              }
-              return result;
-            } catch (err) {
-              cleanup();
-              throw err;
-            }
-          },
-          return: async (): Promise<IteratorResult<SessionEvent>> => {
-            cleanup();
-            return { value: undefined, done: true };
-          },
-        };
-      },
-    };
-  }
-
-  detachHandle(handle: TurnHandle): void {
-    const turnId = handle.turnId;
-    if (turnId !== undefined) {
-      const set = this.activeTurns.get(turnId);
-      if (set) {
-        set.delete(handle);
-        if (set.size === 0) {
-          this.activeTurns.delete(turnId);
-        }
-      }
-    }
-    const inputId = handle.inputId;
-    if (inputId !== undefined && this.queuedWatchers.get(inputId) === handle) {
-      this.queuedWatchers.delete(inputId);
-      if (this.queuedWatchers.size === 0) {
-        this.candidateQueuedTurns.clear();
-      }
-    }
-  }
-
-  async cancelQueuedHandle(handle: TurnHandle, inputId: string): Promise<AgentCancelResult> {
-    if (!this.supports("agent.delete_queued")) {
-      throw new UnsupportedError("agent.delete_queued");
-    }
-    const params: AgentDeleteQueuedParams = {
-      session_id: this.sessionId,
-      input_id: inputId,
-    };
-    await this.connection.request("agent.delete_queued", params);
-    this.detachHandle(handle);
-    handle.fail(new AbortError("queued prompt cancelled"));
-    return { removed: [] };
-  }
-
-  handleEvent(event: EventParams): void {
-    for (const sub of this.eventSubscribers) {
-      sub.push(event as SessionEvent);
-    }
-
-    const turnId = typeof event.turn_id === "string" ? event.turn_id : undefined;
-
-    if (event.type === "queue/changed" && this.queuedWatchers.size > 0) {
-      this.checkQueueRemoved(event);
-    }
-
-    if (turnId !== undefined && this.queuedWatchers.size > 0) {
-      const matchedInputId = extractMessageInputId(event);
-      if (matchedInputId !== undefined) {
-        const watcher = this.queuedWatchers.get(matchedInputId);
-        if (watcher) {
-          this.bindQueuedWatcher(matchedInputId, watcher, turnId);
-        }
-      }
-    }
-
-    if (turnId !== undefined) {
-      const handles = this.activeTurns.get(turnId);
-      if (handles) {
-        if (event.type === "turn/completed") {
-          for (const handle of [...handles]) {
-            handle.pushTerminal(event);
-          }
-          this.activeTurns.delete(turnId);
-        } else {
-          for (const handle of [...handles]) {
-            handle.pushEvent(event);
-          }
-        }
-      }
-    }
-
-    if (this.pendingPrompts > 0) {
-      this.pushPreReply(event);
-    } else if (this.queuedWatchers.size > 0 && turnId !== undefined) {
-      if (isQueuedTurnStarted(event) || this.candidateQueuedTurns.has(turnId)) {
-        this.appendCandidateEvent(turnId, event);
-        if (event.type === "turn/completed") {
-          this.candidateQueuedTurns.delete(turnId);
-        }
-      }
-    }
-  }
-
-  handleLagged(lagged: Lagged): void {
-    const marker = toLaggedEvent(lagged);
-    for (const sub of this.eventSubscribers) {
-      sub.pushLagged({ ...marker });
-    }
-    for (const [, set] of this.activeTurns) {
-      for (const handle of [...set]) {
-        handle.pushLagged({ ...marker });
-      }
-    }
-    for (const [, watcher] of this.queuedWatchers) {
-      watcher.pushLagged({ ...marker });
-    }
-    if (this.pendingPrompts > 0) {
-      if (this.preReplyOverflowUnknown) {
-        this.preReplyOverflowUnknown.from_seq = Math.min(
-          this.preReplyOverflowUnknown.from_seq,
-          marker.from_seq,
-        );
-        this.preReplyOverflowUnknown.to_seq = Math.max(
-          this.preReplyOverflowUnknown.to_seq,
-          marker.to_seq,
-        );
-      } else {
-        this.preReplyOverflowUnknown = { ...marker };
-      }
-    }
-  }
-
-  handleSnapshot(snapshot: BaselineSnapshotParams): void {
-    const marker: SnapshotEvent = { type: "snapshot", snapshot };
-    for (const sub of this.eventSubscribers) {
-      sub.push(marker);
-    }
-  }
-
-  handleSessionClosed(err: Error): void {
-    for (const sub of this.eventSubscribers) {
-      sub.finish();
-    }
-    this.eventSubscribers.clear();
-    this.failAllTurns(err);
-  }
-
-  handleTransportClosed(err: Error): void {
-    for (const sub of this.eventSubscribers) {
-      sub.fail(err);
-    }
-    this.eventSubscribers.clear();
-    this.failAllTurns(err);
-  }
-
-  private failAllTurns(err: Error): void {
-    for (const [, set] of this.activeTurns) {
-      for (const handle of [...set]) {
-        handle.fail(err);
-      }
-    }
-    this.activeTurns.clear();
-    for (const [, watcher] of this.queuedWatchers) {
-      watcher.fail(err);
-    }
-    this.queuedWatchers.clear();
-    this.candidateQueuedTurns.clear();
-    this.clearPreReplyBuffer();
-  }
-
-  private addActiveHandle(turnId: string, handle: TurnHandle): void {
-    let set = this.activeTurns.get(turnId);
-    if (!set) {
-      set = new Set();
-      this.activeTurns.set(turnId, set);
-    }
-    set.add(handle);
-  }
-
-  private checkQueueRemoved(event: EventParams): void {
-    const data = event.data as { action?: unknown; items?: Array<{ input_id?: unknown }> } | undefined;
-    if (data?.action === "consumed") return;
-    const remaining = new Set<string>();
-    if (Array.isArray(data?.items)) {
-      for (const item of data.items) {
-        if (typeof item?.input_id === "string") {
-          remaining.add(item.input_id);
-        }
-      }
-    }
-    for (const [inputId, watcher] of [...this.queuedWatchers]) {
-      if (!remaining.has(inputId)) {
-        this.queuedWatchers.delete(inputId);
-        watcher.fail(new AbortError("queued prompt was removed before starting"));
-      }
-    }
-    if (this.queuedWatchers.size === 0) {
-      this.candidateQueuedTurns.clear();
-    }
-  }
-
-  private bindQueuedWatcher(inputId: string, watcher: TurnHandle, turnId: string): void {
-    this.queuedWatchers.delete(inputId);
-    const candidate = this.candidateQueuedTurns.get(turnId);
-    if (candidate?.lagged) {
-      watcher.pushLagged({ ...candidate.lagged });
-    }
-    watcher.bindTurn(turnId);
-    if (candidate) {
-      for (const ev of candidate.events) {
-        if (ev.type === "turn/completed") {
-          watcher.pushTerminal(ev);
-        } else {
-          watcher.pushEvent(ev);
-        }
-      }
-    }
-    if (!watcher.ended) {
-      this.addActiveHandle(turnId, watcher);
-    }
-    if (this.queuedWatchers.size === 0) {
-      this.candidateQueuedTurns.clear();
-    }
-  }
-
-  private appendCandidateEvent(turnId: string, event: EventParams): void {
-    let bucket = this.candidateQueuedTurns.get(turnId);
-    if (!bucket) {
-      if (this.candidateQueuedTurns.size >= MAX_CANDIDATE_QUEUED_TURNS) {
-        const oldestKey = this.candidateQueuedTurns.keys().next().value;
-        if (oldestKey !== undefined) {
-          this.candidateQueuedTurns.delete(oldestKey);
-        }
-      }
-      bucket = { events: [], lagged: undefined, completed: false };
-      this.candidateQueuedTurns.set(turnId, bucket);
-    }
-    if (bucket.events.length >= DEFAULT_MAX_BUFFER_SIZE) {
-      const evicted = bucket.events.shift()!;
-      const seq = typeof evicted.seq === "number" ? evicted.seq : 0;
-      if (bucket.lagged) {
-        bucket.lagged.from_seq = Math.min(bucket.lagged.from_seq, seq);
-        bucket.lagged.to_seq = Math.max(bucket.lagged.to_seq, seq);
-      } else {
-        bucket.lagged = {
-          type: "lagged",
-          from_seq: seq,
-          to_seq: seq,
-          session_id: evicted.session_id,
-          session_epoch: evicted.session_epoch,
-        };
-      }
-    }
-    bucket.events.push(event);
-    if (event.type === "turn/completed") {
-      bucket.completed = true;
-    }
-  }
-
-  private pushPreReply(event: EventParams): void {
-    if (this.preReplyBuffer.length >= DEFAULT_MAX_BUFFER_SIZE) {
-      const evicted = this.preReplyBuffer.shift()!;
-      const seq = typeof evicted.seq === "number" ? evicted.seq : 0;
-      const turnId = typeof evicted.turn_id === "string" ? evicted.turn_id : undefined;
-      if (turnId !== undefined) {
-        const existing = this.preReplyDroppedByTurn.get(turnId);
-        if (existing) {
-          existing.from_seq = Math.min(existing.from_seq, seq);
-          existing.to_seq = Math.max(existing.to_seq, seq);
-        } else {
-          this.preReplyDroppedByTurn.set(turnId, {
-            type: "lagged",
-            from_seq: seq,
-            to_seq: seq,
-            session_id: evicted.session_id,
-            session_epoch: evicted.session_epoch,
-          });
-        }
-      } else if (this.preReplyOverflowUnknown) {
-        this.preReplyOverflowUnknown.from_seq = Math.min(
-          this.preReplyOverflowUnknown.from_seq,
-          seq,
-        );
-        this.preReplyOverflowUnknown.to_seq = Math.max(this.preReplyOverflowUnknown.to_seq, seq);
-      } else {
-        this.preReplyOverflowUnknown = {
-          type: "lagged",
-          from_seq: seq,
-          to_seq: seq,
-          session_id: evicted.session_id,
-          session_epoch: evicted.session_epoch,
-        };
-      }
-    }
-    this.preReplyBuffer.push(event);
-  }
-
-  private mergePreReplyLagged(turnId: string): LaggedEvent | undefined {
-    const byTurn = this.preReplyDroppedByTurn.get(turnId);
-    const unknown = this.preReplyOverflowUnknown;
-    if (!byTurn && !unknown) return undefined;
-    if (byTurn && !unknown) return { ...byTurn };
-    if (!byTurn && unknown) return { ...unknown };
-    return {
-      type: "lagged",
-      from_seq: Math.min(byTurn!.from_seq, unknown!.from_seq),
-      to_seq: Math.max(byTurn!.to_seq, unknown!.to_seq),
-      session_id: byTurn!.session_id ?? unknown!.session_id,
-      session_epoch: byTurn!.session_epoch ?? unknown!.session_epoch,
-    };
-  }
-
-  private clearPreReplyBuffer(): void {
-    this.preReplyBuffer.length = 0;
-    this.preReplyDroppedByTurn.clear();
-    this.preReplyOverflowUnknown = undefined;
   }
 }
+
+export { SessionTurnRouter } from "./turn-router.js";
