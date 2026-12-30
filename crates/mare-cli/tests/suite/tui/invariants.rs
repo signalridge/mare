@@ -545,11 +545,23 @@ pub(super) fn check_boxes_and_truncation(obs: &ScreenObservation) -> Result<(), 
         }
         // A 1-row degraded borderless-top/bottom editor (`editor.max_height < 3`) or a vertically
         // clipped inner frame has matching `│` on left and right with nothing past the right `│`.
-        let first_v = row.iter().position(|cell| is_vertical_border(&cell.text));
-        let last_v = row.iter().rposition(|cell| is_vertical_border(&cell.text));
+        let is_scrollbar = |c: usize, cell: &CellInfo| obs.in_alt_screen && cell.text == "┃" && c + 1 == cols;
+        let first_v = row
+            .iter()
+            .enumerate()
+            .find(|(c, cell)| is_vertical_border(&cell.text) && !is_scrollbar(*c, cell))
+            .map(|(c, _)| c);
+        let last_v = row
+            .iter()
+            .enumerate()
+            .rfind(|(c, cell)| is_vertical_border(&cell.text) && !is_scrollbar(*c, cell))
+            .map(|(c, _)| c);
         if let (Some(lv), Some(rv)) = (first_v, last_v)
             && lv < rv
-            && row[(rv + 1)..].iter().all(is_blank_cell)
+            && row[(rv + 1)..]
+                .iter()
+                .enumerate()
+                .all(|(off, cell)| is_blank_cell(cell) || is_scrollbar(rv + 1 + off, cell))
         {
             continue;
         }
@@ -559,7 +571,7 @@ pub(super) fn check_boxes_and_truncation(obs: &ScreenObservation) -> Result<(), 
             continue;
         }
         for (c, cell) in row.iter().enumerate() {
-            if is_vertical_border(&cell.text) {
+            if is_vertical_border(&cell.text) && !is_scrollbar(c, cell) {
                 let on_box_border = boxes.iter().any(|b| r > b.top && r < b.bottom && (c == b.left || c == b.right));
                 let inside_box = boxes.iter().any(|b| b.contains(r, c));
                 if !on_box_border

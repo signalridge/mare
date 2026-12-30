@@ -76,6 +76,8 @@ pub(in crate::app) struct FullscreenState {
     /// Emit `ui/reflow` after the next fullscreen rewrap following a resize.
     pub(in crate::app) pending_reflow_emit: bool,
     pub(super) main_mark: MainMark,
+    /// Active scrollbar thumb drag: `(grab_row, start_top)`.
+    thumb_drag: Option<(usize, usize)>,
 }
 
 impl FullscreenState {
@@ -98,6 +100,7 @@ impl FullscreenState {
             cursor: None,
             pending_reflow_emit: false,
             main_mark: MainMark::default(),
+            thumb_drag: None,
         }
     }
 
@@ -128,6 +131,7 @@ impl FullscreenState {
         self.cache = None;
         self.external_lines.clear();
         self.main_mark = MainMark::default();
+        self.thumb_drag = None;
         self.invalidate_frame();
     }
 
@@ -138,6 +142,7 @@ impl FullscreenState {
     pub(in crate::app) fn on_resize(&mut self) {
         self.cache = None;
         self.hold = None;
+        self.thumb_drag = None;
         self.pending_reflow_emit = true;
         self.invalidate_frame();
     }
@@ -297,6 +302,134 @@ impl FullscreenState {
     pub(in crate::app) fn hit_jump_pill(&self, row: u16, col: u16) -> bool {
         self.jump_pill_rect.is_some_and(|(r, c0, c1)| row as usize == r && (col as usize) >= c0 && (col as usize) < c1)
     }
+
+    /// Jump to the previous (`dir < 0`) or next (`dir > 0`) `user` block.
+    pub(super) fn jump_prompt(&mut self, blocks: &[Block], dir: isize) -> bool {
+        self.hold = None;
+        let max_top = self.last_total_rows.saturating_sub(self.last_viewport_h);
+        let cur = if matches!(self.scroll, ScrollPos::FollowBottom) { max_top } else { self.last_top.min(max_top) };
+        let is_prompt = |idx: usize, len: usize| len > 0 && blocks.get(idx).is_some_and(|b| b.kind == "user");
+        if dir < 0 {
+            let Some(&(idx, start, len)) =
+                self.last_ranges.iter().rev().find(|&&(idx, start, len)| start < cur && is_prompt(idx, len))
+            else {
+                return false;
+            };
+            self.last_top = start.min(max_top);
+            self.scroll = ScrollPos::Pinned { block_idx: idx, row_in_block: 0, block_len: len };
+            return true;
+        }
+        if matches!(self.scroll, ScrollPos::FollowBottom) {
+            return false;
+        }
+        if let Some(&(idx, start, len)) =
+            self.last_ranges.iter().find(|&&(idx, start, len)| start > cur && is_prompt(idx, len))
+            && start < max_top
+        {
+            self.last_top = start;
+            self.scroll = ScrollPos::Pinned { block_idx: idx, row_in_block: 0, block_len: len };
+            return true;
+        }
+        self.scroll_bottom()
+    }
+
+    fn set_top(&mut self, next: usize) -> bool {
+        let max_top = self.last_total_rows.saturating_sub(self.last_viewport_h);
+        let next = next.min(max_top);
+        if next >= max_top {
+            let changed = !matches!(self.scroll, ScrollPos::FollowBottom) || self.unseen_output;
+            self.scroll = ScrollPos::FollowBottom;
+            self.unseen_output = false;
+            self.last_top = max_top;
+            return changed;
+        }
+        let changed = next != self.last_top || matches!(self.scroll, ScrollPos::FollowBottom);
+        self.last_top = next;
+        self.scroll = self.anchor_for_top(next);
+        changed
+    }
+
+    /// Press on the reserved scrollbar column: grab the thumb, or centre it on a track press.
+    pub(super) fn grab_thumb(&mut self, col: u16, row: u16, screen_w: usize) -> bool {
+        let (visible, total) = (self.last_viewport_h, self.last_total_rows);
+        if screen_w < 2 || total <= visible || visible == 0 {
+            return false;
+        }
+        let row = row as usize;
+        if col as usize + 1 != screen_w || row >= visible {
+            return false;
+        }
+        self.hold = None;
+        let max_top = total - visible;
+        let cur_top = if matches!(self.scroll, ScrollPos::FollowBottom) { max_top } else { self.last_top.min(max_top) };
+        let bar = frame::thumb(frame::Scroll { top: cur_top, visible, total });
+        if !bar.contains(&row) {
+            let target_pos = row.saturating_sub(bar.len() / 2);
+            self.set_top(frame::top_for_thumb(target_pos, visible, total));
+        }
+        self.thumb_drag = Some((row, self.last_top.min(max_top)));
+        true
+    }
+
+    /// Drag an active scrollbar thumb; returns `true` when consumed.
+    pub(super) fn drag_thumb(&mut self, row: u16) -> bool {
+        let Some((from, start_top)) = self.thumb_drag else { return false };
+        let (visible, total) = (self.last_viewport_h, self.last_total_rows);
+        if total <= visible || visible == 0 {
+            self.thumb_drag = None;
+            return false;
+        }
+        let max_top = total - visible;
+        let row = row as usize;
+        let next = if row >= visible {
+            max_top
+        } else if row == from {
+            start_top
+        } else if row == 0 {
+            0
+        } else if row + 1 == visible {
+            max_top
+        } else {
+            let start_pos = frame::thumb(frame::Scroll { top: start_top, visible, total }).start;
+            let target_pos = (start_pos as isize + (row as isize - from as isize)).max(0) as usize;
+            frame::top_for_thumb(target_pos, visible, total)
+        };
+        self.set_top(next);
+        true
+    }
+
+    pub(super) fn end_thumb_drag(&mut self) -> bool {
+        self.thumb_drag.take().is_some()
+    }
+}
+
+/// Paint the scrollbar thumb in `bar_col` without losing raw image commands or letting full-row
+/// backgrounds bleed into the reserved column.
+fn paint_scrollbar(rows: &mut [Line], bar_col: usize, range: &std::ops::Range<usize>, ch: &str, style: Style) {
+    for (r, slot) in rows.iter_mut().enumerate() {
+        let on_thumb = range.contains(&r);
+        if !on_thumb && slot.fill_bg.is_none() {
+            continue;
+        }
+        let bg = slot.fill_bg;
+        let mut out = slice_cells(slot, 0, bar_col);
+        out.raw = slot.raw.clone();
+        out.fill_bg = None;
+        let gap = bar_col.saturating_sub(out.width());
+        if gap > 0 {
+            let pad = match bg {
+                Some(bg) => Span::styled(" ".repeat(gap), Style::new().bg(bg)),
+                None => Span::raw(" ".repeat(gap)),
+            };
+            out.push(pad);
+        }
+        if on_thumb {
+            out.push(Span::styled(ch, style));
+        } else {
+            out.push(Span::raw(" "));
+        }
+        *slot = out;
+    }
 }
 
 pub(super) struct FullscreenDockMeta {
@@ -330,6 +463,11 @@ impl App {
 
     pub(in crate::app) fn fullscreen_scroll_bottom(&mut self) -> bool {
         self.fullscreen.as_mut().is_some_and(|fs| fs.scroll_bottom())
+    }
+
+    pub(in crate::app) fn fullscreen_jump_prompt(&mut self, dir: isize) -> bool {
+        let blocks = &self.blocks;
+        self.fullscreen.as_mut().is_some_and(|fs| fs.jump_prompt(blocks, dir))
     }
 
     pub(in crate::app) fn fullscreen_is_scrolled_up(&self) -> bool {
@@ -472,7 +610,9 @@ impl App {
         }
         let viewport_h = screen_h.saturating_sub(dock.len());
 
-        // 4. Render cached finished blocks + live suffix blocks into the top transcript viewport.
+        // 4. Render cached finished blocks + live suffix blocks into the top transcript viewport,
+        // reserving the last column for the scrollbar so wrapping stays stable.
+        let content_w = if w >= 2 { w - 1 } else { w.max(1) };
         let theme_gen = mare_shared::style::theme_gen();
         let image_gen = mare_tui::image::generation();
         let expand_key = self.editor_action_key("toggle-expand");
@@ -484,7 +624,7 @@ impl App {
             // place instead of deep-copying the whole transcript.
             fs.last_rows = None;
             let stale = fs.cache.as_ref().is_none_or(|c| {
-                c.width != w
+                c.width != content_w
                     || c.theme_gen != theme_gen
                     || c.image_gen != image_gen
                     || c.theme != **theme
@@ -495,7 +635,7 @@ impl App {
             });
             if stale {
                 fs.cache = Some(FullscreenBlockCache {
-                    width: w,
+                    width: content_w,
                     viewport_rows: viewport_h,
                     theme_gen,
                     image_gen,
@@ -523,7 +663,7 @@ impl App {
                 for (a, line) in ext_slice {
                     let matches = if at_end { *a >= anchor } else { *a == anchor };
                     if matches {
-                        out.extend(mare_shared::style::wrap_line(line, w.max(1)));
+                        out.extend(mare_shared::style::wrap_line(line, content_w));
                     }
                 }
             };
@@ -538,7 +678,7 @@ impl App {
                 }
                 let start = prefix.len();
                 prefix.extend(b.render(
-                    w,
+                    content_w,
                     theme,
                     frame,
                     Expand::View(self.expand_all),
@@ -562,7 +702,7 @@ impl App {
                 }
                 let start = prefix.len() + suffix.len();
                 suffix.extend(b.render(
-                    w,
+                    content_w,
                     theme,
                     frame,
                     Expand::View(self.expand_all),
@@ -573,11 +713,11 @@ impl App {
             }
             push_ext(&mut suffix, self.blocks.len(), true);
             let total = prefix.len() + suffix.len();
-            let top = fs.resolve_top(&all_ranges, total, viewport_h, w);
+            let top = fs.resolve_top(&all_ranges, total, viewport_h, content_w);
             fs.last_top = top;
             fs.last_viewport_h = viewport_h;
             fs.last_total_rows = total;
-            fs.last_width = w;
+            fs.last_width = content_w;
             fs.last_ranges = all_ranges;
             // a held view can sit at the very bottom, with nothing to jump to
             (prefix, suffix, total, top, fs.unseen_output, fs.is_scrolled_up() && top + viewport_h < total)
@@ -610,7 +750,7 @@ impl App {
         cursor = cursor.map(|(r, c)| (r + viewport_h, c));
 
         // Capture a clean pre-overlay screen copy for drag-selection copying so floating chrome
-        // (jump pill, notice toasts, which-key) is never copied into clipboard text.
+        // (jump pill, scrollbar, notice toasts, which-key) is never copied into clipboard text.
         let mut clean_screen = screen.clone();
         clean_screen.truncate(screen_h);
         while clean_screen.len() < screen_h {
@@ -620,15 +760,26 @@ impl App {
         // Jump-to-bottom pill on the bottom row of the transcript viewport when scrolled up.
         let mut pill_rect = None;
         if rows_below && viewport_h >= 1 {
-            let pill = self.jump_pill_line(unseen, w, theme);
+            let pill = self.jump_pill_line(unseen, content_w, theme);
             let pw = pill.width();
-            let x = w.saturating_sub(pw) / 2;
+            let x = content_w.saturating_sub(pw) / 2;
             let pill_row = viewport_h - 1;
             screen[pill_row] = overlay_line(&screen[pill_row], x, &pill);
             pill_rect = Some((pill_row, x, x + pw));
         }
         if let Some(fs) = self.fullscreen.as_mut() {
             fs.jump_pill_rect = pill_rect;
+        }
+
+        // Scrollbar in the reserved last column (before overlays so notices/modals/which-key cover it).
+        let bar_thumb = (w >= 2 && total > viewport_h && viewport_h > 0).then(|| {
+            let range = frame::thumb(frame::Scroll { top, visible: viewport_h, total });
+            let ch = if theme.icons == "ascii" { "|" } else { "┃" };
+            let style = theme.style("MareScrollbar");
+            (range, ch, style)
+        });
+        if let Some((ref range, ch, style)) = bar_thumb {
+            paint_scrollbar(&mut screen[..viewport_h], w - 1, range, ch, style);
         }
 
         // 6. Overlays in fixed z-order: notices < modal < which-key.
@@ -723,10 +874,12 @@ impl App {
             {
                 screen = snap.clone();
             }
-            if let Some((a, b)) = sel.range()
-                && !self.select.draw_transcript_selection(&mut screen, (a, b), w)
-            {
-                highlight_selection(&mut screen, a, b, w);
+            if let Some((a, b)) = sel.range() {
+                if !self.select.draw_transcript_selection(&mut screen, (a, b), w) {
+                    highlight_selection(&mut screen, a, b, w);
+                } else if let Some((ref range, ch, style)) = bar_thumb {
+                    paint_scrollbar(&mut screen[..viewport_h], w - 1, range, ch, style);
+                }
             }
         }
         self.select.record(clean_screen, 1, w);
@@ -759,5 +912,45 @@ impl App {
         if !boxed.is_empty() {
             self.mark_modal_drawn();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paint_scrollbar_preserves_images_closes_links_and_guards_wide_and_bg() {
+        let bar_style = Style::new().fg(Color::Rgb(120, 120, 120));
+        let bg = Color::Rgb(30, 30, 50);
+        // Row 0: OSC 8 link reaching bar_col (6), with thumb drawn.
+        let r0 = Line::styled("abcdef", Style::new().link("https://example.com"));
+        // Row 1: Kitty raw image placement on a thumb row.
+        let mut r1 = Line::raw("img");
+        r1.raw = Some("\r\x1b[1A\x1b_Ga=T,i=7,q=2;AAAA\x1b\\\x1b[1B".into());
+        // Row 2: Wide CJK glyph straddling bar_col (cols 5..7).
+        let r2 = Line::raw("12345你");
+        // Row 3: Full-row fill_bg on a non-thumb row.
+        let mut r3 = Line::raw("user");
+        r3.fill_bg = Some(bg);
+
+        let mut rows = vec![r0, r1, r2, r3];
+        paint_scrollbar(&mut rows, 6, &(0..3), "┃", bar_style);
+
+        let a0 = line_to_ansi(&rows[0], 7, ColorMode::TrueColor);
+        let close = a0.find("\x1b]8;;\x1b\\").expect("OSC 8 link must be closed before thumb");
+        let thumb_at = a0.find('┃').expect("thumb drawn");
+        assert!(close < thumb_at, "link closed before scrollbar: {a0:?}");
+
+        assert_eq!(rows[1].raw.as_deref(), Some("\r\x1b[1A\x1b_Ga=T,i=7,q=2;AAAA\x1b\\\x1b[1B"));
+        assert!(rows[1].plain().ends_with('┃'));
+
+        assert_eq!(rows[2].width(), 7, "wide glyph straddling bar_col replaced with space");
+        assert_eq!(rows[2].plain(), "12345 ┃");
+
+        assert!(rows[3].fill_bg.is_none(), "fill_bg must not bleed into scrollbar track");
+        assert_eq!(rows[3].plain(), "user   ");
+        assert!(rows[3].spans.iter().any(|s| s.text == "  " && s.style.bg == Some(bg)));
+        assert_eq!(rows[3].spans.last().unwrap().style.bg, None);
     }
 }

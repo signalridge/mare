@@ -81,6 +81,18 @@ impl App {
                 }
                 self.fullscreen_scroll_bottom();
             }
+            "transcript.prev_prompt" => {
+                if !self.is_fullscreen() {
+                    return false;
+                }
+                self.fullscreen_jump_prompt(-1);
+            }
+            "transcript.next_prompt" => {
+                if !self.is_fullscreen() {
+                    return false;
+                }
+                self.fullscreen_jump_prompt(1);
+            }
             // all key bindings, searchable; `?`
             // runs it on an empty input (its default binding's `when`)
             "keymap-help" => self.open_keymap_help(),

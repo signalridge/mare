@@ -147,8 +147,9 @@ You can keep typing while the agent works.
 | --- | --- |
 | `PageUp` / `PageDown`, `Shift+PageUp` / `Shift+PageDown` | Scroll the conversation a page. |
 | `Ctrl+Home` / `Ctrl+End`, `Alt+<` / `Alt+>` | Top / bottom. |
+| `Ctrl+Up` / `Ctrl+Down`, `Ctrl+Shift+Up` / `Ctrl+Shift+Down` | Jump to the previous / next prompt. |
 
-Code lines wider than the window wrap onto the next row instead of being cut. The mouse wheel scrolls the conversation. Drag with the left button to select text; releasing copies it to the clipboard (through OSC 52 over SSH). A line the screen wraps is copied as one line. Dragging onto the conversation's top or bottom row scrolls it, and the wheel scrolls it while you hold the button, so a selection can span more than one screen. While you are scrolled up, new output does not move the view, and a pill on the bottom row (`↓ Back to bottom`, or `↓ New output` once something new arrived) shows that you are not following it; click it or press `Ctrl+End` to jump back to the bottom.
+Code lines wider than the window wrap onto the next row instead of being cut. The last column is reserved for a scrollbar thumb whenever the conversation is taller than the viewport; drag the thumb, or press anywhere on the track to centre it there. The mouse wheel scrolls the conversation. Drag with the left button to select text; releasing copies it to the clipboard (through OSC 52 over SSH). A line the screen wraps is copied as one line. Dragging onto the conversation's top or bottom row scrolls it, and the wheel scrolls it while you hold the button, so a selection can span more than one screen. While you are scrolled up, new output does not move the view, and a pill on the bottom row (`↓ Back to bottom`, or `↓ New output` once something new arrived) shows that you are not following it; click it or press `Ctrl+End` to jump back to the bottom.
 
 Click the first row of a tool call or a thinking block to open just that block, and click it again to close it; the row you clicked stays where it is. A block keeps your choice until the next `Ctrl+O`, which sets every block again. The other rows of a block do not react to clicks, so selecting text never opens or closes one. Inline mode has no per-block choice.
 
@@ -175,6 +176,7 @@ Finished output goes to the terminal's scrollback, so you scroll, search and cop
 | `j` / `Down`, `k` / `Up` | Scroll a line. |
 | `Space`, `f`, `PageDown`; `b`, `PageUp` | Scroll a page. |
 | `g` / `Home`, `G` / `End` | Top / bottom. |
+| `←` / `h` / `Ctrl+Up`, `→` / `l` / `Ctrl+Down` | Previous / next prompt. |
 | `/`, `n`, `N` | Search, next match, previous match. |
 | `y` | Copy the message at the reading position. |
 | `q`, `Ctrl+T` | Close. |

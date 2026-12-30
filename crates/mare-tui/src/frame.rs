@@ -108,6 +108,22 @@ pub fn thumb(s: Scroll) -> std::ops::Range<usize> {
     pos..pos + len
 }
 
+/// First visible row that places the scrollbar thumb at `pos` (the inverse of [`thumb`]:
+/// `thumb(Scroll { top: top_for_thumb(pos, visible, total), visible, total }).start == pos`
+/// whenever `total - visible >= room`).
+pub fn top_for_thumb(pos: usize, visible: usize, total: usize) -> usize {
+    if total <= visible || visible == 0 {
+        return 0;
+    }
+    let len = ((visible * visible) / total).clamp(1, visible);
+    let room = visible - len;
+    if room == 0 {
+        return 0;
+    }
+    let max_top = total - visible;
+    (pos.min(room) * max_top) / room
+}
+
 /// Draw `content` (already ≤ inner width) inside a box `width` columns wide.
 pub fn boxed(content: &[Line], width: usize, o: &BoxOpts) -> Vec<Line> {
     let b = o.border;
@@ -479,6 +495,26 @@ mod tests {
 
     fn text(l: &Line) -> String {
         l.spans.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    #[test]
+    fn top_for_thumb_round_trips_every_position() {
+        for (visible, total) in [(10, 11), (10, 12), (12, 40), (12, 120), (19, 100), (20, 200), (24, 1000)] {
+            let len = ((visible * visible) / total).clamp(1, visible);
+            let room = visible - len;
+            let max_top = total - visible;
+            for pos in 0..=room {
+                let top = top_for_thumb(pos, visible, total);
+                let got = thumb(Scroll { top, visible, total }).start;
+                if max_top >= room {
+                    assert_eq!(got, pos, "visible={visible} total={total} pos={pos} top={top}");
+                } else {
+                    assert!(got.abs_diff(pos) <= 1, "visible={visible} total={total} pos={pos} got={got}");
+                }
+            }
+        }
+        assert_eq!(top_for_thumb(0, 0, 10), 0);
+        assert_eq!(top_for_thumb(3, 10, 5), 0);
     }
 
     #[test]

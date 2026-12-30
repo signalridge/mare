@@ -553,7 +553,12 @@ async fn fullscreen_wraps_a_code_line_wider_than_the_pane() {
         t.vt.dismiss_notices();
         t.step().await;
         let screen = t.screen();
-        let joined: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+        let joined: String = screen
+            .lines()
+            .map(|l| l.strip_suffix('┃').unwrap_or(l))
+            .flat_map(str::chars)
+            .filter(|c| !c.is_whitespace())
+            .collect();
         assert!(joined.contains(&format!("printf{}TAILMARKER42", "a".repeat(70))), "{screen}");
         assert!(!screen.lines().any(|l| l.contains("aaaa") && l.contains('…')), "no code row may be cut:\n{screen}");
     })
@@ -577,7 +582,7 @@ async fn fullscreen_drag_copies_wrapped_rows_without_hard_newlines() {
         let path = "/srv/data/very-long-directory-name/another-long-segment/file-endpath.txt";
         let code = format!("printf '%s'  {}  endcode", "--opt=val ".repeat(5));
         let reply = format!("{sentence}\n\n{path}\n\n```sh\n{code}\n```\n");
-        let mut t = Term::fullscreen(json!([{ "text": reply }]), 40, 30).await;
+        let mut t = Term::fullscreen(json!([{ "text": reply }]), 41, 30).await;
         t.submit("wrap").await;
         t.idle().await;
         t.until("the reply", |s| s.contains("endwrap") && s.contains("endcode")).await;
