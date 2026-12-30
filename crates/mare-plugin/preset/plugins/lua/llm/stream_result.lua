@@ -17,6 +17,7 @@ return function(D)
 		request_id = true,
 		source = true,
 		image_unsupported = true,
+		media_unsupported = true,
 	}
 	local function is_scalar(v)
 		local tv = type(v)
@@ -68,7 +69,11 @@ return function(D)
 		local err_data = {}
 		if t and type(t.data) == "table" then
 			for k, v in pairs(t.data) do
-				if ALLOWED_ERROR_DATA_SCALARS[k] and is_scalar(v) then
+				if k == "media_unsupported" then
+					if v == "audio" or v == "video" then
+						err_data[k] = v
+					end
+				elseif ALLOWED_ERROR_DATA_SCALARS[k] and is_scalar(v) then
 					err_data[k] = v
 				end
 			end
@@ -106,6 +111,12 @@ return function(D)
 			end
 			if err_data.image_unsupported == nil and t.image_unsupported == true then
 				err_data.image_unsupported = true
+			end
+			if
+				err_data.media_unsupported == nil
+				and (t.media_unsupported == "audio" or t.media_unsupported == "video")
+			then
+				err_data.media_unsupported = t.media_unsupported
 			end
 		end
 		err_data.provider = model.provider
