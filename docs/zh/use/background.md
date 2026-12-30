@@ -13,20 +13,38 @@ MARE_DETACHABLE=1 mare
 
 ## 离开与返回
 
-关闭终端、连接断开，或按 `Ctrl+Z`（即 `suspend` 动作，在这里它释放终端，而不是停止进程）。只要终端还在，就会显示返回的方法：
+关闭终端、连接断开，或按 `Ctrl+Z`（在可分离会话中，默认键位绑定到 `detach` 动作；任何绑定到 `suspend` 的键在这里也会释放终端，而不是停止进程）。只要终端还在，就会显示返回的方法：
 
 ```text
-Detached. Reattach: mare bg attach 48213
+Detached. Reattach: mare bg attach myproject-a1b2
 ```
 
-`mare bg attach <pid>` 在当前终端中显示该会话，包括它的对话记录和它正在等待的内容。这个数字是会话的进程 id，也是它在 `~/.local/state/mare/attach/` 中的套接字文件名。同一时间只能有一个终端接入，并且会话不能在自己内部接入自己。
+每个可分离会话都有一个名称：如果设置了 `peer.name` 就使用它，否则使用 `<目录名>-<4 位十六进制>`（与 peer 注册表一致）。如果首次启动的 relay 在名称确定前就已分离，它会打印 pid；之后的接入会打印名称。
 
-| `mare bg attach` 的退出码 | 含义 |
-|---|---|
-| 会话自己的退出码 | 接入期间会话结束了。 |
-| `0` | 你离开了，会话继续运行。 |
-| `1` | 连接丢失、会话意外结束，或会话拒绝了接入。 |
-| `2` | 没有这个会话，或当前不是可用的终端。 |
+`mare bg attach [TARGET]` 在当前终端中显示该会话，包括它的对话记录和它正在等待的内容。`TARGET` 可以是会话的 pid、名称、会话 id 或唯一的会话 id 前缀。省略 `TARGET` 时，会自动接入当前目录中唯一处于分离状态的会话；否则打印会话列表并以 `2` 退出。
+
+新的接入会接管已连接的终端：先前的 relay 会恢复它的终端，打印 `Detached: attached from another terminal` 和重新接入命令，并以 `0` 退出。会话仍不能在自己内部接入自己。
+
+## 列出与停止会话
+
+```sh
+mare bg                 # 等同于 mare bg list
+mare bg list [--json]   # 列出运行中的可分离会话（NAME、PID、STATUS、ATTACHED、CWD、SESSION）
+mare bg stop <TARGET>   # 通过套接字请求会话优雅退出
+```
+
+查询由 Lua 线程之外维护的快照直接应答，因此在 Lua 繁忙时 `mare bg list` 和 `mare bg attach` 仍可响应。列出会清理进程已退出的残留套接字。`mare bg stop` 从不按 pid 发送信号；它通过套接字发送停止请求，并最多等待 30 秒让会话退出，超时会打印 pid。
+
+| 命令 | 退出码 | 含义 |
+|---|---|---|
+| `mare bg attach` | 会话自己的退出码 | 接入期间会话结束了。 |
+| `mare bg attach` | `0` | 你离开了，或被另一个终端接管；会话继续运行。 |
+| `mare bg attach` | `1` | 连接丢失、会话意外结束，或会话拒绝了接入。 |
+| `mare bg attach` | `2` | 没有匹配的会话、目标有歧义、当前目录没有唯一的分离会话、试图接入自己，或当前不是可用的终端。 |
+| `mare bg` / `mare bg list` | `0` | 已列出运行中的可分离会话。 |
+| `mare bg stop` | `0` | 会话已正常退出。 |
+| `mare bg stop` | `1` | 超过 30 秒未停止、连接丢失或被拒绝。 |
+| `mare bg stop` | `2` | 没有匹配的会话，或目标有歧义。 |
 
 ## 哪些内容会继续运行
 

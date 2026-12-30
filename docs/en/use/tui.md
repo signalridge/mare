@@ -63,7 +63,7 @@ The bindings below are the defaults. Press `?` on an empty input, or run `/hotke
 | `Ctrl+V` | Paste an image from the clipboard. On Windows the key is `Alt+V`. |
 | `Ctrl+B` | Move the agent's running `bash` tool command to the background (does not apply to user `!cmd` shell-mode commands, which are cancelled with `Esc`); with nothing running, cursor left. |
 | `Ctrl+L` | Redraw the screen. |
-| `Ctrl+Z` | Suspend mare (`fg` resumes it). A [detachable session](background.md) releases the terminal and keeps running. Not available on Windows. |
+| `Ctrl+Z` | Suspend mare (`fg` resumes it). In a [detachable session](background.md), the default binding runs `detach`, which releases the terminal and keeps running. Not available on Windows. |
 | `Alt+S` | Select mode: drag with the mouse to select text in the live area; releasing copies. |
 | `?` | List all key bindings (on an empty input). |
 

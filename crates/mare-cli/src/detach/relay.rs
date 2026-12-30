@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use mare_tui::tty;
 
-use super::frame::{self, Decoder, Frame, Hello, PURPOSE_ATTACH, Size};
+use super::frame::{self, Decoder, Frame, Hello, Info, PURPOSE_ATTACH, PURPOSE_QUERY, PURPOSE_STOP, Size};
 
 const CHUNK: usize = 16 * 1024;
 /// `mare bg attach`: there is no such session, or this terminal can't be used.
@@ -19,6 +19,10 @@ const NOT_FOUND: i32 = 2;
 /// connection before its listening socket.
 const DEATH_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 const DEATH_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+/// How long a `query` waits for the worker's snapshot reply.
+const QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long `mare bg stop` waits for the worker's graceful shutdown to send `exit`.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The size of this process's terminal, or a usual one when the terminal does not say.
 pub(super) fn terminal_size() -> Size {
@@ -60,21 +64,152 @@ pub(super) fn attach(pid: u32) -> i32 {
 
 /// Connect to the worker `pid`. The socket a killed worker left behind is removed.
 pub(super) fn connect(pid: u32) -> io::Result<UnixStream> {
-    let path = super::socket_path(pid);
-    let connected = connect_to(&path);
+    connect_socket(&super::socket_path(pid), pid)
+}
+
+/// Connect to `path` for worker `pid`, removing a stale socket whose process is gone.
+/// Never sends any signal other than signal 0 (existence check).
+pub(super) fn connect_socket(path: &Path, pid: u32) -> io::Result<UnixStream> {
+    let connected = connect_to(path);
     if connected.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
         // SAFETY: signal 0 only asks whether the process exists.
         && unsafe { libc::kill(pid as libc::pid_t, 0) } == -1
         && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
     {
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path);
     }
     connected
 }
 
+/// Query a worker's info snapshot from `path` (does not touch the worker's terminal or Lua).
+/// Returns `Ok(None)` when the socket disappeared or was stale and pruned.
+pub(super) fn query_socket(path: &Path, pid: u32) -> io::Result<Option<Info>> {
+    let mut stream = match connect_socket(path, pid) {
+        Ok(stream) => stream,
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let deadline = std::time::Instant::now() + QUERY_TIMEOUT;
+    stream.set_write_timeout(Some(QUERY_TIMEOUT))?;
+    let hello = Frame::Hello(Hello {
+        v: frame::VERSION,
+        purpose: PURPOSE_QUERY.into(),
+        size: Size::default(),
+        takeover: false,
+    })
+    .encode();
+    stream.write_all(&hello)?;
+    let mut decoder = Decoder::default();
+    let mut buf = [0u8; 4096];
+    loop {
+        if let Some(frame) = decoder.next()? {
+            return match frame {
+                Frame::Info(info) => Ok(Some(info)),
+                Frame::Refused(r) => {
+                    Err(io::Error::other(format!("refused ({}) [worker version {}]", r.reason, r.version)))
+                }
+                _ => continue,
+            };
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "query timed out"));
+        }
+        stream.set_read_timeout(Some(left))?;
+        match stream.read(&mut buf) {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "closed before replying")),
+            Ok(n) => decoder.feed(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Ask worker `pid` to stop gracefully over its attach socket. Never signals a pid.
+pub(super) fn stop_socket(pid: u32, label: &str) -> i32 {
+    let mut stream = match connect(pid) {
+        Ok(stream) => stream,
+        Err(e) => match e.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+                eprintln!("mare: no detachable session with pid {pid}");
+                return NOT_FOUND;
+            }
+            _ => {
+                eprintln!("mare: cannot stop session {label} (pid {pid}): {e}");
+                return 1;
+            }
+        },
+    };
+    let deadline = std::time::Instant::now() + STOP_WAIT;
+    let hello =
+        Frame::Hello(Hello { v: frame::VERSION, purpose: PURPOSE_STOP.into(), size: Size::default(), takeover: false })
+            .encode();
+    if let Err(e) = stream.set_write_timeout(Some(STOP_WAIT)).and_then(|()| stream.write_all(&hello)) {
+        eprintln!("mare: cannot stop session {label} (pid {pid}): {e}");
+        return 1;
+    }
+    let mut decoder = Decoder::default();
+    let mut buf = [0u8; 4096];
+    loop {
+        match decoder.next() {
+            Ok(Some(Frame::Exit(_))) => {
+                eprintln!("Stopped session {label} (pid {pid}).");
+                return 0;
+            }
+            Ok(Some(Frame::Refused(r))) => {
+                if r.reason == "version" {
+                    eprintln!(
+                        "mare: session {pid} runs mare {}, which this mare ({}) cannot stop",
+                        r.version,
+                        env!("CARGO_PKG_VERSION")
+                    );
+                } else {
+                    eprintln!("mare: session {pid} refused the stop request ({})", r.reason);
+                }
+                return 1;
+            }
+            Ok(Some(_)) => continue,
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("mare: lost connection while stopping session {label} (pid {pid}): {e}");
+                return 1;
+            }
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            eprintln!("mare: session {label} (pid {pid}) did not stop within 30s");
+            return 1;
+        }
+        if let Err(e) = stream.set_read_timeout(Some(left)) {
+            eprintln!("mare: cannot stop session {label} (pid {pid}): {e}");
+            return 1;
+        }
+        match stream.read(&mut buf) {
+            Ok(0) => {
+                if still_running(pid) {
+                    eprintln!("mare: connection lost while stopping session {label} (pid {pid})");
+                } else {
+                    eprintln!("mare: session {label} (pid {pid}) ended without reporting an exit status");
+                }
+                return 1;
+            }
+            Ok(n) => decoder.feed(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                eprintln!("mare: session {label} (pid {pid}) did not stop within 30s");
+                return 1;
+            }
+            Err(e) => {
+                eprintln!("mare: cannot stop session {label} (pid {pid}): {e}");
+                return 1;
+            }
+        }
+    }
+}
+
 /// Whether the worker is still accepting connections after a brief wait for a dying one to close
 /// its listening socket.
-fn still_running(pid: u32) -> bool {
+pub(super) fn still_running(pid: u32) -> bool {
     let deadline = std::time::Instant::now() + DEATH_WAIT;
     while connect(pid).is_ok() {
         if std::time::Instant::now() >= deadline {
@@ -110,7 +245,9 @@ fn check_socket(meta: &std::fs::Metadata, me: u32) -> io::Result<()> {
 
 /// Why the relay stopped.
 enum End {
-    Detached,
+    Detached {
+        reason: String,
+    },
     Exit(i32),
     Refused {
         reason: String,
@@ -124,8 +261,9 @@ enum End {
 pub(super) fn run(stream: UnixStream, pid: u32) -> i32 {
     let mut modes = TerminalModes::default();
     let released = Arc::new(AtomicBool::new(false));
+    let mut welcome_name: Option<String> = None;
     let end = match start(&stream, &released) {
-        Ok(()) => forward_output(&stream, &mut modes),
+        Ok(()) => forward_output(&stream, &mut modes, &mut welcome_name),
         Err(e) => {
             tty::leave_raw();
             eprintln!("mare: cannot attach: {e}");
@@ -139,7 +277,8 @@ pub(super) fn run(stream: UnixStream, pid: u32) -> i32 {
     }
     // the terminal may be gone: a message that can't be written is no error
     let mut err = io::stderr();
-    let reattach = format!("mare bg attach {pid}");
+    let label = welcome_name.unwrap_or_else(|| pid.to_string());
+    let reattach = format!("mare bg attach {label}");
     match end {
         End::Exit(code) => code,
         End::Refused { reason, version } => {
@@ -154,7 +293,11 @@ pub(super) fn run(stream: UnixStream, pid: u32) -> i32 {
             };
             1
         }
-        End::Detached => {
+        End::Detached { reason } if reason == "taken_over" => {
+            let _ = writeln!(err, "Detached: attached from another terminal. Reattach: {reattach}");
+            0
+        }
+        End::Detached { .. } => {
             let _ = writeln!(err, "Detached. Reattach: {reattach}");
             0
         }
@@ -182,7 +325,9 @@ fn start(stream: &UnixStream, released: &Arc<AtomicBool>) -> io::Result<()> {
     // before `hello`: the session asks the terminal questions at once, and the answers must not
     // be echoed
     tty::enter_raw()?;
-    to_worker.send(&Frame::Hello(Hello { v: frame::VERSION, purpose: PURPOSE_ATTACH.into(), size }).encode())?;
+    to_worker.send(
+        &Frame::Hello(Hello { v: frame::VERSION, purpose: PURPOSE_ATTACH.into(), size, takeover: true }).encode(),
+    )?;
 
     let input = to_worker.clone();
     spawn("mare-relay-input", move || {
@@ -256,7 +401,7 @@ fn watch_signals() -> io::Result<UnixStream> {
     Ok(signals)
 }
 
-fn forward_output(stream: &UnixStream, modes: &mut TerminalModes) -> End {
+fn forward_output(stream: &UnixStream, modes: &mut TerminalModes, welcome_name: &mut Option<String>) -> End {
     let mut stream = stream;
     let mut frames = Decoder::default();
     let mut buf = [0u8; CHUNK];
@@ -270,7 +415,10 @@ fn forward_output(stream: &UnixStream, modes: &mut TerminalModes) -> End {
                         return End::Lost;
                     }
                 }
-                Ok(Some(Frame::Detached(_))) => return End::Detached,
+                Ok(Some(Frame::Welcome(w))) => {
+                    *welcome_name = w.name;
+                }
+                Ok(Some(Frame::Detached(d))) => return End::Detached { reason: d.reason },
                 Ok(Some(Frame::Exit(exit))) => return End::Exit(exit.code),
                 Ok(Some(Frame::Refused(r))) => return End::Refused { reason: r.reason, version: r.version },
                 Ok(Some(_)) => {}

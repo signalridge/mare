@@ -422,6 +422,11 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         s.send(UiCmd::ExitGuard { on });
         Ok(())
     })?;
+    // detachable() -> the session's `mare bg attach` name in a detachable worker, else nil
+    let s = sh!();
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "detachable", move |_, ()| {
+        Ok(s.detach_name.read().unwrap().clone())
+    })?;
     // render(node, width) -> plain text lines (handy for headless/export)
     let s = sh!();
     mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "render_text", move |_, (v, w): (Value, Option<usize>)| {

@@ -56,6 +56,7 @@ esac
 | Command | Codes |
 |---|---|
 | `mare doctor` | 0 when every check passes, 1 when any check fails. `--json` uses the same codes. |
+| `mare bg ...` | `list` (and bare `mare bg`): 0. `attach`: 0 when detached or taken over, the session's exit code if it ended while attached, 1 on connection loss, unexpected exit or refusal, 2 when not found, ambiguous, no unique detached session in cwd, self-attach, or not a usable terminal. `stop`: 0 when stopped cleanly, 1 on timeout (30s), connection loss or refusal, 2 when not found or ambiguous. |
 | `mare session ...` | `new`, `list`, `fork`, `archive`, `unarchive`, `delete`: 0 on success (`new` and `fork` print the id); 1 when `new` creates no session, `delete` is cancelled, or an operation fails; 2 for invalid `--limit`, an unresolved or ambiguous session selector, or `delete` without `--yes` on non-TTY stdin. |
 | `mare test` | 0 when all tests pass, 1 when one or more test cases fail, 2 on usage, spec discovery, host startup, or spec load/syntax errors. |
 | `mare token rotate` | 0 on success, 1 on failure. |
