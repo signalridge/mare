@@ -82,6 +82,13 @@ body:
     validations:
       required: true
   - type: textarea
+    id: report
+    attributes:
+      label: Report file
+      description: >
+        Run `/report` (or `/report session` if the conversation matters) and attach the saved file
+        after reading it. If mare does not start, paste `mare doctor --json` below.
+  - type: textarea
     id: doctor
     attributes:
       label: mare doctor --json

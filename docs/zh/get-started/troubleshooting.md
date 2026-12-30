@@ -108,6 +108,7 @@ mare 区分警告和错误。
 | 日志 | `~/.local/state/mare/log/mare.log`，达到 10 MiB 时轮转，保留 5 个旧文件（`mare.log.1`–`mare.log.5`），已脱敏，权限 `0600`（目录 `0700`） |
 | MCP 日志 | `~/.local/state/mare/mcp.log`，达到 5 MiB 时轮转为 `mcp.log.1`，已脱敏，权限 `0600` |
 | 崩溃报告 | `~/.local/state/mare/crashes/<time>/report.txt`，仅在 panic 导致 mare 结束时写入 |
+| 错误报告 | `~/.local/state/mare/reports/<time>.md`，由 `/report` 按需写入，已脱敏，权限 `0600` |
 | 会话 | `~/.local/state/mare/sessions/` |
 | 运行时选择（模型、强度） | `~/.local/state/mare/state.json` |
 | 信任决定 | `~/.local/state/mare/trust.json` |
@@ -125,7 +126,9 @@ MARE_LOG=info,mare_binding=trace mare
 
 在会话内，`/debug` 显示 `mare.log` 最近的 100 行和最新的崩溃报告。目录会随 `XDG_STATE_HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME` 和 `MARE_HOME` 移动。
 
-**脱敏局限与提交前检查：** `mare.log` 和 `mcp.log` 在写入时会经过基于模式的凭据脱敏（Bearer 令牌、常见 API Key 前缀、URL 查询参数与键值对密钥模式），崩溃报告也会进行脱敏。但基于正则的脱敏无法保证清除警告或插件日志中的所有自定义密钥、内部主机名、用户名或文件路径。在将 `mare.log`、`mcp.log` 或 `/debug` 片段附到 GitHub Issue 之前，请务必手动检查并裁剪相关片段。
+**报告错误：** 在会话内运行 `/report`，会在 `~/.local/state/mare/reports/<time>.md` 生成一份已脱敏的 Markdown 文件（权限 `0600`，不会覆盖已有文件）。内容包含版本、平台、安装渠道、终端、模型、`/doctor` 检查、插件、包、已设置的选项、`mare.log` 最近 200 行以及最新崩溃报告的前 200 行。使用 `/report session` 还会附带最近 10 条消息（文本块、工具调用参数和工具结果各自截断到 2 KB）。不会自动上传。凭据会被脱敏，主目录路径会折叠为 `~`，但 `mare.log` 是所有 mare 进程共享的日志，因此其中的日志片段可能包含同时运行的其他会话和项目的行。
+
+**脱敏局限与提交前检查：** `mare.log` 和 `mcp.log` 在写入时会经过基于模式的凭据脱敏（Bearer 令牌、常见 API Key 前缀、URL 查询参数与键值对密钥模式），崩溃报告也会进行脱敏。但基于正则的脱敏无法保证清除警告或插件日志中的所有自定义密钥、内部主机名、用户名或文件路径。在将 `mare.log`、`mcp.log`、`/debug` 或 `/report` 片段附到 GitHub Issue 之前，请务必手动检查并裁剪相关片段。
 
 ## 沙箱与权限
 

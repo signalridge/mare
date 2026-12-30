@@ -51,6 +51,7 @@ mare 写入的运行时状态。可重建的会话索引在下表单独标明；
 | `sessions/` | 已保存的会话。见下文。 |
 | `log/mare.log` | 日志（在写入第一行日志时按需创建）。在 10 MiB 时轮转，保留五个旧文件，`mare.log.1` 到 `mare.log.5`。用 `MARE_LOG` 设置级别。 |
 | `crashes/<timestamp>/report.txt` | 脱敏的崩溃报告，在 panic 导致 mare 结束时写入。 |
+| `reports/<time>.md` | 由 `/report`（或带最近 10 条消息的 `/report session`）写入的脱敏错误报告，权限 0600，不会覆盖已有文件（同秒冲突时追加 `-2`、`-3` 等）。 |
 | `history.jsonl` | 编辑器的提示词历史。设置 `prompt_history = "memory"` 或在 `--no-session` 运行中不写入。 |
 | `lua-history` | Lua 控制台的历史。`--no-session` 运行中不写入；`lua-console` 的 `history_max = 0` 可关闭它。 |
 | `permissions.json` | 你从审批提示中保存的权限规则；用 `/permission rules` 撤销。`permissions.json.lock` 保护写入。 |
