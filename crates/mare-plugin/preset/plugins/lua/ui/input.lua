@@ -1,6 +1,8 @@
 -- ui.input: input routing (queue, submit, steer, follow-up, Esc) and the welcome line;
 -- part of the `ui` plugin (plugins/ui.lua), loaded at the start of its apply.
 ---@param D { ctx: mare.Ctx, cfg: table, U: table, service: table, handling_send_editor?: table<table, boolean>, new_session_banner?: fun(): mare.Node|nil }
+local T = mare.i18n.bind("ui")
+
 return function(D)
 	local ctx, cfg, U = D.ctx, D.cfg, D.U
 	local service, redraw_status = D.service.service, D.service.redraw_status
@@ -20,9 +22,9 @@ return function(D)
 					rows[#rows + 1] = U.Gap()
 				end
 				if #rows == 0 then
-					rows[1] = U.Line("No notifications yet")
+					rows[1] = U.Line(T("No notifications yet"))
 				end
-				U.overlay("Notifications", U.Lines(rows))
+				U.overlay(T("Notifications"), U.Lines(rows))
 			end,
 		})
 	end)
@@ -70,11 +72,11 @@ return function(D)
 	ctx:on("input/queue-menu", function()
 		ctx:spawn(function()
 			local i = U.select({
-				title = "Queued messages",
+				title = T("Queued messages"),
 				items = {
-					{ label = "Steer now", detail = "inject them into the running turn" },
-					{ label = "Interrupt and send", detail = "stop the current turn, then send them" },
-					{ label = "Keep queued", detail = "send when the turn finishes" },
+					{ label = T("Steer now"), detail = T("inject them into the running turn") },
+					{ label = T("Interrupt and send"), detail = T("stop the current turn, then send them") },
+					{ label = T("Keep queued"), detail = T("send when the turn finishes") },
 				},
 			})
 			if not i or i == 3 or not ctx:get("agent") then
@@ -96,7 +98,7 @@ return function(D)
 				end
 			end)
 			if not ok then
-				U.notify("Queued input was not changed: " .. tostring(err), "error")
+				U.notify(T("Queued input was not changed: {err}", { err = tostring(err) }), "error")
 			end
 			refresh_queue()
 		end)
@@ -150,9 +152,10 @@ return function(D)
 		end
 		local name = m.ref or ((m.provider or "?") .. "/" .. (m.id or "?"))
 		U.notify(
-			name
-				.. " does not accept images; it gets only a text placeholder (path or reference) for the attached image(s)."
-				.. " Switch to a model that accepts images to let it see them.",
+			T(
+				"{name} does not accept images; it gets only a text placeholder (path or reference) for the attached image(s). Switch to a model that accepts images to let it see them.",
+				{ name = name }
+			),
 			"warning"
 		)
 	end
@@ -204,10 +207,12 @@ return function(D)
 			and (res.status == "queued" or res.status == "started" or res.input_id ~= nil)
 		if not accepted then
 			local err = ok
-					and (type(res) == "table" and (res.error or res.status) or "input acceptance was not acknowledged")
+					and (type(res) == "table" and (res.error or res.status) or T(
+						"input acceptance was not acknowledged"
+					))
 				or (type(res) == "table" and res.message or tostring(res))
 			U.set_editor(text, { prepend = true, images = images, image_markers = editor_markers(image_markers) })
-			U.notify("Input was not queued: " .. tostring(err), "error")
+			U.notify(T("Input was not queued: {err}", { err = tostring(err) }), "error")
 		else
 			warn_unseen_images(images)
 		end
@@ -273,14 +278,14 @@ return function(D)
 	-- .
 	-- Runs after the plugins that stop their own work (a running `!cmd`, a compaction): they
 	-- set `ev.handled`, and that press is neither an interrupt of the agent nor half a double-Esc.
-	local last_esc, undo_hint
+	local last_esc, undo_hint_key
 	local hint_generation = 0
 	local release_undo_hint = U.status("undo-hint", {
 		align = "left",
 		order = 100,
 		keep = true,
 		render = function()
-			return undo_hint and U.Span(undo_hint):hl("MareDim") or nil
+			return undo_hint_key and U.Span(T("{key} again to undo", { key = undo_hint_key })):hl("MareDim") or nil
 		end,
 	})
 	ctx:effect(function()
@@ -288,7 +293,7 @@ return function(D)
 	end, "undo hint")
 	local function clear_undo_hint()
 		hint_generation = hint_generation + 1
-		last_esc, undo_hint = nil, nil
+		last_esc, undo_hint_key = nil, nil
 		U.status_redraw("undo-hint")
 	end
 	ctx:on("key/interrupt", function(ev)
@@ -332,7 +337,7 @@ return function(D)
 						break
 					end
 				end
-				undo_hint = key .. " again to undo"
+				undo_hint_key = key
 				U.status_redraw("undo-hint")
 			end
 			hint_generation = hint_generation + 1

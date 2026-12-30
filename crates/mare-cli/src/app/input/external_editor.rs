@@ -64,16 +64,25 @@ impl App {
                 return;
             }
         };
+        let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
         let dir = mare_shared::paths::state_dir().join("editor");
         if let Err(e) = mare_shared::private::create_dir_all(&dir) {
-            self.push_notice((format!("Could not prepare private dir for editor: {e}"), "error".into(), app_now()));
+            self.push_notice((
+                tx.trf("Could not prepare private dir for editor: {error}", &[("error", &e.to_string())]),
+                "error".into(),
+                app_now(),
+            ));
             return;
         }
         let path = dir.join(format!("input-{}.md", uuid::Uuid::new_v4()));
         let mut file = match mare_shared::private::create_new(&path) {
             Ok(f) => f,
             Err(e) => {
-                self.push_notice((format!("Could not create temp file for editor: {e}"), "error".into(), app_now()));
+                self.push_notice((
+                    tx.trf("Could not create temp file for editor: {error}", &[("error", &e.to_string())]),
+                    "error".into(),
+                    app_now(),
+                ));
                 return;
             }
         };
@@ -81,7 +90,11 @@ impl App {
         let saved_tokens = self.ed().snapshot_tokens();
         let raw = self.ed().raw_text();
         if let Err(e) = std::io::Write::write_all(&mut file, raw.as_bytes()) {
-            self.push_notice((format!("Could not write temp file for editor: {e}"), "error".into(), app_now()));
+            self.push_notice((
+                tx.trf("Could not write temp file for editor: {error}", &[("error", &e.to_string())]),
+                "error".into(),
+                app_now(),
+            ));
             return;
         }
         drop(file);
@@ -116,7 +129,12 @@ impl App {
             Err(e) => {
                 take_back_terminal();
                 self.reacquire_terminal(app_now());
-                self.push_notice((format!("Could not start editor `{exe}`: {e}"), "error".into(), app_now()));
+                let msg = self
+                    .ui
+                    .i18n
+                    .bind(mare_shared::i18n::CORE_NS)
+                    .trf("Could not start editor `{exe}`: {error}", &[("exe", &exe), ("error", &e.to_string())]);
+                self.push_notice((msg, "error".into(), app_now()));
             }
         }
     }
@@ -177,10 +195,20 @@ impl App {
                 }
             }
             Ok(s) => {
-                self.push_notice((format!("Editor `{exe}` exited with {s}"), "warning".into(), app_now()));
+                let msg = self
+                    .ui
+                    .i18n
+                    .bind(mare_shared::i18n::CORE_NS)
+                    .trf("Editor `{exe}` exited with {status}", &[("exe", &exe), ("status", &s.to_string())]);
+                self.push_notice((msg, "warning".into(), app_now()));
             }
             Err(e) => {
-                self.push_notice((format!("Could not wait on editor `{exe}`: {e}"), "error".into(), app_now()));
+                let msg = self
+                    .ui
+                    .i18n
+                    .bind(mare_shared::i18n::CORE_NS)
+                    .trf("Could not wait on editor `{exe}`: {error}", &[("exe", &exe), ("error", &e.to_string())]);
+                self.push_notice((msg, "error".into(), app_now()));
             }
         }
         drop(file);

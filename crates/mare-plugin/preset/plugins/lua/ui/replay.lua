@@ -2,6 +2,8 @@
 -- ui.earlier): the last `limit` messages of the current branch, with their tool blocks,
 -- ui/card records and custom entries in place; part of the `ui` plugin, constructed by
 -- ui.transcript, which passes its view state `S`.
+local T = mare.i18n.bind("ui")
+
 return function(deps)
 	local ctx, U, cur, S = deps.ctx, deps.U, deps.cur, deps.S
 	local push_done, close_group, present_text = deps.push_done, deps.close_group, deps.present_text
@@ -24,7 +26,8 @@ return function(deps)
 		U.clear()
 		S.group = nil -- its block went with the clear
 		S.interrupted_shown = false
-		local title = ev.name and ("Resumed: " .. ev.name) or (ev.navigated and "Moved to branch" or "Resumed session")
+		local title = ev.name and T("Resumed: {name}", { name = ev.name })
+			or (ev.navigated and T("Moved to branch") or T("Resumed session"))
 		push_done("info", { node = ui.Line({ ui.Span("⎯ " .. title .. " ⎯"):hl("MareDim") }) })
 		local pending = {}
 		-- render only the most recent messages; start at a user message so
@@ -38,7 +41,8 @@ return function(deps)
 			end
 			push_done("info", {
 				node = ui.Line({
-					ui.Span(("… %d earlier messages (/earlier to show them)"):format(first - 1)):hl("MareDim"),
+					ui.Span(T("… {count} earlier messages (/earlier to show them)", { count = first - 1 }))
+						:hl("MareDim"),
 				}),
 			})
 		end
@@ -95,8 +99,12 @@ return function(deps)
 			end
 			close_group()
 			for _, card in ipairs(list) do
+				local card_title = card.title or ""
+				if type(card.ns) == "string" and card.ns ~= "" then
+					card_title = mare.i18n.t(card.ns, card_title)
+				end
 				push_done(card.kind or "info", {
-					title = card.title or "",
+					title = card_title,
 					markdown = card.markdown or "",
 				})
 			end
@@ -148,7 +156,7 @@ return function(deps)
 					push_done("info", {
 						node = ui.Line({
 							ui.Span("◆ "):hl("MareMark"),
-							ui.Span("Conversation compacted"):hl("MareDim"),
+							ui.Span(T("Conversation compacted")):hl("MareDim"),
 						}),
 						expanded = ui.Markdown(summary_md),
 					})

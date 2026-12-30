@@ -1,5 +1,7 @@
 -- ui.tool_nodes: tool-call nodes (exploration group, bash command, generic tool card);
 -- part of the `ui` plugin (plugins/ui.lua), loaded at the start of its apply.
+local T = mare.i18n.bind("ui")
+
 return function(D)
 	local ctx, cfg, U = D.ctx, D.cfg, D.U
 
@@ -100,9 +102,8 @@ return function(D)
 			ui.Span(
 				((U.icon_set and U.icon_set() == "ascii") and "* " or "● ")
 					.. info.summary
-					.. "  (render error: "
-					.. clean_error(node)
-					.. ")"
+					.. "  "
+					.. T("(render error: {err})", { err = clean_error(node) })
 			):hl("MareError"),
 		})
 	end
@@ -114,9 +115,9 @@ return function(D)
 		end
 		local code = type(res.details) == "table" and tonumber(res.details.code) or nil
 		if code and code ~= 0 then
-			return (" (exit %d)"):format(code)
+			return T(" (exit {code})", { code = code })
 		end
-		return " (failed)"
+		return T(" (failed)")
 	end
 
 	local function group_node(group, expanded)
@@ -140,7 +141,7 @@ return function(D)
 		end
 		-- merge consecutive calls of the same kind into one line ("Read a.rs, b.rs")
 		local lines, prev = {}, nil
-		local verbs = { Read = "Read", ListFiles = "List", Search = "Search" }
+		local verbs = { Read = T("Read"), ListFiles = T("List"), Search = T("Search") }
 		for _, it in ipairs(group.items) do
 			local label = it.label and tostring(it.label) or it.call.name
 			local note = failure_note(it.res)
@@ -194,7 +195,10 @@ return function(D)
 				body,
 				1,
 				ui.Line({
-					ui.Span((ascii and "    ... %d earlier" or "    … %d earlier"):format(hidden)):hl("MareDim"),
+					ui.Span(
+						ascii and T("    ... {count} earlier", { count = hidden })
+							or T("    … {count} earlier", { count = hidden })
+					):hl("MareDim"),
 				})
 			)
 		end
@@ -233,8 +237,10 @@ return function(D)
 		if has_custom_tool_header() then
 			out[1] = U.ToolCall:header(summary_of(display_call), state, source)
 		else
-			local head_spans =
-				{ ui.Span(state == "running" and "Running " or "Ran "):hl("MareToolName"), ui.Span(cmd_lines[1] or "") }
+			local head_spans = {
+				ui.Span(state == "running" and T("Running ") or T("Ran ")):hl("MareToolName"),
+				ui.Span(cmd_lines[1] or ""),
+			}
 			if state == "error" then
 				head_spans[#head_spans + 1] = ui.Span(failure_note(res)):hl("MareError")
 			end
@@ -273,7 +279,7 @@ return function(D)
 			-- how it went
 			out[#out + 1] = U.ToolCall:body(expanded and para or ui.Clip(para, cfg.preview_lines, true))
 		elseif res then
-			out[#out + 1] = U.ToolCall:body(ui.Line({ ui.Span("(no output)"):hl("MareDim") }))
+			out[#out + 1] = U.ToolCall:body(ui.Line({ ui.Span(T("(no output)")):hl("MareDim") }))
 		end
 		return ui.Lines(out)
 	end

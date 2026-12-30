@@ -414,3 +414,154 @@ async fn the_locale_does_not_change_model_requests() {
     })
     .await
 }
+
+const CARD_FIXTURE: &str = r#"return {
+    name = "card-fixture",
+    inject = { "ui", "session", "commands" },
+    apply = function(ctx)
+        mare.i18n.register("card-fixture", "zh-CN", {
+            ["Fixture title"] = "SENTINEL_CARD_TITLE",
+            ["Plan body"] = "SENTINEL_MARKDOWN",
+        })
+        ctx.commands:register("emit-card", {
+            run = function()
+                assert(ctx.ui:card({ title = "Fixture title", markdown = "Plan body", persist = true }))
+                local owner = ctx.session:identity()
+                ctx.session:add_record("ui/card", {
+                    title = "Legacy title",
+                    markdown = "Legacy body",
+                    kind = "info",
+                    after_entry_id = ctx.session:leaf(),
+                }, { persist = true, sync = true, owner = owner })
+            end,
+        })
+    end,
+}"#;
+
+async fn card_term(env: TestEnv, script: Value, locale: &str, args: Value) -> Term {
+    let mut b = env
+        .host()
+        .builtins(&["locale-default", "commands"])
+        .user_plugins()
+        .faux(script)
+        .config(json!({
+            "locale": locale,
+            "logo": false,
+            "terminal": { "alternate_screen": "never" },
+            "plugins": { "locale-default": { "enabled": true }, "onboarding": { "plugins": false } },
+        }))
+        .args(args);
+    b.opts.mode = mare_shared::ui::Mode::Tui;
+    b.opts.load_init = false;
+    let owned = crate::suite::tui::OwnedVt::new(env, b.opts, 100, 30).await;
+    let mut t = Term::from_vt(
+        owned,
+        vt100::Parser::new(std::num::NonZeroU16::new(30).unwrap(), std::num::NonZeroU16::new(100).unwrap(), 2000),
+    );
+    t.step().await;
+    t
+}
+
+/// Persisted `ui/card` records store the English source title and caller `ns`; draw and replay
+/// translate the title in the reader's language, legacy records without `ns` keep their title,
+/// and markdown content is never translated.
+#[tokio::test]
+async fn a_persisted_card_stores_english_and_replays_in_the_readers_language() {
+    crate::suite::tui::local(async {
+        let env = TestEnv::new().await;
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(plugins.join("card-fixture.lua"), CARD_FIXTURE).unwrap();
+
+        let mut term = card_term(env, json!([{ "text": "seed" }]), "zh-CN", json!({})).await;
+        term.submit("hi").await;
+        term.idle().await;
+        term.vt.type_str("/emit-card");
+        term.key(KeyCode::Enter, Modifiers::NONE);
+        term.until("fixture card drawn", |s| s.contains("SENTINEL_CARD_TITLE")).await;
+        let live = term.history();
+        assert!(live.contains("SENTINEL_CARD_TITLE"), "live card title should be translated:\n{live}");
+        assert!(!live.contains("Fixture title"), "live card title must not stay English:\n{live}");
+        assert!(
+            live.contains("Plan body") && !live.contains("SENTINEL_MARKDOWN"),
+            "markdown must stay verbatim:\n{live}"
+        );
+
+        global(&term.vt.host, "S", term.vt.host.service_table("session").unwrap());
+        let (session_id, session_path, stored_json): (String, String, String) = eval(
+            &term.vt.host,
+            r#"
+            local info = S:info()
+            local cards = S:list_records("ui/card", { loaded_only = true }).data
+            return info.session_id, info.path, mare.json.encode(cards[1])
+            "#,
+        )
+        .await;
+        let stored: Value = serde_json::from_str(&stored_json).unwrap();
+        assert_eq!(stored["ns"], json!("card-fixture"), "card record must store caller ns: {stored}");
+        assert_eq!(stored["title"], json!("Fixture title"), "card record must store English title: {stored}");
+        assert_eq!(stored["markdown"], json!("Plan body"), "card record must store verbatim markdown: {stored}");
+        let saved_text = std::fs::read_to_string(&session_path).expect("persisted session file");
+        let saved_name = std::path::Path::new(&session_path).file_name().unwrap().to_owned();
+        drop(term);
+
+        for (locale, want_title, forbid_title) in
+            [("en", "Fixture title", "SENTINEL_CARD_TITLE"), ("zh-CN", "SENTINEL_CARD_TITLE", "Fixture title")]
+        {
+            let env2 = TestEnv::new().await;
+            let plugins2 = env2.config_dir().join("plugins");
+            std::fs::create_dir_all(&plugins2).unwrap();
+            std::fs::write(plugins2.join("card-fixture.lua"), CARD_FIXTURE).unwrap();
+            let dst_dir = env2.home.path().join("state/sessions").join(mare_store::cwd_slug(&env2.cwd));
+            std::fs::create_dir_all(&dst_dir).unwrap();
+            let (first, rest) = saved_text.split_once('\n').expect("session header line");
+            let mut header: Value = serde_json::from_str(first).unwrap();
+            header["cwd"] = json!(env2.cwd.display().to_string());
+            std::fs::write(dst_dir.join(&saved_name), format!("{header}\n{rest}")).unwrap();
+            let mut resumed = card_term(env2, json!([]), locale, json!({ "resume": session_id })).await;
+            resumed.until("replayed cards", |s| s.contains(want_title) && s.contains("Legacy title")).await;
+            let hist = resumed.history();
+            assert!(
+                hist.contains(want_title) && !hist.contains(forbid_title),
+                "locale={locale} id={session_id}:\n{hist}"
+            );
+            assert!(hist.contains("Plan body") && !hist.contains("SENTINEL_MARKDOWN"), "locale={locale}:\n{hist}");
+            assert!(hist.contains("Legacy title") && hist.contains("Legacy body"), "locale={locale}:\n{hist}");
+        }
+    })
+    .await
+}
+
+/// Switching `locale` updates the idle placeholder (which `ui.Editor:apply()` leaves unset when
+/// unmodified), the idle undo hint (pushed to status bar), and the working line without restarting.
+#[tokio::test]
+async fn switching_locale_redraws_placeholder_and_undo_hint() {
+    crate::suite::tui::local(async {
+        let config = json!({
+            "locale": "en",
+            "terminal": { "alternate_screen": "always" },
+            "plugins": {
+                "locale-default": { "enabled": true },
+                "ui": { "double_esc_ms": 5000 },
+            },
+        });
+        let mut t = Term::with(json!([{ "text": "done" }]), config, 100, 30).await;
+        t.until("en placeholder", |s| s.contains("Ask mare anything")).await;
+
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("en undo hint", |s| s.contains("again to undo")).await;
+
+        exec(&t.vt.host, "mare.o.locale = 'zh-CN'").await;
+        t.until("zh-CN placeholder and undo hint", |s| {
+            !s.contains("Ask mare anything") && !s.contains("again to undo") && s.contains("撤销")
+        })
+        .await;
+
+        exec(&t.vt.host, "mare.o.locale = 'en'").await;
+        t.until("en placeholder and undo hint restored", |s| {
+            s.contains("Ask mare anything") && s.contains("again to undo")
+        })
+        .await;
+    })
+    .await
+}

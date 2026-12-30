@@ -5,18 +5,19 @@ use crate::app::*;
 impl App {
     pub(super) fn status_line(&self, w: usize, theme: &Theme, frame: usize, drop_non_keep: bool) -> Line {
         let ascii = theme.icons == "ascii";
+        let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
         let queued = self.ui.queued.load(std::sync::atomic::Ordering::Relaxed);
         let queue_mode = self.ui.queue_mode.load(std::sync::atomic::Ordering::Relaxed);
         if queued > 0 && queue_mode == mare_tui::queue_keys::SELECTING {
             let entries: Vec<(String, String)> = [
-                ("text.up", "previous"),
-                ("text.down", "next"),
-                ("editor.submit", "edit"),
-                ("text.delete_forward", "remove"),
-                ("interrupt", "back"),
+                ("text.up", tx.tr("previous")),
+                ("text.down", tx.tr("next")),
+                ("editor.submit", tx.tr("edit")),
+                ("text.delete_forward", tx.tr("remove")),
+                ("interrupt", tx.tr("back")),
             ]
             .into_iter()
-            .filter_map(|(action, label)| self.editor_action_key(action).map(|key| (key, label.into())))
+            .filter_map(|(action, label)| self.editor_action_key(action).map(|key| (key, label.into_owned())))
             .collect();
             if !entries.is_empty() {
                 if let Some(line) = self.hints_line(&entries, theme) {
@@ -33,15 +34,18 @@ impl App {
             }
         }
         // an overlay is open: the status bar becomes its key hints (lazygit options bar)
-        let mut hints: Vec<(String, String)> =
-            self.modal_hints().into_iter().map(|(k, d)| (k, d.to_string())).collect();
+        let mut hints: Vec<(String, String)> = self.modal_hints();
         // a select's extra action keys (`mare.ui.select{keys=…}`), before "cancel"
+        let cancel_label = tx.tr("cancel");
         if let Some(Modal::Select { keys, searching: false, .. }) = &self.modal {
-            let at = hints.iter().position(|(_, d)| d == "cancel").unwrap_or(hints.len());
+            let at = hints.iter().position(|(_, d)| d == cancel_label.as_ref()).unwrap_or(hints.len());
             for (i, sk) in keys.iter().enumerate() {
                 hints.insert(
                     at + i,
-                    (key_name(sk.key), if sk.label.is_empty() { "action".into() } else { sk.label.clone() }),
+                    (
+                        key_name(sk.key),
+                        if sk.label.is_empty() { tx.tr("action").into_owned() } else { sk.label.clone() },
+                    ),
                 );
             }
         }
@@ -64,16 +68,27 @@ impl App {
             // The approval prompt's own labels arrive translated.
             let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
             let (session, remember, interrupt) = (tx.tr("this session"), tx.tr("remember"), tx.tr("interrupt"));
+            let (all_keys, preview, toggle_preview, scroll, search, switch_tab, move_lbl, toggle, transcript) = (
+                tx.tr("all keys"),
+                tx.tr("preview"),
+                tx.tr("toggle preview"),
+                tx.tr("scroll"),
+                tx.tr("search"),
+                tx.tr("switch tab"),
+                tx.tr("move"),
+                tx.tr("toggle"),
+                tx.tr("transcript"),
+            );
+            let clear_search = tx.tr("clear search");
             let rank = |desc: &str| match desc {
                 _ if desc == session || desc == remember => 5,
-                _ if desc == interrupt => 0,
-                "all keys" => 9,
-                "preview" | "toggle preview" | "scroll" => 8,
-                "search" | "switch tab" => 7,
-                "move" => 6,
-                "toggle" => 4,
-                "transcript" => 3,
-                "cancel" | "clear search" => 0,
+                _ if desc == interrupt || desc == cancel_label || desc == clear_search => 0,
+                _ if desc == all_keys => 9,
+                _ if desc == preview || desc == toggle_preview || desc == scroll => 8,
+                _ if desc == search || desc == switch_tab => 7,
+                _ if desc == move_lbl => 6,
+                _ if desc == toggle => 4,
+                _ if desc == transcript => 3,
                 _ => 2,
             };
             let line = render_hints(&hints);
@@ -146,7 +161,7 @@ impl App {
             }
         }
         if !drop_non_keep && self.startup.error.is_some() {
-            left_segs.push((false, vec![Span::styled("Startup blocked", theme.fg("dim"))]));
+            left_segs.push((false, vec![Span::styled(tx.tr("Startup blocked").into_owned(), theme.fg("dim"))]));
         }
         if !drop_non_keep && let Some(h) = &self.hint {
             left_segs.push((false, vec![Span::styled(h.clone(), theme.fg("dim"))]));
@@ -158,7 +173,7 @@ impl App {
             && !self.history.browsing()
             && !self.completion.is_open()
         {
-            for (action, label) in [("text.up", "to edit queued"), ("editor.submit", "queue options")] {
+            for (action, label) in [("text.up", tx.tr("to edit queued")), ("editor.submit", tx.tr("queue options"))] {
                 if let Some(key) = self.editor_action_key(action) {
                     left_segs.push((false, vec![Span::styled(format!("{key} {label}"), theme.fg("MareDim"))]));
                 }

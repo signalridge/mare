@@ -1,5 +1,6 @@
 -- ui.tips: short usage tips shared by the working line (next to the spinner while waiting)
 -- and the statusline `tips` segment.
+local T = mare.i18n.bind("ui")
 local M = {}
 
 M.DEFAULT_TIPS = {
@@ -13,6 +14,20 @@ M.DEFAULT_TIPS = {
 	"/model switches model or reasoning effort",
 }
 
+local function translate_tip(text)
+	local map = {
+		["Ctrl+T opens the full transcript"] = T("Ctrl+T opens the full transcript"),
+		["/undo rewinds the conversation and file edits"] = T("/undo rewinds the conversation and file edits"),
+		["? lists all key bindings"] = T("? lists all key bindings"),
+		["@ attaches files to your prompt"] = T("@ attaches files to your prompt"),
+		["! runs a shell command directly"] = T("! runs a shell command directly"),
+		["Ctrl+B moves a running command to the background"] = T("Ctrl+B moves a running command to the background"),
+		["/compact summarizes long conversations"] = T("/compact summarizes long conversations"),
+		["/model switches model or reasoning effort"] = T("/model switches model or reasoning effort"),
+	}
+	return map[text] or text
+end
+
 local function format_tip(text)
 	if type(text) ~= "string" or text == "" then
 		return nil
@@ -20,7 +35,7 @@ local function format_tip(text)
 	if string.sub(text, 1, 4) == "Tip:" then
 		return text
 	end
-	return "Tip: " .. text
+	return T("Tip: {text}", { text = translate_tip(text) })
 end
 
 local function resolve_list(opts)
