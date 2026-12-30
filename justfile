@@ -35,12 +35,18 @@ test *args:
 # lint + test
 check: lint test
 
-# verify generated options and reference documentation are up to date
+# verify generated options, reference documentation and SDK types are up to date
 docs-check:
     python3 scripts/gen_options.py --check
     cargo build -p mare-cli --bin mare
     python3 scripts/gen_docs.py --check
-    python3 -m unittest scripts/test_gen_docs.py scripts/test_docs_keymaps.py
+    python3 scripts/gen_sdk.py --check
+    python3 -m unittest scripts/test_gen_docs.py scripts/test_docs_keymaps.py scripts/test_gen_sdk.py
+
+# regenerate the client SDKs' wire types (sdk/) from `mare rpc schema`
+sdk-gen:
+    cargo build -p mare-cli --bin mare
+    python3 scripts/gen_sdk.py
 
 # compare built-in provider presets and models_dev ids against models.dev (developer check; not in CI)
 presets-drift *args:

@@ -80,6 +80,10 @@
           "type": "toml",
           "path": "Cargo.lock",
           "jsonpath": "$.package[?(!@.source && @.name.value.startsWith('mare-'))].version"
+        },
+        {
+          "type": "generic",
+          "path": "sdk/typescript/src/protocol.gen.ts"
         }
       ]
     }
