@@ -477,6 +477,7 @@ Run as an Agent Client Protocol server over stdio
 Usage: mare acp [OPTIONS]
 
 Options:
+      --login                        Run the provider login flow in a terminal (used by ACP clients for terminal login)
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
       --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max)

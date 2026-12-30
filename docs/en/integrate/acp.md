@@ -34,6 +34,7 @@ Where that block goes depends on the editor. Look for its setting for custom or 
 | `--strict-config` | Refuse to start when configuration warnings occur. |
 | `--trust`, `--no-trust` | Override saved project trust for this run (saves nothing). |
 | `--approve-mcps` | Approve project and `$MARE_MCP_CONFIG` MCP servers without prompting. |
+| `--login` | Run the provider login flow in a terminal and exit (used by ACP clients for terminal login). |
 | `--clean` | No user or project config, no user plugins, no packages. |
 | `--startuptime <FILE>` | Write startup timing data to a file. |
 | `-C`, `--cwd <CWD>` | Default working directory. |
@@ -53,7 +54,7 @@ The server implements these messages:
 | Message | Kind | Behavior |
 |---|---|---|
 | `initialize` | request | Returns the lower of the client's requested protocol version and the server's `ProtocolVersion::LATEST`; advertises HTTP MCP, image and embedded-context prompts, `loadSession`, and session list, resume, close, delete and fork. |
-| `authenticate` | request | The server does not require authentication and returns an empty success response. |
+| `authenticate` | request | `initialize` advertises a terminal login method (`mare-login`) when the client declares terminal auth; `authenticate` itself always returns an empty success response. |
 | `session/new` | request | Starts a new mare session in the `cwd` the client sends and returns its id. |
 | `session/load` | request | Reopens a saved, inactive session in its original `cwd` and replays its history via `session/update` before responding: the current branch, including the conversation from before any compaction. |
 | `session/resume` | request | Reopens a saved, inactive session in its original `cwd`. |
@@ -79,6 +80,20 @@ The `mcpServers` supplied with `session/new`, `session/load`, `session/resume`, 
 - In an untrusted folder, only presets up to `untrusted_preset` (default `read-only`) are offered, plus the current one, and any other mode is refused. To unlock the rest, run `mare trust` in that folder, then open a new session.
 
 Switching drops the approvals given for the session, as in the TUI; picking the mode that is already current changes nothing. The mode is saved with the session. `/permission` and `/yolo` are not available over ACP.
+
+### Logging in from the editor
+
+When the client declares `clientCapabilities.auth.terminal`, `initialize` returns one terminal auth method (`mare-login`) with `args: ["--login"]`. When the client instead sends the legacy `_meta["terminal-auth"]: true`, the method also carries `_meta["terminal-auth"]` pointing at the running `mare` binary with `args: ["login"]` (and `MARE_HOME` in `env` when set). Without either capability, `authMethods` is empty, and `-32000` errors still include the command to run.
+
+`mare acp --login` runs the same login flow as `mare login` and exits with `mare login`'s exit codes (it never speaks ACP on stdout). It chooses the default model's provider when that provider can log in, and otherwise opens a picker in the terminal; without a TTY and with no default model it exits `2`. For OAuth and device-code providers, completing the login exits `0`.
+
+For a provider that only accepts an API key, `mare login` never reads a typed key from the terminal. Both the `-32000` error text and `mare acp --login` (which exits `2` without showing the picker when that provider is the default) print the exact command:
+
+```sh
+printenv <VAR> | mare login <provider> --with-api-key
+```
+
+Running that command in a shell saves the key to `auth.json`, which the running agent server reads on every check without a restart. Setting `<VAR>` in your environment instead requires restarting the agent server, because its environment is fixed at launch.
 
 ### Prompts
 
@@ -120,6 +135,5 @@ The `kind` of a tool call is derived from kernel tool metadata (`execute` when `
 - **Additional directories validation.** `session/new` accepts `additionalDirectories` (existing physical directories outside `cwd`, revalidated on resume). `session/load` and `session/resume` accept recorded `additionalDirectories` that pass revalidation and refuse unrecorded or invalid directories with `Invalid params`.
 - **No audio or arbitrary binary prompts.** Audio blocks and non-image embedded binary resources are refused (`image/png`, `image/jpeg`, `image/gif`, and `image/webp` blobs are accepted as images).
 - **No client file or terminal methods.** mare reads and writes files and runs commands itself. It does not call the editor's `fs/*` or `terminal/*` methods.
-- **No authentication required.** `initialize` returns no auth methods, and `authenticate` returns an empty success response.
 
 For programmatic control with approvals, host tools and the full session API, use the [RPC](rpc.md) interface.
