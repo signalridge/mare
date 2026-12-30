@@ -94,11 +94,11 @@ fn install_stat(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua::Resul
                 check_remote_exec_policy(&lua, tgt.handle.id())?;
                 check_no_nul(&p)?;
                 let strict = opt_bool(opts.as_ref(), "strict")?;
-                let resolved = tgt.resolve_path(&p, None);
-                let conn = match tgt.handle.open().await {
+                let conn = match tgt.open_and_remember().await {
                     Ok(c) => c,
                     Err(e) => return exec_error_tuple(&lua, &e),
                 };
+                let resolved = tgt.resolve_path_with(conn.info(), &p, None);
                 match conn.stat(&resolved).await {
                     Ok(stat) => Ok(MultiValue::from_vec(vec![Value::Table(stat_to_lua(&lua, stat)?)])),
                     Err(ExecError::Fs { .. }) if !strict => Ok(MultiValue::from_vec(vec![Value::Nil])),
@@ -116,11 +116,11 @@ fn install_exists(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua::Res
         async move {
             check_remote_exec_policy(&lua, tgt.handle.id())?;
             check_no_nul(&p)?;
-            let resolved = tgt.resolve_path(&p, None);
-            let conn = match tgt.handle.open().await {
+            let conn = match tgt.open_and_remember().await {
                 Ok(c) => c,
                 Err(e) => return exec_error_tuple(&lua, &e),
             };
+            let resolved = tgt.resolve_path_with(conn.info(), &p, None);
             match conn.stat(&resolved).await {
                 Ok(_) => Ok(MultiValue::from_vec(vec![Value::Boolean(true)])),
                 Err(ExecError::Fs { .. }) => Ok(MultiValue::from_vec(vec![Value::Boolean(false)])),
@@ -143,11 +143,11 @@ fn install_list(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua::Resul
                 check_remote_exec_policy(&lua, tgt.handle.id())?;
                 check_no_nul(&p)?;
                 let strict = opt_bool(opts.as_ref(), "strict")?;
-                let resolved = tgt.resolve_path(&p, None);
-                let conn = match tgt.handle.open().await {
+                let conn = match tgt.open_and_remember().await {
                     Ok(c) => c,
                     Err(e) => return exec_error_tuple(&lua, &e),
                 };
+                let resolved = tgt.resolve_path_with(conn.info(), &p, None);
                 match conn.list(&resolved, strict).await {
                     Ok(entries) => {
                         let out = lua.create_table()?;
@@ -179,11 +179,11 @@ fn install_read(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua::Resul
                 check_remote_exec_policy(&lua, tgt.handle.id())?;
                 check_no_nul(&p)?;
                 let max_bytes = opt::<u64>(opts.as_ref(), "max_bytes")?;
-                let resolved = tgt.resolve_path(&p, None);
-                let conn = match tgt.handle.open().await {
+                let conn = match tgt.open_and_remember().await {
                     Ok(c) => c,
                     Err(e) => return exec_error_tuple(&lua, &e),
                 };
+                let resolved = tgt.resolve_path_with(conn.info(), &p, None);
                 match conn.read(&resolved, max_bytes).await {
                     Ok(mut bytes) => {
                         bytes.reserve_exact(1);
@@ -214,11 +214,11 @@ fn install_read_window(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua
                     opt_usize(opts.as_ref(), "max_line_bytes")?.unwrap_or(DEFAULT_READ_WINDOW_CAP_BYTES);
                 let max_output_bytes =
                     opt_usize(opts.as_ref(), "max_output_bytes")?.unwrap_or(DEFAULT_READ_WINDOW_CAP_BYTES);
-                let resolved = tgt.resolve_path(&p, None);
-                let conn = match tgt.handle.open().await {
+                let conn = match tgt.open_and_remember().await {
                     Ok(c) => c,
                     Err(e) => return exec_error_tuple(&lua, &e),
                 };
+                let resolved = tgt.resolve_path_with(conn.info(), &p, None);
                 let params = ReadWindowParams { path: resolved, offset, limit, max_line_bytes, max_output_bytes };
                 match conn.read_window(params).await {
                     Ok(res) => {
@@ -246,11 +246,11 @@ fn install_sniff(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua::Resu
         async move {
             check_remote_exec_policy(&lua, tgt.handle.id())?;
             check_no_nul(&p)?;
-            let resolved = tgt.resolve_path(&p, None);
-            let conn = match tgt.handle.open().await {
+            let conn = match tgt.open_and_remember().await {
                 Ok(c) => c,
                 Err(e) => return exec_error_tuple(&lua, &e),
             };
+            let resolved = tgt.resolve_path_with(conn.info(), &p, None);
             match conn.sniff(&resolved).await {
                 Ok(res) => {
                     let out = lua.create_table()?;
@@ -275,11 +275,11 @@ fn install_realpath(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua::R
         async move {
             check_remote_exec_policy(&lua, tgt.handle.id())?;
             check_no_nul(&p)?;
-            let resolved = tgt.resolve_path(&p, None);
-            let conn = match tgt.handle.open().await {
+            let conn = match tgt.open_and_remember().await {
                 Ok(c) => c,
                 Err(e) => return exec_error_tuple(&lua, &e),
             };
+            let resolved = tgt.resolve_path_with(conn.info(), &p, None);
             match conn.realpath(&resolved).await {
                 Ok(real) => Ok(MultiValue::from_vec(vec![Value::String(lua.create_string(real)?)])),
                 Err(e) => exec_error_tuple(&lua, &e),

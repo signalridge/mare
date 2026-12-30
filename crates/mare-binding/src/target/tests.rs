@@ -44,6 +44,51 @@ fn lexical_resolve_respects_target_path_class_regardless_of_host_os() {
     assert_eq!(resolve_lexical(PathClass::Windows, r"sub\file.rs", r"D:\proj", None), r"D:\proj\sub\file.rs");
     assert_eq!(resolve_lexical(PathClass::Windows, r"..\..\x", r"C:\a", None), r"C:\x");
     assert_eq!(resolve_lexical(PathClass::Windows, r"\\srv\share\dir\..\f", r"C:\work", None), r"\\srv\share\f");
+    // Unknown home: keep `~` prefix normalized instead of joining under cwd.
+    assert_eq!(resolve_lexical(PathClass::Posix, "~", "/work", None), "~");
+    assert_eq!(resolve_lexical(PathClass::Posix, "~/x/./y/../z", "/work", None), "~/x/z");
+    assert_eq!(resolve_lexical(PathClass::Posix, "~/../x", "/work", None), "~/x");
+    assert_eq!(resolve_lexical(PathClass::Posix, "~/.", "/work", None), "~");
+    assert_eq!(resolve_lexical(PathClass::Posix, "file.txt", "~/sub", None), "~/sub/file.txt");
+    assert_eq!(resolve_lexical(PathClass::Windows, "~", r"C:\work", None), "~");
+    assert_eq!(resolve_lexical(PathClass::Windows, r"~\a\.\b\..\c", r"C:\work", None), r"~\a\c");
+    assert_eq!(resolve_lexical(PathClass::Windows, r"~\..", r"C:\work", None), "~");
+    assert_eq!(resolve_lexical(PathClass::Windows, "file.txt", r"~\sub", None), r"~\sub\file.txt");
+}
+
+#[test]
+fn remote_target_keeps_last_known_info_after_disconnect() {
+    let launch = mare_exec::client::Launch {
+        argv: vec!["false".into()],
+        cwd: "/work".into(),
+        sandbox: mare_exec::client::SandboxMode::Inherit,
+        env: std::collections::BTreeMap::new(),
+        base_env: Vec::new(),
+        connect_timeout: mare_exec::client::Launch::DEFAULT_CONNECT_TIMEOUT,
+    };
+    let remote = super::RemoteTarget {
+        handle: mare_exec::client::connect("keep-info", launch),
+        cwd: "/work".into(),
+        initial_class: PathClass::Posix,
+        last_info: std::sync::Mutex::new(None),
+        watchers: std::sync::Mutex::new(Vec::new()),
+    };
+    assert_eq!(remote.resolve_path("~/foo", None), "~/foo");
+    remote.remember_info(&mare_exec::protocol::TargetInfo {
+        os: "linux".into(),
+        arch: "x86_64".into(),
+        home: "/home/alice".into(),
+        tmp_dir: "/tmp".into(),
+        path_class: PathClass::Posix,
+        shell: None,
+        executor_version: "1.0.0".into(),
+        protocol: 1,
+        methods: Vec::new(),
+        sandbox: serde_json::json!({}),
+    });
+    remote.close();
+    assert!(remote.handle.info().is_none());
+    assert_eq!(remote.resolve_path("~/foo", None), "/home/alice/foo");
 }
 
 #[test]
@@ -171,4 +216,41 @@ async fn confined_exec_context_refuses_remote_fs_and_proc_ops() {
         .await
         .unwrap();
     assert!(ok);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn open_in_exec_context_with_deny_read_is_refused_without_launching() {
+    let tmp = tempfile::tempdir().unwrap();
+    let denied_dir = tmp.path().join("secret");
+    std::fs::create_dir(&denied_dir).unwrap();
+    let marker = tmp.path().join("launched");
+    let lua = setup_lua();
+    let globals = lua.globals();
+    globals.set("TEST_DENY", denied_dir.to_string_lossy().into_owned()).unwrap();
+    globals.set("TEST_MARKER", marker.to_string_lossy().into_owned()).unwrap();
+    let ok: bool = lua
+        .load(
+            r#"
+            local t = mare.target.connect("deny-open", {
+                argv = { "sh", "-c", "echo x > " .. TEST_MARKER },
+                cwd = "/",
+                connect_timeout_ms = 5000,
+            })
+            local ok, err = pcall(
+                mare.exec.run,
+                { sandbox = { level = "workspace-write", deny_read = { TEST_DENY }, accept_partial = { "fs_deny_read" } } },
+                function() return t:open() end
+            )
+            assert(not ok, "t:open() must fail under deny_read")
+            local msg = tostring(err)
+            assert(msg:find("mare.Target:open cannot be safely confined with deny_read", 1, true), "unexpected error: " .. msg)
+            t:close()
+            return true
+            "#,
+        )
+        .eval_async()
+        .await
+        .unwrap();
+    assert!(ok);
+    assert!(!marker.exists(), "launcher must not have started under deny_read");
 }

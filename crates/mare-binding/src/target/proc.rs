@@ -15,7 +15,7 @@ use mare_shared::lua::{reg, rt_err};
 use super::{RemoteTarget, check_remote_exec_policy, exec_error_tuple, opt_bool};
 use crate::headtail::HeadTail;
 use crate::outdecode::StreamDecoder;
-use crate::proc::{INTERRUPT_WAIT, STOP_GRACE, open_spill};
+use crate::proc::{INTERRUPT_WAIT, POST_EXIT_DRAIN, STOP_GRACE, open_spill};
 use crate::task::opt_token;
 
 const DEFAULT_MAX_OUTPUT: usize = 4 * 1024 * 1024;
@@ -182,6 +182,7 @@ struct ExitInfo {
     timed_out: bool,
     cancelled: bool,
     stop_unconfirmed: bool,
+    background_left: bool,
 }
 
 struct StopState {
@@ -266,6 +267,9 @@ fn build_result(lua: &Lua, bufs: StreamBufs, info: ExitInfo) -> mlua::Result<Tab
     if info.stop_unconfirmed {
         t.set("stop_unconfirmed", true)?;
     }
+    if info.background_left {
+        t.set("background_left", true)?;
+    }
     t.set("dropped", dropped)?;
     t.set("spill_incomplete", spill_incomplete)?;
     t.set("spill_unfinished", false)?;
@@ -301,7 +305,7 @@ fn install_which(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua::Resu
         let tgt = Arc::clone(&tgt);
         async move {
             check_remote_exec_policy(&lua, tgt.handle.id())?;
-            let conn = match tgt.handle.open().await {
+            let conn = match tgt.open_and_remember().await {
                 Ok(c) => c,
                 Err(e) => return exec_error_tuple(&lua, &e),
             };
@@ -324,7 +328,7 @@ fn install_shell(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua::Resu
                 Some(_) => opts.as_ref().and_then(|o| o.get::<Option<bool>>("login").ok().flatten()).unwrap_or(true),
                 None => true,
             };
-            let conn = match tgt.handle.open().await {
+            let conn = match tgt.open_and_remember().await {
                 Ok(c) => c,
                 Err(e) => return exec_error_tuple(&lua, &e),
             };
@@ -357,29 +361,51 @@ fn install_run(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua::Result
                 }
                 return Ok(MultiValue::from_vec(vec![Value::Table(pre_cancelled(&lua)?)]));
             }
-            let cwd = tgt.resolve_path(ro.cwd.as_deref().unwrap_or("."), None);
-            let conn = match tgt.handle.open().await {
-                Ok(c) => c,
-                Err(e) => return exec_error_tuple(&lua, &e),
+            if let Some(path) = ro.spill.as_deref() {
+                crate::proc::checked_spill_path(&lua, path, ro.spill_prefix.as_deref(), None)?;
+            }
+            let conn = tokio::select! {
+                biased;
+                _ = mare_shared::cancel::cancel_or_pending(ro.token.as_ref()) => {
+                    return Ok(MultiValue::from_vec(vec![Value::Table(pre_cancelled(&lua)?)]));
+                }
+                res = tgt.open_and_remember() => match res {
+                    Ok(c) => c,
+                    Err(e) => return exec_error_tuple(&lua, &e),
+                },
             };
+            let cwd = tgt.resolve_path_with(conn.info(), ro.cwd.as_deref().unwrap_or("."), None);
             let spill = open_spill(&lua, ro.spill.as_deref(), ro.spill_prefix.as_deref(), None)?
                 .map(|f| crate::projection::SpillWriter::new(&lua, f));
             let (tx, mut rx) = mpsc::unbounded_channel();
             let spec = ProcessSpec { argv: ro.argv, cwd, env: ro.env };
-            let process = match conn
-                .start(spec, move |ev| {
+            let process = tokio::select! {
+                biased;
+                _ = mare_shared::cancel::cancel_or_pending(ro.token.as_ref()) => {
+                    if let Some(mut s) = spill {
+                        s.finish().await;
+                    }
+                    return Ok(MultiValue::from_vec(vec![Value::Table(pre_cancelled(&lua)?)]));
+                }
+                res = conn.start(spec, move |ev| {
                     let _ = tx.send(ev);
-                })
-                .await
-            {
-                Ok(p) => p,
-                Err(e) => return exec_error_tuple(&lua, &e),
+                }) => match res {
+                    Ok(p) => p,
+                    Err(e) => {
+                        if let Some(mut s) = spill {
+                            s.finish().await;
+                        }
+                        return exec_error_tuple(&lua, &e);
+                    }
+                },
             };
 
             let mut bufs = StreamBufs::new(ro.max_output, spill, ro.merge_stderr);
             let deadline = ro.timeout.map(|d| tokio::time::Instant::now() + d);
             let mut exit_code: Option<Option<i32>> = None;
             let mut exit_signal: Option<i32> = None;
+            let mut drain_until: Option<tokio::time::Instant> = None;
+            let mut background_left = false;
             let mut timed_out = false;
             let mut cancelled = false;
             let mut stop_unconfirmed = false;
@@ -396,6 +422,10 @@ fn install_run(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua::Result
                         timed_out = true;
                         break;
                     }
+                    _ = sleep_until(drain_until), if drain_until.is_some() => {
+                        background_left = true;
+                        break;
+                    }
                     ev = rx.recv() => match ev {
                         Some(ProcessEvent::Output { stream, data }) => {
                             bufs.push_chunk(&lua, &ectx, ro.on_output.as_ref(), stream, &data).await?;
@@ -403,6 +433,7 @@ fn install_run(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua::Result
                         Some(ProcessEvent::Exited { code, signal }) => {
                             exit_code = Some(code);
                             exit_signal = signal;
+                            drain_until = Some(tokio::time::Instant::now() + POST_EXIT_DRAIN);
                         }
                         Some(ProcessEvent::Closed) | None => break,
                         Some(ProcessEvent::Lost(e)) => {
@@ -445,8 +476,14 @@ fn install_run(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua::Result
             if let Some(s) = bufs.spill.as_mut() {
                 s.finish().await;
             }
-            let info =
-                ExitInfo { code: exit_code.flatten(), signal: exit_signal, timed_out, cancelled, stop_unconfirmed };
+            let info = ExitInfo {
+                code: exit_code.flatten(),
+                signal: exit_signal,
+                timed_out,
+                cancelled,
+                stop_unconfirmed,
+                background_left,
+            };
             Ok(MultiValue::from_vec(vec![Value::Table(build_result(&lua, bufs, info)?)]))
         }
     })

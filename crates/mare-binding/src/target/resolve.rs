@@ -51,20 +51,49 @@ fn normalize_segments(parts: impl Iterator<Item = String>) -> Vec<String> {
     stack
 }
 
+fn normalize_tilde_posix(path: &str) -> Option<String> {
+    if path == "~" {
+        return Some("~".into());
+    }
+    let rest = path.strip_prefix("~/")?;
+    let stack = normalize_segments(rest.split('/').map(str::to_owned));
+    if stack.is_empty() { Some("~".into()) } else { Some(format!("~/{}", stack.join("/"))) }
+}
+
+fn normalize_tilde_windows(path: &str) -> Option<String> {
+    if path == "~" {
+        return Some("~".into());
+    }
+    let rest = path.strip_prefix("~/").or_else(|| path.strip_prefix(r"~\"))?;
+    let stack = normalize_segments(rest.split(['\\', '/']).map(str::to_owned));
+    if stack.is_empty() { Some("~".into()) } else { Some(format!("~\\{}", stack.join("\\"))) }
+}
+
 fn resolve_posix(path: &str, base: &str, home: Option<&str>) -> String {
     let expanded = expand_tilde(path, None, home);
     let effective = expanded.as_deref().unwrap_or(path);
+    if expanded.is_none()
+        && let Some(tilde) = normalize_tilde_posix(effective)
+    {
+        return tilde;
+    }
     let joined = if effective.starts_with('/') {
         effective.to_owned()
     } else {
         let base_expanded = expand_tilde(base, None, home);
         let base_eff = base_expanded.as_deref().unwrap_or(base);
         let base_clean = if base_eff.is_empty() { "/" } else { base_eff };
-        if effective.is_empty() {
+        let joined = if effective.is_empty() {
             base_clean.to_owned()
         } else {
             format!("{}/{}", base_clean.trim_end_matches('/'), effective)
+        };
+        if base_expanded.is_none()
+            && let Some(tilde) = normalize_tilde_posix(&joined)
+        {
+            return tilde;
         }
+        joined
     };
     let is_abs = joined.starts_with('/');
     let stack = normalize_segments(joined.split('/').map(str::to_owned));
@@ -108,13 +137,28 @@ fn split_windows_root(path: &str) -> (Option<String>, &str) {
 fn resolve_windows(path: &str, base: &str, home: Option<&str>) -> String {
     let expanded = expand_tilde(path, Some('\\'), home);
     let effective = expanded.as_deref().unwrap_or(path);
+    if expanded.is_none()
+        && let Some(tilde) = normalize_tilde_windows(effective)
+    {
+        return tilde;
+    }
     let (root, rest) = split_windows_root(effective);
     let (eff_root, joined_rest) = match root {
-        Some(r) if r.ends_with('\\') => (Some(r), rest.to_owned()),
         Some(r) => (Some(r), rest.to_owned()),
         None => {
             let base_expanded = expand_tilde(base, Some('\\'), home);
             let base_eff = base_expanded.as_deref().unwrap_or(base);
+            if base_expanded.is_none() && (base_eff == "~" || base_eff.starts_with("~/") || base_eff.starts_with(r"~\"))
+            {
+                let joined = if effective.is_empty() {
+                    base_eff.to_owned()
+                } else {
+                    format!("{}\\{}", base_eff.trim_end_matches(['\\', '/']), effective)
+                };
+                if let Some(tilde) = normalize_tilde_windows(&joined) {
+                    return tilde;
+                }
+            }
             let (broot, brest) = split_windows_root(base_eff);
             let rest_joined = if effective.is_empty() {
                 brest.to_owned()

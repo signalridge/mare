@@ -668,3 +668,106 @@ async fn mare_target_lua_api_reads_runs_and_enforces_exec_policy_over_real_execu
     })
     .await;
 }
+
+#[tokio::test]
+async fn mare_target_first_use_tilde_background_drain_and_cancel_while_connecting() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build_exposed().await;
+        let argv = executor();
+        let argv_lua = format!("{{ {} }}", argv.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>().join(", "));
+        let cwd = env.cwd.to_string_lossy().into_owned();
+        let home_dir = env.home.path().to_string_lossy().into_owned();
+
+        // 1. First-use `~` resolves after opening, not against the pre-open cwd.
+        let tilde_script = format!(
+            r#"
+            local t = mare.target.connect("tilde-fs", {{
+                argv = {argv_lua},
+                cwd = {cwd:?},
+                env = {{ MARE_HOME = {home_dir:?} }},
+                connect_timeout_ms = 15000,
+            }})
+            local first_exists, e1, c1 = t.fs.exists("~")
+            assert(first_exists == true, "first exists('~') failed: " .. tostring(e1) .. " " .. tostring(c1))
+            local info = assert(t:info())
+            assert(t.fs.resolve("~") == info.home)
+            t:close()
+
+            local u = mare.target.connect("tilde-proc", {{
+                argv = {argv_lua},
+                cwd = {cwd:?},
+                env = {{ MARE_HOME = {home_dir:?} }},
+                connect_timeout_ms = 15000,
+            }})
+            local r, re, rc = u.proc.run({{ cmd = "pwd", cwd = "~" }})
+            assert(r and r.success, "first run cwd='~' failed: " .. tostring(re) .. " " .. tostring(rc))
+            local uinfo = assert(u:info())
+            local got = r.stdout:gsub("%s+$", "")
+            assert(got == uinfo.home, "expected " .. uinfo.home .. ", got " .. got)
+            u:close()
+            return true
+            "#,
+        );
+        assert!(eval::<bool>(&h, &tilde_script).await);
+
+        // 2. Background child holding stdout open: run drains briefly after exit and leaves it alive.
+        let bg_script = format!(
+            r#"
+            local t = mare.target.connect("bg-drain", {{
+                argv = {argv_lua},
+                cwd = {cwd:?},
+                env = {{ MARE_HOME = {home_dir:?} }},
+                connect_timeout_ms = 15000,
+            }})
+            assert(t:open())
+            local started = mare.task.now()
+            local r, err, code = t.proc.run({{
+                cmd = "sh",
+                args = {{ "-c", "sleep 6 & echo $!; echo hi" }},
+                timeout_ms = 5000,
+            }})
+            local elapsed = mare.task.now() - started
+            assert(r, "bg run failed: " .. tostring(err) .. " " .. tostring(code))
+            assert(r.code == 0 and not r.timed_out and r.background_left == true,
+                mare.json.encode({{ code = r.code, timed_out = r.timed_out, bg = r.background_left, elapsed = elapsed }}))
+            assert(elapsed < 4000, "run waited for background child: " .. tostring(elapsed) .. "ms")
+            local pid_s = r.stdout:match("^(%d+)")
+            local bg_pid = assert(tonumber(pid_s), "missing bg pid in stdout: " .. r.stdout)
+            assert(r.stdout:find("hi", 1, true), "missing hi in stdout: " .. r.stdout)
+            assert(mare.proc.alive(bg_pid), "background child must stay alive after parent exit drain")
+            t:close()
+            return bg_pid
+            "#,
+        );
+        let bg_pid = eval::<u32>(&h, &bg_script).await;
+        dies(bg_pid).await;
+
+        // 3. Cancel while connecting returns cancelled promptly instead of waiting for connect_timeout_ms.
+        let cancel_script = format!(
+            r#"
+            local t = mare.target.connect("slow-connect", {{
+                argv = {{ "sleep", "30" }},
+                cwd = {cwd:?},
+                connect_timeout_ms = 10000,
+            }})
+            local tok = mare.task.token()
+            local off = t:on_status(function(st)
+                if st == "connecting" then tok:cancel() end
+            end)
+            local started = mare.task.now()
+            local r, err, code = t.proc.run({{ cmd = "true", cancel = tok }})
+            local elapsed = mare.task.now() - started
+            off()
+            t:close()
+            assert(r and r.cancelled == true, "expected cancelled result, got: " .. tostring(err) .. " " .. tostring(code))
+            assert(elapsed < 5000, "cancel waited too long: " .. tostring(elapsed) .. "ms")
+            return true
+            "#,
+        );
+        assert!(eval::<bool>(&h, &cancel_script).await);
+
+        h.shutdown().await;
+    })
+    .await;
+}

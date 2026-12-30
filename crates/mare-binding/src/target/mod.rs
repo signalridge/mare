@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mare_exec::client::{ExecError, Handle, Launch, SandboxMode, StatusKind, connect};
+use mare_exec::client::{Connection, ExecError, Handle, Launch, SandboxMode, StatusKind, connect};
 use mare_exec::protocol::{PathClass, TargetInfo};
 use mlua::{Function, Lua, MultiValue, RegistryKey, Table, UserData, UserDataFields, UserDataRegistry, Value};
 use tokio_util::sync::CancellationToken;
@@ -113,16 +113,38 @@ pub(super) struct RemoteTarget {
     pub(super) handle: Handle,
     cwd: String,
     initial_class: PathClass,
+    last_info: Mutex<Option<TargetInfo>>,
     watchers: Mutex<Vec<CancellationToken>>,
 }
 
 impl RemoteTarget {
+    pub(super) fn remember_info(&self, info: &TargetInfo) {
+        *self.last_info.lock().unwrap_or_else(|e| e.into_inner()) = Some(info.clone());
+    }
+
+    pub(super) async fn open_and_remember(&self) -> Result<Connection, ExecError> {
+        let conn = self.handle.open().await?;
+        self.remember_info(conn.info());
+        Ok(conn)
+    }
+
+    fn effective_info(&self) -> Option<TargetInfo> {
+        if let Some(info) = self.handle.info() {
+            self.remember_info(&info);
+            return Some(info);
+        }
+        self.last_info.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(super) fn resolve_path_with(&self, info: &TargetInfo, path: &str, base: Option<&str>) -> String {
+        resolve::resolve_lexical(info.path_class, path, base.unwrap_or(&self.cwd), Some(info.home.as_str()))
+    }
+
     pub(super) fn resolve_path(&self, path: &str, base: Option<&str>) -> String {
-        let info = self.handle.info();
+        let info = self.effective_info();
         let class = info.as_ref().map_or(self.initial_class, |i| i.path_class);
         let home = info.as_ref().map(|i| i.home.as_str());
-        let base = base.unwrap_or(&self.cwd);
-        resolve::resolve_lexical(class, path, base, home)
+        resolve::resolve_lexical(class, path, base.unwrap_or(&self.cwd), home)
     }
 
     fn add_watcher(&self, token: CancellationToken) {
@@ -165,7 +187,13 @@ impl Target {
         let cwd = launch.cwd.clone();
         let initial_class = resolve::guess_path_class(&cwd);
         let handle = connect(id, launch);
-        let remote = Arc::new(RemoteTarget { handle, cwd, initial_class, watchers: Mutex::new(Vec::new()) });
+        let remote = Arc::new(RemoteTarget {
+            handle,
+            cwd,
+            initial_class,
+            last_info: Mutex::new(None),
+            watchers: Mutex::new(Vec::new()),
+        });
         let fs_tbl = fs::build_remote_fs(lua, &remote)?;
         let proc_tbl = proc::build_remote_proc(lua, &remote)?;
         Ok(Self {
@@ -215,6 +243,7 @@ impl UserData for Target {
                     return Ok(MultiValue::from_vec(vec![Value::Table(target_info_to_lua(&lua, &info)?)]));
                 }
                 let r = remote.expect("remote present");
+                crate::exec_ctx::refuse_deny_read(&lua, "mare.Target:open")?;
                 let cancel = crate::task::opt_token(&opts);
                 let opened = tokio::select! {
                     biased;
@@ -225,7 +254,7 @@ impl UserData for Target {
                             Value::String(lua.create_string("CANCELLED")?),
                         ]));
                     }
-                    res = r.handle.open() => res,
+                    res = r.open_and_remember() => res,
                 };
                 match opened {
                     Ok(conn) => Ok(MultiValue::from_vec(vec![Value::Table(target_info_to_lua(&lua, conn.info())?)])),
@@ -370,6 +399,7 @@ pub(crate) fn register_public_remote_api(lua: &Lua) -> mlua::Result<()> {
         handle: connect("parity-probe", launch),
         cwd: "/".into(),
         initial_class: PathClass::Posix,
+        last_info: Mutex::new(None),
         watchers: Mutex::new(Vec::new()),
     });
     let _ = fs::build_remote_fs(lua, &remote)?;

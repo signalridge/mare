@@ -18,6 +18,10 @@ use super::core::{PROTECTION_CLEANUP_GRACE, STOP_GRACE, interrupt_or_stop_tree, 
 use super::{open_spill, status_table};
 use mare_shared::lua::{reg, rt_err};
 
+/// How long to keep draining a command's output pipes after it exits (so a background child
+/// holding stdout/stderr open cannot stall `run` indefinitely).
+pub(crate) const POST_EXIT_DRAIN: Duration = Duration::from_millis(250);
+
 struct RunOpts {
     spawn: SpawnOpts,
     input: Option<mlua::LuaString>,
@@ -149,11 +153,11 @@ async fn stream_output_loop(
                     timed_out = true;
                     break;
                 }
-                drain_until = Some(tokio::time::Instant::now() + Duration::from_millis(250));
+                drain_until = Some(tokio::time::Instant::now() + POST_EXIT_DRAIN);
             }
             s = child.wait(), if exited.is_none() => {
                 exited = s.ok();
-                drain_until = Some(tokio::time::Instant::now() + Duration::from_millis(250));
+                drain_until = Some(tokio::time::Instant::now() + POST_EXIT_DRAIN);
             }
             _ = async { tokio::time::sleep_until(drain_until.unwrap()).await }, if drain_until.is_some() => {
                 background_left = !(st.o_done && st.e_done);

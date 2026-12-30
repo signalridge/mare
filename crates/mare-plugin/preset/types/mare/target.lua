@@ -29,8 +29,10 @@
 
 ---@class mare.TargetFs
 local TargetFs = {}
---- Resolve `p` lexically for this target's `path_class` without touching local files.
---- Expands `~` to `info.home` when known, and resolves relative paths against `base` (or the target's `cwd`).
+--- Resolve `p` lexically for this target's `path_class` without touching local files or opening a connection.
+--- Expands `~` to the target's `home` once known (keeps the last known info after a disconnect); while
+--- `home` is unknown, returns a normalized `~` / `~/...` path without joining it under `cwd`. Resolves
+--- relative paths against `base` (or the target's `cwd`).
 ---@param p string
 ---@param base? string
 ---@return string
@@ -89,7 +91,7 @@ local TargetProc = {}
 --- exec protocol v1. Transport failures (`ENV_OFFLINE`, `ENV_LOST`, ...) return `nil, err, code`.
 ---@async
 ---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, timeout_ms?: number, kill_grace_ms?: number, cancel?: mare.Token, on_output?: fun(chunk: string), max_output?: integer, stderr?: "pipe"|"merge", spill?: string, spill_prefix?: string}
----@return {code: integer|nil, signal: integer|nil, success: boolean, stdout: string, stderr: string, timed_out: boolean, cancelled: boolean, stop_unconfirmed?: boolean, dropped: integer, spill_incomplete: boolean, spill_unfinished: boolean}|nil result, string|nil err, mare.TargetErrorCode|nil code
+---@return {code: integer|nil, signal: integer|nil, success: boolean, stdout: string, stderr: string, timed_out: boolean, cancelled: boolean, stop_unconfirmed?: boolean, background_left?: boolean, dropped: integer, spill_incomplete: boolean, spill_unfinished: boolean}|nil result, string|nil err, mare.TargetErrorCode|nil code
 function TargetProc.run(opts) end
 --- Resolve an executable on the target's `PATH`.
 ---@async
@@ -118,8 +120,10 @@ function Target:generation() end
 --- Connection epoch (0 before the first remote connection; grows with each new executor process).
 ---@return integer
 function Target:epoch() end
---- Open the connection (idempotent; concurrent opens share one attempt). On a remote target,
---- cancelling `opts.cancel` stops waiting without cancelling the shared attempt.
+--- Open the connection (idempotent; concurrent opens share one attempt). On a remote target, the
+--- launcher itself runs outside the sandbox on the controller, so `open()` is refused when the active
+--- exec context has `deny_read` (same rule as `mare.mcp.connect`). Cancelling `opts.cancel` stops
+--- waiting without cancelling the shared attempt.
 ---@async
 ---@param opts? {cancel?: mare.Token}
 ---@return mare.TargetInfo|nil info, string|nil err, mare.TargetErrorCode|nil code
