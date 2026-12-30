@@ -141,6 +141,7 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | `stages` | list | `{ "prune", "offload", "remote", "local" }` | Compaction stages, in order. |
 | `summary_max_tokens` | number |  | Output cap of a summary request; default headroom. |
 | `summary_model` | string |  | Model ref for local summaries, e.g. a cheaper one, or `auxiliary` (the `llm` option `auxiliary_model`). |
+| `summary_prompt` | string |  | Replaces the built-in summary format and merge rules (also ~/.config/mare/COMPACT.md). |
 | `threshold_ratio` | number | `0.9` | Share of the context window that triggers compaction. |
 | `threshold_tokens` | number |  | Explicit trigger as a token count. |
 
