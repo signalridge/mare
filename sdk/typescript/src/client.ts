@@ -57,6 +57,10 @@ import {
 import { Session, type ApprovalHandler, type SessionHost, type SessionOptions } from "./session.js";
 import { StdioTransport, type StdioLaunchOptions } from "./transport/stdio.js";
 import type { Transport } from "./transport/types.js";
+import {
+  WebSocketTransport,
+  type WebSocketTransportOptions,
+} from "./transport/websocket.js";
 
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 1000;
 
@@ -94,6 +98,7 @@ export interface MareOptions {
 }
 
 export type MareSpawnOptions = StdioLaunchOptions & MareOptions;
+export type MareConnectOptions = WebSocketTransportOptions & MareOptions;
 
 export interface StartSessionOptions extends SessionOptions {
   cwd?: string;
@@ -213,6 +218,11 @@ export class Mare implements AsyncDisposable {
 
   static async spawn(options: MareSpawnOptions = {}): Promise<Mare> {
     const transport = new StdioTransport(options);
+    return Mare.fromTransport(transport, options);
+  }
+
+  static async connect(options: MareConnectOptions): Promise<Mare> {
+    const transport = await WebSocketTransport.connect(options);
     return Mare.fromTransport(transport, options);
   }
 

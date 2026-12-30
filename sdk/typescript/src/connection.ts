@@ -1,5 +1,6 @@
 import {
   AbortError,
+  AuthError,
   BusyError,
   MareRpcError,
   TransportClosedError,
@@ -75,7 +76,7 @@ export class JsonRpcConnection {
   private readonly pending = new Map<number, PendingRequest>();
   private readonly notificationHandlers = new Map<string, Set<NotificationHandler>>();
   private readonly callbackHandlers = new Map<string, CallbackHandler>();
-  private readonly closeHandlers = new Set<(err: TransportClosedError) => void>();
+  private readonly closeHandlers = new Set<(err: TransportClosedError | AuthError) => void>();
   private readonly inFlightCallbacks = new Map<string | number, AbortController>();
   private readonly queue: string[] = [];
   private readonly offMessage: () => void;
@@ -84,7 +85,7 @@ export class JsonRpcConnection {
   private nextId = 1;
   private draining = false;
   private closed = false;
-  private closeError: TransportClosedError | undefined;
+  private closeError: TransportClosedError | AuthError | undefined;
 
   constructor(private readonly transport: Transport) {
     this.offMessage = transport.onMessage((line) => {
@@ -219,7 +220,7 @@ export class JsonRpcConnection {
     }
   }
 
-  onClose(handler: (err: TransportClosedError) => void): () => void {
+  onClose(handler: (err: TransportClosedError | AuthError) => void): () => void {
     this.closeHandlers.add(handler);
     return () => {
       this.closeHandlers.delete(handler);
@@ -239,7 +240,10 @@ export class JsonRpcConnection {
     this.closeHandlers.clear();
   }
 
-  private buildCloseError(info: TransportCloseInfo): TransportClosedError {
+  private buildCloseError(info: TransportCloseInfo): TransportClosedError | AuthError {
+    if (info.error instanceof AuthError) {
+      return info.error;
+    }
     const message = info.error
       ? `transport closed: ${boundErrorMessage(info.error)}`
       : info.reason
@@ -253,7 +257,7 @@ export class JsonRpcConnection {
     });
   }
 
-  private failClosed(err: TransportClosedError): void {
+  private failClosed(err: TransportClosedError | AuthError): void {
     if (this.closed) return;
     this.closed = true;
     this.closeError = err;
