@@ -25,7 +25,7 @@ Detached. Reattach: mare bg attach 48213
 |---|---|
 | the session's own | The session ended while you were attached. |
 | `0` | You left; the session keeps running. |
-| `1` | The connection was lost, or the session refused it. |
+| `1` | The connection was lost, the session ended unexpectedly, or the session refused it. |
 | `2` | There is no such session, or this is not a usable terminal. |
 
 ## What keeps running

@@ -255,6 +255,28 @@ fn pty_the_terminal_is_restored_on_detach_and_on_exit() {
     assert!(refused.text().contains("no_such_option"), "{:?}", tail(&refused.text(), 800));
 }
 
+/// When the worker is killed outright, the relay must report that the session is gone rather than
+/// telling the user it keeps running, and still restore the terminal.
+#[test]
+fn pty_a_killed_session_is_reported_as_gone_and_restores_the_terminal() {
+    let Some(d) = Detachable::new("pty_a_killed_session_is_reported_as_gone_and_restores_the_terminal") else { return };
+    const KITTY: &[u8] = b"\x1b[?1u\x1b[1;1R\x1b[?62;4c";
+    let after = d.path().join("after-kill");
+    let p = record_after(d.start(json!([])), &[], &after).respond(answer_probes(KITTY)).pty(COLS, ROWS);
+    p.wait_screen("the input box", |s| s.contains(READY));
+    p.wait_text("the keyboard protocol", |s| s.contains("\x1b[>5u"));
+    let worker = d.worker();
+    // SAFETY: a signal to the worker this test started.
+    assert_eq!(unsafe { libc::kill(worker as libc::pid_t, libc::SIGKILL) }, 0);
+    assert_restored(&p, &after, 1);
+    let out = p.text();
+    assert!(
+        out.contains("ended unexpectedly") && !out.contains("keeps running"),
+        "relay misreported a killed session: {:?}",
+        tail(&out, 400)
+    );
+}
+
 /// One terminal at a time, and never the session's own: its output would be its input.
 #[test]
 fn pty_a_session_refuses_a_second_terminal_and_itself() {

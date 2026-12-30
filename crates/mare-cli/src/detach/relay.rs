@@ -15,6 +15,10 @@ use super::frame::{self, Decoder, Frame, Hello, PURPOSE_ATTACH, Size};
 const CHUNK: usize = 16 * 1024;
 /// `mare bg attach`: there is no such session, or this terminal can't be used.
 const NOT_FOUND: i32 = 2;
+/// How long to keep checking after the connection drops: a killed worker closes the accepted
+/// connection before its listening socket.
+const DEATH_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const DEATH_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// The size of this process's terminal, or a usual one when the terminal does not say.
 pub(super) fn terminal_size() -> Size {
@@ -66,6 +70,20 @@ pub(super) fn connect(pid: u32) -> io::Result<UnixStream> {
         let _ = std::fs::remove_file(&path);
     }
     connected
+}
+
+/// Whether the worker is still accepting connections after a brief wait for a dying one to close
+/// its listening socket.
+fn still_running(pid: u32) -> bool {
+    let deadline = std::time::Instant::now() + DEATH_WAIT;
+    while connect(pid).is_ok() {
+        if std::time::Instant::now() >= deadline {
+            return true;
+        }
+        // sleep-ok: waits for a dying worker's listening socket to close
+        std::thread::sleep(DEATH_POLL);
+    }
+    false
 }
 
 /// What is typed goes to whoever serves the socket, so it has to be this user's alone.
@@ -146,7 +164,7 @@ pub(super) fn run(stream: UnixStream, pid: u32) -> i32 {
             0
         }
         End::Lost => {
-            let _ = if connect(pid).is_ok() {
+            let _ = if still_running(pid) {
                 writeln!(err, "\r\nmare: connection lost; the session keeps running. Reattach: {reattach}")
             } else {
                 writeln!(err, "\r\nmare: session {pid} ended unexpectedly")
