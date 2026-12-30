@@ -244,6 +244,12 @@ pub(crate) enum Cmd {
         sock: Option<String>,
         prompt: Option<String>,
     },
+    /// Serve file and command requests from another machine's mare over stdio (started through ssh, docker or similar)
+    ExecServer {
+        /// Talk the exec protocol on stdin and stdout (the only transport)
+        #[arg(long, required = true)]
+        stdio: bool,
+    },
     /// MCP servers: list, list-tools, enable, disable, login
     Mcp {
         #[command(subcommand)]

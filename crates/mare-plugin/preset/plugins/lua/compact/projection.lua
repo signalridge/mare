@@ -159,6 +159,10 @@ return function(deps)
 		end
 		local min_saving = base_min_saving
 		local map, n, saved, broke_cache = plan_tier(protect_from, min_saving)
+		-- a dry run only says whether the configured tier saves enough
+		if st.dry_run then
+			return n > 0 and saved >= min_saving
+		end
 		local needs_fallback = n == 0 or (saved < min_saving and not st.force_prune)
 		if needs_fallback and st.over and target_budget and target_budget > 0 then
 			min_saving = math.min(base_min_saving, math.max(1, math.floor(target_budget * 0.25)))

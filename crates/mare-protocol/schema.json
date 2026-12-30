@@ -3359,6 +3359,13 @@
                   ]
                 },
                 "summary": true,
+                "precomputed": {
+                  "description": "The summary was written in the background before compaction was due.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "stalled": {
                   "type": [
                     "boolean",
@@ -7439,6 +7446,13 @@
                   ]
                 },
                 "summary": true,
+                "precomputed": {
+                  "description": "The summary was written in the background before compaction was due.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "stalled": {
                   "type": [
                     "boolean",
@@ -9260,6 +9274,13 @@
                   ]
                 },
                 "summary": true,
+                "precomputed": {
+                  "description": "The summary was written in the background before compaction was due.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "stalled": {
                   "type": [
                     "boolean",

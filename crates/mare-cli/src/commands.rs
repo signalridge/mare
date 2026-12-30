@@ -186,6 +186,7 @@ pub(crate) async fn dispatch(
                 Ok(Some(1))
             }
         }
+        Cmd::ExecServer { stdio: _ } => Ok(Some(crate::exec_server_cmd::run().await?)),
         Cmd::Acp => Ok(None),
     }
 }

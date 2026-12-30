@@ -23,6 +23,7 @@ mod debug_logging;
 mod deny_read;
 mod detach;
 mod event_registry;
+mod exec_server;
 mod firstrun;
 mod frontends;
 mod headless_tool_results;

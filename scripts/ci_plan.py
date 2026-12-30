@@ -80,6 +80,8 @@ PLATFORM_PROCESS_PREDICATES = (
     "test(/^suite::frontends::terminal::/)",
 )
 
+REMOTE_EXEC_PREDICATES = ("test(/^suite::exec_server::/)",)
+
 BROAD_PLATFORM_SUITES = (
     "test(/^suite::tui::/)",
     "test(/^suite::tui_pty::/)",
@@ -474,6 +476,12 @@ def _classify_mare_binding(path: str, state: _PlanState) -> bool:
         state.cli_common_preds.update(PLATFORM_PROCESS_PREDICATES)
         return True
 
+    if path.startswith("crates/mare-binding/src/exec_server/"):
+        state.platforms.update(ALL_PLATFORMS)
+        state.cli_common_preds.update(REMOTE_EXEC_PREDICATES)
+        state.windows_sandbox_only = False
+        return True
+
     if path.startswith(("crates/mare-binding/src/proc/", "crates/mare-binding/src/shell")):
         state.platforms.update(ALL_PLATFORMS)
         state.cli_windows_preds.add("test(/long_one_shot_scripts/)")
@@ -814,6 +822,14 @@ def _classify_crate_file(path: str, state: _PlanState, graph: WorkspaceGraph) ->
         state.platforms.add("linux")
         state.consumers["rust_lint"] = True
         state.cli_linux_preds.update(("test(/^app::editor_bridge::/)", "test(/^suite::tui::editor_api::/)"))
+        state.windows_sandbox_only = False
+        return True
+
+    if path.startswith("crates/mare-exec/"):
+        state.seed_crates.add("mare-exec")
+        state.platforms.update(ALL_PLATFORMS)
+        state.consumers["rust_lint"] = True
+        state.cli_common_preds.update(REMOTE_EXEC_PREDICATES)
         state.windows_sandbox_only = False
         return True
 
@@ -1533,6 +1549,11 @@ class CiPlanSelfTests(unittest.TestCase):
 
         store_plan = compute_plan(files=["crates/mare-store/src/files.rs"], graph=self.graph)
         self.assertEqual(store_plan["platforms"], ["linux"])
+
+        for path in ("crates/mare-exec/src/codec.rs", "crates/mare-binding/src/exec_server/fs.rs"):
+            exec_plan = compute_plan(files=[path], graph=self.graph)
+            self.assertFalse(exec_plan["fail_wide"], path)
+            self.assertIn("suite::exec_server::", exec_plan["linux"]["filter"], path)
 
     def test_file_tool_commit_path_runs_edit_suites_on_windows(self):
         for path in (

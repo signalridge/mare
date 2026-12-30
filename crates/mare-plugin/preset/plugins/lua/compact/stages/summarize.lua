@@ -45,6 +45,9 @@ return function(D)
 	end
 
 	local validate_summary = require("compact.stages.validate").validate_summary
+	local F = require("compact.stages.fit")(cp_len, cp_head, cp_tail, msg_tokens)
+	local trim_result, strip_images = F.trim_result, F.strip_images
+	local has_images_in_messages, has_images_in_units = F.has_images_in_messages, F.has_images_in_units
 
 	local function is_provider_refusal(res)
 		if res.stop_reason == "filtered" then
@@ -73,10 +76,10 @@ return function(D)
 	end
 
 	--- one summary request; checks the result (empty / truncated / degenerate / longer than its input)
-	local function request(req, input_tokens, instruction)
+	local function request(req, input_tokens, instruction, detached)
 		req.model = req.model or summary_model()
 		req.purpose = "compact" -- llm/usage: counted apart from the conversation
-		req.cancel = S.token
+		req.cancel = detached and detached.cancel or S.token
 		req.cache = "read" -- reuse the prompt cache, don't write it
 		req.session_id = S.svc.session and S.svc.session:info().session_id or nil
 		local res = ctx.llm:complete(req)
@@ -197,103 +200,6 @@ return function(D)
 		end
 	end
 
-	-- A summary request that doesn't fit first budgets each tool result's combined text (in the
-	-- request copy only) to this many characters including the truncation marker, then drops oldest
-	-- units. Failed tool results keep both head and tail within the same budget so final
-	-- build/test diagnostics survive.
-	local SUMMARY_TOOL_RESULT_CHARS = 2000
-	local SUMMARY_ERROR_HEAD_CHARS = 800
-	local SUMMARY_ERROR_TAIL_CHARS = 1200
-	local function format_trimmed_result_text(joined, total_len, is_error)
-		local function marker_for(omitted)
-			if is_error then
-				return ("\n\n[... %d characters omitted ...]\n\n"):format(omitted)
-			end
-			return ("\n\n[... %d more characters truncated]"):format(omitted)
-		end
-		local function split_budget(keep)
-			if is_error then
-				local head_n = math.floor(keep * SUMMARY_ERROR_HEAD_CHARS / SUMMARY_TOOL_RESULT_CHARS)
-				return head_n, keep - head_n
-			end
-			return keep, 0
-		end
-		-- Solve head + marker + tail <= SUMMARY_TOOL_RESULT_CHARS so marker overhead never makes a
-		-- just-over-budget result longer.
-		local head_n, tail_n = split_budget(SUMMARY_TOOL_RESULT_CHARS - cp_len(marker_for(total_len)))
-		local marker = ""
-		for _ = 1, 3 do
-			local omitted = total_len - head_n - tail_n
-			if omitted <= 0 or head_n + tail_n <= 0 then
-				return nil
-			end
-			marker = marker_for(omitted)
-			local max_keep = SUMMARY_TOOL_RESULT_CHARS - cp_len(marker)
-			if max_keep <= 0 then
-				return nil
-			end
-			if head_n + tail_n <= max_keep then
-				break
-			end
-			head_n, tail_n = split_budget(max_keep)
-		end
-		local omitted = total_len - head_n - tail_n
-		if omitted <= 0 or head_n + tail_n <= 0 then
-			return nil
-		end
-		marker = marker_for(omitted)
-		local trimmed = cp_head(joined, head_n) .. marker .. (tail_n > 0 and cp_tail(joined, tail_n) or "")
-		if cp_len(trimmed) >= total_len then
-			return nil
-		end
-		return trimmed
-	end
-
-	local function trim_result(m)
-		if m.role ~= "tool_result" then
-			return m
-		end
-		local text_parts, first_text_idx = {}, nil
-		for i, b in ipairs(m.content or {}) do
-			if type(b) == "table" and b.type == "text" then
-				if not first_text_idx then
-					first_text_idx = i
-				end
-				text_parts[#text_parts + 1] = b.text or ""
-			end
-		end
-		if #text_parts == 0 then
-			return m
-		end
-		local joined = #text_parts == 1 and text_parts[1] or table.concat(text_parts, "\n")
-		local total_len = cp_len(joined)
-		if total_len <= SUMMARY_TOOL_RESULT_CHARS then
-			return m
-		end
-		local trimmed = format_trimmed_result_text(joined, total_len, m.is_error == true)
-		if not trimmed then
-			return m
-		end
-		local content = {}
-		local placed = false
-		for i, b in ipairs(m.content or {}) do
-			if type(b) == "table" and b.type == "text" then
-				if i == first_text_idx and not placed then
-					content[#content + 1] = { type = "text", text = trimmed }
-					placed = true
-				end
-			else
-				content[#content + 1] = b
-			end
-		end
-		local c = table.copy(m)
-		c.content = content
-		if msg_tokens(c) >= msg_tokens(m) then
-			return m
-		end
-		return c
-	end
-
 	local FALLBACK_KINDS = {
 		context_overflow = true,
 		too_large = true,
@@ -304,47 +210,12 @@ return function(D)
 		invalid_summary = true,
 	}
 
-	local function strip_images(m)
-		local content, changed = {}, false
-		for i, b in ipairs(m.content or {}) do
-			if type(b) == "table" and b.type == "image" then
-				content[i] = { type = "text", text = "[image omitted during compaction]" }
-				changed = true
-			else
-				content[i] = b
-			end
-		end
-		if not changed then
-			return m
-		end
-		local c = table.copy(m)
-		c.content = content
-		return c
-	end
-
-	local function has_images_in_messages(msgs)
-		for _, m in ipairs(msgs or {}) do
-			for _, b in ipairs(m.content or {}) do
-				if type(b) == "table" and b.type == "image" then
-					return true
-				end
-			end
-		end
-		return false
-	end
-
-	local function has_images_in_units(units)
-		for _, u in ipairs(units) do
-			if has_images_in_messages(u) then
-				return true
-			end
-		end
-		return false
-	end
-
 	local LIVE_SHRINK_STEPS = { 0.85, 0.70, 0.50, 0.35 }
 
-	local function request_context(model)
+	local function request_context(model, detached)
+		if detached and model.ref == detached.model_ref then
+			return detached.system or "", detached.tools or {}
+		end
 		if S.prepared and model and S.prepared.model and model.ref == S.prepared.model.ref then
 			return S.prepared.system or "", S.prepared.tools or {}
 		end
@@ -814,6 +685,7 @@ return function(D)
 	end
 
 	local function summarize_with_model(model, prefix, units_in, instruction, allow_fallback, opts)
+		local detached = opts and opts.detached
 		local b, berr = budgets(model)
 		if not b then
 			return nil, berr, "context_overflow"
@@ -824,7 +696,7 @@ return function(D)
 		end
 		local summary_b = budget.summary(cfg, model, b)
 		local out_cap, input_budget = summary_b.out_cap, summary_b.input_budget
-		local system, tools = request_context(model)
+		local system, tools = request_context(model, detached)
 		local instr = { role = "user", content = { { type = "text", text = instruction } } }
 		local dropped, without_tools, trimmed, images_stripped = {}, false, false, false
 		local live_overflow_step, live_drop_count = 0, 0
@@ -851,7 +723,7 @@ return function(D)
 				return nil, input_limit_or_err, need_or_kind
 			end
 			trimmed = flag == true
-			if S.prepared then
+			if S.prepared and not detached then
 				S.prepared.last_summary_attempt = {
 					fingerprint = fingerprint_prepared_request(req, model, input_budget),
 					model_ref = model.ref,
@@ -863,7 +735,7 @@ return function(D)
 					live_drop_count = live_drop_count,
 				}
 			end
-			local s, err, kind, worthy, image_unsupported = request(req, input_limit_or_err, instruction)
+			local s, err, kind, worthy, image_unsupported = request(req, input_limit_or_err, instruction, detached)
 			if s then
 				return s, dropped
 			end
@@ -919,8 +791,10 @@ return function(D)
 	--- fails due to window or limit/quota — or an error `fallback_models` answer (overloaded, missing
 	--- model) — retry once with the current model, whose request may still use `fallback_models`:
 	--- summary model → current model → fallback_models (never on policy refusal or cancellation;
-	--- usage is recorded for every attempt). Returns summary, dropped
-	--- (units) | nil, err, kind.
+	--- usage is recorded for every attempt). `opts.detached` = {cancel, system, tools, model_ref}
+	--- runs it apart from the compaction in progress (lua/compact/background.lua): its own token,
+	--- the captured system prompt and tools of the conversation's request, nothing recorded.
+	--- Returns summary, dropped (units) | nil, err, kind.
 	local function summarize(prefix, units, instruction, opts)
 		local current = ctx.llm:current()
 		local primary = summary_model()
@@ -936,7 +810,9 @@ return function(D)
 		if s then
 			return s, dropped
 		end
-		if can_fallback and (FALLBACK_KINDS[kind] or handoff) and not (S.token and S.token:is_cancelled()) then
+		local detached = opts and opts.detached
+		local token = detached and detached.cancel or S.token
+		if can_fallback and (FALLBACK_KINDS[kind] or handoff) and not (token and token:is_cancelled()) then
 			mare.log(
 				"warn",
 				("summary model %s failed (%s); retrying with current model %s"):format(
@@ -953,6 +829,10 @@ return function(D)
 				return s2, dropped2
 			end
 			dropped, kind = dropped2, kind2
+		end
+		-- no compaction failed yet: the one that is due asks the listeners itself
+		if detached then
+			return nil, dropped, kind
 		end
 		local alt =
 			ctx.bus:waterfall("compact/summary-error", { error = dropped, kind = kind, messages = flatten(units) })

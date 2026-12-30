@@ -237,60 +237,63 @@ return function(D)
 			["model switches require a text summary"] = true,
 			["unsupported"] = true,
 			["summary skipped: input and cap unchanged"] = true,
+			["background summary not used"] = true,
 		}
 		local ok, perr = pcall(function()
 			if my_token:is_cancelled() then
 				errs[#errs + 1] = "cancelled"
 				return
 			end
+			--- one stage, re-measured; true when the run ends with it
+			local function run_stage(name, fn, summary)
+				local tb = measure()
+				ctx.bus:emit("compact/stage", { stage = name, phase = "before", tokens = tb })
+				if my_token:is_cancelled() then
+					errs[#errs + 1] = "cancelled"
+					return true
+				end
+				local good, why = fn(st, my_token)
+				local ta = measure()
+				ctx.bus:emit("compact/stage", {
+					stage = name,
+					phase = "after",
+					changed = good == true,
+					reason = why,
+					tokens_before = tb,
+					tokens_after = ta,
+				})
+				if good then
+					did = true
+					if summary then
+						summarized = true
+					end
+				elseif why then
+					local note = name .. ": " .. tostring(why)
+					if NO_OP_REASONS[tostring(why)] then
+						skips[#skips + 1] = note
+					else
+						errs[#errs + 1] = note
+						if not (name == "local" and st.length_suppressed) then
+							other_errs = other_errs + 1
+						end
+					end
+				end
+				if my_token:is_cancelled() then
+					errs[#errs + 1] = "cancelled"
+					return true
+				end
+				return st.stop
+					or (reason == "auto" and ta <= limit)
+					or (reason == "model_switch" and ta < limit)
+					or (reason ~= "auto" and summarized)
+			end
+			if reason == "auto" and S.background and run_stage("precomputed", D.adopt_background, true) then
+				return
+			end
 			for _, name in ipairs(cfg.stages) do
 				local fn = stages[name]
-				if fn then
-					local tb = measure()
-					ctx.bus:emit("compact/stage", { stage = name, phase = "before", tokens = tb })
-					if my_token:is_cancelled() then
-						errs[#errs + 1] = "cancelled"
-						break
-					end
-					local good, why = fn(st)
-					local ta = measure()
-					ctx.bus:emit("compact/stage", {
-						stage = name,
-						phase = "after",
-						changed = good == true,
-						reason = why,
-						tokens_before = tb,
-						tokens_after = ta,
-					})
-					if good then
-						did = true
-						if SUMMARY_STAGES[name] then
-							summarized = true
-						end
-					elseif why then
-						local note = name .. ": " .. tostring(why)
-						if NO_OP_REASONS[tostring(why)] then
-							skips[#skips + 1] = note
-						else
-							errs[#errs + 1] = note
-							if not (name == "local" and st.length_suppressed) then
-								other_errs = other_errs + 1
-							end
-						end
-					end
-					if my_token:is_cancelled() then
-						errs[#errs + 1] = "cancelled"
-						break
-					end
-					if st.stop then
-						break
-					end
-					if (reason == "auto" and ta <= limit) or (reason == "model_switch" and ta < limit) then
-						break
-					end
-					if reason ~= "auto" and summarized then
-						break
-					end
+				if fn and run_stage(name, fn, SUMMARY_STAGES[name]) then
+					break
 				end
 			end
 		end)
@@ -421,6 +424,7 @@ return function(D)
 			status = compact_status,
 			stalled = stalled_info ~= nil or nil,
 			summary = st.summary,
+			precomputed = st.precomputed,
 			tokens_before = report_before,
 			tokens_after = report_after,
 			tokens_before_measured = report_before_measured,
@@ -464,6 +468,7 @@ return function(D)
 					offloaded_count = st.offloaded,
 					changed = changed_any,
 					summary = st.summary,
+					precomputed = st.precomputed,
 					stalled = stalled_info ~= nil or nil,
 					error = ev_err,
 					cancelled = cancelled or nil,
@@ -504,5 +509,8 @@ return function(D)
 		remote = stage_impl.remote,
 		local_ = stage_impl.local_,
 		run = run,
+		-- what lua/compact/background.lua plans and requests a summary with
+		plan = SD.plan,
+		summarize = SD.summarize,
 	}
 end

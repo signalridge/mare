@@ -59,6 +59,20 @@ Stage details:
 3. **`remote`**: Uses provider-side compaction (such as OpenAI `/responses/compact`) when supported by the provider.
 4. **`local`**: Calls the model (or a cheaper `summary_model`) to write a structured summary, keeping the most recent `keep_recent_tokens` (20,000) and up to `recent_user_tokens` (20,000) of older user messages verbatim. Non-converging summaries that fail to shrink context are rejected before saving.
 
+### Background summaries
+
+A local summary can take most of a minute to write. So that automatic compaction does not hold up your turn for that long, mare writes the summary ahead of time: when the context comes within 60,000 tokens of the threshold (less on small windows), it summarizes everything before the latest reply in the background, while you keep working. The summary is held and changes nothing yet. When the threshold is reached, compaction swaps it in and keeps everything after the summarized part verbatim; if the summary is still being written, compaction waits for it. If the result does not fit, or the history before that point changed in the meantime, the stages above run as usual.
+
+- **When none is written**: when pruning old tool outputs would save enough (`prune_min_saving_tokens`), when the `remote` stage or a plugin's summary stage would run first, when the summarized part still holds inline images, or when the last reply is more than about 4.5 minutes old and the provider's prompt cache for it is about to expire. Subagents never write one.
+- **Cost**: one summary request per compaction, which the compaction then saves, plus the discarded ones. A new session, `/tree`, a model switch, or another compaction discards the summary; `Esc` stops one that is still being written and keeps a finished one. After two failures, none is started until the next compaction. `/usage` counts these requests, discarded ones included, with the ones outside the conversation.
+- **`PreCompact` hooks**: a hook or plugin that aborts compaction (`compact/before`) is only asked when compaction is due, so it does not stop background summaries. If you use one to block automatic compaction, turn them off.
+
+To turn background summaries off:
+
+```lua
+mare.plugin("compact", { background = false })
+```
+
 ### Failures, backoff, and `stalled`
 
 Any single automatic compaction failure sets an exponential backoff (`failure_backoff_ms` doubling up to `failure_backoff_max_ms`) before automatic compaction retries. If local summary candidates are exhausted during automatic compaction and the context is still above the threshold, compaction marks the session `stalled` and stops the current run with a breakdown of system/summary/kept tokens, advising `/new`, a larger-window model, or trimming instructions.

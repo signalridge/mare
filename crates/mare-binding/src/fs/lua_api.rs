@@ -11,8 +11,8 @@ use super::error::{FsFailure, FsResult};
 #[cfg(not(any(test, debug_assertions)))]
 use super::read::read_file_capped_typed;
 use super::read::{MAX_SNIFF_BYTES, ReadOpenError, ReadWindowOpts, open_authorized_regular, read_window_file};
+use super::resolve;
 use super::write::{Beneath, WriteOptions, anchored_mkdir_all, anchored_remove, anchored_rename, write_file_typed};
-use super::{mtime, resolve};
 
 pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     let t = lua.create_table()?;
@@ -61,13 +61,6 @@ fn bool_opt(opts: Option<&Table>, key: &str) -> mlua::Result<bool> {
 
 fn policy_cwd_opt(opts: Option<&Table>, fallback: &Path) -> mlua::Result<PathBuf> {
     Ok(opt::<String>(opts, "cwd")?.map(PathBuf::from).unwrap_or_else(|| fallback.to_path_buf()))
-}
-
-fn timestamp_ms(res: std::io::Result<std::time::SystemTime>) -> i64 {
-    res.ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
-        .unwrap_or(0)
 }
 
 pub(super) fn fs_failure_tuple(lua: &Lua, error: &FsFailure) -> mlua::Result<MultiValue> {
@@ -458,30 +451,14 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 Err(e) if strict => return fs_failure_tuple(lua, &FsFailure::from(e).with_context("stat", &p)),
                 Err(_) => return Ok(MultiValue::from_vec(vec![Value::Nil])),
             };
+            let stat = super::stat::FileStat::of(&target, &m);
             let t = lua.create_table()?;
-            t.set(
-                "kind",
-                if m.is_dir() {
-                    "dir"
-                } else if m.is_file() {
-                    "file"
-                } else {
-                    "other"
-                },
-            )?;
-            t.set("size", m.len())?;
-            t.set("mtime", mtime(&m))?;
-            t.set("ctime", timestamp_ms(m.created()))?;
-            // Unix permission bits (e.g. credential files must not be group/other-readable)
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                t.set("mode", m.permissions().mode() & 0o7777)?;
-                // hard links to this file (edits of a linked file write in place to keep them), Windows too
-                t.set("nlink", std::os::unix::fs::MetadataExt::nlink(&m))?;
-            }
-            #[cfg(windows)]
-            t.set("nlink", mare_store::link_count(&target))?;
+            t.set("kind", stat.kind)?;
+            t.set("size", stat.size)?;
+            t.set("mtime", stat.mtime)?;
+            t.set("ctime", stat.ctime)?;
+            t.set("mode", stat.mode)?;
+            t.set("nlink", stat.nlink)?;
             Ok(MultiValue::from_vec(vec![Value::Table(t)]))
         })?,
     )?;

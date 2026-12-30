@@ -606,6 +606,7 @@ Context compaction completed (succeeded, cancelled, failed, or stalled).
 | `error` | `{ code: string, data?: any, message: string }` |  |  |
 | `message` | `string \| null` |  |  |
 | `offloaded_count` | `integer \| null` |  |  |
+| `precomputed` | `boolean \| null` |  | The summary was written in the background before compaction was due. |
 | `pruned_count` | `integer \| null` |  |  |
 | `reason` | `string` | はい |  |
 | `stalled` | `boolean \| null` |  |  |
@@ -630,7 +631,7 @@ Context compaction completed (succeeded, cancelled, failed, or stalled).
 
 ### `compact/stage`
 
-Best-effort compaction pipeline stage diagnostic.
+Best-effort compaction pipeline stage diagnostic. `stage` is a name from the `stages` option, or `precomputed`: swapping in the summary written in the background, before the configured stages.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
