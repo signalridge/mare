@@ -39,6 +39,11 @@ function M:report() end
 ---@return fun() dispose releases this registration
 function M:section(def) end
 
+--- Restrict the skills offered in the prompt and `skills()` to `names` (`{}` offers none) until released.
+---@param names string[]
+---@return fun() dispose releases this registration
+function M:select_skills(names) end
+
 --- What the last skill scan warned about or skipped: {path, message, skipped?}.
 ---@return {message: string, path: string, skipped?: boolean, [string]: any}[]
 function M:skill_problems() end
@@ -46,6 +51,12 @@ function M:skill_problems() end
 --- The skills offered to the model: {name, description, path}.
 ---@return {description: string, name: string, path: string, [string]: any}[]
 function M:skills() end
+
+--- The current skills listing text for `model` and request `tools`, or nil when none are offered.
+---@param model? mare.Model
+---@param tools? table<string, any>[]
+---@return string|nil
+function M:skills_text(model, tools) end
 
 --- Hide a section by name in every scope until released; sections registered under that name later stay hidden too.
 ---@param name string

@@ -18,7 +18,7 @@
   "crates/mare-cli/src/acp/mod.rs": 1693,
   "crates/mare-cli/src/acp/turns.rs": 2079,
   "crates/mare-cli/src/app/event_loop.rs": 1591,
-  "crates/mare-cli/src/headless.rs": 1470,
+  "crates/mare-cli/src/headless.rs": 1466,
   "crates/mare-cli/src/main.rs": 1046,
   "crates/mare-cli/src/rpc/forward_ui.rs": 1442,
   "crates/mare-cli/src/rpc/services.rs": 1882,

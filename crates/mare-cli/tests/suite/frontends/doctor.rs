@@ -402,3 +402,48 @@ fn doctor_treats_missing_lazy_dirs_as_warning_and_healthy_session_index_unwarned
     let idx_line = plain_out.lines().find(|l| l.contains("session index")).unwrap_or("");
     assert!(idx_line.starts_with('!'), "expected `!` warning mark for session index line, got: {idx_line:?}");
 }
+
+/// `mare doctor` warns (without failing) when a subagent type lists skills that are not in the
+/// loaded skills catalog, and omits the warning when every listed skill is loaded.
+#[test]
+fn doctor_warns_on_missing_subagent_type_skills() {
+    let home = tempfile::tempdir().unwrap();
+    let skill_dir = home.path().join("config/skills/alpha");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(skill_dir.join("SKILL.md"), "---\nname: alpha\ndescription: the alpha skill\n---\nbody\n").unwrap();
+    let agents_dir = home.path().join("config/agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::write(
+        agents_dir.join("writer.md"),
+        "---\ndescription: writer\nskills: [alpha, missing-skill]\n---\nwriter body\n",
+    )
+    .unwrap();
+
+    let run_doctor = || {
+        let out = mare_cmd()
+            .args(["doctor", "--json"])
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .run_output();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let report: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+        report["checks"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{text}"))
+            .iter()
+            .find(|c| c["name"] == "subagent skills")
+            .cloned()
+    };
+
+    let warn_check = run_doctor().expect("missing subagent skill should produce a doctor check");
+    assert_eq!(warn_check["ok"], false, "{warn_check}");
+    assert_eq!(warn_check["warn"], true, "{warn_check}");
+    let detail = warn_check["detail"].as_str().unwrap_or("");
+    assert!(detail.contains("writer: missing-skill"), "{warn_check}");
+    assert!(!detail.contains("alpha"), "installed skill must not be flagged: {warn_check}");
+
+    std::fs::write(agents_dir.join("writer.md"), "---\ndescription: writer\nskills: [alpha]\n---\nwriter body\n")
+        .unwrap();
+    assert!(run_doctor().is_none(), "no warning expected when every listed skill is loaded");
+}

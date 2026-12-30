@@ -313,10 +313,49 @@ return {
 				return scan.section_text(model, active_request_tools)
 			end,
 		})
-		-- a sub-agent's skills selection: nil = none given (the default prompt lists the whole
-		-- catalog, a complete prompt nothing), {} = offer none
+		-- a sub-agent's skills selection (or a caller's select_skills registration): nil = none
+		-- given (the default prompt lists the whole catalog, a complete prompt nothing), {} = offer none
 		local own_skills = mare.mode == "child" and mare.args and mare.args.skills or nil
-		D.selected_skills = type(own_skills) == "table" and own_skills or nil
+		local base_skills = type(own_skills) == "table" and own_skills or nil
+		local skill_selections = {}
+		D.selected_skills = base_skills
+		local function sync_selected_skills()
+			local top = skill_selections[#skill_selections]
+			D.selected_skills = top and top.names or base_skills
+			cache = nil
+		end
+		local function copy_skill_names(names)
+			assert(type(names) == "table", "select_skills names must be an array of strings")
+			local copy, count = {}, 0
+			for i, name in pairs(names) do
+				assert(
+					math.type(i) == "integer" and i >= 1 and type(name) == "string" and name ~= "",
+					"select_skills names must be a dense array of nonempty strings"
+				)
+				copy[i], count = name, count + 1
+			end
+			assert(count == #names, "select_skills names must be a dense array")
+			return copy
+		end
+		function context.select_skills(_, caller, names)
+			local entry = { names = copy_skill_names(names) }
+			skill_selections[#skill_selections + 1] = entry
+			sync_selected_skills()
+			return caller:effect(function()
+				return function()
+					for i = #skill_selections, 1, -1 do
+						if skill_selections[i] == entry then
+							table.remove(skill_selections, i)
+							sync_selected_skills()
+							return
+						end
+					end
+				end
+			end, "context skills selection")
+		end
+		function context.skills_text(_, _, model, tools)
+			return scan.section_text(model, tools)
+		end
 		--- what follows a complete prompt: the listing of the selected skills, else nil
 		function D.after_complete(model)
 			if D.selected_skills and #D.selected_skills > 0 then

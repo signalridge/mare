@@ -84,7 +84,7 @@ Always the last line. Nothing follows it.
 | Field | Meaning |
 |---|---|
 | `text` | The final assistant text: the last turn's, when background work woke the agent into more turns. |
-| `usage` | Token counts for the whole run, plus `cost` when the usage plugin reported one. |
+| `usage` | Token counts for the whole run, plus `cost` when the usage plugin reported one. `cost` includes subagent runs; `descendants` is that part (present once a subagent run has finished). |
 | `error` | Structured error object `{code, message, data?}`, when the run failed. |
 | `exit_code` | The process exit code. |
 | `reason` | Why the run ended. |

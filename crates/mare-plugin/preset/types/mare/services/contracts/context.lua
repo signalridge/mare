@@ -92,6 +92,22 @@ return {
 					),
 				},
 			},
+			select_skills = {
+				doc = "Restrict the skills offered in the prompt and `skills()` to `names` (`{}` offers none) until released.",
+				params = object({ names = { type = "array", items = string } }, { "names" }),
+				order = { "names" },
+				registration = true,
+			},
+			skills_text = {
+				doc = "The current skills listing text for `model` and request `tools`, or nil when none are offered.",
+				lua_unchecked = true,
+				params = object({
+					tools = { type = "array", items = { type = "object", additionalProperties = true } },
+				}),
+				lua = { model = "mare.Model?" },
+				order = { "model", "tools" },
+				result = { type = { "string", "null" } },
+			},
 			skill_problems = {
 				doc = "What the last skill scan warned about or skipped: {path, message, skipped?}.",
 				lua_unchecked = true,
