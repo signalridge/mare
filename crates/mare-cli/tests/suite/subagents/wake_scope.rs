@@ -360,6 +360,17 @@ async fn read_only_background_job_wake_reaches_local_http_provider() {
             &format!(
                 r#"
                 local A = C.cordis:get("agent")
+                local J = C.cordis:get("jobs")
+                local approvals = 0
+                -- Under backends that cannot block the network (default Windows tier), read-only
+                -- asks before every shell command. Approve once as the user would; on Linux/macOS
+                -- no prompt is raised and this voter simply never runs.
+                local unsub_approve = C.cordis:get("policy"):voter("tool/approval", function(call)
+                    if call and call.name == "bash" and approvals == 0 then
+                        approvals = approvals + 1
+                        return {{ decision = "allow", source = "user" }}
+                    end
+                end)
                 local wake_turns = {{}}
                 local unsub_start = C.cordis:on("turn/started", function(ev)
                     if ev and ev.trigger == "notification" then
@@ -375,6 +386,31 @@ async fn read_only_background_job_wake_reaches_local_http_provider() {
                     end
                 end)
                 local first = A:wait(A:prompt("run bg job").turn_id)
+                local bash_result = nil
+                for _, m in ipairs(first.messages or {{}}) do
+                    if m.role == "tool_result" and m.tool_name == "bash" then
+                        bash_result = {{
+                            is_error = m.is_error == true,
+                            content = m.content,
+                        }}
+                    end
+                end
+                local job_list = J:list().data or {{}}
+                if not bash_result or bash_result.is_error or #job_list == 0 then
+                    unsub_approve()
+                    unsub_start()
+                    unsub_end()
+                    return mare.json.encode({{
+                        first_status = first.status,
+                        approvals = approvals,
+                        bash_result = bash_result,
+                        job_count = #job_list,
+                        wake_count = #wake_turns,
+                        wake_status = "not_started",
+                        wake_text = "",
+                        wake_error = "",
+                    }})
+                end
                 -- Wait until the agent is completely idle before letting the job finish, so
                 -- the job notice triggers a fresh woken turn rather than joining the first turn.
                 local idle_deadline = mare.task.clock() + {WAIT_TIMEOUT_MS}
@@ -386,10 +422,14 @@ async fn read_only_background_job_wake_reaches_local_http_provider() {
                 while mare.task.clock() < deadline and not wake_done do
                     mare.task.sleep(20)
                 end
+                unsub_approve()
                 unsub_start()
                 unsub_end()
                 return mare.json.encode({{
                     first_status = first.status,
+                    approvals = approvals,
+                    bash_result = bash_result,
+                    job_count = #job_list,
                     wake_count = #wake_turns,
                     wake_status = wake_done and wake_done.status or "missing",
                     wake_text = wake_done and wake_done.text or "",
@@ -403,6 +443,14 @@ async fn read_only_background_job_wake_reaches_local_http_provider() {
 
         let report: Value = serde_json::from_str(&report_raw).unwrap();
         assert_eq!(report["first_status"], "completed", "{report}");
+        assert!(
+            !report["bash_result"].is_null() && report["bash_result"]["is_error"] == false,
+            "background bash job tool result must succeed: {report}"
+        );
+        assert!(
+            report["job_count"].as_u64().unwrap_or(0) >= 1,
+            "background job must be started before waiting for wake: {report}"
+        );
         assert_eq!(report["wake_error"], "", "woken turn must not fail with sandbox denial: {report}");
         assert_eq!(report["wake_count"], 1, "{report}");
         assert_eq!(report["wake_status"], "completed", "{report}");
