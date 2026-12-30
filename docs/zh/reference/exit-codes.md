@@ -62,6 +62,7 @@ esac
 | `mare token rotate` | 成功为 0，失败为 1。 |
 | `mare web url` | 成功为 0（打印带 `?token=` 的登录链接），没有运行中的监听服务或令牌读取失败时为 1。 |
 | `mare login`、`mare logout`、`mare model refresh` | 成功为 0，失败为 1；宿主无法启动或 `--with-api-key` 在标准输入上没有密钥时为 2。 |
+| `mare acp --login` | 使用 `mare login` 的退出码（成功为 0，失败为 1；宿主无法启动、非 TTY 且未指定 provider，或默认 provider 只接受 API 密钥时为 2）。 |
 | `mare mcp ...` | `mare mcp list` 在成功或仅非必需服务器连接失败时返回 0，在配置错误、项目审批错误或 `required` 服务器失败时返回 1。其他 `mare mcp ...` 子命令在成功时返回 0，在配置、连接或操作失败时返回 1。 |
 | `mare peer send` | 接收会话接受消息后为 0（打印 `held`、`delivered` 或 `handled`）。目标缺失、消息被拒绝或 30 秒内没有回答时为 1。 |
 | `mare sandbox status` | 0。带 `--require-full` 时，除非所有沙箱隔离能力都已完全强制执行，否则为 1（目前在 Windows 上即使增强自检通过也会因未强制每次调用的网络隔离而返回 1）。 |

@@ -186,7 +186,11 @@ pub(crate) enum Cmd {
         json: bool,
     },
     /// Run as an Agent Client Protocol server over stdio
-    Acp,
+    Acp {
+        /// Run the provider login flow in a terminal (used by ACP clients for terminal login)
+        #[arg(long)]
+        login: bool,
+    },
     /// Trust (or revoke trust for) a directory (default: current project root, git worktree root, or cwd)
     Trust {
         dir: Option<std::path::PathBuf>,

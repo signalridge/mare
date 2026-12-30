@@ -1,6 +1,8 @@
 -- llm.login: login / logout flows, login I/O and the `mare login` CLI (login/cli);
 -- part of the `llm` plugin (plugins/llm.lua), loaded at the start of its apply.
 local lib = require("mare_lib")
+local login_spec_mod = require("llm.login_spec")
+local login_spec, has_method = login_spec_mod.spec, login_spec_mod.has_method
 
 return function(D)
 	local ctx = D.ctx
@@ -18,29 +20,6 @@ return function(D)
 			return true
 		end
 		return mare.os == "linux" and (mare.env("DISPLAY") or "") == "" and (mare.env("WAYLAND_DISPLAY") or "") == ""
-	end
-
-	local function login_spec(p)
-		if not p or not p.login then
-			return nil, nil
-		end
-		if type(p.login) == "table" then
-			return p.login.run, p.login.methods
-		end
-		if type(p.login) == "function" then
-			if p.oauth_key then
-				return p.login, { "oauth", "device", "api_key" }
-			end
-			return p.login, { "api_key" }
-		end
-		return nil, nil
-	end
-
-	local function has_method(methods, target)
-		if type(methods) ~= "table" then
-			return false
-		end
-		return table.find(methods, target) ~= nil
 	end
 
 	local function login_capable_names()
@@ -559,11 +538,14 @@ return function(D)
 				2
 			)
 		end
-		if req.with_api_key_tty then
+		local function primary_env_name()
 			if p.is_configured and not known_envs[name] then
 				pcall(p.is_configured)
 			end
-			local env_name = (known_envs[name] and known_envs[name][1]) or "API_KEY"
+			return (known_envs[name] and known_envs[name][1]) or "API_KEY"
+		end
+		if req.with_api_key_tty then
+			local env_name = primary_env_name()
 			req.tty_hint = ("mare: --with-api-key reads the key from stdin: printenv %s | mare login %s --with-api-key"):format(
 				env_name,
 				name
@@ -574,7 +556,14 @@ return function(D)
 		local supports_oauth = has_method(methods, "oauth") or has_method(methods, "device")
 		if not req.key and not supports_oauth then
 			-- API-key providers: the key comes from stdin, never typed visibly on a terminal
-			return fail(("pass the key on stdin: printenv KEY | mare login %s --with-api-key"):format(name), 2)
+			local env_name = primary_env_name()
+			return fail(
+				("pass the key on stdin: printenv %s | mare login %s --with-api-key (a running mare picks it up without a restart)"):format(
+					env_name,
+					name
+				),
+				2
+			)
 		end
 		if not lio.method and supports_oauth and not req.key then
 			-- OAuth-capable providers default CLI login without --with-api-key/--device-auth/--oauth to auto
