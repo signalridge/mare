@@ -1,0 +1,199 @@
+-- tools.target: tool class classification, hiding rules, target-aware call_cwd,
+-- ENV_* error formatting, and remote target resolution for the tools pipeline.
+-- Part of the `tools` plugin (plugins/tools.lua), loaded lazily when a session is bound
+-- to a remote environment or via pipeline_guard.
+
+-- Capabilities provided by remote exec protocol v1 in this phase (P2a).
+local REMOTE_CAPS = {
+	fs = true,
+	proc = true,
+	pty = false,
+}
+
+local M = {}
+
+--- Return the active remote binding `{env_id, cwd, fingerprint}` or nil when running locally.
+function M.active_binding(envs)
+	if not (envs and envs.child_binding) then
+		return nil
+	end
+	local b = envs:child_binding()
+	if type(b) == "table" and type(b.env_id) == "string" and b.env_id ~= "" and b.env_id ~= "local" then
+		return b
+	end
+	return nil
+end
+
+--- Classify a tool definition in the context of an execution environment.
+--- Returns `"target"` (runs on bound remote target), `"local"` (local-machine only),
+--- or `"independent"` (web, subagent, todo, MCP, etc.).
+function M.classify(def, binding)
+	if not def then
+		return "independent"
+	end
+	local t = def.target
+	if t == "local" then
+		return "local"
+	end
+	if type(t) == "table" then
+		if binding ~= nil then
+			for _, cap in ipairs(t) do
+				if not REMOTE_CAPS[cap] then
+					return "local"
+				end
+			end
+		end
+		return "target"
+	end
+	-- Inference rule: any tool without `target` that declares `access` or `command_tool`
+	-- touches this machine's files or processes and counts as local-machine.
+	if def.access ~= nil or def.command_tool == true then
+		return "local"
+	end
+	return "independent"
+end
+
+--- Whether a tool should be hidden from the model's tool list in this session.
+function M.is_hidden(def, binding)
+	if binding == nil then
+		return false
+	end
+	return M.classify(def, binding) == "local"
+end
+
+--- Build the model-facing ENV_UNSUPPORTED refusal for a local-machine tool in a bound session.
+function M.unsupported_error(tool_name, binding)
+	local id = type(binding) == "table" and binding.env_id or tostring(binding or "remote")
+	return {
+		content = ("Tool %s works only on the user's machine and this session runs on %s."):format(
+			tostring(tool_name),
+			id
+		),
+		is_error = true,
+		error_code = "ENV_UNSUPPORTED",
+		refused = true,
+	}
+end
+
+--- Build a target pin `{id, generation, cwd}` for snapshot hashing and approval re-checks.
+function M.pin(binding)
+	if binding == nil then
+		return nil
+	end
+	return {
+		id = binding.env_id,
+		generation = binding.fingerprint,
+		cwd = binding.cwd,
+	}
+end
+
+--- Whether two target pins match identically.
+function M.same_pin(a, b)
+	if a == nil and b == nil then
+		return true
+	end
+	if type(a) ~= "table" or type(b) ~= "table" then
+		return false
+	end
+	return a.id == b.id and a.generation == b.generation and a.cwd == b.cwd
+end
+
+--- Resolve the effective working directory for a tool call.
+--- For a target-aware tool in a remote-bound session, base is the bound remote cwd (never local).
+function M.call_cwd(def, arguments, tools, envs)
+	local binding = M.active_binding(envs)
+	local base
+	if binding and M.classify(def, binding) == "target" then
+		base = binding.cwd
+	else
+		base = def.uses_shell_cwd and tools.cwd() or mare.cwd
+	end
+	if type(def.resolve_cwd) == "function" then
+		return def.resolve_cwd(arguments, base)
+	end
+	return base
+end
+
+--- Resolve and open the bound remote target for a target-aware tool call.
+--- Returns `target, nil` on success or `nil, tool_result_error` on failure.
+function M.resolve_remote(envs, binding)
+	if not (envs and envs.resolve) then
+		return nil,
+			{
+				content = ("This session is bound to %s, which is no longer configured. Tell the user."):format(
+					binding.env_id
+				),
+				is_error = true,
+				error_code = "ENV_NOT_DECLARED",
+				refused = true,
+			}
+	end
+	local target, err, code = envs:resolve()
+	if not target then
+		local err_code = code or "ENV_OFFLINE"
+		return nil,
+			{
+				content = tostring(err or ("Could not reach " .. binding.env_id)),
+				is_error = true,
+				error_code = err_code,
+				refused = true,
+			}
+	end
+	return target, nil
+end
+
+--- Format a transport or environment error code returned by `Target.fs` / `Target.proc`.
+function M.format_env_error(id, err, code)
+	if code == "ENV_NOT_DECLARED" then
+		return ("This session is bound to %s, which is no longer configured. Tell the user."):format(id)
+	elseif code == "ENV_CHANGED" then
+		return ("%s's configuration changed after this call was approved. Call the tool again."):format(id)
+	elseif code == "ENV_EXECUTOR_MISSING" then
+		return ("mare could not be started on %s (%s)."):format(id, tostring(err or "executor missing"))
+	elseif code == "ENV_LOST" then
+		return ("The connection to %s dropped while this call was running, so it may or may not have taken effect. Check its result on %s before repeating it."):format(
+			id,
+			id
+		)
+	elseif code == "ENV_UNSUPPORTED" then
+		return tostring(err or ("Not supported on " .. id))
+	end
+	return ("Could not reach %s: %s. The call did not run. Tell the user; don't try it on another machine."):format(
+		id,
+		tostring(err or "connection failed")
+	)
+end
+
+--- Return true when `tag` is an environment transport error code (`ENV_*`).
+function M.is_env_code(tag)
+	return type(tag) == "string" and tag:sub(1, 4) == "ENV_"
+end
+
+--- Guard entry for tools.pipeline_guard: refuses local-machine tools in remote-bound sessions
+--- before approval, resolves the remote target for target-aware tools, and marks remote calls
+--- unconfined with `info.environment = binding.id` (P2a: no remote sandbox yet).
+--- Returns `refusal_or_nil, remote_target_or_nil, pin_or_nil`.
+function M.prepare_guard(envs, def, call_name, info)
+	local binding = M.active_binding(envs)
+	if not binding then
+		return nil, nil, nil
+	end
+	local class = M.classify(def, binding)
+	if class == "local" then
+		return M.unsupported_error(call_name, binding), nil, nil
+	end
+	if class == "target" then
+		local target, err = M.resolve_remote(envs, binding)
+		if not target then
+			return err, nil, nil
+		end
+		if type(info) == "table" then
+			info.unconfined = true
+			info.environment = binding.env_id
+		end
+		return nil, target, M.pin(binding)
+	end
+	return nil, nil, nil
+end
+
+return M

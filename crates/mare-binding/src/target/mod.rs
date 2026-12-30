@@ -40,6 +40,12 @@ fn valid_remote_id(id: &str) -> bool {
 /// `SANDBOX_UNAVAILABLE`.
 pub(super) fn check_remote_exec_policy(lua: &Lua, id: &str) -> mlua::Result<()> {
     if let Some(a) = crate::exec_ctx::active(lua)? {
+        // An approved unconfined call (e.g. a remote target tool under auto/read-only before P3
+        // remote sandboxing) intentionally runs without local sandbox confinement even when the
+        // session preset keeps `deny_read` entries on `active`.
+        if a.ctx.get::<Option<bool>>("unconfined")?.unwrap_or(false) {
+            return Ok(());
+        }
         return Err(rt_err(format!(
             "SANDBOX_UNAVAILABLE: remote environment {id} cannot be confined under {} mode",
             a.policy.level.as_str()
