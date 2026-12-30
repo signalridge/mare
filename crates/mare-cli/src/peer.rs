@@ -35,8 +35,8 @@ fn option(host: &Host) -> Option<J> {
 
 /// "<directory>-<4 random hex digits>", not taken by another
 /// registered session: `pid & 0xff` collided once in 256 sessions.
-fn default_name(host: &Host) -> String {
-    let base = host.cwd.file_name().and_then(|s| s.to_str()).unwrap_or("mare").to_string();
+pub(crate) fn default_name_for(cwd: &std::path::Path) -> String {
+    let base = cwd.file_name().and_then(|s| s.to_str()).unwrap_or("mare").to_string();
     let taken: Vec<String> =
         peers::list().iter().filter_map(|e| e.get("name").and_then(J::as_str).map(str::to_string)).collect();
     let mut name = String::new();
@@ -49,6 +49,15 @@ fn default_name(host: &Host) -> String {
     name
 }
 
+fn default_name(host: &Host) -> String {
+    default_name_for(&host.cwd)
+}
+
+/// Configured `peer.name` option, if non-empty.
+pub(crate) fn configured_name(host: &Host) -> Option<String> {
+    host.kernel.config().pointer("/peer/name").and_then(J::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
 /// `plugins`: what plugins published (`mare.peers.publish`), by namespace; no field while empty.
 fn set_plugins(entry: &mut J, published: &serde_json::Map<String, J>) {
     let Some(o) = entry.as_object_mut() else { return };
@@ -59,7 +68,7 @@ fn set_plugins(entry: &mut J, published: &serde_json::Map<String, J>) {
     }
 }
 
-fn current_status(host: &Host) -> J {
+pub(crate) fn current_status(host: &Host) -> J {
     let lua = host.lua();
     let Some(svc) = host.service_table("status") else { return J::Null };
     let Ok(get) = svc.get::<mlua::Function>("get") else { return J::Null };
@@ -110,7 +119,7 @@ fn write_projected_self(proj: Option<&mare_shared::wire_projection::WireProjecto
 /// `GetNamedPipeClientProcessId`) where the platform reports it (a `from` in `peer.message` that
 /// disagrees with it is refused, rpc/inbound.rs); `None` = refused.
 #[cfg(unix)]
-fn admit_uid(peer_uid: u32, my_uid: u32, peer_pid: Option<i32>) -> Option<Option<u32>> {
+pub(crate) fn admit_uid(peer_uid: u32, my_uid: u32, peer_pid: Option<i32>) -> Option<Option<u32>> {
     if peer_uid == my_uid {
         Some(peer_pid.and_then(|p| u32::try_from(p).ok()))
     } else {
@@ -137,7 +146,9 @@ fn admit(stream: &mare_binding::platform::pipe::PipeStream) -> Option<Option<u32
 
 /// Start serving and register this session. Returns `Ok(false)` when disabled by config.
 pub fn start(host: &Arc<Host>) -> Result<bool> {
-    start_inner(host, None)
+    let started = start_inner(host, None);
+    crate::detach::observe_host(host);
+    started
 }
 
 /// Start serving and register this multi-session RPC process peer endpoint.
@@ -191,7 +202,9 @@ impl Drop for BoundSocketGuard {
 }
 
 fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Result<bool> {
-    let Some(opt) = option(host) else { return Ok(false) };
+    if option(host).is_none() {
+        return Ok(false);
+    }
     let pid = std::process::id();
     // drop entries of sessions that are gone before adding ours
     let _ = peers::list();
@@ -201,8 +214,23 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
     let listener = <Ipc as IpcBackend>::bind(&sock, 0o600)?;
     let mut sock_guard = BoundSocketGuard::arm(sock.clone());
 
+    let session_name = match configured_name(host) {
+        Some(name) => {
+            if rpc.is_none() {
+                crate::detach::set_name(&name);
+            }
+            name
+        }
+        None => {
+            if rpc.is_none() {
+                crate::detach::name().unwrap_or_else(|| default_name(host))
+            } else {
+                default_name(host)
+            }
+        }
+    };
     let entry = Rc::new(RefCell::new(json!({
-        "name": opt.get("name").and_then(J::as_str).map(str::to_string).unwrap_or_else(|| default_name(host)),
+        "name": session_name,
         "pid": pid,
         "cwd": host.cwd.to_string_lossy(),
         "socket": sock.to_string_lossy(),

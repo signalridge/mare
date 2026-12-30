@@ -28,6 +28,7 @@ mare-shared.workspace = true
 mare-config.workspace = true
 mare-protocol.workspace = true
 mare-edit.workspace = true
+mare-exec.workspace = true
 mare-store.workspace = true
 mlua.workspace = true
 tokio.workspace = true

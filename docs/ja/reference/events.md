@@ -606,6 +606,7 @@ Context compaction completed (succeeded, cancelled, failed, or stalled).
 | `error` | `{ code: string, data?: any, message: string }` |  |  |
 | `message` | `string \| null` |  |  |
 | `offloaded_count` | `integer \| null` |  |  |
+| `precomputed` | `boolean \| null` |  | The summary was written in the background before compaction was due. |
 | `pruned_count` | `integer \| null` |  |  |
 | `reason` | `string` | はい |  |
 | `stalled` | `boolean \| null` |  |  |
@@ -628,9 +629,31 @@ Context compaction completed (succeeded, cancelled, failed, or stalled).
 }
 ```
 
+### `compact/queued`
+
+A manual compaction was queued for the next step boundary or turn end, replaced, or dropped/started. `queued = false` ends the wait for the queue: if the request runs it emits `compact/started` and then `compact/completed` (except on a session error/close, which skips `compact/completed`); if no `compact/started` follows, it was withdrawn or did not run (e.g. `/compact --cancel`, `agent.cancel`, Lua `compact.cancel`, interrupt, session switch, `compact/before` veto, missing model budget, or unmappable prepared request).
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `required` | いいえ | いいえ | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `focus` | `string` |  |  |
+| `queued` | `boolean` | はい |  |
+
+**例**
+
+```json
+{
+  "focus": "keep migration ids",
+  "queued": true
+}
+```
+
 ### `compact/stage`
 
-Best-effort compaction pipeline stage diagnostic.
+Best-effort compaction pipeline stage diagnostic. `stage` is a name from the `stages` option, or `precomputed`: swapping in the summary written in the background, before the configured stages.
 
 | モード | 配信 | 無視可能 | 保持 | エラー時 |
 |---|---|---|---|---|
@@ -706,6 +729,34 @@ Background job state changed.
     "started_at_ms": 1700000000000,
     "status": "running"
   }
+}
+```
+
+## locale
+
+### `locale/changed`
+
+The active interface language changed.
+
+| モード | 配信 | 無視可能 | 保持 | エラー時 |
+|---|---|---|---|---|
+| `emit` | `required` | いいえ | はい | `continue` |
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `chain` | `string[]` | はい |  |
+| `label` | `string` | はい |  |
+| `locale` | `string` | はい |  |
+
+**例**
+
+```json
+{
+  "chain": [
+    "ja"
+  ],
+  "label": "日本語",
+  "locale": "ja"
 }
 ```
 

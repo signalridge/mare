@@ -157,6 +157,7 @@ fn surface_queries_blocks_widgets_status_overlay_and_transcript() {
         ui.transcript_close("Log")
         ui.clear()
         ui.exit_guard(true)
+        assert(ui.detachable() == nil)
         ui.exit()
         ui.exit({ force = true })
         assert(type(ui.render_text("plain", 40)) == "string")
@@ -168,6 +169,9 @@ fn surface_queries_blocks_widgets_status_overlay_and_transcript() {
     assert_eq!(shared.queued.load(Ordering::Relaxed), 3);
     assert_eq!(shared.queue_mode.load(Ordering::Relaxed), 2);
     assert!(rx.try_recv().is_ok());
+
+    *shared.detach_name.write().unwrap() = Some("proj-1a2b".into());
+    lua.load(r#"assert(mare.ui.detachable() == "proj-1a2b")"#).exec().unwrap();
 
     // Focused + notify_os only_unfocused + headless fallback branches
     shared.focus_known.store(true, Ordering::Relaxed);

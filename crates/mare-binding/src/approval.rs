@@ -44,6 +44,7 @@ pub struct Snapshot {
     pub tool: String,
     pub call_id: Option<String>,
     pub cwd: Option<String>,
+    pub environment: Option<String>,
     pub arguments: J,
     pub command: Option<String>,
     pub command_argv: Option<Vec<String>>,
@@ -142,6 +143,7 @@ impl Snapshot {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
         let cwd = call.and_then(|c| c.get("cwd")).and_then(J::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+        let environment = info.and_then(approval_environment);
         let arguments = call.and_then(|c| c.get("arguments")).cloned().unwrap_or(J::Null);
         let detail = info.and_then(|i| i.get("approval_detail"));
         let command_argv = detail
@@ -187,6 +189,7 @@ impl Snapshot {
             tool,
             call_id,
             cwd,
+            environment,
             arguments,
             command,
             command_argv,
@@ -212,6 +215,15 @@ pub fn format_argv(argv: &[String]) -> Option<String> {
         return None;
     }
     shlex::try_join(argv.iter().map(String::as_str)).ok().or_else(|| Some(argv.join(" ")))
+}
+
+/// Extract a non-local execution environment id from a tool approval's `info` table.
+pub fn approval_environment(info: &J) -> Option<String> {
+    info.get("environment")
+        .and_then(J::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "local")
+        .map(str::to_owned)
 }
 
 /// Whether the host honours a reusable answer (`allow_session` / `allow_amend`) for a tool
@@ -685,5 +697,24 @@ mod tests {
             &j(r#"{"permission_scope":"session"}"#)
         ));
         assert!(session_allowed(&j(r#"{"name":"bash"}"#), &j("{}"), &null));
+    }
+
+    #[test]
+    fn snapshot_extracts_non_local_environment_and_omits_local() {
+        let lua = Lua::new();
+        let snap_for = |info: J| {
+            let action = mare_shared::lua::json_to_lua(
+                &lua,
+                &serde_json::json!({ "call": { "name": "read", "arguments": {} }, "info": info }),
+            )
+            .unwrap();
+            let mlua::Value::Table(t) = action else { unreachable!() };
+            Snapshot::from_action_lua(&lua, t).unwrap()
+        };
+        assert_eq!(snap_for(serde_json::json!({ "environment": "dev-box" })).environment.as_deref(), Some("dev-box"));
+        assert_eq!(snap_for(serde_json::json!({ "environment": "  stg-1  " })).environment.as_deref(), Some("stg-1"));
+        assert_eq!(snap_for(serde_json::json!({ "environment": "local" })).environment, None);
+        assert_eq!(snap_for(serde_json::json!({ "environment": "  " })).environment, None);
+        assert_eq!(snap_for(serde_json::json!({})).environment, None);
     }
 }

@@ -34,6 +34,7 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 | `--strict-config` | 出现配置警告时拒绝启动。 |
 | `--trust`、`--no-trust` | 为本次运行覆盖已保存的项目信任决定（不落盘）。 |
 | `--approve-mcps` | 无需询问即可批准项目及 `$MARE_MCP_CONFIG` 中的 MCP 服务器。 |
+| `--login` | 在终端中运行 provider 登录流程并退出（供 ACP 客户端的终端登录调用）。 |
 | `--clean` | 不使用用户或项目配置、用户插件和包。 |
 | `--startuptime <FILE>` | 将启动耗时记录写入文件。 |
 | `-C`、`--cwd <CWD>` | 默认工作目录。 |
@@ -53,7 +54,7 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 | 消息 | 类型 | 行为 |
 |---|---|---|
 | `initialize` | 请求 | 返回客户端请求版本与服务端 `ProtocolVersion::LATEST` 中的较低值；声明 HTTP MCP、图片和嵌入上下文提示词、`loadSession`，以及会话列表、恢复、关闭、删除和分叉能力。 |
-| `authenticate` | 请求 | 服务端不要求认证，收到 `authenticate` 时返回空成功响应。 |
+| `authenticate` | 请求 | 客户端声明终端认证能力时，`initialize` 会返回终端登录方式（`mare-login`）；`authenticate` 本身始终返回空成功响应。 |
 | `session/new` | 请求 | 在客户端发送的 `cwd` 中启动一个新的 mare 会话并返回其 id。 |
 | `session/load` | 请求 | 在原来的 `cwd` 中重新打开已保存且未活动的会话，并在返回前通过 `session/update` 回放历史：回放当前分支，包括压缩之前的对话。 |
 | `session/resume` | 请求 | 在原来的 `cwd` 中重新打开已保存且未活动的会话。 |
@@ -80,6 +81,20 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 
 与 TUI 中一样，切换会清除本会话中给出的批准；选择当前已生效的模式则不会改变任何东西。模式随会话保存。`/permission` 和 `/yolo` 在 ACP 中不可用。
 
+### 从编辑器登录
+
+当客户端声明 `clientCapabilities.auth.terminal` 时，`initialize` 返回一个终端认证方式（`mare-login`），参数为 `args: ["--login"]`。如果客户端发送的是旧版 `_meta["terminal-auth"]: true`，该方式还会附带 `_meta["terminal-auth"]`，指向当前运行的 `mare` 可执行文件、参数 `args: ["login"]`（若设置了 `MARE_HOME` 也会放入 `env`）。两者均未声明时，`authMethods` 为空，`-32000` 错误仍会给出需要运行的命令。
+
+`mare acp --login` 运行与 `mare login` 相同的登录流程，并以 `mare login` 的退出码退出（不会向标准输出写任何 ACP 消息）。当默认模型的 provider 支持登录时直接选中它，否则在终端里打开选择器；在没有 TTY 且没有默认模型时以 `2` 退出。对于 OAuth 和设备码 provider，完成登录后退出码为 `0`。
+
+对于只接受 API 密钥的 provider，`mare login` 不会在终端里读取输入的密钥。`-32000` 错误文本和 `mare acp --login`（当该 provider 是默认模型时不显示选择器，以 `2` 退出）都会打印确切的命令：
+
+```sh
+printenv <VAR> | mare login <provider> --with-api-key
+```
+
+在 shell 中运行该命令会把密钥写入 `auth.json`，运行中的智能体服务器每次检查都会重新读取它，无需重启。若改为设置环境变量 `<VAR>`，则必须重启智能体服务器，因为它的环境变量在启动时已固定。
+
 ### 提示词
 
 提示词按原有顺序接受文本块、嵌入的文本资源（保留非空 URI）、资源链接和图片。MIME 类型为 `image/png`、`image/jpeg`、`image/gif` 或 `image/webp` 的嵌入二进制 blob 会作为图片处理；音频和其他嵌入二进制资源会被拒绝。资源链接以文本表示，相邻文本用空行连接。
@@ -96,7 +111,7 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 | `max_turn_requests` | 达到 `agent.max_turns` 上限。 |
 | `refusal` | provider 拒绝或过滤了回复。 |
 
-provider 错误和持久化失败会作为 JSON-RPC 内部错误返回，绝不会作为成功的 `end_turn`。未知的会话 id 会返回 JSON-RPC 错误 `-32002`（Resource not found）。对当前服务端已激活或被其他 mare 进程锁定的会话调用 `session/load`、`session/resume` 或 `session/delete` 时，会返回 JSON-RPC 错误 `-32602`（`Invalid params`），并在 `error.data` 中附带结构化字段：`{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`。
+provider 错误和持久化失败会作为 JSON-RPC 内部错误返回，绝不会作为成功的 `end_turn`。例外是 provider 凭据缺失或被拒绝，此时返回 `-32000`（Authentication required），原因在 `error.data` 中：`session/prompt` 会返回它；当会话的模型没有凭据，或没有配置模型且没有任何 provider 已登录时，`session/new`、`session/load`、`session/resume` 和 `session/fork` 也会返回它。未知的会话 id 会返回 JSON-RPC 错误 `-32002`（Resource not found）。对当前服务端已激活或被其他 mare 进程锁定的会话调用 `session/load`、`session/resume` 或 `session/delete` 时，会返回 JSON-RPC 错误 `-32602`（`Invalid params`），并在 `error.data` 中附带结构化字段：`{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`。
 
 ### 流式更新
 
@@ -120,6 +135,5 @@ provider 错误和持久化失败会作为 JSON-RPC 内部错误返回，绝不�
 - **额外目录校验。** `session/new` 支持 `additionalDirectories`（`cwd` 之外实际存在的物理目录，在恢复会话时重新校验）；`session/load` 和 `session/resume` 接受已记录且通过重新校验的 `additionalDirectories`，对未记录或失效的目录返回 `Invalid params`。
 - **不支持音频和任意二进制提示词。** 音频块与非图片类嵌入二进制资源会被拒绝（`image/png`、`image/jpeg`、`image/gif`、`image/webp` 的 blob 会作为图片接受）。
 - **没有客户端的文件或终端方法。** mare 自己读写文件并运行命令。它不会调用编辑器的 `fs/*` 或 `terminal/*` 方法。
-- **不要求认证。** `initialize` 不返回认证方式，收到 `authenticate` 时返回空成功响应。
 
 如果需要带审批、宿主工具和完整会话 API 的程序化控制，请使用 [RPC](rpc.md) 接口。

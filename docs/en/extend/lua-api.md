@@ -137,12 +137,12 @@ Defined in `types/mare/services/compact.gen.lua`.
 | | |
 |---|---|
 | `ctx.compact:busy()` | Whether compaction or a branch summary is currently running. |
-| `ctx.compact:cancel()` | Stop a running compaction. |
+| `ctx.compact:cancel()` | Stop a running compaction, or drop a queued one (Lua-only; RPC callers use `commands.run` with `/compact --cancel` or `agent.cancel`). |
 | `ctx.compact:measure(opts)` | Current usage: the larger of the local estimate and provider-reported usage, a per-source breakdown table when `{ by_source = true }`, or a basis summary `{ tokens, estimated, includes_overhead, usage_estimated }` when `{ basis = true }`. |
 | `ctx.compact:offload_images(opts)` | The offload stage on its own, for a provider's image_limit error. |
 | `ctx.compact:prepare_request(request, history)` | Measure a prepared request and compact its uniquely mapped session history when needed. The budget uses the protocol-independent request and the output cap from its resolved parameter mappings; later `provider/request` changes to the output cap are not included. |
 | `ctx.compact:register_stage(name, fn, opts)` | Add a stage or replace a built-in one; order comes from the `stages` option. Withdrawn when the caller is disposed or the returned disposer is called. |
-| `ctx.compact:run(instructions, opts)` | Compact the session's context now (`reason`: manual by default); `instructions` adds a focus to the summary. Returns `{status, tokens_before, tokens_after}` (or `{status = "summarized", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). A failure raises `compact.not_compacted`. |
+| `ctx.compact:run(instructions, opts)` | Compact the session's context now (`reason`: manual by default); `instructions` adds a focus to the summary. `when_busy`: `"reject"` (default) raises `compact.not_compacted` when a turn is running; `"queue"` stores a single pending manual request per session (shared with `/compact`: a later request replaces the earlier focus and runs once) and returns `{status = "queued", tokens_before, tokens_after}` immediately — that is the whole reply. `compact/queued` with `queued = false` ends the wait for the queue; a request that runs emits `compact/started` and then `compact/completed` (except on a session error/close, which releases admission and re-raises without `compact/completed`). If no `compact/started` follows, the request was withdrawn or did not run (for example: `/compact --cancel`, `agent.cancel`, Lua `compact.cancel`, an interrupt, a session switch, a `compact/before` veto, no budget for the model, or a prepared request that cannot be mapped uniquely to history). If a compaction is already running, `compact.run` still raises `compact.not_compacted`. Returns `{status, tokens_before, tokens_after}` (or `{status = "summarized", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). A failure raises `compact.not_compacted`. |
 | `ctx.compact:threshold(model)` | Tokens at which auto compaction triggers for a model (default: current); nil when `auto` is off or budgets are invalid. |
 
 ## ctx.context
@@ -158,8 +158,10 @@ Defined in `types/mare/services/context.gen.lua`.
 | `ctx.context:replaced()` | Whether SYSTEM.md or the `system` option replaces the whole default prompt, else nil. |
 | `ctx.context:report()` | Per-source /context report table. |
 | `ctx.context:section(def)` | Register a prompt section (`name`, `order`, `text`, `when`, `scope`, ...); released with the caller or returned disposer. |
+| `ctx.context:select_skills(names)` | Restrict the skills offered in the prompt and `skills()` to `names` (`{}` offers none) until released. |
 | `ctx.context:skill_problems()` | What the last skill scan warned about or skipped: {path, message, skipped?}. |
 | `ctx.context:skills()` | The skills offered to the model: {name, description, path}. |
+| `ctx.context:skills_text(model, tools)` | The current skills listing text for `model` and request `tools`, or nil when none are offered. |
 | `ctx.context:suppress(name)` | Hide a section by name in every scope until released; sections registered under that name later stay hidden too. |
 | `ctx.context:suppress_runtime(opts)` | Hide non-required runtime sections (`runtime = true`, not `required = true`) in the matching layer until released. |
 | `ctx.context:system_prompt(model, agent, opts)` | The assembled prompt (cached per model, agent, and active skill reader); pass `{ tools }` to derive skills guidance from resolved request declarations. |
@@ -366,6 +368,17 @@ Defined in `types/mare/services/llm.gen.lua`.
 | `ctx.llm:transform_messages(messages, model, tools, policy)` | Convert message history into the form `model` expects without mutating the source history. |
 | `ctx.llm:wire(name)` | Look up registered wire `name`; returns `(stream_fn, owner_plugin)` or nil. |
 | `ctx.llm:wire_owner(name)` | Return the plugin name that owns or declares wire `name`, or nil. |
+
+## ctx.locale
+
+Defined in `types/mare/services/locale.gen.lua`.
+
+| | |
+|---|---|
+| `ctx.locale:add_language(opts)` | Add a language owned by the caller; `code` is a tag such as "ko" and its texts come from `mare.i18n.register`. `label` is the language's own name. `fallback` is an installed language, asked for the texts this one lacks. A code already installed, a fallback that is not installed and a fallback cycle fail without changing anything. A `locale` option waiting for this language takes effect at once. |
+| `ctx.locale:get()` | The active language `locale`, the `locale` option as `preference`, and where the language comes from: the option, the system's locale variables, or neither ("default", English). |
+| `ctx.locale:list()` | Installed languages: English, then in the order they were added. `label` is the language's own name, `fallback` the language that fills its missing translations. |
+| `ctx.locale:select(locale, opts)` | Switch to an installed language, or to "auto" for the system language. save defaults to false (process only); a saved choice is used on the next start unless init.lua sets `locale`. |
 
 ## ctx.mcp
 
@@ -715,6 +728,7 @@ Defined in `types/mare/services/ui.gen.lua`.
 | `ctx.ui:context(name, opts)` | Register a plugin-scoped keymap subcontext; removed when the caller is disposed. |
 | `ctx.ui:delete_keymap(context, key)` | Delete the topmost runtime keymap binding of a key sequence in a context. |
 | `ctx.ui:delete_markdown(document_id)` | Remove a caller-owned Markdown document and cancel its pending work. |
+| `ctx.ui:detachable()` | Return the name `mare bg attach` uses for this session in a detachable worker, or nil. |
 | `ctx.ui:editor(opts)` | Open an interactive multi-line editor dialog and return the edited text or `nil, err`. |
 | `ctx.ui:editor_config(opts)` | Configure editor appearance options (`prompt`, `placeholder`, `busy_placeholder`, `border`, `shell`, `suggestion`). `suggestion` is a transient placeholder shown while the editor is empty and the agent idle; `false` removes it and the `placeholder` shows again. |
 | `ctx.ui:editor_cursor()` | Return the current 0-based editor cursor position `{row, col}` aligned to grapheme boundaries. |
@@ -1460,6 +1474,15 @@ Defined in `types/mare/subagent.lua`.
 | `mare.subagent.permission_lift(call)` | Subagent-only (`nil` in the main host VM). Apply host-owned scoped grants to a frozen call's ceiling. No caller-supplied grant is trusted. |
 | `mare.subagent.permission_commit(call, permissions, scope)` | Subagent-only (`nil` in the main host VM). Commit the intersection of a pending host approval and the effective permissions. No matching pending approval means no grant; turn/session lifetime remains host-owned. |
 
+## mare.target
+
+Defined in `types/mare/target.lua`.
+
+| | |
+|---|---|
+| `mare.target.localhost()` | Return a target handle for this machine (`t.fs == mare.fs` and `t.proc == mare.proc`). |
+| `mare.target.connect(id, launch)` | Return a caller-owned handle on the process-wide `(id, generation)` registry entry. Does not start the launcher until `:open()` or the first remote operation is called. Call `:close()` from a `ctx:effect` cleanup so the handle does not survive `/reload`. |
+
 ## mare.task
 
 Defined in `types/mare/task.lua`.
@@ -1649,7 +1672,7 @@ Defined in `types/mare/ui.lua`. Also reachable as `mare.ui.*` (`mare.ui = ui`).
 | `ui.display_path(path, max_width)` | A directory for display: home as `~`, longer than `max_width` cells → `…/last/components` (the rule the welcome line, the status bar and the trust question share). 0/nil = no limit. |
 | `ui.width()` |  |
 | `ui.height()` |  |
-| `ui.push(kind, t)` | Push a transcript block; returns its id. kind: "user"\|"assistant"\|"reasoning"\|"tool"\|"info"\|"error"\|... |
+| `ui.push(kind, t)` | Push a transcript block; returns its id. kind: "user"\|"assistant"\|"reasoning"\|"tool"\|"info"\|"error"\|... Blocks with kind `"user"` are the prompt-jump targets. |
 | `ui.update(id, t)` |  |
 | `ui.append(id, text)` | Streaming markdown append (fast path). |
 | `ui.finish(id)` | Mark a block finished: it is committed to terminal scrollback in order. |
@@ -1692,6 +1715,7 @@ Defined in `types/mare/ui.lua`. Also reachable as `mare.ui.*` (`mare.ui = ui`).
 | `ui.clear()` |  |
 | `ui.exit(opts)` | Leave mare. Without `force`, an exit guard (`ui.exit_guard`) gets to ask first. |
 | `ui.exit_guard(on)` | While on, a user's exit (quit keys, /exit) emits `app/exit-requested` instead of quitting; the guard's owner calls `ui.exit{ force = true }` once confirmed (the jobs plugin does this while background jobs, subagents or workflow runs are running). |
+| `ui.detachable()` | The name `mare bg attach` uses for this session in a detachable worker, or nil otherwise. |
 | `ui.render_text(node, width)` |  |
 | `ui.style(name, spec)` | Set (or with one argument, read) a named style. |
 | `ui.styles()` |  |

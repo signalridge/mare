@@ -19,7 +19,7 @@ The `subagent` plugin lets the model spawn independent child sessions with their
 
 By default, `subagent` starts the child in the background. When it finishes, mare delivers a one-line completion summary (`[subagent <id> finished: <status>...]`) to the parent, attaching a `<subagent-output agent="…">` block only when the child produced output or error text. Set `wait = true` to block on the result inline. `subagent_resume` behaves the same way.
 
-A background subagent belongs to the mare process that started it. If that process exits or crashes before the subagent finishes, resuming the session marks it `interrupted`: `subagent_list` and `subagent_wait` report that status, and the model gets one notice naming the subagent and its transcript so it can start the work again.
+A background subagent belongs to the mare process that started it. Closing the terminal ends that process too, unless the session is [detachable](background.md). If the process exits or crashes before the subagent finishes, resuming the session marks it `interrupted`: `subagent_list` and `subagent_wait` report that status, and the model gets one notice naming the subagent and its transcript so it can start the work again.
 
 What a subagent spends is added to the parent session's cost when it ends; see [Subagent spend](usage-and-compaction.md#subagent-spend).
 
@@ -70,7 +70,7 @@ You write user documentation. Follow the docs-style skill.
 - With a list, those skills are listed after the body. Skills the model may not load by itself stay hidden, and a name that is not installed is logged and skipped.
 - `skills: []` offers none.
 
-A caller of `ctx.subagent:start` can pass `skills` to replace the type's list for one child. A child resumed later keeps the list it was started with. The field applies to subagents, not to a session started with `--agent`. It only filters the listing and is not an access boundary: an agent that can read files can still open any skill's file.
+A caller of `ctx.subagent:start` can pass `skills` to replace the type's list for one child. A child resumed later keeps the list it was started with. A session started with `--agent` applies the type's `skills` selection to its root prompt too, and `mare doctor` warns about type skill names that are not in the loaded skills. It only filters the listing and is not an access boundary: an agent that can read files can still open any skill's file.
 
 > `tools` filters tool names only; custom subagents inherit the parent's permission ceiling. To enforce a read-only boundary, omit mutating tools such as `bash` or launch with `--permission read-only` (for example `mare --permission read-only --agent security-auditor`; built-in `explore`, `plan`, and `/review` set `permission = "read-only"`).
 

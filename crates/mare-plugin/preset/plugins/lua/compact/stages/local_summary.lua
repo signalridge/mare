@@ -12,6 +12,8 @@ return function(D)
 	local persist_projection, offload_plan, stage_impl = D.persist_projection, D.offload_plan, D.stage_impl
 	local commit, recovery_footer = D.commit.commit, D.commit.recovery_footer
 	local L = require("compact.stages.local_plan")(D)
+	local reusable = require("compact.background").reusable
+	D.plan = L
 	local retain, preserve_users, minimal_users, prepare_candidate =
 		L.retain, L.preserve_users, L.minimal_users, L.prepare_candidate
 
@@ -134,22 +136,13 @@ return function(D)
 		st.local_candidates = (st.local_candidates or 0) + 1
 		ctx.bus:emit("compact/stage", { stage = "local", phase = "candidate", messages = cut - 1 })
 		local prev_text, instruction = cand.prev_text, cand.instruction
-		local summary_prefix, summary_units, summary_history =
-			cand.summary_prefix, cand.summary_units, cand.summary_history
-		local total_units = #summary_units
+		local total_units = #cand.summary_units
 		local summary, dropped, kind
 		-- Matching indices alone is insufficient if a plugin mutates a message in place.
 		-- If the input cannot be encoded, skip caching rather than guessing equality.
-		local hash_ok, input_hash = pcall(function()
-			return mare.crypto.sha256(mare.json.encode({
-				prefix = summary_prefix,
-				history = summary_history,
-				turn = turn,
-				instruction = instruction,
-			}))
-		end)
+		local input_hash = L.input_hash(cand)
 		local cached = st.local_cache
-		local same = hash_ok
+		local same = input_hash
 			and cached
 			and cached.input_hash == input_hash
 			and cached.cut == cut
@@ -165,6 +158,9 @@ return function(D)
 					break
 				end
 			end
+		end
+		if not same and reusable(st.precomputed, plan, cand, input_hash) then
+			same, cached, st.reused = true, st.precomputed.result, true
 		end
 		local recorded_legs, main_leg, turn_leg = {}, nil, nil
 		if same then
@@ -268,7 +264,7 @@ return function(D)
 			end
 		end
 		st.local_cache = {
-			input_hash = hash_ok and input_hash or nil,
+			input_hash = input_hash,
 			cut = cut,
 			start = start,
 			history_end = history_end,
@@ -545,6 +541,7 @@ return function(D)
 			and st.local_attempt == nil
 			and (st.instructions or "") == ""
 			and st.cached_prefix_snapshot == nil
+			and st.precomputed == nil
 		then
 			local matched
 			matched, first_cand = matches_length_cap(S.length_cap_key)

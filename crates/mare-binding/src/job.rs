@@ -5,7 +5,7 @@
 //! `dropped` by the next read that wanted them.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mlua::{Lua, Table, UserData, UserDataRegistry};
@@ -1103,16 +1103,7 @@ pub fn retained_jobs_for_test(lua: &Lua) -> Option<(u64, Vec<String>)> {
 }
 
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
-    // groups a killed predecessor left running (macOS; once per process, off the startup path)
-    static SWEEP: Once = Once::new();
-    SWEEP.call_once(|| {
-        let _ = std::thread::Builder::new().name("mare-pgroup-sweep".into()).spawn(|| {
-            let ended = super::pgroups::sweep_stale();
-            if !ended.is_empty() {
-                tracing::info!("ended {} process group(s) left by a mare that was killed: {ended:?}", ended.len());
-            }
-        });
-    });
+    super::pgroups::spawn_stale_sweep();
     let proc: Table = mare.get("proc")?;
     reg::set_sync_fn(lua, &proc, "mare.proc", "start", move |lua, opts: Table| start(lua, &opts, &cwd))?;
     reg::set_sync_fn(lua, &proc, "mare.proc", "retain_jobs", |lua, (generation, handles): (u64, Table)| {

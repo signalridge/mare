@@ -10,7 +10,7 @@ local structured_error = object({
 local run_result = object({
 	status = {
 		type = "string",
-		enum = { "compacted", "nothing_to_compact", "unchanged", "summarized" },
+		enum = { "compacted", "nothing_to_compact", "unchanged", "summarized", "queued" },
 	},
 	tokens_before = integer,
 	tokens_after = integer,
@@ -64,7 +64,16 @@ return {
 			},
 			run = {
 				doc = "Compact the session's context now (`reason`: manual by default); "
-					.. "`instructions` adds a focus to the summary. Returns `{status, tokens_before, tokens_after}` "
+					.. "`instructions` adds a focus to the summary. "
+					.. '`when_busy`: `"reject"` (default) raises `compact.not_compacted` when a turn is running; '
+					.. '`"queue"` stores a single pending manual request per session (shared with `/compact`: a later request replaces the earlier focus and runs once) '
+					.. 'and returns `{status = "queued", tokens_before, tokens_after}` immediately — that is the whole reply. '
+					.. "`compact/queued` with `queued = false` ends the wait for the queue; a request that runs emits `compact/started` and then `compact/completed` "
+					.. "(except on a session error/close, which releases admission and re-raises without `compact/completed`). "
+					.. "If no `compact/started` follows, the request was withdrawn or did not run "
+					.. "(for example: `/compact --cancel`, `agent.cancel`, Lua `compact.cancel`, an interrupt, a session switch, a `compact/before` veto, no budget for the model, or a prepared request that cannot be mapped uniquely to history). "
+					.. "If a compaction is already running, `compact.run` still raises `compact.not_compacted`. "
+					.. "Returns `{status, tokens_before, tokens_after}` "
 					.. '(or `{status = "summarized", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). '
 					.. "A failure raises `compact.not_compacted`.",
 				expose = "both",
@@ -73,6 +82,7 @@ return {
 				params = object({
 					instructions = string,
 					reason = { type = "string", enum = { "manual" } },
+					when_busy = { type = "string", enum = { "reject", "queue" } },
 					summarize_only = boolean,
 					messages = { type = "array", items = { type = "object", additionalProperties = true } },
 				}),
@@ -100,7 +110,7 @@ return {
 				result = { oneOf = { integer, measure_basis, measure_by_source } },
 			},
 			cancel = {
-				doc = "Stop a running compaction.",
+				doc = "Stop a running compaction, or drop a queued one (Lua-only; RPC callers use `commands.run` with `/compact --cancel` or `agent.cancel`).",
 				lua_unchecked = true,
 				params = object({}),
 				order = {},
@@ -158,6 +168,24 @@ return {
 				expose = "process",
 				data = object({}),
 			},
+			["queued"] = {
+				doc = "A manual compaction was queued for the next step boundary or turn end, replaced, or dropped/started. "
+					.. "`queued = false` ends the wait for the queue: if the request runs it emits `compact/started` and then `compact/completed` "
+					.. "(except on a session error/close, which skips `compact/completed`); "
+					.. "if no `compact/started` follows, it was withdrawn or did not run "
+					.. "(e.g. `/compact --cancel`, `agent.cancel`, Lua `compact.cancel`, interrupt, session switch, `compact/before` veto, missing model budget, or unmappable prepared request).",
+				mode = "emit",
+				expose = "both",
+				scope = "session",
+				delivery = "required",
+				ignorable = false,
+				on_error = "continue",
+				data = object({
+					queued = boolean,
+					focus = string,
+				}, { "queued" }),
+				example = { queued = true, focus = "keep migration ids" },
+			},
 			["overflow"] = {
 				doc = "Request overflow compaction recovery after a context-overflow response.",
 				mode = "waterfall",
@@ -170,7 +198,8 @@ return {
 				}, nil, true),
 			},
 			["stage"] = {
-				doc = "Best-effort compaction pipeline stage diagnostic.",
+				doc = "Best-effort compaction pipeline stage diagnostic. `stage` is a name from the `stages` option, "
+					.. "or `precomputed`: swapping in the summary written in the background, before the configured stages.",
 				mode = "emit",
 				expose = "both",
 				delivery = "lossy",
@@ -238,6 +267,10 @@ return {
 						tokens_before_measured = { type = { "boolean", "null" } },
 						tokens_after_measured = { type = { "boolean", "null" } },
 						changed = { type = "boolean" },
+						precomputed = {
+							type = { "boolean", "null" },
+							description = "The summary was written in the background before compaction was due.",
+						},
 						error = structured_error,
 						cancelled = { type = { "boolean", "null" } },
 						compactions = { type = { "integer", "null" } },

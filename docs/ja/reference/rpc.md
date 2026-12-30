@@ -440,6 +440,7 @@ Parameters for `baseline.read`.
 | `messages` | `object[]` |  |  |
 | `reason` | `"manual"` |  |  |
 | `summarize_only` | `boolean` |  |  |
+| `when_busy` | `"reject" \| "queue"` |  |  |
 | `session_id` | `string` | はい |  |
 | `expected_epoch` | `string` |  |  |
 
@@ -448,7 +449,7 @@ Parameters for `baseline.read`.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `dropped` | `integer` |  |  |
-| `status` | `"compacted" \| "nothing_to_compact" \| "unchanged" \| "summarized"` | はい |  |
+| `status` | `"compacted" \| "nothing_to_compact" \| "unchanged" \| "summarized" \| "queued"` | はい |  |
 | `summary` | `string` |  |  |
 | `tokens_after` | `integer` | はい |  |
 | `tokens_before` | `integer` | はい |  |
@@ -894,6 +895,45 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `tool_update` | `"addition_only"` |  |  |
 | `unavailable_reason` | `string` |  |  |
 | `wire_route` | `string` |  |  |
+
+### locale
+
+#### `locale.get`
+
+パラメーターなし。
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `locale` | `string` | はい |  |
+| `preference` | `string` | はい |  |
+| `source` | `"option" \| "system" \| "default"` | はい |  |
+
+#### `locale.list`
+
+パラメーターなし。
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `{ code: string, fallback?: string, label: string, origin: string }[]` | はい |  |
+
+#### `locale.select`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `locale` | `string` | はい |  |
+| `save` | `boolean` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `locale` | `string` | はい |  |
+| `preference` | `string` | はい |  |
+| `source` | `"option" \| "system" \| "default"` | はい |  |
 
 ### mcp
 
@@ -3442,6 +3482,7 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | `diff` | `string \| null` |  | proposed change (patch / edit), when the tool writes files |
 | `host` | `string \| null` |  | host:port (kind = network) |
 | `cwd` | `string` | はい |  |
+| `environment` | `string \| null` |  | Non-local execution environment id, when the call targets a remote environment. |
 | `reason` | `string \| null` |  | why approval is needed (from the policy vote) |
 | `side_effect` | `string \| null` |  | "read" \| "write" \| "external" |
 | `unconfined` | `boolean` |  | runs outside the local sandbox (MCP / RPC-host tools) (default `false`) |

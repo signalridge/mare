@@ -314,6 +314,7 @@ function ui.width() end
 ---@return integer
 function ui.height() end
 --- Push a transcript block; returns its id. kind: "user"|"assistant"|"reasoning"|"tool"|"info"|"error"|...
+--- Blocks with kind `"user"` are the prompt-jump targets.
 ---@param kind string
 ---@param t? {node?: mare.Node, markdown?: string, expanded?: mare.Node}
 ---@return integer
@@ -659,6 +660,9 @@ function ui.exit(opts) end
 --- while background jobs, subagents or workflow runs are running).
 ---@param on boolean
 function ui.exit_guard(on) end
+--- The name `mare bg attach` uses for this session in a detachable worker, or nil otherwise.
+---@return string|nil
+function ui.detachable() end
 ---@param node mare.Node
 ---@param width? integer
 ---@return string

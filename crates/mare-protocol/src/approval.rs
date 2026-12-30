@@ -123,6 +123,9 @@ pub struct ApprovalRequestParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     pub cwd: String,
+    /// Non-local execution environment id, when the call targets a remote environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
     /// why approval is needed (from the policy vote)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,

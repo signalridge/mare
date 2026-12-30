@@ -712,6 +712,7 @@ return function(D)
 		"clear",
 		"exit",
 		"exit_guard",
+		"detachable",
 		"render_text",
 		"working",
 		"width",
@@ -723,11 +724,10 @@ return function(D)
 
 	require("ui.card")(D, service)
 
-	--- handler(kind, name, {order}, fn) — an ordered handler of `input/submit` ("submit") or
-	--- `key/interrupt` ("interrupt"), ascending `order`, equal orders in
-	--- registration order. A submit stops at the first handler that returns true; an interrupt
-	--- reaches every handler (one Esc stops everything running) and is handled if any returned
-	--- true. None handling, ui's own routing runs. An effect of the caller; returns its removal.
+	--- handler(kind, name, {order}, fn) — ordered handler of `input/submit` ("submit") or
+	--- `key/interrupt` ("interrupt"), ascending `order`, then registration order. Submit stops at
+	--- the first true; interrupt runs every handler (handled if any returns true), else ui routes.
+	--- Owned by caller; returns its removal.
 	local chains = { submit = require("mare_lib").ordered(), interrupt = require("mare_lib").ordered() }
 	function service.handler(_, caller, kind, name, opts, fn)
 		local chain = chains[kind]

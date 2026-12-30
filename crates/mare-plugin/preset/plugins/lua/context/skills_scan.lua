@@ -531,8 +531,8 @@ return function(D)
 	end
 
 	--- `skills` (the whole catalog) narrowed to a sub-agent's selection (D.selected_skills). A name
-	--- the catalog lacks offers nothing; it is logged once.
-	local unknown_logged = false
+	--- the catalog lacks offers nothing; it is logged once per selection.
+	local logged_for = nil
 	local function offered(skills)
 		if not D.selected_skills then
 			return skills
@@ -547,8 +547,8 @@ return function(D)
 				out[#out + 1] = sk
 			end
 		end
-		if not unknown_logged then
-			unknown_logged = true
+		if logged_for ~= D.selected_skills then
+			logged_for = D.selected_skills
 			for _, name in ipairs(D.selected_skills) do
 				if wanted[name] then
 					mare.log("warn", ('subagent skills: "%s" is not installed'):format(name))

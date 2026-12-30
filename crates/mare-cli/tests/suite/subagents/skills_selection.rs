@@ -174,3 +174,112 @@ async fn invalid_skills_field_is_rejected() {
     })
     .await
 }
+
+/// `--agent <type>` applies the type's `skills` selection to the root session's prompt (both
+/// bodyless types via `context:select_skills` and body types via `context:skills_text` after
+/// filtering `req.tools`), and releasing a `select_skills` disposer restores the previous filter.
+#[tokio::test]
+async fn agent_flag_type_skills_apply_to_the_root_prompt() {
+    local(async {
+        let env = TestEnv::new().await;
+        install_write_provider(&env);
+        install_skills(&env);
+        let agents = env.config_dir().join("agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join("focused.md"), "---\ndescription: one skill\nskills: [alpha]\n---\nBODY-MARKER\n")
+            .unwrap();
+        std::fs::write(agents.join("prompt-only.md"), "---\ndescription: prompt only\nskills: [alpha, hidden]\n---\n")
+            .unwrap();
+        std::fs::write(agents.join("no-skills.md"), "---\ndescription: none\nskills: []\n---\n").unwrap();
+        std::fs::write(
+            agents.join("bash-only.md"),
+            "---\ndescription: bash reader\ntools: [bash]\nskills: [alpha]\n---\nBASH-BODY\n",
+        )
+        .unwrap();
+
+        let run_root = |agent: &str| {
+            let env = &env;
+            let agent = agent.to_string();
+            async move {
+                let h = env
+                    .host()
+                    .builtins(SUBAGENT_BUILTINS)
+                    .user_plugins()
+                    .faux(json!([{ "text": "unused" }]))
+                    .args(json!({ "agent": agent, "no_session": true }))
+                    .build()
+                    .await;
+                expose(&h);
+                global(&h, "CTX", h.service_table("context").unwrap());
+                exec(&h, r#"C.cordis:get("llm"):set_model("ronarrow/m", { save = false })"#).await;
+                let res = h.prompt("SYSTEM?", json!({})).await.unwrap();
+                assert!(res["error"].is_null(), "{agent}: {res}");
+                let system = res["text"].as_str().unwrap_or("").to_string();
+                let skills_json: String = eval(
+                    &h,
+                    r#"local out = mare.json.array()
+                       for _, s in ipairs(CTX:skills()) do out[#out + 1] = s.name end
+                       table.sort(out)
+                       return mare.json.encode(out)"#,
+                )
+                .await;
+                let skills: Vec<String> = serde_json::from_str(&skills_json).unwrap();
+                h.shutdown().await;
+                (system, skills)
+            }
+        };
+
+        let (focused, focused_skills) = run_root("focused").await;
+        assert!(focused.starts_with("BODY-MARKER\n\nThe following skills"), "{focused}");
+        assert_eq!(listed(&focused), ["alpha"], "{focused}");
+        assert_eq!(focused_skills, ["alpha"]);
+
+        let (prompt_only, prompt_skills) = run_root("prompt-only").await;
+        assert!(prompt_only.contains("<cwd>"), "{prompt_only}");
+        assert_eq!(listed(&prompt_only), ["alpha"], "{prompt_only}");
+        assert_eq!(prompt_skills, ["alpha", "hidden"]);
+
+        let (none, none_skills) = run_root("no-skills").await;
+        assert!(none.contains("<cwd>") && listed(&none).is_empty(), "{none}");
+        assert!(none_skills.is_empty(), "{none_skills:?}");
+
+        let (bash_only, bash_skills) = run_root("bash-only").await;
+        assert!(bash_only.starts_with("BASH-BODY\n\nThe following skills"), "{bash_only}");
+        assert_eq!(listed(&bash_only), ["alpha"], "{bash_only}");
+        assert!(bash_only.contains("Use bash to load a skill's file"), "{bash_only}");
+        assert_eq!(bash_skills, ["alpha"]);
+
+        // Releasing a select_skills disposer restores the previous selection.
+        let h = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .user_plugins()
+            .faux(json!([{ "text": "unused" }]))
+            .args(json!({ "agent": "focused", "no_session": true }))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "CTX", h.service_table("context").unwrap());
+        exec(&h, r#"C.cordis:get("llm"):set_model("ronarrow/m", { save = false })"#).await;
+        let res = h.prompt("SYSTEM?", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        let (narrowed, restored): (String, String) = eval(
+            &h,
+            r#"local function names()
+                   local out = mare.json.array()
+                   for _, s in ipairs(CTX:skills()) do out[#out + 1] = s.name end
+                   table.sort(out)
+                   return mare.json.encode(out)
+               end
+               local dispose = CTX:select_skills({ "beta" })
+               local narrowed = names()
+               dispose()
+               return narrowed, names()"#,
+        )
+        .await;
+        assert_eq!(narrowed, r#"["beta"]"#);
+        assert_eq!(restored, r#"["alpha"]"#);
+        h.shutdown().await;
+    })
+    .await
+}

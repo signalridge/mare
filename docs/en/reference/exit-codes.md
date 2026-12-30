@@ -56,11 +56,13 @@ esac
 | Command | Codes |
 |---|---|
 | `mare doctor` | 0 when every check passes, 1 when any check fails. `--json` uses the same codes. |
+| `mare bg ...` | `list` (and bare `mare bg`): 0. `attach`: 0 when detached or taken over, the session's exit code if it ended while attached, 1 on connection loss, unexpected exit or refusal, 2 when not found, ambiguous, no unique detached session in cwd, self-attach, or not a usable terminal. `stop`: 0 when stopped cleanly, 1 on timeout (30s), connection loss or refusal, 2 when not found or ambiguous. |
 | `mare session ...` | `new`, `list`, `fork`, `archive`, `unarchive`, `delete`: 0 on success (`new` and `fork` print the id); 1 when `new` creates no session, `delete` is cancelled, or an operation fails; 2 for invalid `--limit`, an unresolved or ambiguous session selector, or `delete` without `--yes` on non-TTY stdin. |
 | `mare test` | 0 when all tests pass, 1 when one or more test cases fail, 2 on usage, spec discovery, host startup, or spec load/syntax errors. |
 | `mare token rotate` | 0 on success, 1 on failure. |
 | `mare web url` | 0 on success (prints the `?token=` login URL), 1 when no listener is running or token lookup fails. |
 | `mare login`, `mare logout`, `mare model refresh` | 0 on success, 1 on failure, 2 when the host could not start or `--with-api-key` has no key on stdin. |
+| `mare acp --login` | Uses `mare login`'s codes (0 on success, 1 on failure, 2 when the host could not start, no provider is specified without a TTY, or the default provider only accepts an API key). |
 | `mare mcp ...` | `mare mcp list` exits 0 on success or when only non-required servers fail to connect, and 1 on config errors, project approval errors, or `required` server failures. Other `mare mcp ...` subcommands exit 0 on success or 1 on config, connection, or action failures. |
 | `mare peer send` | 0 once the receiving session accepted the message (it prints `held`, `delivered` or `handled`). 1 for a missing target, a refused message or no answer within 30 seconds. |
 | `mare sandbox status` | 0. With `--require-full`, 1 unless all sandbox isolation capabilities are fully enforced (currently exits 1 on Windows even when the enhanced self-test passes because per-call network isolation is not enforced). |

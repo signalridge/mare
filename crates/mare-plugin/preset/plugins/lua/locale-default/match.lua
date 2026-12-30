@@ -39,6 +39,13 @@ local function find(languages, predicate)
 	end
 end
 
+--- The language with this code, whatever its case.
+function M.by_code(code, languages)
+	return find(languages, function(installed)
+		return installed == code:lower()
+	end)
+end
+
 --- The language for `value`: the exact tag, then Traditional Chinese for its regions, then the same
 --- primary subtag. nil when `value` says nothing or no installed language fits.
 function M.match(value, languages)
@@ -46,13 +53,11 @@ function M.match(value, languages)
 	if not tag then
 		return nil
 	end
-	return find(languages, function(code)
-		return code == tag
-	end) or is_hant(tag) and find(languages, function(code)
-		return code == "zh-hant"
-	end) or find(languages, function(code)
-		return primary(code) == primary(tag)
-	end)
+	return M.by_code(tag, languages)
+		or is_hant(tag) and M.by_code("zh-hant", languages)
+		or find(languages, function(code)
+			return primary(code) == primary(tag)
+		end)
 end
 
 --- The system's language setting: the first non-empty variable decides, even when it is `C`.
@@ -66,12 +71,19 @@ function M.system(getenv)
 	return ""
 end
 
---- The language to use. A preference no installed language fits counts as "auto", so it is adopted
---- when resolved again after its language is installed. `languages` always holds English.
+--- The language to use, and what chose it: "option", "system" or "default" (English, because neither
+--- says anything). A preference no installed language fits counts as "auto", so it is adopted when
+--- resolved again after its language is installed. `languages` always holds English.
 function M.resolve(preference, getenv, languages)
-	return preference ~= "auto" and M.match(preference, languages)
-		or M.match(M.system(getenv), languages)
-		or M.match("en", languages)
+	local language = preference ~= "auto" and M.match(preference, languages)
+	if language then
+		return language, "option"
+	end
+	language = M.match(M.system(getenv), languages)
+	if language then
+		return language, "system"
+	end
+	return M.by_code("en", languages), "default"
 end
 
 --- What `mare.i18n.use` takes: the language and its fallbacks, without English.
@@ -79,10 +91,7 @@ function M.chain(language, languages)
 	local chain = {}
 	while language and language.code ~= "en" do
 		chain[#chain + 1] = language.code
-		local fallback = language.fallback
-		language = find(languages, function(code)
-			return code == fallback:lower()
-		end)
+		language = M.by_code(language.fallback, languages)
 	end
 	return chain
 end

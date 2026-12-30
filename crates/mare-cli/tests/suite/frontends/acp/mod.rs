@@ -51,6 +51,7 @@ fn acp_with_args(script: Value, extra_args: &[&str], envs: &[(&str, &str)]) -> (
 }
 
 mod additional_dirs;
+mod auth;
 mod cancel_and_validation;
 mod concurrent_sessions;
 mod core_and_media;

@@ -27,6 +27,7 @@ pub const CONTRACT_FILES: &[&str] = &[
     "cells.lua",
     "proc.lua",
     "theme.lua",
+    "locale.lua",
     "llm.lua",
     "options.lua",
     "mcp.lua",

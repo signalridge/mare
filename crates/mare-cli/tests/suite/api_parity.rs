@@ -1685,7 +1685,7 @@ fn contract_vocabulary_and_shape_invariants() {
 
     const BANNED_BOOL_RESULT_PROPS: &[&str] = &["ok", "cancelled", "killed", "delivered", "removed", "stopped"];
     const WORK_STATUS_VOCAB: &[&str] = &["running", "completed", "failed", "cancelled", "interrupted"];
-    const COMPACT_RUN_RESULTS: &[&str] = &["compacted", "nothing_to_compact", "unchanged", "summarized"];
+    const COMPACT_RUN_RESULTS: &[&str] = &["compacted", "nothing_to_compact", "unchanged", "summarized", "queued"];
     const BANNED_METHOD_NAMES: &[&str] = &[
         "spawn",
         "open",

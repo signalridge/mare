@@ -26,9 +26,9 @@ pub(super) fn sniff_kind(head: &[u8]) -> Option<&'static str> {
 }
 
 const MAX_WINDOW_LINE_BYTES: usize = 16 * 1024 * 1024;
-pub(super) const MAX_SNIFF_BYTES: usize = 8192;
+pub(crate) const MAX_SNIFF_BYTES: usize = 8192;
 
-pub(super) fn open_regular_nonblocking(path: &Path, shown: &str) -> FsResult<std::fs::File> {
+pub(crate) fn open_regular_nonblocking(path: &Path, shown: &str) -> FsResult<std::fs::File> {
     Ok(mare_shared::paths::open_regular_nonblocking(path, shown)?)
 }
 
@@ -361,7 +361,7 @@ pub(crate) fn check_read_with_symlink(
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct ReadWindowOpts {
+pub(crate) struct ReadWindowOpts {
     pub offset: usize,
     pub limit: usize,
     pub max_bytes: Option<u64>,
@@ -369,7 +369,7 @@ pub(super) struct ReadWindowOpts {
     pub max_line_bytes: Option<usize>,
 }
 
-pub(super) struct ReadWindowResult {
+pub(crate) struct ReadWindowResult {
     pub lines: Vec<String>,
     pub total: usize,
     pub size: u64,
@@ -440,7 +440,7 @@ impl Utf8StreamValidator {
 /// Stream an already-opened regular handle line by line, keeping lines `offset..offset+limit`
 /// bounded by `max_output_bytes` and `max_line_bytes`, while hashing and counting every line.
 /// A file with a UTF-16 byte order mark is decoded to UTF-8 first (`super::text_bom`).
-pub(super) fn read_window_file(f: std::fs::File, opts: ReadWindowOpts, shown: &str) -> FsResult<ReadWindowResult> {
+pub(crate) fn read_window_file(f: std::fs::File, opts: ReadWindowOpts, shown: &str) -> FsResult<ReadWindowResult> {
     let meta = f.metadata()?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err(FsFailure::io_failed(format!("cannot read {shown}: not a regular file")));

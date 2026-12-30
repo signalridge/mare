@@ -186,7 +186,11 @@ pub(crate) enum Cmd {
         json: bool,
     },
     /// Run as an Agent Client Protocol server over stdio
-    Acp,
+    Acp {
+        /// Run the provider login flow in a terminal (used by ACP clients for terminal login)
+        #[arg(long)]
+        login: bool,
+    },
     /// Trust (or revoke trust for) a directory (default: current project root, git worktree root, or cwd)
     Trust {
         dir: Option<std::path::PathBuf>,
@@ -244,10 +248,21 @@ pub(crate) enum Cmd {
         sock: Option<String>,
         prompt: Option<String>,
     },
+    /// Serve file and command requests from another machine's mare over stdio (started through ssh, docker or similar)
+    ExecServer {
+        /// Talk the exec protocol on stdin and stdout (the only transport)
+        #[arg(long, required = true)]
+        stdio: bool,
+    },
     /// MCP servers: list, list-tools, enable, disable, login
     Mcp {
         #[command(subcommand)]
         action: McpCmd,
+    },
+    /// Sessions that keep running without a terminal (the `detachable` option; Linux and macOS)
+    Bg {
+        #[command(subcommand)]
+        action: Option<BgCmd>,
     },
     /// Talk to mare sessions over their peer sockets
     Peer {
@@ -344,6 +359,27 @@ pub(crate) enum McpCmd {
     Disable { server: String },
     /// Log in to an OAuth server in the browser
     Login { server: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum BgCmd {
+    /// Show a running detachable session in this terminal
+    Attach {
+        /// A session's pid, name, session id or unique id prefix; omit for the only detached
+        /// session in this directory
+        target: Option<String>,
+    },
+    /// List running detachable sessions
+    List {
+        /// Print machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop a running detachable session gracefully
+    Stop {
+        /// A session's pid, name, session id or unique id prefix
+        target: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]

@@ -35,6 +35,7 @@ mare は、すべてのプラットフォームで XDG 形式のディレクト�
 | `AGENTS.md` | あなた自身の指示。すべてのセッションに読み込まれます。ディレクトリごとに、存在するものの中で `AGENTS.override.md`、`AGENTS.md`、`CLAUDE.md` の最初のものが読み込まれます。 |
 | `SYSTEM.md` | 既定のシステムプロンプトを置き換えます。 |
 | `APPEND_SYSTEM.md` | システムプロンプトの末尾に追加されるテキスト。 |
+| `COMPACT.md` | ローカルコンパクション要約の形式とマージ規則を置き換えます (ユーザー設定ディレクトリのみ。プロジェクトからは読み込みません)。 |
 | `mcp.json` | MCP サーバー。[MCP](../use/mcp.md) を参照。 |
 | `auth.json` | `mare login` が保存した認証情報。モード 0600。隣に、ログインや更新の実行中は `auth.json.lock`、修復後は `auth.json.bak` があります。 |
 | `mare-lock.json` | パッケージのロックファイル。インストール済みのすべてのパッケージの正確なリビジョン。[パッケージ](../configure/packages.md) を参照。 |
@@ -51,6 +52,7 @@ mare が書き込む実行時状態です。再構築できるセッションイ
 | `sessions/` | 保存されたセッション。後述。 |
 | `log/mare.log` | ログ (最初のログ行出力時に遅延作成)。10 MiB でローテーションし、古いファイルを `mare.log.1` から `mare.log.5` まで 5 つ保持します。レベルは `MARE_LOG` で設定します。 |
 | `crashes/<timestamp>/report.txt` | 秘匿処理済みのクラッシュレポート。パニックで mare が終了したときに書かれます。 |
+| `reports/<time>.md` | `/report` (直近 10 件のメッセージを含める場合は `/report session`) が書き出す秘匿処理済みのバグレポート。モード 0600、既存ファイルは上書きしません (同秒の衝突時は `-2`、`-3` … を付与)。 |
 | `history.jsonl` | エディターのプロンプト履歴。`prompt_history = "memory"` のときと `--no-session` の実行では書き込まれません。 |
 | `lua-history` | Lua コンソールの履歴。`--no-session` の実行では書き込まれません。`lua-console` の `history_max = 0` で無効にできます。 |
 | `permissions.json` | 承認の確認から保存した権限ルール。`/permission rules` で取り消せます。`permissions.json.lock` が書き込みを保護します。 |
@@ -64,6 +66,7 @@ mare が書き込む実行時状態です。再構築できるセッションイ
 | `spill-results/` | 復元可能なツール出力。所有するセッション専用です ([RPC](../integrate/rpc.md) の `spill.*` メソッドを参照)。 |
 | `host/token`、`host/.token.lock` | ローカル HTTP/WS Web リスナー用の Bearer トークン (`mare --web`、`mare token rotate` でローテーション、モード 0600) とそのロックファイル。 |
 | `web/<pid>-<id>.json` | 実行中のホスト Web リスナーのエンドポイント情報 (`host/` と同じく `fs_host_protect` で保護され、`mare web url` が参照。終了時に削除され、古いエントリは整理されます)。モード 0600。 |
+| `attach/<pid>.sock` | `mare bg attach` が[デタッチ可能なセッション](../use/background.md)を表示するためのソケット (`host/` と同じく `fs_host_protect` で保護され、終了時に削除されます)。モード 0600。 |
 | `quarantine/` | 通常のセッション永続化に失敗したとき退避保存される未保存セッション JSONL レコード。 |
 | `mcp.log` | MCP サーバーの出力。 |
 | `mcp-approvals.json` | 保存済みのプロジェクトおよび `$MARE_MCP_CONFIG` の MCP サーバー承認 (サーバー名と設定ハッシュでキー付け)。 |

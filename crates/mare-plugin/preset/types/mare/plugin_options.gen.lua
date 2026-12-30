@@ -57,6 +57,7 @@
 ---@class (exact) mare.PluginOpts.Compact
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field auto? boolean Compact automatically when the threshold is reached.
+---@field background? boolean Summarize ahead of the threshold in the background so automatic compaction can swap it in.
 ---@field failure_backoff_max_ms? integer Largest backoff after repeated failures.
 ---@field failure_backoff_ms? integer Initial backoff after a failed compaction.
 ---@field headroom_tokens? integer Tokens kept free of the window besides the output reserve.
@@ -74,6 +75,7 @@
 ---@field stages? string[] Compaction stages, in order.
 ---@field summary_max_tokens? number Output cap of a summary request; default headroom.
 ---@field summary_model? string Model ref for local summaries, e.g. a cheaper one, or `auxiliary` (the `llm` option `auxiliary_model`).
+---@field summary_prompt? string Replaces the local summary format and merge rules (also ~/.config/mare/COMPACT.md). Ignored by the remote stage; set remote = false to disable it.
 ---@field threshold_ratio? number Share of the context window that triggers compaction.
 ---@field threshold_tokens? number Explicit trigger as a token count.
 

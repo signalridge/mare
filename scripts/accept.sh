@@ -550,8 +550,12 @@ run_debug_seams_active() {
 	python3 scripts/check_seams.py --verify-debug "$target_dir/debug/$mare_bin_name"
 }
 
+companion_repo_absent() {
+	[ "$no_git" -eq 1 ] && [ "$allow_no_git" -eq 1 ] && [ -z "$1" ] && [ ! -e "../$2/.git" ] && [ ! -e "$HOME/ghq/github.com/signalridge/$2/.git" ]
+}
+
 if should_run "cordis vendor check"; then
-	if [ "$no_git" -eq 1 ] && [ "$allow_no_git" -eq 1 ] && [ -z "${CORDIS_LUA_REPO:-}" ] && [ ! -e "../cordis-lua/.git" ] && [ ! -e "$HOME/ghq/github.com/signalridge/cordis-lua/.git" ]; then
+	if companion_repo_absent "${CORDIS_LUA_REPO:-}" "cordis-lua"; then
 		partial=1
 		na "cordis vendor check" "no-git mode (--allow-no-git)"
 	else
@@ -559,13 +563,25 @@ if should_run "cordis vendor check"; then
 	fi
 fi
 if should_run "cordis suite"; then
-	if [ "$no_git" -eq 1 ] && [ "$allow_no_git" -eq 1 ] && [ -z "${CORDIS_LUA_REPO:-}" ] && [ ! -e "../cordis-lua/.git" ] && [ ! -e "$HOME/ghq/github.com/signalridge/cordis-lua/.git" ]; then
+	if companion_repo_absent "${CORDIS_LUA_REPO:-}" "cordis-lua"; then
 		partial=1
 		na "cordis suite" "no-git mode (--allow-no-git)"
 	elif [ -n "$mare_bin" ] && [ -x "$mare_bin" ]; then
 		step "cordis suite" bash scripts/cordis-suite.sh "$mare_bin"
 	else
 		missing "cordis suite" "cargo reported no mare executable"
+	fi
+fi
+if should_run "plugins suite"; then
+	if [ "$is_windows" -eq 1 ]; then
+		na "plugins suite" "mare-plugins CI is Linux-only"
+	elif companion_repo_absent "${MARE_PLUGINS_REPO:-}" "mare-plugins"; then
+		partial=1
+		na "plugins suite" "no-git mode (--allow-no-git)"
+	elif [ -n "$mare_bin" ] && [ -x "$mare_bin" ]; then
+		step "plugins suite" bash scripts/plugins-suite.sh "$mare_bin"
+	else
+		missing "plugins suite" "cargo reported no mare executable"
 	fi
 fi
 

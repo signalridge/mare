@@ -108,6 +108,7 @@ The first-run flow starts by itself in the interactive UI whenever no provider h
 | Log | `~/.local/state/mare/log/mare.log`, rotated at 10 MiB with 5 old files kept (`mare.log.1`–`mare.log.5`), redacted, mode `0600` (`0700` dir) |
 | MCP log | `~/.local/state/mare/mcp.log`, rotated at 5 MiB to `mcp.log.1`, redacted, mode `0600` |
 | Crash reports | `~/.local/state/mare/crashes/<time>/report.txt`, written only when a panic ends mare |
+| Bug reports | `~/.local/state/mare/reports/<time>.md`, written on demand by `/report`, redacted, mode `0600` |
 | Sessions | `~/.local/state/mare/sessions/` |
 | Runtime choices (model, effort) | `~/.local/state/mare/state.json` |
 | Trust decisions | `~/.local/state/mare/trust.json` |
@@ -125,7 +126,9 @@ With `debug` enabled, mare records metadata-only diagnostics (event/method/tool/
 
 Inside a session, `/debug` shows the most recent 100 lines of `mare.log` and the latest crash report. Directories move with `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `MARE_HOME`.
 
-**Redaction and sharing excerpts:** `mare.log` and `mcp.log` pass writes through pattern-based credential redaction (Bearer tokens, common API-key prefixes, URL query parameters, and key/value secret patterns), and crash reports are redacted as well. Automated redaction cannot guarantee that every custom secret, internal hostname, username, or file path in warnings or plugin messages is stripped. Always review and trim any `mare.log`, `mcp.log`, or `/debug` excerpt manually before attaching it to a GitHub issue.
+**Reporting a bug:** Run `/report` inside a session to write one redacted Markdown file under `~/.local/state/mare/reports/<time>.md` (mode `0600`, never overwriting an existing file). It combines version, platform, install channel, terminal, model, `/doctor` checks, plugins, packages, options set, the last 200 lines of `mare.log`, and the first 200 lines of the newest crash report. Use `/report session` to also include the last 10 messages (text blocks, tool-call arguments, and tool results are each cut to 2 KB). Nothing is uploaded. Credentials are redacted and the home directory is collapsed to `~`, but `mare.log` is a shared log written by every mare process, so the log excerpt can include lines from other sessions and projects running at the same time.
+
+**Redaction and sharing excerpts:** `mare.log` and `mcp.log` pass writes through pattern-based credential redaction (Bearer tokens, common API-key prefixes, URL query parameters, and key/value secret patterns), and crash reports are redacted as well. Automated redaction cannot guarantee that every custom secret, internal hostname, username, or file path in warnings or plugin messages is stripped. Always review and trim any `mare.log`, `mcp.log`, `/debug`, or `/report` excerpt manually before attaching it to a GitHub issue.
 
 ## Sandbox and permissions
 

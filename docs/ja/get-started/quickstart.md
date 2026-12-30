@@ -14,7 +14,8 @@ mare にはモデルプロバイダーが 1 つ必要です。主な組み込み
 | `opencode-go` | API キー | `OPENCODE_API_KEY` |
 | `deepseek` | API キー | `DEEPSEEK_API_KEY` |
 | `kimi` | API キー | `MOONSHOT_API_KEY` |
-| `kimi-code` | API キー | `KIMI_API_KEY` |
+| `kimi-code` | API キー (コーディングプラン) | `KIMI_API_KEY` |
+| `zai-coding-plan` | API キー (コーディングプラン) | `ZAI_API_KEY` |
 | `xai` | API キー | `XAI_API_KEY` |
 | `openrouter` | API キー | `OPENROUTER_API_KEY` |
 | `ollama` | ローカルサーバー (`http://localhost:11434/v1`)、既定でキー不要 | — |

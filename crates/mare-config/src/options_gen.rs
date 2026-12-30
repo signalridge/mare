@@ -9,6 +9,7 @@ pub const CORE_OPTIONS: &[&str] = &[
     "cache_retention",
     "char_widths",
     "copy",
+    "detachable",
     "editor",
     "effort",
     "fallback_models",

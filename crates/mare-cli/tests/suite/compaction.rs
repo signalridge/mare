@@ -5,14 +5,17 @@
 use crate::common::*;
 use serde_json::json;
 
+mod background;
 mod cancellation;
 mod images;
 mod model_switch;
 mod prepared_request;
 mod pressure;
+mod queued;
 mod remote;
 mod stages;
 mod summary;
+mod summary_prompt;
 mod usage_resume;
 
 /// Record every summary request (llm:complete) as JSON in the global SENT (a list).
@@ -55,6 +58,7 @@ async fn compact_apply_keeps_cold_submodules_unloaded_until_first_use() {
                 "compact.stages",
                 "compact.projection",
                 "compact.context",
+                "compact.background",
                 "compact.stages.cut",
                 "compact.stages.commit",
                 "compact.stages.prompts",

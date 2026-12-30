@@ -80,61 +80,96 @@ pub(super) fn set_elicitation_on(
             {
                 return Ok(Value::Nil);
             }
+            let server = payload.get("server").and_then(J::as_str).unwrap_or_default().to_string();
+            let mode = s("mode");
+            let wait_title = if mode.as_deref() == Some("url") {
+                format!("MCP {server} wants to open a URL")
+            } else {
+                format!("MCP {server} asks for input")
+            };
             let req = proto::McpElicitationParams {
                 session_id: sid.clone(),
                 turn_id,
-                server: payload.get("server").and_then(J::as_str).unwrap_or_default().to_string(),
+                server,
                 request_id: payload.get("id").cloned().filter(|v| !v.is_null()),
-                mode: s("mode"),
+                mode,
                 message: s("message").unwrap_or_default(),
                 requested_schema: p.get("requestedSchema").cloned().filter(|v| !v.is_null()),
                 url: s("url"),
                 elicitation_id: s("elicitationId"),
                 meta: p.get("_meta").cloned().filter(|v| !v.is_null()),
             };
-            let request = conn.call_with_timeout_for_session(
-                methods::MCP_ELICITATION,
-                &sid,
-                serde_json::to_value(req).unwrap_or(J::Null),
-                conn.approval_timeout.get(),
-            );
-            let (cancelled, result) = if let Some(cancel) = cancel {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => (true, None),
-                    value = request => if cancel.is_cancelled() { (true, None) } else { (false, value) },
+            let req_json = serde_json::to_value(req).unwrap_or(J::Null);
+            let wait_guard = host.begin_ui_wait("elicitation", Some(wait_title)).await;
+            let answer = async {
+                let flushed = if let Some(c) = cancel.as_ref() {
+                    tokio::select! {
+                        biased;
+                        _ = c.cancelled() => false,
+                        ok = conn.flush_events() => ok,
+                    }
+                } else {
+                    conn.flush_events().await
+                };
+                if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+                    return json!({ "action": "cancel" });
                 }
-            } else {
-                (false, request.await)
-            };
-            let answer = if cancelled {
-                json!({ "action": "cancel" })
-            } else if conn.closed.get()
-                || conn.cap_revision.get() != cap_rev
-                || !conn.is_answerer_on(&host)
-                || !conn.caps.borrow().elicitation
-                || !access::authorize(&conn, &host, access::Op::Answerer).is_allowed()
-            {
-                json!({ "action": "decline" })
-            } else if let Some(v) = result {
-                match serde_json::from_value::<proto::McpElicitationResult>(v) {
-                    Ok(r) => {
-                        let mut out = json!({ "action": r.action.as_str() });
-                        if let Some(content) = r.content
-                            && let Some(obj) = out.as_object_mut()
-                        {
-                            obj.insert("content".into(), content);
+                if !flushed
+                    || host.kernel.event_log().session_identity() != identity
+                    || conn.closed.get()
+                    || conn.cap_revision.get() != cap_rev
+                    || !conn.is_answerer_on(&host)
+                    || !conn.caps.borrow().elicitation
+                    || !access::authorize(&conn, &host, access::Op::Answerer).is_allowed()
+                {
+                    return json!({ "action": "decline" });
+                }
+                let request = conn.call_with_timeout_for_session(
+                    methods::MCP_ELICITATION,
+                    &sid,
+                    req_json,
+                    conn.approval_timeout.get(),
+                );
+                let (cancelled, result) = if let Some(cancel) = cancel {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => (true, None),
+                        value = request => if cancel.is_cancelled() { (true, None) } else { (false, value) },
+                    }
+                } else {
+                    (false, request.await)
+                };
+                if cancelled {
+                    json!({ "action": "cancel" })
+                } else if conn.closed.get()
+                    || conn.cap_revision.get() != cap_rev
+                    || !conn.is_answerer_on(&host)
+                    || !conn.caps.borrow().elicitation
+                    || !access::authorize(&conn, &host, access::Op::Answerer).is_allowed()
+                {
+                    json!({ "action": "decline" })
+                } else if let Some(v) = result {
+                    match serde_json::from_value::<proto::McpElicitationResult>(v) {
+                        Ok(r) => {
+                            let mut out = json!({ "action": r.action.as_str() });
+                            if let Some(content) = r.content
+                                && let Some(obj) = out.as_object_mut()
+                            {
+                                obj.insert("content".into(), content);
+                            }
+                            out
                         }
-                        out
+                        Err(e) => {
+                            tracing::debug!("rpc callback {} returned invalid result: {e}", methods::MCP_ELICITATION);
+                            json!({ "action": "decline" })
+                        }
                     }
-                    Err(e) => {
-                        tracing::debug!("rpc callback {} returned invalid result: {e}", methods::MCP_ELICITATION);
-                        json!({ "action": "decline" })
-                    }
+                } else {
+                    json!({ "action": "decline" })
                 }
-            } else {
-                json!({ "action": "decline" })
-            };
+            }
+            .await;
+            wait_guard.finish().await;
             json_to_lua(&lua, &answer)
         }
     })?;

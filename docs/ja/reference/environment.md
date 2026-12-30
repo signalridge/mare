@@ -36,6 +36,7 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 | `MARE_TRUST_DEFAULT` | 何も記録されていない場合の、プロジェクトの信頼の既定値: `ask`、`trust`、`distrust` (`always` と `never` も受け付けます)。 |
 | `MARE_WATCHDOG_MS` | yield しない Lua コードに対する、コールバックごとのミリ秒単位の上限。既定は 10000。ウォッチドッグは `init.lua` の前に起動するため、ここか `--set watchdog_ms=...` でしか設定できません。 |
 | `MARE_LUA_MEMORY_MB` | Lua VM のメモリ上限 (MiB)。Lua VM は `init.lua` の前に作成されるため、ここか `--set lua_memory_mb=...` でのみ有効になります。 |
+| `MARE_DETACHABLE` | `1` にすると、対話セッションを独立したプロセスで実行し、端末を閉じても動き続けます ([デタッチ可能なセッション](../use/background.md) を参照)。セッションは `init.lua` の前に起動するため、ここか `--set detachable=true` でしか設定できません。 |
 | `MARE_APPROVAL_POLICY` | `approvals` プラグインの `policy` 承認ポリシー (`ask`、`never`、`untrusted`、または細粒度 JSON) を上書きします。 |
 | `MARE_APPROVAL_RECONNECT_GRACE_MS` | 応答中の接続のトランスポートが切れたあと、保留中の承認や UI リクエストが RPC クライアントの再接続を待つ時間 (ミリ秒、[RPC](../integrate/rpc.md) を参照)。既定は 5000 です。`0` で待機を無効にし、整数でない値は既定値として扱われます。 |
 | `MARE_WEB_SEARCH_PROVIDER`、`MARE_WEB_FETCH_PROVIDER` | `web` プラグインの `search_provider` と `fetch_provider` オプションを上書きします。 |
@@ -162,6 +163,9 @@ mare.plugin("tools", {
 | `MARE_SESSION_ID` | セッション ID。 |
 | `MARE_SESSION_MODEL`、`MARE_SESSION_EFFORT` | 現在のモデルの参照と effort。入れ子の mare が設定として読み取らないよう、`MARE_SESSION_*` という名前になっています。 |
 | `MARE_PEER_SOCKET` | このセッションのピアソケット (ある場合)。`mare peer send` が使います。 |
+| `MARE_DETACHED_PID` | コマンドを実行している[デタッチ可能なセッション](../use/background.md)のプロセス ID。`mare bg attach` はこれを使い、セッションの中から自身への接続を拒否します。 |
+
+デタッチ可能なセッションの起動には `MARE_DETACH_WORKER` が使われます。mare の内部用なので設定しないでください。
 
 `status` プラグインのコマンド ([サービスとイベント](../extend/services-and-events.md) を参照) は、`MARE_STATE`、`MARE_MESSAGE`、`MARE_SESSION_ID`、`MARE_SESSION_PATH`、`MARE_CWD`、`MARE_SESSION_MODEL`、`MARE_PEER_SOCKET` も受け取ります。
 

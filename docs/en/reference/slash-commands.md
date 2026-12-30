@@ -13,7 +13,7 @@ Slash commands registered by the built-in plugins. Packages and your own plugins
 | `/btw [question]` | Open or control an ephemeral side conversation (/btw [&lt;question&gt; \| back \| close]) |  |
 | `/clone` | Duplicate this session into a new one |  |
 | `/commands` | Browse slash commands; Enter runs one |  |
-| `/compact [focus]` | Compact the conversation (/compact [focus]) |  |
+| `/compact [focus\|--cancel]` | Compact the conversation (/compact [focus\|--cancel]) |  |
 | `/config [filter]` | Show options, their values and where each was set | `/settings` |
 | `/context [all]` | Show what the context is made of (/context all: per item) |  |
 | `/continue` | Continue an interrupted turn (after a crash or kill) |  |
@@ -33,6 +33,7 @@ Slash commands registered by the built-in plugins. Packages and your own plugins
 | `/init` | Analyze the codebase and create or update AGENTS.md |  |
 | `/jobs` | Background jobs: view output or stop one |  |
 | `/label [text]` | Label the current point in the session tree (/label &lt;text&gt;; empty clears) |  |
+| `/language [auto\|<code>]` | Pick the interface language (auto / en / zh-CN / ja / installed languages) |  |
 | `/login [provider]` | Log in to a provider (/login [provider]) |  |
 | `/logout [provider]` | Remove a provider's stored credentials (/logout [provider]) |  |
 | `/lua [code]` | Run Lua in mare's running state (/lua [code]) (TUI local command) |  |
@@ -47,6 +48,7 @@ Slash commands registered by the built-in plugins. Packages and your own plugins
 | `/plugins [tree\|list]` | Manage plugins or show the runtime tree |  |
 | `/profile` | Startup timeline and plugin load times |  |
 | `/reload [plugin\|config]` | Reload plugins (/reload [plugin]) or the configuration (/reload config) |  |
+| `/report [session]` | Write a redacted bug report file (/report [session]) |  |
 | `/resume [id\|all\|search <text>]` | Resume a session (/resume all · /resume search &lt;text&gt;) | `/sessions` |
 | `/retry` | Regenerate the last answer (the old one stays on its branch: /tree) |  |
 | `/review [sha\|commit\|base\|changes\|instructions]` | Review code in a read-only session (/review [sha\|base &lt;branch&gt;\|&lt;instructions&gt;]) |  |

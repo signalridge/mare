@@ -64,6 +64,7 @@ pub const CONFIG_API_UI_LAYOUT: &str = include_str!("../preset/config_api_ui_lay
 /// Appearance option entries (`border`, `icons`, `spinner`, `markdown`, `flavor*`) merged into the
 /// option registry by [`CONFIG_API`].
 pub const CONFIG_API_APPEARANCE: &str = include_str!("../preset/config_api_appearance.lua");
+pub const CONFIG_API_INVOCATION: &str = include_str!("../preset/config_api_invocation.lua");
 
 /// Option and plugin validation submodule invoked directly by [`CONFIG_API`].
 pub const CONFIG_API_VALIDATE: &str = include_str!("../preset/config_api_validate.lua");
@@ -90,6 +91,12 @@ pub fn env_overrides() -> Vec<(String, Value)> {
         .copied()
         .filter_map(|name| {
             let v = std::env::var(format!("MARE_{}", name.to_uppercase())).ok()?;
+            // a switch, so `1` means on as for every other switch
+            if name == "detachable"
+                && let Some(on) = mare_shared::env::parse_env_bool(&v)
+            {
+                return Some((name.to_string(), Value::Bool(on)));
+            }
             Some((name.to_string(), parse_value(&v).ok()?))
         })
         .collect()
@@ -352,6 +359,7 @@ mod tests {
             .lines()
             .skip(1)
             .chain(CONFIG_API_APPEARANCE.lines())
+            .chain(CONFIG_API_INVOCATION.lines())
             .filter_map(|l| l.strip_prefix("\t\t")?.split_once(" = {").map(|(k, _)| k))
             .filter(|k| !k.is_empty() && k.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
             .collect();

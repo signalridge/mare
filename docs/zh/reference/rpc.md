@@ -440,6 +440,7 @@ Parameters for `baseline.read`.
 | `messages` | `object[]` |  |  |
 | `reason` | `"manual"` |  |  |
 | `summarize_only` | `boolean` |  |  |
+| `when_busy` | `"reject" \| "queue"` |  |  |
 | `session_id` | `string` | 是 |  |
 | `expected_epoch` | `string` |  |  |
 
@@ -448,7 +449,7 @@ Parameters for `baseline.read`.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `dropped` | `integer` |  |  |
-| `status` | `"compacted" \| "nothing_to_compact" \| "unchanged" \| "summarized"` | 是 |  |
+| `status` | `"compacted" \| "nothing_to_compact" \| "unchanged" \| "summarized" \| "queued"` | 是 |  |
 | `summary` | `string` |  |  |
 | `tokens_after` | `integer` | 是 |  |
 | `tokens_before` | `integer` | 是 |  |
@@ -894,6 +895,45 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `tool_update` | `"addition_only"` |  |  |
 | `unavailable_reason` | `string` |  |  |
 | `wire_route` | `string` |  |  |
+
+### locale
+
+#### `locale.get`
+
+无参数。
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `locale` | `string` | 是 |  |
+| `preference` | `string` | 是 |  |
+| `source` | `"option" \| "system" \| "default"` | 是 |  |
+
+#### `locale.list`
+
+无参数。
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `{ code: string, fallback?: string, label: string, origin: string }[]` | 是 |  |
+
+#### `locale.select`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `locale` | `string` | 是 |  |
+| `save` | `boolean` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `locale` | `string` | 是 |  |
+| `preference` | `string` | 是 |  |
+| `source` | `"option" \| "system" \| "default"` | 是 |  |
 
 ### mcp
 
@@ -3442,6 +3482,7 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | `diff` | `string \| null` |  | proposed change (patch / edit), when the tool writes files |
 | `host` | `string \| null` |  | host:port (kind = network) |
 | `cwd` | `string` | 是 |  |
+| `environment` | `string \| null` |  | Non-local execution environment id, when the call targets a remote environment. |
 | `reason` | `string \| null` |  | why approval is needed (from the policy vote) |
 | `side_effect` | `string \| null` |  | "read" \| "write" \| "external" |
 | `unconfined` | `boolean` |  | runs outside the local sandbox (MCP / RPC-host tools) (default `false`) |

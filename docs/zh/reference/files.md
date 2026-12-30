@@ -35,6 +35,7 @@ mare 在所有平台上都使用 XDG 风格的目录。macOS 和 Windows 不使�
 | `AGENTS.md` | 你自己的指令，加载到每个会话中。每个目录中，mare 加载 `AGENTS.override.md`、`AGENTS.md`、`CLAUDE.md` 中第一个存在的。 |
 | `SYSTEM.md` | 替换默认的系统提示词。 |
 | `APPEND_SYSTEM.md` | 追加到系统提示词的文本。 |
+| `COMPACT.md` | 替换本地压缩摘要的格式与合并规则（仅从用户配置目录读取，从不读取项目目录）。 |
 | `mcp.json` | MCP 服务器。见 [MCP](../use/mcp.md)。 |
 | `auth.json` | `mare login` 保存的凭据，权限 0600。旁边有：登录或刷新期间的 `auth.json.lock`，以及修复之后的 `auth.json.bak`。 |
 | `mare-lock.json` | 包锁定文件：每个已安装包的确切修订。见[包](../configure/packages.md)。 |
@@ -51,6 +52,7 @@ mare 写入的运行时状态。可重建的会话索引在下表单独标明；
 | `sessions/` | 已保存的会话。见下文。 |
 | `log/mare.log` | 日志（在写入第一行日志时按需创建）。在 10 MiB 时轮转，保留五个旧文件，`mare.log.1` 到 `mare.log.5`。用 `MARE_LOG` 设置级别。 |
 | `crashes/<timestamp>/report.txt` | 脱敏的崩溃报告，在 panic 导致 mare 结束时写入。 |
+| `reports/<time>.md` | 由 `/report`（或带最近 10 条消息的 `/report session`）写入的脱敏错误报告，权限 0600，不会覆盖已有文件（同秒冲突时追加 `-2`、`-3` 等）。 |
 | `history.jsonl` | 编辑器的提示词历史。设置 `prompt_history = "memory"` 或在 `--no-session` 运行中不写入。 |
 | `lua-history` | Lua 控制台的历史。`--no-session` 运行中不写入；`lua-console` 的 `history_max = 0` 可关闭它。 |
 | `permissions.json` | 你从审批提示中保存的权限规则；用 `/permission rules` 撤销。`permissions.json.lock` 保护写入。 |
@@ -64,6 +66,7 @@ mare 写入的运行时状态。可重建的会话索引在下表单独标明；
 | `spill-results/` | 可恢复的工具输出，仅属于拥有它的会话（见 [RPC](../integrate/rpc.md) 中的 `spill.*` 方法）。 |
 | `host/token`、`host/.token.lock` | 本地 HTTP/WS Web 监听器的 Bearer 令牌（`mare --web`，可用 `mare token rotate` 轮换，权限 0600）及其令牌锁文件。 |
 | `web/<pid>-<id>.json` | 运行中宿主 Web 监听器的端点元数据，供 `mare web url` 读取（与 `host/` 同受 `fs_host_protect` 保护，关闭时移除，过期条目自动清理），权限 0600。 |
+| `attach/<pid>.sock` | `mare bg attach` 用来显示[可分离会话](../use/background.md)的套接字（与 `host/` 同受 `fs_host_protect` 保护，退出时移除），权限 0600。 |
 | `quarantine/` | 常规会话持久化失败时隔离保存的未落盘会话 JSONL 记录。 |
 | `mcp.log` | MCP 服务器的输出。 |
 | `mcp-approvals.json` | 已保存的项目和 `$MARE_MCP_CONFIG` MCP 服务器审批记录（按服务器名与配置哈希索引）。 |

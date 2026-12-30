@@ -20,6 +20,10 @@
 --
 -- Reject non-converging summaries before persistence and stop after three failed candidates.
 --
+-- Close to the threshold the local summary is already written in the background, over the prefix
+-- the provider has just cached, and held: automatic compaction swaps it in instead of making the
+-- turn wait for a request (lua/compact/background.lua).
+--
 -- Two layers: this file registers the service, hooks, commands and config and
 -- keeps the cheap per-request measuring; the stages, summary requests and the run loop
 -- (lua/compact/stages.lua, with prune / offload and their persistence in
@@ -102,6 +106,10 @@ return {
 			type = "string",
 			desc = "Model ref for local summaries, e.g. a cheaper one, or `auxiliary` (the `llm` option `auxiliary_model`).",
 		},
+		summary_prompt = {
+			type = "string",
+			desc = "Replaces the local summary format and merge rules (also ~/.config/mare/COMPACT.md). Ignored by the remote stage; set remote = false to disable it.",
+		},
 		summary_max_tokens = { type = "number", desc = "Output cap of a summary request; default headroom." },
 		failure_backoff_ms = { type = "integer", default = 30000, desc = "Initial backoff after a failed compaction." },
 		failure_backoff_max_ms = {
@@ -114,6 +122,11 @@ return {
 			type = "number",
 			default = 0.16,
 			desc = "Share of the message budget retained after a summary.",
+		},
+		background = {
+			type = "boolean",
+			default = true,
+			desc = "Summarize ahead of the threshold in the background so automatic compaction can swap it in.",
 		},
 	},
 	apply = function(ctx, cfg)
@@ -129,7 +142,15 @@ return {
 			usage_tools_rev = nil,
 			usage_msg_count = nil,
 			local_at_usage = nil,
+			usage_at = nil, -- when the latest measured reply ended (mare.task.clock): its prompt cache's age
 			pending_request = nil,
+			---@type { model_ref: string, system: string|nil, tools: table|nil, output_schema: any, reserved: number|nil }|nil
+			last_request = nil, -- the last prepare_request's model/system/tools, reused by turn-end background starts
+			---@type table|nil
+			background = nil, -- the summary being written or held ahead of the threshold (lua/compact/background.lua)
+			background_failures = 0, -- background summaries that failed since the last compaction, model switch or session reset
+			---@type { focus: string|nil }|nil
+			pending_manual = nil, -- /compact requested during a turn, run at the next step boundary or turn end
 			overhead_epoch = 0,
 			overhead_cache = nil,
 			warned_near = false,
@@ -142,6 +163,87 @@ return {
 		function S.invalidate_overhead()
 			S.overhead_epoch = S.overhead_epoch + 1
 			S.overhead_cache = nil
+		end
+		function S.discard_background(keep_failures)
+			local job = S.background
+			S.background = nil
+			if not keep_failures then
+				S.background_failures = 0
+			end
+			if job then
+				job.token:cancel()
+			end
+		end
+		function S.queue_pending_manual(focus)
+			S.pending_manual = { focus = focus }
+			ctx.bus:emit("compact/queued", { queued = true, focus = focus })
+		end
+		function S.clear_pending_manual()
+			local pending = S.pending_manual
+			if not pending then
+				return nil
+			end
+			S.pending_manual = nil
+			ctx.bus:emit("compact/queued", { queued = false })
+			return pending
+		end
+		local MAX_SUMMARY_PROMPT_BYTES = 256 * 1024
+		local last_prompt_warn = nil
+		local function warn_summary_prompt(msg)
+			if last_prompt_warn == msg then
+				return
+			end
+			last_prompt_warn = msg
+			mare.log("warn", msg)
+			ctx.bus:emit("host/notice", { level = "warning", text = msg })
+			if mare.ui.connected() then
+				ui.notify(msg, "warning")
+			end
+		end
+		--- User-supplied summary policy text and source (`summary_prompt` option > user `COMPACT.md` > built-in).
+		--- Reads `COMPACT.md` from `mare.paths.config` only, never from a project directory.
+		--- Returns `text, source, problem`.
+		local function read_summary_policy(notify)
+			local opt = cfg.summary_prompt
+			if type(opt) == "string" and opt:find("%S") then
+				last_prompt_warn = nil
+				return opt, "the compact plugin's `summary_prompt` option", nil
+			end
+			local config_dir = mare.paths and mare.paths.config
+			if type(config_dir) ~= "string" or config_dir == "" then
+				last_prompt_warn = nil
+				return nil, nil, nil
+			end
+			local path = config_dir .. "/COMPACT.md"
+			local text, err, kind = mare.fs.read(path, { max_bytes = MAX_SUMMARY_PROMPT_BYTES })
+			if not text then
+				if kind == "not_found" then
+					last_prompt_warn = nil
+					return nil, nil, nil
+				end
+				local msg = kind == "too_large"
+						and ("COMPACT.md exceeds %d bytes; using built-in summary prompt"):format(
+							MAX_SUMMARY_PROMPT_BYTES
+						)
+					or ("COMPACT.md could not be read (%s); using built-in summary prompt"):format(tostring(err))
+				if notify then
+					warn_summary_prompt(msg)
+				end
+				return nil, nil, msg
+			end
+			text = require("mare_lib").strip_utf8_bom(text)
+			if not text:find("%S") then
+				local msg = "COMPACT.md is empty; using built-in summary prompt"
+				if notify then
+					warn_summary_prompt(msg)
+				end
+				return nil, nil, msg
+			end
+			last_prompt_warn = nil
+			return text, path, nil
+		end
+		S.summary_policy = function()
+			return read_summary_policy(true)
 		end
 		function S.reset_compaction_guard()
 			S.warned_near = false
@@ -214,10 +316,10 @@ return {
 			end
 			return metrics_mod
 		end
-		local svc_mod, run_compact_fn
+		local svc_mod, run_compact_fn, start_background_fn
 		local function get_service()
 			if not svc_mod then
-				svc_mod, run_compact_fn, has_stage_fn = require("compact.service").create(
+				svc_mod, run_compact_fn, has_stage_fn, start_background_fn = require("compact.service").create(
 					ctx,
 					cfg,
 					S,
@@ -229,14 +331,15 @@ return {
 					end
 				)
 			end
-			return svc_mod, run_compact_fn
+			return svc_mod, run_compact_fn, start_background_fn
 		end
 		local hooks_mod
 		local compact = {}
 		local function get_hooks()
 			if not hooks_mod then
-				local _, run_compact = get_service()
-				hooks_mod = require("compact.hooks").create(ctx, cfg, S, get_metrics(), compact, run_compact)
+				local _, run_compact, start_background = get_service()
+				hooks_mod =
+					require("compact.hooks").create(ctx, cfg, S, get_metrics(), compact, run_compact, start_background)
 			end
 			return hooks_mod
 		end
@@ -297,14 +400,53 @@ return {
 			S.usage_tools_rev = nil
 			S.usage_msg_count = nil
 			S.local_at_usage = nil
+			S.usage_at = nil
 			S.pending_request = nil
 		end
 
 		ctx:on("turn/started", function(ev)
 			S.active_turn_id = type(ev) == "table" and ev.turn_id or nil
 		end)
-		ctx:on("turn/completed", function()
+		ctx:on("turn/completed", function(ev)
 			S.active_turn_id = nil
+			local reason = type(ev) == "table" and ev.termination_reason or nil
+			if reason == "interrupted" then
+				if S.pending_manual then
+					S.clear_pending_manual()
+					if mare.ui.connected() then
+						ui.notify("Queued compaction dropped", "info")
+					end
+				end
+				-- Esc stops the spending; a finished summary costs nothing to keep
+				if S.background and S.background.status == "running" then
+					S.discard_background(true)
+				end
+			elseif S.pending_manual and not S.busy then
+				local pending = S.pending_manual
+				local claim = mare.task.token()
+				-- Claim synchronously before yielding so wake_pending holds queued follow-ups.
+				S.busy = true
+				S.token = claim
+				S.pending_manual = nil
+				ctx.bus:emit("compact/queued", { queued = false })
+				local hooks = get_hooks()
+				ctx:spawn(function()
+					hooks.run_queued(pending.focus, claim)
+				end)
+			elseif
+				reason == "completed"
+				and cfg.background
+				and cfg.auto
+				and mare.mode ~= "print"
+				and mare.mode ~= "json"
+				and mare.mode ~= "child"
+				and S.last_request
+				and not S.busy
+				and not S.transaction
+				and not S.target_model
+			then
+				get_hooks().on_turn_completed()
+			end
 		end)
 		ctx:on("item/completed", function(ev)
 			local m = ev and ev.item and ev.item.message
@@ -331,6 +473,7 @@ return {
 					or estimate_local_at_usage(msgs, idx, model_ref)
 				S.pending_request = nil
 				record_provider_usage(model_ref, idx, local_at)
+				S.usage_at = mare.task.clock()
 			end
 		end)
 		ctx:on("llm/usage", function(ev)
@@ -356,6 +499,9 @@ return {
 			S.usage_version = -1
 			S.context_estimated = false
 			S.prepared = nil
+			S.last_request = nil
+			S.discard_background()
+			S.clear_pending_manual()
 			clear_provider_usage()
 			S.reset_compaction_guard()
 		end)
@@ -366,6 +512,9 @@ return {
 			-- assistant usage invalidates old provider usage so it must not become current again
 			-- when session restoration completes.
 			S.prepared = nil
+			S.last_request = nil
+			S.discard_background()
+			S.clear_pending_manual()
 			clear_provider_usage()
 			if mare_lib.session_usage_stale(S.svc.session, ev) then
 				S.usage_version = -1
@@ -403,6 +552,8 @@ return {
 				S.invalidate_overhead()
 				S.reset_compaction_guard()
 				S.prepared = nil
+				S.last_request = nil
+				S.discard_background()
 				local next_ref = type(ev) == "table" and type(ev.model) == "table" and ev.model.ref or nil
 				if S.usage_model and next_ref and S.usage_model ~= next_ref then
 					S.usage_version = -1
@@ -446,6 +597,9 @@ return {
 			end
 		end)
 		ctx:on("compact/completed", function(ev)
+			if ev.status == "completed" then
+				S.discard_background()
+			end
 			return get_hooks().on_completed(ev)
 		end)
 		ctx:on("compact/idle", function()
@@ -462,13 +616,38 @@ return {
 				end
 				return false
 			end)
+			sub.ui:widget("compact-queued", {
+				slot = "above-editor",
+				order = -11,
+				render = function(width)
+					local pending = S.pending_manual
+					if not pending then
+						return nil
+					end
+					local ascii = ui.icon_set and ui.icon_set() == "ascii"
+					local mark = ascii and "  > " or "  ↳ "
+					local note = "  (queued · /compact --cancel)"
+					local label = pending.focus and ("/compact " .. pending.focus:gsub("%s+", " ")) or "/compact"
+					local body = mare.text.trunc_width(
+						label,
+						math.max(10, width - mare.text.width(mark) - mare.text.width(note))
+					)
+					return ui.Line({
+						ui.Span(mark):hl("MareDim"),
+						ui.Span(body):hl("MareMuted"),
+						ui.Span(note):hl("MareDim"),
+					})
+				end,
+			})
+			sub:on("compact/queued", function()
+				sub.ui:invalidate("compact-queued")
+			end)
 		end)
 		ctx:inject({ "commands" }, function(sub)
 			sub.commands:register("compact", {
-				args = "[focus]",
+				args = "[focus|--cancel]",
 				auto_execute = true,
-				description = "Compact the conversation (/compact [focus])",
-				availability = "idle",
+				description = "Compact the conversation (/compact [focus|--cancel])",
 				run = function(args)
 					return get_hooks().run_command(args)
 				end,
@@ -505,6 +684,24 @@ return {
 					detail = table.concat(warnings, "; "),
 				}
 			end
+			if type(checks) == "table" then
+				local _, source, problem = read_summary_policy(false)
+				if source then
+					checks[#checks + 1] = {
+						name = "compaction summary prompt",
+						ok = true,
+						warn = true,
+						detail = "replaced by " .. source,
+					}
+				elseif problem then
+					checks[#checks + 1] = {
+						name = "compaction summary prompt",
+						ok = true,
+						warn = true,
+						detail = problem,
+					}
+				end
+			end
 		end)
 
 		compact.register_stage = function(self, caller, name, fn, opts)
@@ -525,6 +722,9 @@ return {
 		compact.cancel = function(_, _)
 			if S.token then
 				S.token:cancel()
+			end
+			if S.pending_manual then
+				S.clear_pending_manual()
 			end
 		end
 		compact.busy = function(_, _)

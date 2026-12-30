@@ -2,13 +2,7 @@
 -- part of the `compact` plugin (plugins/compact.lua).
 local M = {}
 
-local function make_register_stage(stages, SUMMARY_STAGES, on_change)
-	local base_stages = {
-		prune = stages.prune,
-		offload = stages.offload,
-		remote = stages.remote,
-		["local"] = stages["local"],
-	}
+local function make_register_stage(stages, base_stages, SUMMARY_STAGES, on_change)
 	local base_summary = {
 		remote = true,
 		["local"] = true,
@@ -76,7 +70,7 @@ function M.create(ctx, cfg, S, metrics, on_stage_change)
 	-- registry: name → fn(state) -> changed, reason (plugins add or replace stages); the
 	-- built-in stages load lua/compact/stages.lua when they first run
 	local stages, SUMMARY_STAGES = {}, { remote = true, ["local"] = true }
-	local impl
+	local impl, background
 	local function I()
 		if not impl then
 			impl = require("compact.stages")({
@@ -95,6 +89,9 @@ function M.create(ctx, cfg, S, metrics, on_stage_change)
 				threshold = metrics.threshold,
 				stages = stages,
 				SUMMARY_STAGES = SUMMARY_STAGES,
+				adopt_background = function(st, token)
+					return background().adopt(st, token)
+				end,
 			})
 		end
 		return impl
@@ -111,6 +108,20 @@ function M.create(ctx, cfg, S, metrics, on_stage_change)
 	stages["local"] = function(st)
 		return I().local_(st)
 	end
+	local builtin_stages = table.copy(stages)
+
+	background = require("mare_lib").lazy(function()
+		return require("compact.background").create({
+			ctx = ctx,
+			cfg = cfg,
+			S = S,
+			metrics = metrics,
+			stages = stages,
+			SUMMARY_STAGES = SUMMARY_STAGES,
+			builtin_stages = builtin_stages,
+			impl = I,
+		})
+	end)
 
 	-- measure({ by_source = true }) loads lua/compact/context.lua
 	local by_source
@@ -131,7 +142,7 @@ function M.create(ctx, cfg, S, metrics, on_stage_change)
 
 	--- register_stage(name, fn, opts?) → plugins add a stage or replace a built-in one;
 	--- opts.summary = true makes it count as a summary stage. Order comes from cfg.stages.
-	compact.register_stage = make_register_stage(stages, SUMMARY_STAGES, on_stage_change)
+	compact.register_stage = make_register_stage(stages, builtin_stages, SUMMARY_STAGES, on_stage_change)
 
 	--- measure(opts?) -> tokens the current context uses (provider-reported or estimated);
 	--- measure({ by_source = true }) -> the per-source breakdown {system, instructions, skills,
@@ -188,10 +199,13 @@ function M.create(ctx, cfg, S, metrics, on_stage_change)
 		return ok and (st.offloaded or 1) or 0, (not ok) and err or nil
 	end
 
-	--- cancel(): cancel a running compaction
+	--- cancel(): stop a running compaction, or drop a queued one
 	function compact.cancel(_, _)
 		if S.token then
 			S.token:cancel()
+		end
+		if S.pending_manual then
+			S.clear_pending_manual()
 		end
 	end
 
@@ -214,6 +228,7 @@ function M.create(ctx, cfg, S, metrics, on_stage_change)
 
 	--- run(instructions?, opts?) → {status, tokens_before, tokens_after, summary?, dropped?}
 	--- Public entrypoint: accepts manual compaction or `summarize_only` (`reason` may only be `"manual"`).
+	--- `opts.when_busy`: `"reject"` (default) or `"queue"`.
 	function compact.run(_, _, instructions, opts)
 		if instructions ~= nil and type(instructions) ~= "string" then
 			require("mare_lib").fail("invalid_arguments", "compact.run instructions must be a string")
@@ -231,7 +246,9 @@ function M.create(ctx, cfg, S, metrics, on_stage_change)
 		return stages[name] ~= nil
 	end
 
-	return compact, call_run, has_stage
+	return compact, call_run, has_stage, function(...)
+		return background().maybe_start(...)
+	end
 end
 
 return M

@@ -1764,7 +1764,7 @@
     }
   },
   "compact.run": {
-    "description": "Compact the session's context now (`reason`: manual by default); `instructions` adds a focus to the summary. Returns `{status, tokens_before, tokens_after}` (or `{status = \"summarized\", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). A failure raises `compact.not_compacted`.",
+    "description": "Compact the session's context now (`reason`: manual by default); `instructions` adds a focus to the summary. `when_busy`: `\"reject\"` (default) raises `compact.not_compacted` when a turn is running; `\"queue\"` stores a single pending manual request per session (shared with `/compact`: a later request replaces the earlier focus and runs once) and returns `{status = \"queued\", tokens_before, tokens_after}` immediately — that is the whole reply. `compact/queued` with `queued = false` ends the wait for the queue; a request that runs emits `compact/started` and then `compact/completed` (except on a session error/close, which releases admission and re-raises without `compact/completed`). If no `compact/started` follows, the request was withdrawn or did not run (for example: `/compact --cancel`, `agent.cancel`, Lua `compact.cancel`, an interrupt, a session switch, a `compact/before` veto, no budget for the model, or a prepared request that cannot be mapped uniquely to history). If a compaction is already running, `compact.run` still raises `compact.not_compacted`. Returns `{status, tokens_before, tokens_after}` (or `{status = \"summarized\", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). A failure raises `compact.not_compacted`.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -1786,6 +1786,13 @@
         },
         "summarize_only": {
           "type": "boolean"
+        },
+        "when_busy": {
+          "enum": [
+            "reject",
+            "queue"
+          ],
+          "type": "string"
         },
         "session_id": {
           "type": "string"
@@ -1810,7 +1817,8 @@
             "compacted",
             "nothing_to_compact",
             "unchanged",
-            "summarized"
+            "summarized",
+            "queued"
           ],
           "type": "string"
         },
@@ -3343,6 +3351,123 @@
         "ready",
         "efforts",
         "parameters"
+      ],
+      "type": "object"
+    }
+  },
+  "locale.get": {
+    "description": "The active language `locale`, the `locale` option as `preference`, and where the language comes from: the option, the system's locale variables, or neither (\"default\", English).",
+    "params": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "locale": {
+          "type": "string"
+        },
+        "preference": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "option",
+            "system",
+            "default"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "locale",
+        "preference",
+        "source"
+      ],
+      "type": "object"
+    }
+  },
+  "locale.list": {
+    "description": "Installed languages: English, then in the order they were added. `label` is the language's own name, `fallback` the language that fills its missing translations.",
+    "params": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "fallback": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "origin": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "label",
+              "origin"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "locale.select": {
+    "description": "Switch to an installed language, or to \"auto\" for the system language. save defaults to false (process only); a saved choice is used on the next start unless init.lua sets `locale`.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "locale": {
+          "type": "string"
+        },
+        "save": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "locale"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "locale": {
+          "type": "string"
+        },
+        "preference": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "option",
+            "system",
+            "default"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "locale",
+        "preference",
+        "source"
       ],
       "type": "object"
     }

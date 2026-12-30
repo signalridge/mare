@@ -13,6 +13,7 @@
 | `cache_retention` | enum | `"short"` | prompt cache retention tier: none\|short\|long (default short) |
 | `char_widths` | table |  | display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … } |
 | `copy` | table |  | /copy: { always_full = true } skips the code-block picker and copies the whole response |
+| `detachable` | boolean | `false` | **仅限单次调用.** run the interactive session in its own process, so it keeps running when the terminal closes; `mare bg attach` shows it again (Linux and macOS). CLI/env only: --set detachable=true or MARE_DETACHABLE=1 (the session is started before init.lua, so a value written in init.lua has no effect) |
 | `editor` | string |  | editor for Ctrl+G (default $VISUAL / $EDITOR) |
 | `effort` | string |  | **仅限单次调用.** invocation-only model effort override |
 | `fallback_models` | list |  | up to 3 models (provider/id or alias) tried in order when the current one, after its own retries, is overloaded, out of quota or plan, missing, rate-limited, or fails with a server error, transport error or closed stream |
@@ -122,6 +123,7 @@
 | 选项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `auto` | boolean | `true` | Compact automatically when the threshold is reached. |
+| `background` | boolean | `true` | Summarize ahead of the threshold in the background so automatic compaction can swap it in. |
 | `failure_backoff_max_ms` | integer | `600000` | Largest backoff after repeated failures. |
 | `failure_backoff_ms` | integer | `30000` | Initial backoff after a failed compaction. |
 | `headroom_tokens` | integer | `32768` | Tokens kept free of the window besides the output reserve. |
@@ -139,6 +141,7 @@
 | `stages` | list | `{ "prune", "offload", "remote", "local" }` | Compaction stages, in order. |
 | `summary_max_tokens` | number |  | Output cap of a summary request; default headroom. |
 | `summary_model` | string |  | Model ref for local summaries, e.g. a cheaper one, or `auxiliary` (the `llm` option `auxiliary_model`). |
+| `summary_prompt` | string |  | Replaces the local summary format and merge rules (also ~/.config/mare/COMPACT.md). Ignored by the remote stage; set remote = false to disable it. |
 | `threshold_ratio` | number | `0.9` | Share of the context window that triggers compaction. |
 | `threshold_tokens` | number |  | Explicit trigger as a token count. |
 

@@ -15,7 +15,7 @@
 //! The leaves it calls live next to it: `code` (code cards), `table` (tables), `math` (math as
 //! Unicode), `glyphs` (symbols); `stream` holds the incremental renderer.
 
-use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 
 use super::highlight::highlight;
 use super::image;
@@ -28,10 +28,6 @@ mod stream;
 mod table;
 
 pub use stream::{StreamingMarkdown, stable_split};
-
-fn options() -> Options {
-    mare_shared::markdown::options()
-}
 
 /// Longest horizontal rule.
 const RULE_MAX: usize = 80;
@@ -103,7 +99,7 @@ pub(super) fn render_parts_with_trim(
         return render_parts_with_link_ctx(src, width, theme, None, link_doc_id, link_base_offset);
     }
     let width = width.max(4);
-    let events: Vec<_> = Parser::new_ext(src, options()).into_offset_iter().collect();
+    let events = math::delimiters::events(src);
     let empty_blocks = std::collections::BTreeMap::new();
     let mut r = Renderer::new(width, theme, src, None);
     r.presentations = empty_blocks;
@@ -156,7 +152,7 @@ fn render_parts_presented_ctx(
     link_base_offset: usize,
 ) -> (Vec<Line>, Vec<Line>) {
     let width = width.max(4);
-    let events = loose_footnote_refs(Parser::new_ext(src, options()).into_offset_iter().collect());
+    let events = loose_footnote_refs(math::delimiters::events(src));
     let (mut body, mut notes) = (Vec::new(), Vec::new());
     let mut depth = 0usize;
     // the pictures are queued as they're drawn: all of an answer's in one pass, prepared side by

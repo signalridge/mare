@@ -324,34 +324,11 @@ return function(D)
 		mare.fs.write(catalog_path(name), mare.json.encode({ scopes = scopes }), { atomic = true, mode = 384 })
 	end
 
-	local function deep_equal(a, b, seen)
-		if a == b then
-			return true
-		end
-		if type(a) ~= "table" or type(b) ~= "table" then
+	local function model_changed(prev, next_m)
+		if prev == next_m then
 			return false
 		end
-		seen = seen or {}
-		if seen[a] and seen[a][b] then
-			return true
-		end
-		seen[a] = seen[a] or {}
-		seen[a][b] = true
-		for k, v in pairs(a) do
-			if not deep_equal(v, b[k], seen) then
-				return false
-			end
-		end
-		for k in pairs(b) do
-			if a[k] == nil then
-				return false
-			end
-		end
-		return true
-	end
-
-	local function model_changed(prev, next_m)
-		return not deep_equal(prev, next_m)
+		return require("llm.catalog_compare").model_changed(prev, next_m)
 	end
 
 	-- models.dev v1 SDK packages → wire protocols (v2 protocol keys map the same way)
@@ -924,7 +901,23 @@ return function(D)
 		return providers[name] == p and (refresh_gen[name] or 0) == (gen or 0) and cur_scope == scope
 	end
 
-	local ensure_static_enriched
+	local ensure_static_enriched, rehydrate_static_from_models_dev
+	local enriched_auth_modes = {}
+	local function sync_auth_mode(pname, p)
+		if not p or type(p.auth_mode) ~= "function" then
+			return false
+		end
+		local ok, mode = pcall(p.auth_mode)
+		if not ok then
+			return false
+		end
+		local key = mode or false
+		if enriched_auth_modes[pname] == key then
+			return false
+		end
+		enriched_auth_modes[pname] = key
+		return true
+	end
 
 	local function invalidate(name)
 		if not name then
@@ -936,7 +929,9 @@ return function(D)
 		live_catalog[name] = nil
 		refresh_gen[name] = (refresh_gen[name] or 0) + 1
 		local inv_gen = refresh_gen[name]
-		local changed = false
+		local p = providers[name]
+		local changed = sync_auth_mode(name, p)
+			and rehydrate_static_from_models_dev(name, p, load_local_models_dev(), false)
 		for ref, m in pairs(models) do
 			if m.provider == name and m.listed then
 				model_sources[ref] = nil
@@ -946,7 +941,6 @@ return function(D)
 		end
 		-- Restore all static seed entries for this provider (including any previously pruned by a
 		-- live GET /models response) so offline fallback is intact if the new scope has no cache.
-		local p = providers[name]
 		for ref, sm in pairs(static_models) do
 			if sm.provider == name then
 				local restored = apply_overrides(clone_model(sm), init_sources(ref, sm, "static", p))
@@ -1058,8 +1052,6 @@ return function(D)
 		return list, snapshot
 	end
 
-	local rehydrate_static_from_models_dev
-
 	-- model catalogue refresh: in the background after ui/ready (never on the startup path),
 	-- for providers whose cache is older than catalog_refresh_ms; a failure keeps what's there
 	function llm.refresh_models(_, _, name, opts)
@@ -1073,6 +1065,8 @@ return function(D)
 		end
 		local seq = (refresh_seq[name] or 0) + 1
 		refresh_seq[name] = seq
+		local md_static_changed = sync_auth_mode(name, p)
+			and rehydrate_static_from_models_dev(name, p, load_local_models_dev(), false)
 		local scope = catalog_scope(p)
 		local gen = refresh_gen[name] or 0
 		local deadline = opts and tonumber(opts.timeout_ms) and (mare.task.now() + tonumber(opts.timeout_ms)) or nil
@@ -1137,10 +1131,10 @@ return function(D)
 			by_scope[scope] = seq
 			pending_catalog[name] = nil
 			active_scopes[name] = scope
-			local static_md_changed = p._builtin_seeds ~= false
-					and type(md) == "table"
-					and rehydrate_static_from_models_dev(name, p, md, not md_fresh)
-				or false
+			local fresh_md_changed = p._builtin_seeds ~= false
+				and type(md) == "table"
+				and rehydrate_static_from_models_dev(name, p, md, not md_fresh)
+			local static_md_changed = md_static_changed or fresh_md_changed or false
 			local added, removed, changed = add_listed(p, list, true, md)
 			if static_md_changed or added > 0 or removed > 0 or changed > 0 then
 				hydrated_gen[name] = (hydrated_gen[name] or 0) + 1
@@ -1308,20 +1302,24 @@ return function(D)
 		end
 		local changed = false
 		for ref, raw_seed in pairs(raw_seeds) do
-			if
-				raw_seed.provider == pname and (not require_match or mdev().lookup(md_table, pid, raw_seed.id) ~= nil)
-			then
-				local rebuilt, src = build_static_model(ref, raw_seed, cur_p, md_table)
-				if model_changed(static_models[ref], rebuilt) then
-					changed = true
-				end
-				static_models[ref] = rebuilt
-				local cur_m = models[ref]
-				if cur_m and not cur_m.listed then
-					local next_m = apply_overrides(clone_model(rebuilt), src)
-					if model_changed(cur_m, next_m) then
-						models[ref] = next_m
+			if raw_seed.provider == pname then
+				local matched = pid ~= nil
+					and type(md_table) == "table"
+					and mdev().lookup(md_table, pid, raw_seed.id) ~= nil
+				if not require_match or matched then
+					local seed_md = matched and md_table or (load_bundled_models_dev() or md_table)
+					local rebuilt, src = build_static_model(ref, raw_seed, cur_p, seed_md)
+					if model_changed(static_models[ref], rebuilt) then
 						changed = true
+					end
+					static_models[ref] = rebuilt
+					local cur_m = models[ref]
+					if cur_m and not cur_m.listed then
+						local next_m = apply_overrides(clone_model(rebuilt), src)
+						if model_changed(cur_m, next_m) then
+							models[ref] = next_m
+							changed = true
+						end
 					end
 				end
 			end
@@ -1357,46 +1355,39 @@ return function(D)
 				return
 			end
 			local gen = refresh_gen[pname] or 0
-			local disk_md_changed = rehydrate_static_from_disk_models_dev(pname, cur_p)
-			local ok_read, raw = pcall(mare.fs.read, catalog_path(pname))
-			if not ok_read then
-				pending_catalog[pname] = nil
-				mare.log("warn", ("model catalogue cache %s: %s"):format(pname, tostring(raw)))
+			local auth_changed = sync_auth_mode(pname, cur_p)
+			local disk_md_changed = (
+				auth_changed and rehydrate_static_from_models_dev(pname, cur_p, load_local_models_dev(), false)
+			) or rehydrate_static_from_disk_models_dev(pname, cur_p)
+			local function flush_disk_md()
 				if disk_md_changed then
 					hydrated_gen[pname] = (hydrated_gen[pname] or 0) + 1
 					ctx.bus:emit("llm/providers-changed")
 				end
-				return
+			end
+			local ok_read, raw = pcall(mare.fs.read, catalog_path(pname))
+			if not ok_read then
+				pending_catalog[pname] = nil
+				mare.log("warn", ("model catalogue cache %s: %s"):format(pname, tostring(raw)))
+				return flush_disk_md()
 			end
 			if type(raw) ~= "string" or raw == "" then
 				if providers[pname] == cur_p and (refresh_gen[pname] or 0) == gen then
 					pending_catalog[pname] = nil
 				end
-				if disk_md_changed then
-					hydrated_gen[pname] = (hydrated_gen[pname] or 0) + 1
-					ctx.bus:emit("llm/providers-changed")
-				end
-				return
+				return flush_disk_md()
 			end
 			local ok_scope, scope = pcall(catalog_scope, cur_p)
 			if not ok_scope then
 				pending_catalog[pname] = nil
 				mare.log("warn", ("model catalogue cache %s: %s"):format(pname, tostring(scope)))
-				if disk_md_changed then
-					hydrated_gen[pname] = (hydrated_gen[pname] or 0) + 1
-					ctx.bus:emit("llm/providers-changed")
-				end
-				return
+				return flush_disk_md()
 			end
 			if not scope then
 				if providers[pname] == cur_p and (refresh_gen[pname] or 0) == gen then
 					pending_catalog[pname] = nil
 				end
-				if disk_md_changed then
-					hydrated_gen[pname] = (hydrated_gen[pname] or 0) + 1
-					ctx.bus:emit("llm/providers-changed")
-				end
-				return
+				return flush_disk_md()
 			end
 			local c = parse_catalog(raw, scope)
 			if not same_refresh_state(pname, cur_p, gen, scope) then
@@ -1584,6 +1575,7 @@ return function(D)
 			scheduled_catalog[name] = nil
 			live_catalog[name] = nil
 			mdev_pending[name] = nil
+			enriched_auth_modes[name] = nil
 			refresh_gen[name] = (refresh_gen[name] or 0) + 1
 			active_scopes[name] = nil
 			for ref, m in pairs(static_models) do

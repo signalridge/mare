@@ -209,6 +209,16 @@ impl App {
         match action {
             "view.search" => self.transcript.search = Some(TranscriptSearch { typing: true, ..Default::default() }),
             "view.copy" => self.copy_transcript_message(),
+            "view.prev_prompt" | "view.next_prompt" => {
+                if self.transcript.src.is_some() {
+                    return Some(true);
+                }
+                let lines = self.transcript_lines();
+                let max_top = lines.len().saturating_sub(page);
+                let cur = self.transcript.top.unwrap_or(0).min(max_top);
+                let back = action == "view.prev_prompt";
+                *self.transcript.top.as_mut().expect("checked") = lines.jump_prompt(&self.blocks, cur, max_top, back);
+            }
             "view.next_match" | "view.prev_match" => {
                 if self.transcript.search.is_none() {
                     return Some(false);

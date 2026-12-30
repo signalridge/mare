@@ -19,6 +19,7 @@ return {
 	["Deny, and tell the model why (n) — affects only this subagent"] = "拒否し、理由をモデルに伝える (n) — このサブエージェントのみに影響",
 	["Directory: {path}"] = "ディレクトリ: {path}",
 	["Don't trust"] = "信頼しない",
+	["Environment: {environment}"] = "環境: {environment}",
 	["MCP servers"] = "MCP サーバー",
 	["Network: all hosts"] = "ネットワーク: すべてのホスト",
 	["Network: {hosts}"] = "ネットワーク: {hosts}",

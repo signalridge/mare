@@ -207,7 +207,10 @@ async fn status_lists_overridden_sources_with_a_warning() {
         .await;
         assert!(lines.contains("openai: ChatGPT"), "{lines}");
         assert!(lines.contains("W   ⚠ openai also has auth.json, env OPENAI_API_KEY"), "{lines}");
-        assert!(lines.contains("google: not logged in — run `mare login google` or set GEMINI_API_KEY"), "{lines}");
+        assert!(
+            lines.contains("google: not logged in — run `printenv GEMINI_API_KEY | mare login google --with-api-key` or set GEMINI_API_KEY"),
+            "{lines}"
+        );
         assert!(!lines.contains("sk-env-1111111111111") && !lines.contains("sk-stored"), "secrets are masked: {lines}");
         h.shutdown().await;
     })
@@ -266,7 +269,10 @@ async fn missing_credentials_say_how_to_log_in_headless() {
                return err("google/gemini-4-argon"), err("anthropic/claude-sonnet-5-5")"#,
         )
         .await;
-        assert!(g.contains("`mare login google` or set GEMINI_API_KEY"), "{g}");
+        assert!(
+            g.contains("`printenv GEMINI_API_KEY | mare login google --with-api-key` or set GEMINI_API_KEY"),
+            "{g}"
+        );
         assert!(a.contains("ask IT for a key"), "login_hint: {a}");
         assert_eq!(server.requests().len(), 0, "nothing was sent");
         h.shutdown().await;
@@ -2084,7 +2090,10 @@ async fn rpc_connected_ui_suggests_slash_login_in_status_lines() {
             "#,
         )
         .await;
-        assert!(disconnected.contains("`mare login google`"), "disconnected rpc should suggest CLI: {disconnected}");
+        assert!(
+            disconnected.contains("`printenv GEMINI_API_KEY | mare login google --with-api-key`"),
+            "disconnected rpc should suggest CLI: {disconnected}"
+        );
         assert!(connected.contains("run /login google"), "connected rpc UI should suggest slash command: {connected}");
         h.shutdown().await;
     })

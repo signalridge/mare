@@ -168,6 +168,7 @@ return {
 | `commands` | `commands` | 斜杠命令：`register`（通过 `{ alias_of = target }` 注册别名）、`run`、`list`、`get`。 |
 | `ui` | `ui` | 限定于插件的界面部件：`widget`、`status`、`invalidate`、`key`、`action`、`renderer`、`style`。 |
 | `theme` | `theme-default` | 主题：`list`、`get`、`register`、`select`、`preview`、`cancel_preview`、`register_override`。 |
+| `locale` | `locale-default` | 界面语言：`get`、`list`、`select`、`add_language`（用于语言包）。 |
 | `jobs` | `jobs` | 后台进程：`start`、`track`、`get`、`list`、`background`、`cancel`（暴露给模型的工具名为 `job_kill`）、`read`。 |
 | `usage` | `usage` | token 和费用总计：`totals`、`context_tokens`、`cost_text`、`rate_limits`。 |
 | `status` | `status` | 统一的智能体状态：`get`。 |

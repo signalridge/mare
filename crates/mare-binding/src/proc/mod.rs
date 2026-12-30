@@ -26,6 +26,7 @@ pub(crate) use self::core::{
     INTERRUPT_WAIT, REAP_TIMEOUT, STOP_GRACE, attach_monitor, run_sandboxed_output_sync, spawn_monitored, stop_tree,
 };
 pub use self::core::{LingeringProcess, RawProcess, spawn_confined};
+pub(crate) use self::run::POST_EXIT_DRAIN;
 pub(crate) use build::{SpawnOpts, build, parse_opts};
 pub use manager::MAX_PROCS_PER_OWNER;
 #[cfg(any(test, feature = "test-support"))]

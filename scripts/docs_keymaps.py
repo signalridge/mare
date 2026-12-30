@@ -46,6 +46,7 @@ local function probe(os_name)
   end
   _G.mare = {
     os = os_name,
+    ui = { detachable = function() return nil end },
     keymap = {
       set = record_one,
       set_many = function(specs, batch_opts)

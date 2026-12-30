@@ -127,6 +127,8 @@ Core actions in the `editor` context:
 | `quit-if-empty` | Quit when the input is empty. |
 | `quit` | Quit. |
 | `transcript` | Open the transcript overlay. |
+| `transcript.prev_prompt` | Jump to the previous prompt (fullscreen only). |
+| `transcript.next_prompt` | Jump to the next prompt (fullscreen only). |
 | `toggle-expand` | Switch tool output between compact and expanded. |
 | `steer` | Send the input into the running turn. |
 | `follow-up` | Queue the input to run after the current turn. |
@@ -145,7 +147,7 @@ In the `text` context (shared by `editor`, `input`, and active `select`/`help` s
 
 In the `input` context, the dialog actions are `input.accept` (confirm the dialog text) and `input.cancel` (dismiss with `cancelled`).
 
-In the `transcript` context the actions are `view.close`, `view.back`, `view.up`, `view.down`, `view.page_up`, `view.page_down`, `view.top`, `view.bottom`, `view.search`, `view.copy`, `view.next_match` and `view.prev_match`.
+In the `transcript` context the actions are `view.close`, `view.back`, `view.up`, `view.down`, `view.page_up`, `view.page_down`, `view.top`, `view.bottom`, `view.search`, `view.copy`, `view.next_match`, `view.prev_match`, `view.prev_prompt` and `view.next_prompt`.
 
 In modal contexts the actions and their default keys (registered by `keymap-default`) are:
 - `select` (`select.vim` adds `k`/`j`/`g`/`<S-g>`/`l`/`h`; `select.approval` adds `select.transcript` on `<C-t>`): `select.up` (`<Up>`), `select.down` (`<Down>`), `select.page_up` (`<PageUp>`), `select.page_down` (`<PageDown>`), `select.top` (`<Home>`), `select.bottom` (`<End>`), `select.accept` (`<CR>`), `select.back` (`<Esc>`), `select.search` (`/`), `select.tab_next` (`<Tab>`, `<Right>`, `]`), `select.tab_prev` (`<S-Tab>`, `<Left>`, `[`), `select.help` (`?`), `select.preview_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<S-Up>`/`<S-Down>`/`<S-PageUp>`/`<S-PageDown>`/`<S-Home>`/`<S-End>`), `select.body_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<C-Up>`/`<C-Down>`/`<C-PageUp>`/`<C-PageDown>`/`<C-Home>`/`<C-End>`).
@@ -242,6 +244,7 @@ Note: `background` (`Ctrl+B`) moves the agent's running `bash` tool command to a
 | `editor` | `Ctrl+[` | `interrupt` |  | interrupt the agent · twice when idle: rewind picker (/undo) |
 | `editor` | `Ctrl+B` | `background` |  | move the running agent bash command to the background |
 | `editor` | `Ctrl+D` | `quit-if-empty` |  | exit when the input is empty |
+| `editor` | `Ctrl+↓` | `transcript.next_prompt` |  | jump to the next prompt |
 | `editor` | `Ctrl+End` | `transcript.bottom` |  | scroll transcript to bottom |
 | `editor` | `Ctrl+G` | `external-editor` |  | edit the input in $EDITOR |
 | `editor` | `Ctrl+Home` | `transcript.top` |  | scroll transcript to top |
@@ -251,7 +254,10 @@ Note: `background` (`Ctrl+B`) moves the agent's running `bash` tool command to a
 | `editor` | `Ctrl+R` | `history-search` |  | search input history |
 | `editor` | `Ctrl+R` | `review.viewer` | `!history_browsing` | review changes: mare's edits per turn, or git unstaged / staged / last commit |
 | `editor` | `Ctrl+S` | `steer` |  | send the input into the running turn |
+| `editor` | `Ctrl+Shift+↓` | `transcript.next_prompt` |  | jump to the next prompt |
+| `editor` | `Ctrl+Shift+↑` | `transcript.prev_prompt` |  | jump to the previous prompt |
 | `editor` | `Ctrl+T` | `transcript` |  | expanded transcript |
+| `editor` | `Ctrl+↑` | `transcript.prev_prompt` |  | jump to the previous prompt |
 | `editor` | `Ctrl+V` | `paste-image` |  | paste an image from the clipboard (Unix / macOS) |
 | `editor` | `Ctrl+Z` | `suspend` |  | suspend mare (resume with fg) (Unix / macOS) |
 | `editor` | `↓` | `tasks.focus_down` | `!completion_open` | enter below-editor task dock from bottom edge of editor |
@@ -338,20 +344,26 @@ Note: `background` (`Ctrl+B`) moves the agent's running `bash` tool command to a
 | `transcript` | `B` | `view.page_up` |  | scroll up a page |
 | `transcript` | `Ctrl+[` | `agents.back` |  | back to the agents list |
 | `transcript` | `Ctrl+[` | `view.back` |  | clear the search, else close the transcript |
+| `transcript` | `Ctrl+↓` | `view.next_prompt` |  | jump to the next prompt |
 | `transcript` | `Ctrl+T` | `view.close` |  | close the transcript |
+| `transcript` | `Ctrl+↑` | `view.prev_prompt` |  | jump to the previous prompt |
 | `transcript` | `↓` | `view.down` |  | scroll down a line |
 | `transcript` | `End` | `view.bottom` |  | go to the bottom |
 | `transcript` | `Esc` | `agents.back` |  | back to the agents list |
 | `transcript` | `Esc` | `view.back` |  | clear the search, else close the transcript |
 | `transcript` | `F` | `view.page_down` |  | scroll down a page |
 | `transcript` | `G` | `view.top` |  | go to the top |
+| `transcript` | `H` | `view.prev_prompt` |  | jump to the previous prompt |
 | `transcript` | `Home` | `view.top` |  | go to the top |
 | `transcript` | `J` | `view.down` |  | scroll down a line |
 | `transcript` | `K` | `view.up` |  | scroll up a line |
+| `transcript` | `L` | `view.next_prompt` |  | jump to the next prompt |
+| `transcript` | `←` | `view.prev_prompt` |  | jump to the previous prompt |
 | `transcript` | `N` | `view.next_match` |  | next search match |
 | `transcript` | `PageDown` | `view.page_down` |  | scroll down a page |
 | `transcript` | `PageUp` | `view.page_up` |  | scroll up a page |
 | `transcript` | `Q` | `view.close` |  | close the transcript |
+| `transcript` | `→` | `view.next_prompt` |  | jump to the next prompt |
 | `transcript` | `Shift+G` | `view.bottom` |  | go to the bottom |
 | `transcript` | `Shift+N` | `view.prev_match` |  | previous search match |
 | `transcript` | `Space` | `view.page_down` |  | scroll down a page |

@@ -168,6 +168,8 @@ pub(crate) async fn dispatch(
             let trusted = !cli.no_trust && (cli.trust || mare_config::trust::decision(cwd).unwrap_or(false));
             Ok(Some(mcp_cli(cwd, trusted, cli.approve_mcps, name, server).await?))
         }
+        // `detach::launch` ran it before the runtime started
+        Cmd::Bg { .. } => Ok(Some(0)),
         Cmd::Peer { action: PeerCmd::Send { to, text } } => Ok(Some(crate::peer::send_cli(to.as_deref(), text).await?)),
         Cmd::Rpc { action: RpcCmd::Schema } => {
             crate::signals::write_stdout_str(&crate::rpc::schema_text()?)?;
@@ -184,7 +186,18 @@ pub(crate) async fn dispatch(
                 Ok(Some(1))
             }
         }
-        Cmd::Acp => Ok(None),
+        Cmd::ExecServer { stdio: _ } => Ok(Some(crate::exec_server_cmd::run().await?)),
+        Cmd::Acp { login: true } => {
+            let opts = headless_no_session_opts(cli, cwd, cli_flags)?;
+            let req = crate::login_cmd::Request::Login {
+                provider: None,
+                with_api_key: false,
+                device_auth: false,
+                oauth: false,
+            };
+            Ok(Some(crate::login_cmd::run(opts, req).await?))
+        }
+        Cmd::Acp { login: false } => Ok(None),
     }
 }
 

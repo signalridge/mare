@@ -5,19 +5,11 @@
 # `just test`. Usage: scripts/cordis-suite.sh [mare binary] (default: target/debug/mare)
 set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-mare_bin="${1:-${MARE_BIN:-$repo_root/target/debug/mare}}"
-[[ -x "$mare_bin" ]] || { echo "mare binary not found: $mare_bin" >&2; exit 2; }
-case "$mare_bin" in
-	/*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
-	*) mare_bin="$(cd -- "$(dirname -- "$mare_bin")" && pwd)/$(basename -- "$mare_bin")" ;;
-esac
-src="${CORDIS_LUA_REPO:-}"
-if [[ -z "$src" ]]; then
-	for candidate in "$repo_root/../cordis-lua" "$(ghq root 2>/dev/null || echo /nonexistent)/github.com/signalridge/cordis-lua"; do
-		[[ -e "$candidate/.git" ]] && { src="$candidate"; break; }
-	done
-fi
-[[ -n "$src" && -e "$src/.git" ]] || { echo "cordis-lua repository not found; set CORDIS_LUA_REPO" >&2; exit 2; }
+# shellcheck source=suite-common.sh
+source "$repo_root/scripts/suite-common.sh"
+
+mare_bin="$(resolve_mare_bin "$repo_root" "${1:-}")"
+src="$(resolve_companion_repo "$repo_root" CORDIS_LUA_REPO "${CORDIS_LUA_REPO:-}" cordis-lua)"
 commit="$(sed -n 's/^commit //p' "$repo_root/crates/mare-kernel/lua/cordis/VENDOR")"
 tmp_root="${MARE_TMPDIR:-${TMPDIR:-${TEMP:-${TMP:-/tmp}}}}"
 tmp="$(mktemp -d "$tmp_root/mare-cordis-suite.XXXXXX")"

@@ -12,26 +12,28 @@ Agent harness (Rust core, Lua plugins)
 Usage: mare [OPTIONS] [PROMPT]... [COMMAND]
 
 Commands:
-  plugin      Manage plugins
-  update      Update mare and/or installed plugins
-  acp         Run as an Agent Client Protocol server over stdio
-  trust       Trust (or revoke trust for) a directory (default: current project root, git worktree root, or cwd)
-  session     Sessions: create, list, fork, archive, unarchive, or delete saved sessions
-  runtime     Print the runtime directory (read-only copies of builtin plugins and types)
-  init        Create a default ~/.config/mare/init.lua and .luarc.json
-  doctor      Check config, credentials, connectivity and plugins
-  login       Log in to a provider; `mare login status` lists every provider
-  logout      Remove a provider's stored credentials (all of them; tokens are revoked first)
-  model       Model catalogue: `mare model refresh` re-reads every logged-in provider's model list
-  completion  Print a shell completion script: `mare completion zsh > ~/.zfunc/_mare`
-  mcp         MCP servers: list, list-tools, enable, disable, login
-  peer        Talk to mare sessions over their peer sockets
-  rpc         RPC protocol helpers
-  sandbox     Windows enhanced sandbox: install, remove or inspect
-  test        Run Lua *_spec.lua tests using the mare.test harness (cases in the same spec file share an isolated file-level Lua environment)
-  token       Host runtime authentication token management
-  web         Host HTTP/WebSocket listener helpers
-  help        Print this message or the help of the given subcommand(s)
+  plugin       Manage plugins
+  update       Update mare and/or installed plugins
+  acp          Run as an Agent Client Protocol server over stdio
+  trust        Trust (or revoke trust for) a directory (default: current project root, git worktree root, or cwd)
+  session      Sessions: create, list, fork, archive, unarchive, or delete saved sessions
+  runtime      Print the runtime directory (read-only copies of builtin plugins and types)
+  init         Create a default ~/.config/mare/init.lua and .luarc.json
+  doctor       Check config, credentials, connectivity and plugins
+  login        Log in to a provider; `mare login status` lists every provider
+  logout       Remove a provider's stored credentials (all of them; tokens are revoked first)
+  model        Model catalogue: `mare model refresh` re-reads every logged-in provider's model list
+  completion   Print a shell completion script: `mare completion zsh > ~/.zfunc/_mare`
+  exec-server  Serve file and command requests from another machine's mare over stdio (started through ssh, docker or similar)
+  mcp          MCP servers: list, list-tools, enable, disable, login
+  bg           Sessions that keep running without a terminal (the `detachable` option; Linux and macOS)
+  peer         Talk to mare sessions over their peer sockets
+  rpc          RPC protocol helpers
+  sandbox      Windows enhanced sandbox: install, remove or inspect
+  test         Run Lua *_spec.lua tests using the mare.test harness (cases in the same spec file share an isolated file-level Lua environment)
+  token        Host runtime authentication token management
+  web          Host HTTP/WebSocket listener helpers
+  help         Print this message or the help of the given subcommand(s)
 
 Arguments:
   [PROMPT]...  Initial prompt (interactive) or the prompt to run (with -p)
@@ -475,6 +477,7 @@ Run as an Agent Client Protocol server over stdio
 Usage: mare acp [OPTIONS]
 
 Options:
+      --login                        Run the provider login flow in a terminal (used by ACP clients for terminal login)
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
       --agent <NAME>                 Use a registered agent type for the initial session
   -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max)
@@ -991,6 +994,35 @@ Options:
   -h, --help                         Print help
 ```
 
+## mare exec-server
+
+```text
+Serve file and command requests from another machine's mare over stdio (started through ssh, docker or similar)
+
+Usage: mare exec-server [OPTIONS] --stdio
+
+Options:
+      --stdio                        Talk the exec protocol on stdin and stdout (the only transport)
+  -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
+  -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max)
+      --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
+      --exclude-tools <TOOLS>        Exclude these tools (repeatable or comma separated; supports `*`), e.g. --exclude-tools bash,write
+      --append-system-prompt <TEXT>  Append text to the system prompt
+      --name <NAME>                  Name the session (also `mare session new --name …`)
+      --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
+      --strict-config                Refuse to start (exit code 2) when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) or init.lua errors instead of continuing
+      --trust                        Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision and saves nothing
+      --no-trust                     Don't trust this project for this run, whatever was saved
+      --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs
+      --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
+      --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
+      --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
+  -C, --cwd <CWD>                    Working directory
+  -h, --help                         Print help
+```
+
 ## mare mcp
 
 ```text
@@ -1157,6 +1189,131 @@ Usage: mare mcp login [OPTIONS] <SERVER>
 
 Arguments:
   <SERVER>
+
+Options:
+  -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
+  -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max)
+      --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
+      --exclude-tools <TOOLS>        Exclude these tools (repeatable or comma separated; supports `*`), e.g. --exclude-tools bash,write
+      --append-system-prompt <TEXT>  Append text to the system prompt
+      --name <NAME>                  Name the session (also `mare session new --name …`)
+      --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
+      --strict-config                Refuse to start (exit code 2) when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) or init.lua errors instead of continuing
+      --trust                        Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision and saves nothing
+      --no-trust                     Don't trust this project for this run, whatever was saved
+      --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs
+      --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
+      --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
+      --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
+  -C, --cwd <CWD>                    Working directory
+  -h, --help                         Print help
+```
+
+## mare bg
+
+```text
+Sessions that keep running without a terminal (the `detachable` option; Linux and macOS)
+
+Usage: mare bg [OPTIONS] [COMMAND]
+
+Commands:
+  attach  Show a running detachable session in this terminal
+  list    List running detachable sessions
+  stop    Stop a running detachable session gracefully
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
+  -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max)
+      --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
+      --exclude-tools <TOOLS>        Exclude these tools (repeatable or comma separated; supports `*`), e.g. --exclude-tools bash,write
+      --append-system-prompt <TEXT>  Append text to the system prompt
+      --name <NAME>                  Name the session (also `mare session new --name …`)
+      --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
+      --strict-config                Refuse to start (exit code 2) when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) or init.lua errors instead of continuing
+      --trust                        Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision and saves nothing
+      --no-trust                     Don't trust this project for this run, whatever was saved
+      --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs
+      --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
+      --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
+      --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
+  -C, --cwd <CWD>                    Working directory
+  -h, --help                         Print help
+```
+
+### mare bg attach
+
+```text
+Show a running detachable session in this terminal
+
+Usage: mare bg attach [OPTIONS] [TARGET]
+
+Arguments:
+  [TARGET]  A session's pid, name, session id or unique id prefix; omit for the only detached session in this directory
+
+Options:
+  -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
+  -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max)
+      --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
+      --exclude-tools <TOOLS>        Exclude these tools (repeatable or comma separated; supports `*`), e.g. --exclude-tools bash,write
+      --append-system-prompt <TEXT>  Append text to the system prompt
+      --name <NAME>                  Name the session (also `mare session new --name …`)
+      --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
+      --strict-config                Refuse to start (exit code 2) when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) or init.lua errors instead of continuing
+      --trust                        Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision and saves nothing
+      --no-trust                     Don't trust this project for this run, whatever was saved
+      --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs
+      --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
+      --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
+      --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
+  -C, --cwd <CWD>                    Working directory
+  -h, --help                         Print help
+```
+
+### mare bg list
+
+```text
+List running detachable sessions
+
+Usage: mare bg list [OPTIONS]
+
+Options:
+      --json                         Print machine-readable JSON output
+  -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
+      --agent <NAME>                 Use a registered agent type for the initial session
+  -e, --effort <EFFORT>              Reasoning effort (off, minimal, low, medium, high, xhigh, max)
+      --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
+      --exclude-tools <TOOLS>        Exclude these tools (repeatable or comma separated; supports `*`), e.g. --exclude-tools bash,write
+      --append-system-prompt <TEXT>  Append text to the system prompt
+      --name <NAME>                  Name the session (also `mare session new --name …`)
+      --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
+      --strict-config                Refuse to start (exit code 2) when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) or init.lua errors instead of continuing
+      --trust                        Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision and saves nothing
+      --no-trust                     Don't trust this project for this run, whatever was saved
+      --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs
+      --clean                        Like `nvim --clean`: no user/project config, user plugins, or packages
+      --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
+      --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took
+      --no-alt-screen                Disable the alternate screen buffer and run the TUI in inline scrollback mode
+  -C, --cwd <CWD>                    Working directory
+  -h, --help                         Print help
+```
+
+### mare bg stop
+
+```text
+Stop a running detachable session gracefully
+
+Usage: mare bg stop [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  A session's pid, name, session id or unique id prefix
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra

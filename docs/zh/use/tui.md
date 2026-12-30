@@ -63,7 +63,7 @@ mare.setup { editor = "nvim" }
 | `Ctrl+V` | 粘贴剪贴板中的图片。在 Windows 上该键是 `Alt+V`。 |
 | `Ctrl+B` | 把智能体正在运行的 `bash` 工具命令移到后台（不适用于用户 `!cmd` shell 模式命令，后者按 `Esc` 中断）；没有运行中的命令时，光标左移。 |
 | `Ctrl+L` | 重绘屏幕。 |
-| `Ctrl+Z` | 挂起 mare（用 `fg` 恢复）。Windows 上不可用。 |
+| `Ctrl+Z` | 挂起 mare（用 `fg` 恢复）。在[可分离的会话](background.md)中，默认键位运行 `detach`，释放终端并继续运行。Windows 上不可用。 |
 | `Alt+S` | 选择模式：用鼠标在动态区域拖动选择文本；松开即复制。 |
 | `?` | 列出所有键位（在空输入上）。 |
 
@@ -80,7 +80,7 @@ mare.setup { editor = "nvim" }
 | 上下文 | `/init`、`/memory`、`/context`、`/add-dir` |
 | 安全 | `/permission`（`/permissions`）、`/yolo`、`/approval` |
 | 检查 | `/status`、`/usage`、`/diff`、`/jobs`、`/mcp`、`/doctor`、`/config`、`/debug` |
-| 界面 | `/theme`、`/statusline`、`/hotkeys`、`/terminal-setup`、`/show-reasoning`、`/notifications` |
+| 界面 | `/theme`、`/language`、`/statusline`、`/hotkeys`、`/terminal-setup`、`/show-reasoning`、`/notifications` |
 | 其他 | `/btw`、`/reload`、`/plugins`、`/exit`（`/quit`） |
 
 命令列表取决于启用了哪些插件，所以请以 `/help` 为准查看你安装中的权威列表。完整参考见[斜杠命令](../reference/slash-commands.md)。
@@ -147,8 +147,9 @@ mare.plugin("file-ref", { max_bytes = 200 * 1024 })
 | --- | --- |
 | `PageUp` / `PageDown`、`Shift+PageUp` / `Shift+PageDown` | 将对话滚动一页。 |
 | `Ctrl+Home` / `Ctrl+End`、`Alt+<` / `Alt+>` | 顶部 / 底部。 |
+| `Ctrl+Up` / `Ctrl+Down`、`Ctrl+Shift+Up` / `Ctrl+Shift+Down` | 跳转到上一条 / 下一条提示词。 |
 
-比窗口更宽的代码行会折到下一行显示，而不是被截断。鼠标滚轮滚动对话。按住左键拖动可选中文本，松开即复制到剪贴板（通过 SSH 时使用 OSC 52）。屏幕上折行的一行会作为一整行复制。拖动到对话的首行或末行会滚动对话，按住左键时滚轮也会滚动对话，因此选区可以超过一屏。向上滚动后，新的输出不会移动视图，底行会出现一个标签（`↓ Back to bottom`，有新内容到达后变为 `↓ New output`），表示你没有在跟随输出；点击它或按 `Ctrl+End` 回到底部。
+比窗口更宽的代码行会折到下一行显示，而不是被截断。最后一列始终预留给滚动条，对话超出视口高度时显示滑块；拖动滑块，或点击轨道任意位置让滑块居中到该行。鼠标滚轮滚动对话。按住左键拖动可选中文本，松开即复制到剪贴板（通过 SSH 时使用 OSC 52）。屏幕上折行的一行会作为一整行复制。拖动到对话的首行或末行会滚动对话，按住左键时滚轮也会滚动对话，因此选区可以超过一屏。向上滚动后，新的输出不会移动视图，底行会出现一个标签（`↓ Back to bottom`，有新内容到达后变为 `↓ New output`），表示你没有在跟随输出；点击它或按 `Ctrl+End` 回到底部。
 
 点击工具调用或思考块的第一行，只展开这一个块；再点一次收起，点击的那一行在屏幕上的位置不变。你的选择会一直保留，直到下一次 `Ctrl+O` 重新设置所有块。块的其他行不响应点击，因此选择文本不会展开或收起任何块。内联模式没有单个块的选择。
 
@@ -175,6 +176,7 @@ mare.plugin("file-ref", { max_bytes = 200 * 1024 })
 | `j` / `Down`、`k` / `Up` | 滚动一行。 |
 | `Space`、`f`、`PageDown`；`b`、`PageUp` | 滚动一页。 |
 | `g` / `Home`、`G` / `End` | 顶部 / 底部。 |
+| `←` / `h` / `Ctrl+Up`、`→` / `l` / `Ctrl+Down` | 上一条 / 下一条提示词。 |
 | `/`、`n`、`N` | 搜索、下一个匹配、上一个匹配。 |
 | `y` | 复制阅读位置处的消息。 |
 | `q`、`Ctrl+T` | 关闭。 |
@@ -184,7 +186,7 @@ mare.plugin("file-ref", { max_bytes = 200 * 1024 })
 
 ## 数学公式
 
-回答中的 `$…$` 和 `$$…$$` 会显示为 Unicode：`$\alpha^2 + \frac{a}{b}$` 显示为 α² + a/b，`$$…$$` 单独占一个缩进行。支持希腊字母、运算符、箭头、上标和下标、`\frac`、`\sqrt`、`\mathbb`、`\mathcal`、`\mathbf`、`\text` 以及 `\left`/`\right`。含有其他内容或超过 4096 字节的公式以代码样式显示源码。不是公式的美元符号，例如 `$5$`、`$PATH$` 或 `$x$y`，保持原样。
+回答中 `$…$` 或 `\(…\)` 之间的 TeX 会显示为 Unicode：`$\alpha^2 + \frac{a}{b}$` 显示为 α² + a/b。独立公式 `$$…$$` 或 `\[…\]` 单独占一个缩进行；它所在的行不能有其他文字，中间也不能有空行。支持希腊字母、运算符、箭头、上标和下标、`\frac`、`\sqrt`、`\mathbb`、`\mathcal`、`\mathbf`、`\text` 以及 `\left`/`\right`。含有其他内容或超过 4096 字节的公式以代码样式显示源码。不是公式的美元符号，例如 `$5$`、`$PATH$`、`$x$y` 或句子中的 `$$`，保持原样。
 
 `/copy` 和对话记录视图中的 `y` 复制 TeX 源码；鼠标选择复制屏幕上显示的内容。在 [`mare.setup`](../configure/ui.md#其他外观选项) 中设置 `markdown = { math = false }` 可以关闭此功能。
 

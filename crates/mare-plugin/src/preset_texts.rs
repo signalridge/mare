@@ -242,6 +242,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         "mare/services/contracts/spill.lua",
         "mare/services/contracts/proc.lua",
         "mare/services/contracts/theme.lua",
+        "mare/services/contracts/locale.lua",
         "mare/services/contracts/ui.lua",
         "mare/services/contracts/usage.lua",
         "mare/services/contracts/web.lua",
@@ -271,6 +272,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         "mare/services/tasks.gen.lua",
         "mare/services/terminal.gen.lua",
         "mare/services/theme.gen.lua",
+        "mare/services/locale.gen.lua",
         "mare/services/tools.gen.lua",
         "mare/services/ui.gen.lua",
         "mare/services/usage.gen.lua",
@@ -285,6 +287,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         "mare/store.lua",
         "mare/spill.lua",
         "mare/state.lua",
+        "mare/target.lua",
         "mare/task.lua",
         "mare/test.lua",
         "mare/time.lua",
@@ -407,7 +410,9 @@ mod tests {
             "opencode-go",
             "openrouter",
             "zai",
+            "zai-coding-plan",
             "zhipuai",
+            "zhipuai-coding-plan",
         ] {
             assert!(providers.contains_key(pid), "bundled models.dev snapshot missing `{pid}`");
         }

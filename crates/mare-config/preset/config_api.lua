@@ -1,4 +1,4 @@
-local mare, C, core, ui_layout_factory, validate_factory, appearance_factory = ...
+local mare, C, core, ui_layout_factory, validate_factory, appearance_factory, invocation_factory = ...
 local cfg = (core and core.config) or {}
 cfg.split_dots = cfg.split_dots
 	or function(s)
@@ -483,22 +483,6 @@ mare.options = mare.options
 			default = "ask",
 			desc = "project trust for a folder with no saved decision (after --trust/--no-trust and trust/resolve plugins): ask|trust|distrust",
 		},
-		watchdog_ms = {
-			invocation_only = true,
-			invocation_note = "the watchdog starts before init.lua",
-			type = "integer",
-			min = 0,
-			default = 10000,
-			desc = "per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect)",
-		},
-		lua_memory_mb = {
-			invocation_only = true,
-			invocation_note = "the VM memory limit is applied before init.lua",
-			type = "integer",
-			min = 0,
-			default = 512,
-			desc = "Lua VM memory limit in MiB (0 disables the limit). CLI/env only: --set lua_memory_mb=… or MARE_LUA_MEMORY_MB (the VM memory limit is applied before init.lua, so a value written in init.lua has no effect)",
-		},
 		policy_timeout_ms = {
 			type = "integer",
 			min = 0,
@@ -537,8 +521,10 @@ mare.options = mare.options
 		},
 	}
 if fresh_options then
-	for name, spec in pairs(appearance_factory()) do
-		mare.options[name] = spec
+	for _, factory in ipairs({ appearance_factory, invocation_factory }) do
+		for name, spec in pairs(factory()) do
+			mare.options[name] = spec
+		end
 	end
 end
 -- structural keys written by config functions (not user-facing options)

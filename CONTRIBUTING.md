@@ -67,7 +67,7 @@ A fix for a user-reported bug includes a daily scenario in `crates/mare-cli/test
 
 ## Bug reports
 
-Bug reports use the issue form (`.github/ISSUE_TEMPLATE/bug-report.yml`); when an issue lacks its version, platform, model or `mare doctor --json` details, ask the reporter for them.
+Bug reports use the issue form (`.github/ISSUE_TEMPLATE/bug-report.yml`); when an issue lacks its diagnostics, ask the reporter for a `/report` file (or version, platform, model and `mare doctor --json` if mare does not start).
 
 ## Release automation
 
@@ -75,13 +75,17 @@ Release Please owns `CHANGELOG.md`, `.release-please-manifest.json`, workspace v
 
 After changes reach `main`, Release Please opens or updates one release pull request (`chore: release <version>`). Before merging, ensure `crates/mare-plugin/preset/NEWS.md` has a matching `## <version>` section (checked by CI on the release PR), run `just presets-drift` locally (a networked developer check intentionally excluded from CI) to verify built-in provider seed models and `models_dev` IDs have not drifted from upstream catalogs, and review `CHANGELOG.md` and the version bump together.
 
-Three-platform release acceptance runs manually on the frozen release candidate via `.github/workflows/release-candidate.yml` (`Release Candidate`, `workflow_dispatch` only; there is no scheduled nightly run):
+A daily platform sweep (`.github/workflows/sweep.yml`, `Platform sweep`) runs the full workspace suite on macOS and Windows (four shards each, with doctests and the Windows sandbox checks on shard 1) at `18:37 UTC`, skipping when `main` has not moved since the last successful scheduled run. It is not a merge gate and is not checked by `check_release_gate.py`. GitHub notifies the cron's last editor on failure (and disables scheduled workflows after 60 days without repository activity). Triage a red sweep by bisecting between the last green sweep and the failing commit before the next release candidate, and file issues for real failures rather than ignoring tests.
+
+Three-platform release acceptance runs manually on the frozen release candidate via `.github/workflows/release-candidate.yml` (`Release Candidate`, `workflow_dispatch` only):
 
 1. Trigger `release-candidate.yml` with the release PR number (`pr`) and its expected full 40-character commit SHA (`sha`) (or, for a release without a release PR, an explicitly chosen frozen `main` SHA).
 2. Record the `Release Candidate` run link on the release PR.
 3. Re-run rules: a failed platform job may be re-run in place for the same candidate SHA (concurrency group `rc-<sha>`, no cancellation); any new commit or changed tree requires a fresh three-platform run.
 4. Before merging the release PR, briefly freeze `main` and confirm all three platforms passed (`PASS`), the PR head SHA still equals the RC SHA, and `git merge-base --is-ancestor <frozen-main-tip> <rc-sha>` succeeds (the RC head already contains the frozen `main` tip, so the resulting merge tree matches the RC-validated tree), then merge so Release Please creates the `v*` tag (`force-tag-creation: true`) and draft GitHub Release using `GH_PAT`. If either check fails, update the release PR (rebase or let Release Please rebuild it) and re-run the three-platform RC against the new head before merging. If `main` cannot be frozen, stop and do not merge: merging immediately tags and triggers `release.yaml`, so running RC on an unfrozen PR head cannot guarantee the merged tree matches. (Decoupling tag creation from the release PR merge so RC can run directly on the merged `main` commit before tagging requires a separate Release Please config/workflow change.)
-5. For local reproduction on one platform, run `just accept --release` (which records clean checkout status, full commit/tree SHA, platform, and tool versions); a local-only pass never stands in for the other two platforms.
+5. For local reproduction on one platform, run `just accept --release` (which records clean checkout status, full commit/tree SHA, platform, and tool versions); a local-only pass never stands in for the other two platforms. On Linux and macOS, release acceptance also runs `plugins suite` (`scripts/plugins-suite.sh`) against the newest semver tag of `mare-plugins` (`n/a` on Windows).
 6. Run the manual pre-release exploratory check against the frozen candidate (`python3 scripts/prerelease_explore.py`, following `docs/prerelease-exploratory-checklist.md`) and record its findings. This is a manual release-candidate step, not a CI gate.
+
+For a deliberate public Lua API break, the plugin manager still installs the newest semver tag regardless of `requires`: the `mare-plugins` tag that unblocks the new core must also keep working on the previous core by feature-detecting the new public API (`if mare.x.new_fn then ... else ... end`) and must not raise `requires` above the previous core. `mare-plugins` CI checks that tag against `.mare-version` (previous core) while release acceptance checks it against the new core; raise `requires` only in a later `mare-plugins` release once the new core has shipped.
 
 The tag-triggered `release.yaml` workflow does not re-run acceptance: it validates the version, blocks on the same-commit `ci.yml` gate (`event=push`, `branch=main`) with all required jobs, then builds, signs, uploads assets, and publishes the release. A missing tag or GitHub Release for the manifest version is an operational metadata mismatch to reconcile.

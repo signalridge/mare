@@ -219,7 +219,7 @@ return {
 				data = object({ width = integer, height = integer }, nil, true),
 			},
 			["resume"] = {
-				doc = "Interactive UI resumed after suspend.",
+				doc = "The terminal came back (after suspend, or a detachable session was attached again).",
 				mode = "emit",
 				expose = "lua",
 			},
@@ -1131,6 +1131,13 @@ return {
 				params = object({ on = boolean }, { "on" }),
 				order = { "on" },
 				result = object({}),
+			},
+			detachable = {
+				doc = "Return the name `mare bg attach` uses for this session in a detachable worker, or nil.",
+				optional = true,
+				params = object({}),
+				order = {},
+				result = { type = { "string", "null" } },
 			},
 			render_text = {
 				doc = "Render a `mare.Node` into plain text wrapped to optional column `width`.",

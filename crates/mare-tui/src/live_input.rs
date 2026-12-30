@@ -183,6 +183,10 @@ impl LiveDecoder {
         if buf.starts_with(b"\x1b_") {
             return;
         }
+        if buf.starts_with(b"\x1bP") {
+            out.push(Event::Reply(buf));
+            return;
+        }
         self.parser.parse(&buf, false);
         self.drain_parser(None, out);
     }
@@ -520,6 +524,8 @@ impl LiveDecoder {
                         && let Some(key) = crate::term_input::decode_xterm_modify_other_keys(&seq)
                     {
                         out.push(Event::Key(key));
+                    } else if b == b'c' && seq.starts_with(b"\x1b[?") {
+                        out.push(Event::Reply(seq));
                     } else {
                         let base_key = (b == b'u').then(|| extract_csi_u_base_layout_key(&seq)).flatten();
                         let seq_more = if base_key.is_some() { false } else { i < bytes.len() || more };

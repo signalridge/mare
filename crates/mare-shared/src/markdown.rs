@@ -13,13 +13,13 @@ pub struct Fence {
     pub closed: bool,
 }
 
+/// `mare-tui` finds math itself: the parser knows neither `\(…\)` nor when dollars are text.
 pub fn options() -> Options {
     Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_GFM
         | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_MATH
 }
 
 /// Whether Markdown contains a rendered image (code text containing image syntax is ignored).

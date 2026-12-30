@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::common::*;
 
+mod report;
 mod usage;
 mod usage_agent_attempts;
 mod usage_descendants;
@@ -1561,7 +1562,7 @@ async fn a_command_completes_its_own_arguments() {
 
 /// commands domain: `running` lets a command run
 /// only during a turn, `tui` only in the terminal UI — refused with the reason otherwise — and
-/// `/compact` declares `idle` instead of refusing a busy agent in its own body.
+/// `/init` declares `idle` while `/compact` stays available to queue during a turn.
 #[tokio::test]
 async fn running_and_tui_availability_are_declared_not_hand_written() {
     local(async {
@@ -1595,9 +1596,12 @@ async fn running_and_tui_availability_are_declared_not_hand_written() {
         })
         .await;
         exec(&h, r#"CM:run("/during")"#).await;
+        let busy_init: String =
+            eval(&h, r#"local ok, r = pcall(CM.run, CM, "/init") assert(not ok) return tostring(r.message)"#).await;
+        assert!(busy_init.contains("/init isn't available while a turn is running"), "{busy_init}");
         let busy_compact: String =
-            eval(&h, r#"local ok, r = pcall(CM.run, CM, "/compact") assert(not ok) return tostring(r.message)"#).await;
-        assert!(busy_compact.contains("/compact isn't available while a turn is running"), "{busy_compact}");
+            eval(&h, r#"local r = CM:run("/compact") return r and r.result and r.result.status or """#).await;
+        assert_eq!(busy_compact, "queued", "/compact queues during a turn instead of refusing");
         assert_eq!(eval::<String>(&h, "return table.concat(GOT, ',')").await, "during");
         h.shutdown().await;
     })
@@ -1868,17 +1872,26 @@ async fn alias_completion_hints_status_exemption_and_doctor_redaction() {
         assert_eq!(resume["style"], "MareDim", "{resume}");
         assert!(resume["detail"].as_str().unwrap_or("").contains("(unavailable here)"), "{resume}");
 
-        // `/compact` while busy shows `(after this turn)`.
+        // `/init` while busy shows `(after this turn)`; `/compact` stays available to queue.
         exec(&h, r#"A.activity = function() return { version = 1, busy = true, queued = 0, turn_cancelled = false } end"#).await;
         let busy_menu_raw: String = eval(
+            &h,
+            r#"return mare.json.encode(mare.ui.completion.collect({ token = "/in", start = 0, line_index = 0, force = true }))"#,
+        )
+        .await;
+        let busy_menu: Value = serde_json::from_str(&busy_menu_raw).unwrap();
+        let init = busy_menu.as_array().unwrap().iter().find(|i| i["label"] == "/init").expect("/init item");
+        assert_eq!(init["style"], "MareDim", "{init}");
+        assert!(init["detail"].as_str().unwrap_or("").contains("(after this turn)"), "{init}");
+        let compact_menu_raw: String = eval(
             &h,
             r#"return mare.json.encode(mare.ui.completion.collect({ token = "/com", start = 0, line_index = 0, force = true }))"#,
         )
         .await;
-        let busy_menu: Value = serde_json::from_str(&busy_menu_raw).unwrap();
-        let compact = busy_menu.as_array().unwrap().iter().find(|i| i["label"] == "/compact").expect("/compact item");
-        assert_eq!(compact["style"], "MareDim", "{compact}");
-        assert!(compact["detail"].as_str().unwrap_or("").contains("(after this turn)"), "{compact}");
+        let compact_menu: Value = serde_json::from_str(&compact_menu_raw).unwrap();
+        let compact = compact_menu.as_array().unwrap().iter().find(|i| i["label"] == "/compact").expect("/compact item");
+        assert_eq!(compact["style"], "MareAccent", "{compact}");
+        assert_eq!(compact["hint"], "[focus|--cancel]", "{compact}");
 
         // /doctor redacts config_warnings and suppresses stdout print in non-print/non-tui mode.
         let doctor_ok: bool = eval(

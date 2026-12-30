@@ -61,6 +61,7 @@ const INFO_AND_PICKER_COMMANDS: &[&str] = &[
     "/fast",
     "/doctor",
     "/theme",
+    "/language",
     "/terminal-setup",
     "/memory",
     "/hotkeys",
@@ -68,6 +69,7 @@ const INFO_AND_PICKER_COMMANDS: &[&str] = &[
     "/logout",
     "/add-dir",
     "/debug",
+    "/report",
     "/context",
     "/plugins",
     "/news",
@@ -298,6 +300,7 @@ fn command_settled(cmd: &str, state: SessionState, snap: &CommandSnapshot, t: &m
         "/commands" => Some("Commands"),
         "/doctor" => Some("Doctor"),
         "/theme" => Some("Theme"),
+        "/language" => Some("Language"),
         "/terminal-setup" => Some("Terminal setup"),
         "/hotkeys" => Some("Key bindings"),
         "/login" => Some("Log in"),
@@ -354,13 +357,14 @@ fn command_settled(cmd: &str, state: SessionState, snap: &CommandSnapshot, t: &m
         }
         "/compact" => {
             if state == SessionState::MidStream {
-                busy_refused
+                t.screen().contains("/compact") && t.screen().contains("queued · /compact --cancel")
             } else {
                 t.history().matches("Compacted").count() > snap.compacted_count
                     || has_notice_matching("Compaction skipped: nothing to compact")
             }
         }
         "/export" => has_notice_matching("Exported to") || has_notice_matching("Nothing to export"),
+        "/report" => has_notice_matching("Report saved to"),
         "/clone" => {
             if state == SessionState::MidStream {
                 busy_refused

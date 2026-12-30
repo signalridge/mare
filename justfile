@@ -70,6 +70,11 @@ vendor-check:
 cordis-suite *args:
     scripts/cordis-suite.sh {{args}}
 
+# needs a mare-plugins checkout ($MARE_PLUGINS_REPO or ../mare-plugins), so it is not part of `test`
+# mare-plugins specs, API rules and strict LuaLS typecheck against this tree's mare binary and types
+plugins-suite *args:
+    scripts/plugins-suite.sh {{args}}
+
 # unused dependencies (cargo install cargo-shear)
 shear:
     cargo shear

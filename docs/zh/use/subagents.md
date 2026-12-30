@@ -19,7 +19,7 @@
 
 默认情况下，`subagent` 在后台启动子代理。结束后，mare 会向父会话投递一行完成摘要（`[subagent <id> finished: <status>...]`），仅在有输出正文或错误信息时附带 `<subagent-output agent="…">` 标签块。把 `wait = true` 传入就会同步等它跑完。`subagent_resume` 的行为相同。
 
-后台子代理属于启动它的 mare 进程。如果该进程在子代理完成前退出或崩溃，恢复父会话时未完成的子代理会被标为 `interrupted`：`subagent_list` 和 `subagent_wait` 可查到该状态，父会话会收到一条带子代理标识及其对话记录位置的通知，以便重新发起任务。
+后台子代理属于启动它的 mare 进程。关闭终端也会结束该进程，除非会话是[可分离的](background.md)。如果该进程在子代理完成前退出或崩溃，恢复父会话时未完成的子代理会被标为 `interrupted`：`subagent_list` 和 `subagent_wait` 可查到该状态，父会话会收到一条带子代理标识及其对话记录位置的通知，以便重新发起任务。
 
 子代理结束时，它的花费会计入父会话的费用，参见[子代理的花费](usage-and-compaction.md#子代理的花费)。
 
@@ -70,7 +70,7 @@ skills: [docs-style]
 - 给出列表时，其中的技能列在正文之后。不允许模型自行加载的技能仍然隐藏，未安装的名称会记入日志并跳过。
 - `skills: []` 表示不提供任何技能。
 
-调用 `ctx.subagent:start` 时可以传入 `skills`，为单个子代理替换类型中的列表。之后恢复的子代理保留启动时的列表。该字段只对子代理生效，不影响用 `--agent` 启动的会话。它只过滤列表，不是访问边界：能读取文件的代理仍可打开任何技能的文件。
+调用 `ctx.subagent:start` 时可以传入 `skills`，为单个子代理替换类型中的列表。之后恢复的子代理保留启动时的列表。用 `--agent` 启动的会话也会将该类型的 `skills` 选择应用到根提示词，且 `mare doctor` 会对未出现在已加载技能中的类型技能名发出警告。它只过滤列表，不是访问边界：能读取文件的代理仍可打开任何技能的文件。
 
 > `tools` 仅过滤工具名称，自定义子代理继承父会话的权限上限。要强制只读边界，省略 `bash` 等写入工具或使用 `mare --permission read-only --agent security-auditor`（内置 `explore`、`plan` 和 `/review` 均显式设置 `permission = "read-only"`）。
 

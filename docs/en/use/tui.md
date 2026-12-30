@@ -63,7 +63,7 @@ The bindings below are the defaults. Press `?` on an empty input, or run `/hotke
 | `Ctrl+V` | Paste an image from the clipboard. On Windows the key is `Alt+V`. |
 | `Ctrl+B` | Move the agent's running `bash` tool command to the background (does not apply to user `!cmd` shell-mode commands, which are cancelled with `Esc`); with nothing running, cursor left. |
 | `Ctrl+L` | Redraw the screen. |
-| `Ctrl+Z` | Suspend mare (`fg` resumes it). Not available on Windows. |
+| `Ctrl+Z` | Suspend mare (`fg` resumes it). In a [detachable session](background.md), the default binding runs `detach`, which releases the terminal and keeps running. Not available on Windows. |
 | `Alt+S` | Select mode: drag with the mouse to select text in the live area; releasing copies. |
 | `?` | List all key bindings (on an empty input). |
 
@@ -80,7 +80,7 @@ Type `/` at the start of the input to open the command list, then pick with the 
 | Context | `/init`, `/memory`, `/context`, `/add-dir` |
 | Safety | `/permission` (`/permissions`), `/yolo`, `/approval` |
 | Inspect | `/status`, `/usage`, `/diff`, `/jobs`, `/mcp`, `/doctor`, `/config`, `/debug` |
-| Interface | `/theme`, `/statusline`, `/hotkeys`, `/terminal-setup`, `/show-reasoning`, `/notifications` |
+| Interface | `/theme`, `/language`, `/statusline`, `/hotkeys`, `/terminal-setup`, `/show-reasoning`, `/notifications` |
 | Other | `/btw`, `/reload`, `/plugins`, `/exit` (`/quit`) |
 
 The command list depends on which plugins are enabled, so use `/help` for the authoritative list in your install. The full reference is in [Slash commands](../reference/slash-commands.md).
@@ -147,8 +147,9 @@ You can keep typing while the agent works.
 | --- | --- |
 | `PageUp` / `PageDown`, `Shift+PageUp` / `Shift+PageDown` | Scroll the conversation a page. |
 | `Ctrl+Home` / `Ctrl+End`, `Alt+<` / `Alt+>` | Top / bottom. |
+| `Ctrl+Up` / `Ctrl+Down`, `Ctrl+Shift+Up` / `Ctrl+Shift+Down` | Jump to the previous / next prompt. |
 
-Code lines wider than the window wrap onto the next row instead of being cut. The mouse wheel scrolls the conversation. Drag with the left button to select text; releasing copies it to the clipboard (through OSC 52 over SSH). A line the screen wraps is copied as one line. Dragging onto the conversation's top or bottom row scrolls it, and the wheel scrolls it while you hold the button, so a selection can span more than one screen. While you are scrolled up, new output does not move the view, and a pill on the bottom row (`↓ Back to bottom`, or `↓ New output` once something new arrived) shows that you are not following it; click it or press `Ctrl+End` to jump back to the bottom.
+Code lines wider than the window wrap onto the next row instead of being cut. The last column is reserved for a scrollbar thumb whenever the conversation is taller than the viewport; drag the thumb, or press anywhere on the track to centre it there. The mouse wheel scrolls the conversation. Drag with the left button to select text; releasing copies it to the clipboard (through OSC 52 over SSH). A line the screen wraps is copied as one line. Dragging onto the conversation's top or bottom row scrolls it, and the wheel scrolls it while you hold the button, so a selection can span more than one screen. While you are scrolled up, new output does not move the view, and a pill on the bottom row (`↓ Back to bottom`, or `↓ New output` once something new arrived) shows that you are not following it; click it or press `Ctrl+End` to jump back to the bottom.
 
 Click the first row of a tool call or a thinking block to open just that block, and click it again to close it; the row you clicked stays where it is. A block keeps your choice until the next `Ctrl+O`, which sets every block again. The other rows of a block do not react to clicks, so selecting text never opens or closes one. Inline mode has no per-block choice.
 
@@ -175,6 +176,7 @@ Finished output goes to the terminal's scrollback, so you scroll, search and cop
 | `j` / `Down`, `k` / `Up` | Scroll a line. |
 | `Space`, `f`, `PageDown`; `b`, `PageUp` | Scroll a page. |
 | `g` / `Home`, `G` / `End` | Top / bottom. |
+| `←` / `h` / `Ctrl+Up`, `→` / `l` / `Ctrl+Down` | Previous / next prompt. |
 | `/`, `n`, `N` | Search, next match, previous match. |
 | `y` | Copy the message at the reading position. |
 | `q`, `Ctrl+T` | Close. |
@@ -184,7 +186,7 @@ Finished output goes to the terminal's scrollback, so you scroll, search and cop
 
 ## Math
 
-`$…$` and `$$…$$` in an answer are drawn as Unicode: `$\alpha^2 + \frac{a}{b}$` shows as α² + a/b, and `$$…$$` gets an indented row of its own. Greek letters, operators, arrows, superscripts and subscripts, `\frac`, `\sqrt`, `\mathbb`, `\mathcal`, `\mathbf`, `\text` and `\left`/`\right` are supported. An expression with anything else, or longer than 4096 bytes, shows its source as code. Dollar signs that are not math, such as `$5$`, `$PATH$` or `$x$y`, stay as written.
+TeX between `$…$` or `\(…\)` in an answer is drawn as Unicode: `$\alpha^2 + \frac{a}{b}$` shows as α² + a/b. Display math, `$$…$$` or `\[…\]`, gets an indented row of its own; it must stand alone on its lines and hold no blank line. Greek letters, operators, arrows, superscripts and subscripts, `\frac`, `\sqrt`, `\mathbb`, `\mathcal`, `\mathbf`, `\text` and `\left`/`\right` are supported. An expression with anything else, or longer than 4096 bytes, shows its source as code. Dollar signs that are not math, such as `$5$`, `$PATH$`, `$x$y` or a `$$` inside a sentence, stay as written.
 
 `/copy` and `y` in the transcript view copy the TeX source; a mouse selection copies what is on screen. Turn this off with `markdown = { math = false }` in [`mare.setup`](../configure/ui.md#other-appearance-options).
 

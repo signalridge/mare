@@ -606,6 +606,7 @@ Context compaction completed (succeeded, cancelled, failed, or stalled).
 | `error` | `{ code: string, data?: any, message: string }` |  |  |
 | `message` | `string \| null` |  |  |
 | `offloaded_count` | `integer \| null` |  |  |
+| `precomputed` | `boolean \| null` |  | The summary was written in the background before compaction was due. |
 | `pruned_count` | `integer \| null` |  |  |
 | `reason` | `string` | yes |  |
 | `stalled` | `boolean \| null` |  |  |
@@ -628,9 +629,31 @@ Context compaction completed (succeeded, cancelled, failed, or stalled).
 }
 ```
 
+### `compact/queued`
+
+A manual compaction was queued for the next step boundary or turn end, replaced, or dropped/started. `queued = false` ends the wait for the queue: if the request runs it emits `compact/started` and then `compact/completed` (except on a session error/close, which skips `compact/completed`); if no `compact/started` follows, it was withdrawn or did not run (e.g. `/compact --cancel`, `agent.cancel`, Lua `compact.cancel`, interrupt, session switch, `compact/before` veto, missing model budget, or unmappable prepared request).
+
+| Mode | Delivery | Ignorable | Retain | On error |
+|---|---|---|---|---|
+| `emit` | `required` | no | no | `continue` |
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `focus` | `string` |  |  |
+| `queued` | `boolean` | yes |  |
+
+**Example**
+
+```json
+{
+  "focus": "keep migration ids",
+  "queued": true
+}
+```
+
 ### `compact/stage`
 
-Best-effort compaction pipeline stage diagnostic.
+Best-effort compaction pipeline stage diagnostic. `stage` is a name from the `stages` option, or `precomputed`: swapping in the summary written in the background, before the configured stages.
 
 | Mode | Delivery | Ignorable | Retain | On error |
 |---|---|---|---|---|
@@ -706,6 +729,34 @@ Background job state changed.
     "started_at_ms": 1700000000000,
     "status": "running"
   }
+}
+```
+
+## locale
+
+### `locale/changed`
+
+The active interface language changed.
+
+| Mode | Delivery | Ignorable | Retain | On error |
+|---|---|---|---|---|
+| `emit` | `required` | no | yes | `continue` |
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `chain` | `string[]` | yes |  |
+| `label` | `string` | yes |  |
+| `locale` | `string` | yes |  |
+
+**Example**
+
+```json
+{
+  "chain": [
+    "ja"
+  ],
+  "label": "日本語",
+  "locale": "ja"
 }
 ```
 

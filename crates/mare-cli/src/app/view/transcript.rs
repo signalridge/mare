@@ -84,10 +84,26 @@ impl TranscriptLines {
         out.extend_from_slice(&self.ranges[start..]);
         out
     }
+    fn jump_prompt(&self, blocks: &[Block], cur: usize, max_top: usize, back: bool) -> usize {
+        let is_prompt = |idx: usize, len: usize| len > 0 && blocks.get(idx).is_some_and(|b| b.kind == "user");
+        if back {
+            let rev = self.ranges.iter().rev().chain(self.cached_ranges.iter().flat_map(|r| r.iter().rev()));
+            rev.copied()
+                .find(|&(idx, start, len)| start < cur && is_prompt(idx, len))
+                .map(|(_, start, _)| start.min(max_top))
+                .unwrap_or(cur)
+        } else {
+            let fwd = self.cached_ranges.iter().flat_map(|r| r.iter()).chain(self.ranges.iter());
+            fwd.copied()
+                .find(|&(idx, start, len)| start > cur && is_prompt(idx, len))
+                .map(|(_, start, _)| start.min(max_top))
+                .unwrap_or(max_top)
+        }
+    }
 }
 
 /// The transcript layer's core actions (default keys in preset/keymap.lua).
-const VIEW_ACTIONS: [&str; 12] = [
+const VIEW_ACTIONS: [&str; 14] = [
     "view.close",
     "view.back",
     "view.up",
@@ -100,6 +116,8 @@ const VIEW_ACTIONS: [&str; 12] = [
     "view.copy",
     "view.next_match",
     "view.prev_match",
+    "view.prev_prompt",
+    "view.next_prompt",
 ];
 
 #[derive(Default)]

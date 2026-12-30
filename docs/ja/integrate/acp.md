@@ -34,6 +34,7 @@ ACP クライアントはエージェントをサブプロセスとして起動�
 | `--strict-config` | 設定に警告がある場合は起動を拒否します。 |
 | `--trust`、`--no-trust` | 今回の実行に限りプロジェクトの信頼判断を上書きします (保存しません)。 |
 | `--approve-mcps` | 確認なしでプロジェクトおよび `$MARE_MCP_CONFIG` の MCP サーバーを承認します。 |
+| `--login` | ターミナルでプロバイダーのログインフローを実行して終了します (ACP クライアントのターミナルログイン用)。 |
 | `--clean` | ユーザー設定とプロジェクト設定、ユーザープラグイン、パッケージを使いません。 |
 | `--startuptime <FILE>` | 起動時間の計測結果をファイルに書き出します。 |
 | `-C`、`--cwd <CWD>` | 既定の作業ディレクトリ。 |
@@ -53,7 +54,7 @@ ACP クライアントはエージェントをサブプロセスとして起動�
 | メッセージ | 種類 | 動作 |
 |---|---|---|
 | `initialize` | リクエスト | クライアントの要求バージョンとサーバーの `ProtocolVersion::LATEST` のうち低い方を返し、HTTP MCP、画像と埋め込みコンテキストのプロンプト、`loadSession`、セッションの一覧・再開・終了・削除・フォークを宣言します。 |
-| `authenticate` | リクエスト | サーバーは認証を要求せず、空の成功応答を返します。 |
+| `authenticate` | リクエスト | クライアントがターミナル認証を宣言すると、`initialize` はターミナルログイン方式 (`mare-login`) を返します。`authenticate` 自体は常に空の成功応答を返します。 |
 | `session/new` | リクエスト | クライアントが送った `cwd` で新しい mare セッションを開始し、その ID を返します。 |
 | `session/load` | リクエスト | 保存済みの非アクティブなセッションを元の `cwd` で再開し、応答前に `session/update` で履歴を再生します（現在のブランチを、コンパクションより前の会話も含めて再生します）。 |
 | `session/resume` | リクエスト | 保存済みの非アクティブなセッションを元の `cwd` で再開します。 |
@@ -80,6 +81,20 @@ ACP クライアントはエージェントをサブプロセスとして起動�
 
 TUI と同じく、切り替えるとそのセッションで与えた承認は消えます。すでに現在のモードを選んだ場合は何も変わりません。モードはセッションとともに保存されます。`/permission` と `/yolo` は ACP では使えません。
 
+### エディターからログインする
+
+クライアントが `clientCapabilities.auth.terminal` を宣言すると、`initialize` は `args: ["--login"]` のターミナル認証方式 (`mare-login`) を 1 つ返します。代わりに旧形式の `_meta["terminal-auth"]: true` を送った場合は、実行中の `mare` バイナリと `args: ["login"]` (および設定されていれば `env` に `MARE_HOME`) を指す `_meta["terminal-auth"]` も付けます。どちらも宣言しない場合、`authMethods` は空になりますが、`-32000` エラーには実行するコマンドが含まれます。
+
+`mare acp --login` は `mare login` と同じログインフローを実行し、`mare login` の終了コードで終了します (stdout に ACP を出力することはありません)。既定モデルのプロバイダーがログイン対応ならそれを選び、そうでなければターミナルでピッカーを開きます。TTY がなく既定モデルもない場合は `2` で終了します。OAuth やデバイスコード対応のプロバイダーでは、ログイン完了時に `0` で終了します。
+
+API キーのみを受け付けるプロバイダーでは、`mare login` はターミナルから入力されたキーを読み取りません。`-32000` のエラー文と `mare acp --login` (既定モデルがそのプロバイダーならピッカーを出さず `2` で終了) のどちらも、次の正確なコマンドを表示します。
+
+```sh
+printenv <VAR> | mare login <provider> --with-api-key
+```
+
+シェルでこのコマンドを実行するとキーが `auth.json` に保存され、実行中のエージェントサーバーは再起動なしで次の確認時に読み込みます。代わりに環境変数 `<VAR>` を設定する場合は、サーバーの環境が起動時に固定されているため、エージェントサーバーを再起動する必要があります。
+
 ### プロンプト
 
 プロンプトでは、テキストブロック、埋め込みテキストリソース（空でない URI を保持）、リソースリンク、画像を元の順序で受け付けます。MIME タイプが `image/png`・`image/jpeg`・`image/gif`・`image/webp` の埋め込みバイナリ blob は画像として扱われ、音声とその他の埋め込みバイナリリソースは拒否されます。リソースリンクはテキストとして表され、隣接するテキストは空行で連結されます。
@@ -96,7 +111,7 @@ TUI と同じく、切り替えるとそのセッションで与えた承認は�
 | `max_turn_requests` | `agent.max_turns` に達した。 |
 | `refusal` | プロバイダーが応答を拒否またはフィルターした。 |
 
-プロバイダーのエラーと永続化の失敗は、成功した `end_turn` ではなく、JSON-RPC の内部エラーとして返されます。未知のセッション ID は JSON-RPC エラー `-32002`（Resource not found）になります。すでにこのサーバーでアクティブなセッション、または別の mare プロセスにロックされているセッションに対して `session/load`、`session/resume`、または `session/delete` を呼び出すと、JSON-RPC エラー `-32602`（`Invalid params`）とともに構造化された `error.data`（`{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`）が返されます。
+プロバイダーのエラーと永続化の失敗は、成功した `end_turn` ではなく、JSON-RPC の内部エラーとして返されます。例外はプロバイダーの認証情報がないか拒否された場合で、理由を `error.data` に入れた `-32000`（Authentication required）が返されます。`session/prompt` のほか、セッションのモデルに認証情報がない場合、またはモデルが設定されておらずどのプロバイダーにもログインしていない場合は、`session/new`、`session/load`、`session/resume`、`session/fork` もこのエラーを返します。未知のセッション ID は JSON-RPC エラー `-32002`（Resource not found）になります。すでにこのサーバーでアクティブなセッション、または別の mare プロセスにロックされているセッションに対して `session/load`、`session/resume`、または `session/delete` を呼び出すと、JSON-RPC エラー `-32602`（`Invalid params`）とともに構造化された `error.data`（`{ "code": "session_busy", "reason": "already_loaded" | "locked", "busy": true, "sessionId": "<id>", "message": "<detail>" }`）が返されます。
 
 ### ストリーミング更新
 
@@ -120,6 +135,5 @@ TUI と同じく、切り替えるとそのセッションで与えた承認は�
 - **追加ディレクトリの検証。** `session/new` は `additionalDirectories`（`cwd` 外の実在する物理ディレクトリ、再開時に再検証）を受け付けます。`session/load` と `session/resume` は再検証を通った記録済みの `additionalDirectories` を受け付け、未記録または無効なディレクトリには `Invalid params` を返します。
 - **音声や任意のバイナリプロンプトは使えません。** 音声ブロックと画像以外の埋め込みバイナリリソースは拒否されます（`image/png`・`image/jpeg`・`image/gif`・`image/webp` の blob は画像として受け付けます）。
 - **クライアントのファイル操作やターミナルのメソッドはありません。** mare は自分でファイルを読み書きし、コマンドを実行します。エディターの `fs/*` や `terminal/*` メソッドは呼び出しません。
-- **認証は不要です。** `initialize` は認証方式を返さず、`authenticate` は空の成功応答を返します。
 
 承認、ホストツール、完全なセッション API を備えたプログラムからの制御には、[RPC](rpc.md) インターフェースを使ってください。

@@ -301,6 +301,18 @@ jobs:
           fi
           echo "CORDIS_LUA_REPO=$dest" >> "$GITHUB_ENV"
 
+      - name: Checkout mare-plugins for plugins suite
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dest="${{ runner.temp }}/mare-plugins"
+          rm -rf "$dest"
+          git init "$dest"
+          git -C "$dest" remote add origin "https://github.com/signalridge/mare-plugins.git"
+          git -C "$dest" fetch --depth 1 origin 'refs/tags/*:refs/tags/*'
+          echo "MARE_PLUGINS_REPO=$dest" >> "$GITHUB_ENV"
+
       - name: Provision private tmpfs root (Linux)
         if: runner.os == 'Linux'
         shell: bash

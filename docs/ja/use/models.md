@@ -15,18 +15,22 @@
 | `deepseek` | `provider-openai-compat` | API キー | `DEEPSEEK_API_KEY` |
 | `kimi` | `provider-openai-compat` | Moonshot API キー | `MOONSHOT_API_KEY` |
 | `kimi-cn` | `provider-openai-compat` | Moonshot 中国リージョン API キー | `MOONSHOT_API_KEY` |
-| `kimi-code` | `provider-openai-compat` | Kimi Code API キー | `KIMI_API_KEY` |
-| `kimi-code-global` | `provider-openai-compat` | Kimi Code グローバル API キー | `KIMI_API_KEY` |
+| `kimi-code` | `provider-openai-compat` | Kimi Code API キー (コーディングプラン) | `KIMI_API_KEY` |
+| `kimi-code-global` | `provider-openai-compat` | Kimi Code グローバル API キー (コーディングプラン) | `KIMI_API_KEY` |
 | `minimax` | `provider-openai-compat` | MiniMax API キー | `MINIMAX_API_KEY` |
 | `minimax-cn` | `provider-openai-compat` | MiniMax 中国リージョン API キー | `MINIMAX_API_KEY` |
 | `zai` | `provider-openai-compat` | Z.ai API キー | `ZAI_API_KEY` |
 | `zhipu-cn` | `provider-openai-compat` | Zhipu GLM 中国リージョン API キー | `ZHIPU_API_KEY` |
+| `zai-coding-plan` | `provider-openai-compat` | Z.ai Coding Plan API キー | `ZAI_API_KEY` |
+| `zhipuai-coding-plan` | `provider-openai-compat` | Zhipu GLM Coding Plan 中国リージョン API キー | `ZHIPU_API_KEY` |
 | `xai` | `provider-openai-compat` | xAI API キー | `XAI_API_KEY` |
 | `openrouter` | `provider-openai-compat` | API キー | `OPENROUTER_API_KEY` |
 | `ollama` | `provider-openai-compat` | なし (`http://localhost:11434/v1`) | |
 | `lmstudio` | `provider-openai-compat` | なし (`http://localhost:1234/v1`) | |
 
 `provider-faux` は、テストやオフラインのデモ向けのスクリプト化されたプロバイダーです。実際の作業には向きません。
+
+コーディングプランのプリセット (`kimi-code`、`kimi-code-global`、`zai-coding-plan`、`zhipuai-coding-plan`) はサブスクリプション課金として扱われ、`/usage` ではトークン単価の代わりに `subscription, not billed` と表示されます。
 
 mare は次の順序でキーを探します。`init.lua` の `mare.provider` で設定した `api_key`、次に `mare login` が保存した認証情報 (`~/.config/mare/auth.json`、モード 0600)、最後にプロバイダーの環境変数です。
 
@@ -140,13 +144,30 @@ effort パラメーターのないモデルでは、その旨が報告され、�
 
 サブエージェントは、そのモデルが親の速度を提供していればその速度で、そうでなければ標準速度で動作します。親のモデルに選べる速度がない場合、サブエージェントは自身のモデルの既定の速度を使います。
 
-API キーを使う場合や、プロバイダーが一覧に載せていない速度を使う場合は、モデルのエントリーに速度を記述します。`id` が `service_tier` として送信されます。このエントリーはプロバイダーのモデル一覧にある速度を置き換えるため、Fast (`priority`) も含め、残したい速度をすべて記述してください。たとえば、時間がかかってもよい無人実行では次のようにします。
+OpenAI API キー使用時のみ (ChatGPT ログインや認証情報読み取り前には適用されません)、OpenAI の Flex 料金表にあるモデルとその日付付きスナップショットに対して Flex (`flex`、`cost_scale = 0.5`) が自動的に提供されます: `gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-5.6-sol`、`gpt-5.6-terra`、`gpt-5.6-luna`、`gpt-5.5`、`gpt-5.5-pro`、`gpt-5.4`、`gpt-5.4-pro`、`gpt-5.4-mini`、`gpt-5.2`、`gpt-5.1`。既定では選択されません。OpenAI は `gpt-6.2-astra`、`gpt-6.2-sol` および今後のモデルでは Flex を利用できないとしており、それ以外のモデルには `service_tiers` の手動設定が必要です。API キーモデルの Fast (`priority`) は、モデルのメタデータに記載されている場合にのみ提供されます。
+
+時間がかかってもよい無人実行で Flex を選ぶには:
 
 ```lua
 mare.setup {
   models = {
     ["openai/gpt-6.1-terra"] = {
-      service_tiers = { { id = "flex", name = "Flex" } },
+      params = { speed = "flex" },
+    },
+  },
+}
+```
+
+ほかのプロバイダーを使う場合や、プロバイダーが一覧に載せていない速度 (`priority` を含む) を追加する場合は、モデルのエントリーに速度を記述します。`id` が `service_tier` として送信され、省略可能な `cost_scale` が推定費用に掛けられます (`cost_scale > 1` の選択肢には `/model` と `/doctor` で `*` が付きます)。このエントリーはプロバイダーの速度を置き換えるため、Flex や Fast (`priority`) も含め、残したい速度をすべて記述してください:
+
+```lua
+mare.setup {
+  models = {
+    ["openai/gpt-6.1-terra"] = {
+      service_tiers = {
+        { id = "flex", name = "Flex", cost_scale = 0.5 },
+        { id = "priority", name = "Fast", cost_scale = 2 },
+      },
       params = { speed = "flex" },
     },
   },
@@ -243,7 +264,7 @@ mare -m lab/qwen3
 mare -m claude-proxy/claude-sonnet-5-6
 ```
 
-4 つのワイヤー共通の主なフィールド: 認証のないサーバー向けの `no_key = true`、モデル一覧取得 (`GET /models` や `GET /v1/models`) を無効化する `list_models = false`、`api_key`、`api_key_env`、`default_model`、`default_context`、`default_max_output`、`default_reasoning`、`key_prefixes`、`models_dev` (models.dev のプロバイダー ID、または補完を無効化する `false`)、`headers`、`query_params`、`retries`、`stream_idle_timeout_ms`、`connect_timeout_ms`、`drop_fields`、`transport`、`proxy`。`anthropic` (`anthropic-messages`) エンドポイントでは、プロバイダー単位の `auth` (`"x-api-key"` または `"bearer"`)、`replay_unsigned_reasoning`、`fine_grained_tool_streaming`、`reasoning_budgets`、`reasoning_display`、`supports_long_cache_retention`、および明示的に有効化する `tool_update = "addition_only"` (カスタムエンドポイントでは既定で無効) も利用できます。WebSocket (`transport = "websocket"`) を使う `responses` (`openai-responses`) エンドポイントでは、`incremental = true` にすると、前回のリクエストに追記するだけのリクエストは新しい項目だけを `previous_response_id` 付きで送ります (既定は無効。サーバー側の対応が必要で、HTTP では常に完全な入力を送ります)。`providers.openai` ではこのフィールドが `provider-openai` のオプション `incremental` より優先されます。このオプションが既定で有効になるのは `api.openai.com` と `chatgpt.com` だけです。`chat` (`openai-chat`) エンドポイントではさらに、`dialect` (`"deepseek"`、`"openrouter"`、`"kimi"`、`"cerebras"`、`"zai"`、`"together"`、`"qwen"` など)、`effort_param` (`"reasoning_effort"` または `"openrouter"`)、`reasoning_format`、`max_tokens_key` (`"max_tokens"` または `"max_completion_tokens"`、既定は `"max_tokens"`)、`cache_control_format`、`needs_reasoning_placeholder`、およびモデル単位の `structured_output` (`false` の場合は `output_schema` リクエストを `json_schema` から `{ type = "json_object" }` へフォールバックして調整履歴に記録) によりプロバイダー名に依存せずプロトコル固有の挙動を指定できます。より具体的なフィールドが `dialect` に優先し、その次にホストやモデル ID からの自動判定が適用されます。
+4 つのワイヤー共通の主なフィールド: 認証のないサーバー向けの `no_key = true`、サブスクリプション制コーディングプラン向けの `plan = true` (レスポンスに `subscription = true` を付け、`/usage`・ヘッドレス費用・`usage/changed` に `subscription, not billed` を表示)、モデル一覧取得 (`GET /models` や `GET /v1/models`) を無効化する `list_models = false`、`api_key`、`api_key_env`、`default_model`、`default_context`、`default_max_output`、`default_reasoning`、`key_prefixes`、`models_dev` (models.dev のプロバイダー ID、または補完を無効化する `false`)、`headers`、`query_params`、`retries`、`stream_idle_timeout_ms`、`connect_timeout_ms`、`drop_fields`、`transport`、`proxy`。`anthropic` (`anthropic-messages`) エンドポイントでは、プロバイダー単位の `auth` (`"x-api-key"` または `"bearer"`)、`replay_unsigned_reasoning`、`fine_grained_tool_streaming`、`reasoning_budgets`、`reasoning_display`、`supports_long_cache_retention`、および明示的に有効化する `tool_update = "addition_only"` (カスタムエンドポイントでは既定で無効) も利用できます。WebSocket (`transport = "websocket"`) を使う `responses` (`openai-responses`) エンドポイントでは、`incremental = true` にすると、前回のリクエストに追記するだけのリクエストは新しい項目だけを `previous_response_id` 付きで送ります (既定は無効。サーバー側の対応が必要で、HTTP では常に完全な入力を送ります)。`providers.openai` ではこのフィールドが `provider-openai` のオプション `incremental` より優先されます。このオプションが既定で有効になるのは `api.openai.com` と `chatgpt.com` だけです。`chat` (`openai-chat`) エンドポイントではさらに、`dialect` (`"deepseek"`、`"openrouter"`、`"kimi"`、`"cerebras"`、`"zai"`、`"together"`、`"qwen"` など)、`effort_param` (`"reasoning_effort"` または `"openrouter"`)、`reasoning_format`、`max_tokens_key` (`"max_tokens"` または `"max_completion_tokens"`、既定は `"max_tokens"`)、`cache_control_format`、`needs_reasoning_placeholder`、およびモデル単位の `structured_output` (`false` の場合は `output_schema` リクエストを `json_schema` から `{ type = "json_object" }` へフォールバックして調整履歴に記録) によりプロバイダー名に依存せずプロトコル固有の挙動を指定できます。より具体的なフィールドが `dialect` に優先し、その次にホストやモデル ID からの自動判定が適用されます。
 
 新しいプロバイダーでも組み込みプロバイダーへのオーバーレイでも、`mare.provider` の `headers` と `query_params` の各値は `api_key` と同じく環境変数やコマンドを指定でき、リクエストのたび (モデル一覧の取得を含む) に解決されます。大文字・数字・`_` だけからなり英字で始まる文字列 (`"MY_TENANT"` など) は環境変数名として読み取られ、その変数が未設定または空のときはそのヘッダーやパラメーターを送りません。`{ env = "NAME" }` は変数を明示的に読み取り、未設定のときは送りません。`{ cmd = { ... }, refresh_interval_ms = n }` はコマンドの出力の前後の空白を除いて送り、コマンドが失敗したか何も出力しなかったときは送りません。それ以外の文字列はそのまま送ります。
 

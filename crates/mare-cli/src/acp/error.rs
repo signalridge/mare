@@ -23,6 +23,9 @@ pub(super) enum AcpErr {
         reason: &'static str,
         message: String,
     },
+    /// Logging in to a model provider would fix the failure: ACP's `-32000` Authentication
+    /// required, with why and how in `data`.
+    AuthRequired(String),
     Internal(String),
     Scoped(Box<Self>, Vec<WireProjector>),
 }
@@ -56,6 +59,7 @@ impl AcpErr {
                     "message": message,
                 }))
             }
+            Self::AuthRequired(msg) => agent_client_protocol::Error::auth_required().data(msg),
             Self::Internal(msg) => agent_client_protocol::Error::internal_error().data(msg),
             Self::Scoped(error, projectors) => wire::project_error(error.into_rpc(), &projectors),
         }

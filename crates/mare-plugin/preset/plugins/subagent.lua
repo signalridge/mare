@@ -153,9 +153,9 @@ return {
 			end, "subagent watchers carry")
 		end
 		-- the optional agent service, read on each call
-		---@alias subagent.Services { agent?: mare.AgentService, session?: mare.SessionService, llm?: mare.LlmService, tasks?: mare.TasksService }
+		---@alias subagent.Services { agent?: mare.AgentService, session?: mare.SessionService, llm?: mare.LlmService, tasks?: mare.TasksService, context?: mare.ContextService }
 		---@type subagent.Services
-		local svc = lib.followers(ctx, { "agent", "session", "llm", "tasks" })
+		local svc = lib.followers(ctx, { "agent", "session", "llm", "tasks", "context" })
 		local recorder = require("subagent.records")(ctx, lib, svc, state)
 		local now_ms, record, transcript_paths = recorder.now_ms, recorder.record, recorder.transcript_paths
 		local current_session_owner, reset_session_state = recorder.current_session_owner, recorder.reset_session_state
@@ -413,14 +413,59 @@ return {
 				}
 			end, { output = "transaction", failure_policy = "defer" })
 		end)
+		ctx:on("kernel/doctor", function(checks)
+			if not (svc.context and svc.context.skills) then
+				return
+			end
+			discovery.ensure_discovered()
+			local installed = {}
+			for _, sk in ipairs(svc.context:skills()) do
+				if type(sk) == "table" and type(sk.name) == "string" then
+					installed[sk.name] = true
+				end
+			end
+			local missing = {}
+			for _, def in ipairs(types.list().data or {}) do
+				if type(def.skills) == "table" then
+					for _, name in ipairs(def.skills) do
+						if not installed[name] then
+							missing[#missing + 1] = def.name .. ": " .. name
+						end
+					end
+				end
+			end
+			if #missing > 0 then
+				checks[#checks + 1] = {
+					name = "subagent skills",
+					ok = false,
+					warn = true,
+					detail = "not in loaded skills: " .. table.concat(missing, ", "),
+				}
+			end
+		end)
 		if cli_name ~= nil then
 			local carry_key = "subagent.cli_type"
 			local kernel = ctx.kernel
 			local carried = mare.g[carry_key]
 			mare.g[carry_key] = nil
+			local cli_skills_dispose
+			local function release_cli_skills()
+				if cli_skills_dispose then
+					local dispose = cli_skills_dispose
+					cli_skills_dispose = nil
+					pcall(dispose)
+				end
+			end
+			local function apply_cli_skills(def)
+				release_cli_skills()
+				if def and def.skills ~= nil and svc.context and svc.context.select_skills then
+					cli_skills_dispose = svc.context:select_skills(def.skills)
+				end
+			end
 			if ctx.effect then
 				ctx:effect(function()
 					return function()
+						release_cli_skills()
 						if cli_owner then
 							mare.g[carry_key] = {
 								session_id = cli_owner.session_id,
@@ -444,10 +489,22 @@ return {
 					cli_owner, state.cli_error =
 						{ session_id = session.session_id, session_epoch = session.session_epoch }, carried.error
 					carried = nil
+					apply_cli_skills(types.get(cli_name))
 				end
 			end
 			ctx:on("session/changed", function(event)
 				restore_cli()
+				local session = svc.session and svc.session:info()
+				if
+					cli_owner
+					and (
+						not session
+						or session.session_id ~= cli_owner.session_id
+						or session.session_epoch ~= cli_owner.session_epoch
+					)
+				then
+					release_cli_skills()
+				end
 				if
 					carried
 					and event
@@ -481,6 +538,7 @@ return {
 				end)
 			end)
 			ctx:on("session/started", function(event)
+				release_cli_skills()
 				local session = svc.session and svc.session:info()
 				cli_owner = session and { session_id = session.session_id, session_epoch = session.session_epoch }
 					or nil
@@ -504,6 +562,7 @@ return {
 					if def.effort and not mare.args.effort then
 						svc.llm:set_effort(def.effort, { target = "session", save = false })
 					end
+					apply_cli_skills(def)
 				end)
 				state.cli_error = not ok and tostring(err) or nil
 			end)
@@ -514,20 +573,6 @@ return {
 				end
 				if reason then
 					lib.fail(state.cli_error and "invalid_arguments" or "subagent.unknown_type", reason)
-				end
-				-- a layered built-in role is added to the default prompt (this session is not
-				-- read-only); request/build reruns on an already-built request (model fallback),
-				-- so the role is added only once
-				local role = types.role(cli_name)
-				if role then
-					local base = type(req.system) == "string" and req.system or ""
-					if base == "" then
-						req.system = role
-					elseif base ~= role and not base:find("\n\n" .. role, 1, true) then
-						req.system = base .. "\n\n" .. role
-					end
-				elseif def.system ~= nil then
-					req.system = def.system
 				end
 				if def.tools ~= nil or #(def.disallowed_tools or {}) > 0 then
 					local allow, deny, filtered = {}, {}, {}
@@ -543,6 +588,27 @@ return {
 						end
 					end
 					req.tools = filtered
+				end
+				-- a layered built-in role is added to the default prompt (this session is not
+				-- read-only); request/build reruns on an already-built request (model fallback),
+				-- so the role is added only once
+				local role = types.role(cli_name)
+				if role then
+					local base = type(req.system) == "string" and req.system or ""
+					if base == "" then
+						req.system = role
+					elseif base ~= role and not base:find("\n\n" .. role, 1, true) then
+						req.system = base .. "\n\n" .. role
+					end
+				elseif def.system ~= nil and def.system ~= "" then
+					req.system = def.system
+					if def.skills ~= nil and #def.skills > 0 and svc.context and svc.context.skills_text then
+						local listing = svc.context:skills_text(req.model, req.tools)
+						if listing then
+							local gap = def.system:sub(-1) == "\n" and "\n" or "\n\n"
+							req.system = def.system .. gap .. listing
+						end
+					end
 				end
 				return next()
 			end)

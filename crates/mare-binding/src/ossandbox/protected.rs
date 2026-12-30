@@ -39,6 +39,7 @@ pub fn host_protected() -> Vec<HostPath> {
     vec![
         HostPath { path: host_token_dir(), shape: HostShape::Dir, on_gap: GapAction::Refuse },
         HostPath { path: mare_shared::paths::web_listeners_dir(), shape: HostShape::Dir, on_gap: GapAction::Refuse },
+        HostPath { path: mare_shared::paths::attach_dir(), shape: HostShape::Dir, on_gap: GapAction::Refuse },
     ]
 }
 
@@ -138,15 +139,16 @@ pub fn host_protect_available() -> bool {
     }
 }
 
-/// Producer-side gate: refuse creating or enabling the host runtime token when the active
-/// backend cannot hide it from sandboxed commands, unless `accepted_partial` is true.
+/// Producer-side gate: refuse creating a host-protected file (the runtime token, an attach
+/// socket) when the active backend cannot hide it from sandboxed commands, unless
+/// `accepted_partial` is true.
 pub fn producer_gate(accepted_partial: bool) -> Result<(), String> {
     if host_protect_available() || accepted_partial {
         return Ok(());
     }
     let b = backend();
     Err(format!(
-        "{SANDBOX_INSUFFICIENT}: {} cannot hide the remote token from sandboxed commands; install bubblewrap (Linux), \
+        "{SANDBOX_INSUFFICIENT}: {} cannot hide the remote token and attach sockets from sandboxed commands; install bubblewrap (Linux), \
          complete enhanced sandbox setup (Windows), or explicitly accept fs_host_protect \
          (note: full-access, disabled permissions, approved unconfined escalations, custom static tokens, \
          raw Seatbelt profiles, and pre-existing processes on partial backends are not protected)",

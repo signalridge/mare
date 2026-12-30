@@ -6,8 +6,8 @@ fn plain(src: &str, width: usize) -> String {
     rows.join("\n")
 }
 
-/// Codex `tui/src/markdown_render/math_tests.rs:15` (`unicode_math_inline_snapshot`) without its
-/// `\(…\)` cases, and with mare's shorter fractions and roots.
+/// Codex `tui/src/markdown_render/math_tests.rs:15` (`unicode_math_inline_snapshot`) with mare's
+/// shorter fractions and roots.
 #[test]
 fn inline_math_is_drawn_as_unicode() {
     for (src, expected) in [
@@ -18,7 +18,7 @@ fn inline_math_is_drawn_as_unicode() {
             "Percent: 3.8% and 100000 × 3.8% × 360/365 ≈ 3747.95.",
         ),
         (r"Unsupported: $\unknown{x_y}$ and $\frac{a}{b}^2$.", r"Unsupported:  \unknown{x_y}  and  \frac{a}{b}^2 ."),
-        (r"Angles: <$x$> and <$\unknown{x}$>.", r"Angles: <x> and < \unknown{x} >."),
+        (r"Angles: <$x$>, <\(\alpha\)>, and <$\unknown{x}$>.", r"Angles: <x>, <α>, and < \unknown{x} >."),
         (r"Code: `$\alpha$`; money: $5 and $10; shell: $HOME.", r"Code:  $\alpha$ ; money: $5 and $10; shell: $HOME."),
     ] {
         assert_eq!(plain(src, 80), expected);
@@ -34,8 +34,7 @@ fn inline_math_wraps_with_the_paragraph() {
     );
 }
 
-/// The `$` rows of Codex `math_tests.rs:91` (`unicode_math_preserves_markdown_contexts`), then
-/// mare's own.
+/// Codex `math_tests.rs:91` (`unicode_math_preserves_markdown_contexts`), then mare's own.
 #[test]
 fn dollars_that_are_not_math_stay_literal() {
     for (src, expected) in [
@@ -43,6 +42,8 @@ fn dollars_that_are_not_math_stay_literal() {
         (r"`$\alpha$` $HOME ${HOME} $(echo x) $5 and $10", r" $\alpha$  $HOME ${HOME} $(echo x) $5 and $10"),
         (r"[x](https://example.com/$HOME) and $\alpha$", "x (https://example.com/$HOME) and α"),
         (r"$\left. x \right|$ $\text{x_y^z}$", "x | x_y^z"),
+        (r"\(\alpha^2\)", "α²"),
+        (r"Value: <$x$> and <\(\alpha\)>.", "Value: <x> and <α>."),
         (r"$USD$+$\alpha$", "$USD$+α"),
         (r"Costs $5; $\alpha$ and $x^2$.", "Costs $5; α and x²."),
         (r"$HOME then $\alpha$", "$HOME then α"),
@@ -52,6 +53,8 @@ fn dollars_that_are_not_math_stay_literal() {
         ("$HOME:$(pwd) $HOME/${USER} ^${name}$", "$HOME:$(pwd) $HOME/${USER} ^${name}$"),
         (r"$(a+b)^2$", "(a+b)²"),
         ("> from $5 to\n> 9,$10", "▎ from $5 to 9,$10"),
+        // the next dollar after a price can open math
+        (r"pay $5 for ($x$) or $6 for ($\alpha$)", "pay $5 for (x) or $6 for (α)"),
         // no spaces around math in Chinese and Japanese
         (r"设$x_1$为整数", "设x₁为整数"),
     ] {
@@ -59,13 +62,50 @@ fn dollars_that_are_not_math_stay_literal() {
     }
 }
 
+/// `$$` is also the shell's process id and an escaped dollar in Makefiles, so only a pair that
+/// stands alone on its lines is math. The last three rows are from Codex `math_display_tests.rs:22`
+/// (`unicode_math_snapshot`) and `:431` (`unicode_math_pending_source_and_pid_boundaries`).
+#[test]
+fn double_dollars_in_prose_stay_literal() {
+    for (src, expected) in [
+        ("Use /tmp/a.$$ and /tmp/b.$$ here", "Use /tmp/a.$$ and /tmp/b.$$ here"),
+        ("$${HOME}/bin:$${PATH}", "$${HOME}/bin:$${PATH}"),
+        // the second `$$` of a pair in prose opens nothing
+        ("Sum: $$\nx\n$$\nand then\n$$\ny\n$$", "Sum: $$ x $$ and then \n  y"),
+        ("Shell examples: $HOME and echo $$.", "Shell examples: $HOME and echo $$."),
+        ("$$\nx\n$$ trailing\n$$\n\n$$\\beta$$", "$$ x $$ trailing $$\n\n  β"),
+        ("echo $$\n\n$$\nx^2\n$$\n\nAfter $\\alpha$.", "echo $$\n\n  x²\n\nAfter α."),
+    ] {
+        assert_eq!(plain(src, 80), expected, "{src}");
+    }
+}
+
+/// Delimiters in code and link targets, escaped backslashes, and `\[` with text on its line.
+#[test]
+fn brackets_that_are_not_math_stay_markdown() {
+    for (src, expected) in [
+        (r"`\(x\)` and \\(x\\)", r" \(x\)  and \(x\)"),
+        (r"[\(x_1\)](https://example.com/\(a\)) \(y", "x₁ (https://example.com/(a)) (y"),
+        (r"<https://example.com/$a$/b> $a$", "https://example.com/$a$/b a"),
+        ("[t][ref] $a$\n\n[ref]: https://example.com/$b$", "t (https://example.com/$b$) a"),
+        (r"See \[1\] and \[x\](y).", "See [1] and [x](y)."),
+        ("- \\[ \\] todo\n- costs \\(a\n- and b\\)", "• [ ] todo\n• costs (a\n• and b)"),
+    ] {
+        assert_eq!(plain(src, 80), expected, "{src}");
+    }
+    assert!(plain("~~~\n\\[\nx\n\\]\n~~~", 80).contains(" \\[ \n x \n \\] "));
+}
+
 /// The rejected inputs of Codex `math_tests.rs:121` (`unicode_math_bounds_and_unsupported_input`).
 /// Its 300-character row is left out: a long row wraps here.
 #[test]
 fn unsupported_math_shows_its_source() {
-    let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let theme = Theme::default();
     let code = theme.style("md.code");
+    let render = |src: &str| {
+        let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        render_markdown(src, 9000, &theme)
+    };
     let mut sources: Vec<String> = [
         r"\unknown{x}",
         r"\frac{a}",
@@ -80,6 +120,7 @@ fn unsupported_math_shows_its_source() {
         r"\left\alpha x\right\rangle",
         r"\text{\alpha}",
         r"\begin{matrix}a&b\end{matrix}",
+        "x}",
     ]
     .map(String::from)
     .to_vec();
@@ -87,14 +128,19 @@ fn unsupported_math_shows_its_source() {
     sources.push(format!("x+{}", "y".repeat(MAX_MATH_BYTES)));
     for src in &sources {
         assert_eq!(render_inline(src), None, "{src}");
-        let line = &render_markdown(&format!("${src}$"), 9000, &theme)[0];
-        assert_eq!((line.plain(), line.spans[0].style), (format!(" {src} "), code));
-        let card = render_markdown(&format!("$$\n{src}\n$$"), 9000, &theme);
-        assert!(card.iter().any(|l| l.plain().contains(src.as_str()) && l.fill_bg.is_some()), "{src}");
+        for inline in [format!("${src}$"), format!(r"\({src}\)")] {
+            let line = &render(&inline)[0];
+            assert_eq!((line.plain(), line.spans[0].style), (format!(" {src} "), code));
+        }
+        for display in [format!("$$\n{src}\n$$"), format!("\\[\n{src}\n\\]")] {
+            let card = render(&display);
+            assert!(card.iter().any(|l| l.plain().contains(src.as_str()) && l.fill_bg.is_some()), "{src}");
+        }
     }
-    // these never reach the renderer as math: the braces don't balance or nest too deep
-    for src in ["{x".to_string(), "x}".into(), r"\left\ ".into(), format!("{}x{}", "{".repeat(40), "}".repeat(40))] {
+    // with a brace or a space next to a dollar these would be text
+    for src in ["{x".to_string(), r"\left\ ".into(), format!("{}x{}", "{".repeat(40), "}".repeat(40))] {
         assert_eq!(render_inline(&src), None, "{src}");
+        assert_eq!(plain(&format!(r"\({src}\)"), 200), format!(" {src} "));
     }
 }
 
@@ -126,23 +172,30 @@ fn display_math_is_an_indented_row() {
         "Sum:\n\n  ∑ᵢ xᵢ\n\n• item\n\n    a → b\n    → c"
     );
     // a table cell holds one line
-    assert!(plain("| a | b |\n|--|--|\n| $$x^2$$ | y |\n", 40).contains("x²"));
+    assert!(plain("| a | b |\n|--|--|\n| $$x^2$$ | \\[y_1\\] |\n", 40).contains("x²  y₁"));
     // text around it in the same paragraph
     assert_eq!(plain("The sum\n$$x^2$$\nholds.", 40), "The sum \n  x²\nholds.");
+    // Markdown alone would read these lines as a list and a heading
+    assert_eq!(plain("\\[\nx\n- y\n= z\n\\]", 40), "  x − y = z");
+    // the bars of a quote are not part of the TeX
+    assert_eq!(plain("> \\[\n> x\n> + y\n> \\]", 40), "▎   x + y");
 }
 
-/// Streaming one character at a time ends in the rows of the finished answer.
+/// Streaming one character at a time ends in the rows of the finished answer. The third
+/// expression holds a blank line, where streaming cuts the source, so it is not math either way.
 #[test]
 fn streamed_math_matches_the_finished_answer() {
-    let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let theme = Theme::default();
-    let src = "Costs $5, then $\\alpha^2$ and $x$y.\n\n$$\n\\frac{a}{b}\n$$\n\nEnd $\\beta$.\n";
+    let src = "Costs $5, then $\\alpha^2$ and $x$y.\n\n$$\n\\frac{a}{b}\n$$\n\n\\[\nx\n- y\n\\]\n\n\
+               \\[\nx\n\ny\n\\]\n\nEnd \\(\\beta\\).\n";
     let mut md = StreamingMarkdown::new();
+    let mut rows = Vec::new();
     for c in src.chars() {
+        let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         md.push(&c.to_string());
-        md.render(40, &theme);
+        rows = md.render(40, &theme);
     }
-    md.set_finished(true);
-    let rows: Vec<String> = md.render(40, &theme).iter().map(Line::plain).collect();
-    assert_eq!(rows, ["Costs $5, then α² and $x$y.", "", "  a/b", "", "End β."]);
+    let rows: Vec<String> = rows.iter().map(Line::plain).collect();
+    assert_eq!(rows, ["Costs $5, then α² and $x$y.", "", "  a/b", "", "  x − y", "", "[ x", "", "y ]", "", "End β."]);
+    assert_eq!(rows.join("\n"), plain(src, 40));
 }

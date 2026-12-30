@@ -610,6 +610,9 @@ pub enum Item {
         changed: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<Value>,
+        /// The summary was written in the background before compaction was due.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        precomputed: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stalled: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

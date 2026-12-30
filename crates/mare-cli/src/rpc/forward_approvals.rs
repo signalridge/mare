@@ -72,6 +72,44 @@ fn extract_approval_origin(raw: Option<&J>) -> Option<proto::ApprovalOrigin> {
     (origin != proto::ApprovalOrigin::default()).then_some(origin)
 }
 
+fn format_origin_who(o: &proto::ApprovalOrigin) -> String {
+    let primary = o
+        .label
+        .as_deref()
+        .or(o.name.as_deref())
+        .or(o.agent_id.as_deref())
+        .or(o.subagent_id.as_deref())
+        .unwrap_or("sub-agent");
+    let mut parts = vec![primary.to_string()];
+    let mut add = |v: Option<String>| {
+        if let Some(s) = v
+            && !parts.iter().any(|p| p == &s)
+        {
+            parts.push(s);
+        }
+    };
+    add(o.run_id.as_deref().map(|r| format!("run {r}")));
+    add(o.phase.clone());
+    add(o.task.clone());
+    parts.join(" · ")
+}
+
+fn approval_wait_title(params: &proto::ApprovalRequestParams) -> String {
+    let base = if params.kind == "network" {
+        match params.host.as_deref().filter(|s| !s.is_empty()) {
+            Some(host) => format!("Allow network {host}?"),
+            None => "Allow network?".to_string(),
+        }
+    } else {
+        let tool = params.tool.as_deref().filter(|s| !s.is_empty()).unwrap_or("tool");
+        format!("Allow {tool}?")
+    };
+    match params.origin.as_ref() {
+        Some(origin) => format!("[{}] {base}", format_origin_who(origin)),
+        None => base,
+    }
+}
+
 /// Prefer the tool-authored `approval_detail.preview` over raw arguments so a tool with an
 /// ordinary `arguments.input` description and a real preview never sends `input` as a diff.
 fn resolve_approval_diff(args: &J, info: &J) -> Option<String> {
@@ -323,6 +361,7 @@ fn subscribe_approvals_on(
                             scope,
                             arguments: args,
                             cwd: s(call, "cwd").unwrap_or_else(|| host.cwd.to_string_lossy().into()),
+                            environment: mare_binding::approval::approval_environment(info),
                             reason: s(verdict, "reason"),
                             side_effect: s(info, "side_effect"),
                             unconfined: info.get("unconfined").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -352,163 +391,70 @@ fn subscribe_approvals_on(
                             ..Default::default()
                         }
                     };
+                    let wait_title = approval_wait_title(&params);
                     let params_json = match serde_json::to_value(params) {
                         Ok(v) => v,
                         Err(e) => {
                             return vote("deny", Some(format!("approval params serialization failed: {e}")), None);
                         }
                     };
-                    let (mut cur_conn, mut cur_cap_rev) = match entry_state {
-                        EntryState::Live(conn, rev) => (conn, rev),
-                        EntryState::Park(exclude) => {
+                    if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+                        return unavailable("RPC host: no answer to approval.request");
+                    }
+                    if host.kernel.event_log().session_identity() != identity {
+                        return unavailable("session changed before approval.request");
+                    }
+                    // One wait spans parking, flushing, sending, and any reconnect resends so
+                    // `status/changed` stays `blocked` until this approval finishes on any path.
+                    let wait_guard = host.begin_ui_wait("approval", Some(wait_title)).await;
+                    let out = async {
+                        let (mut cur_conn, mut cur_cap_rev) = match entry_state {
+                            EntryState::Live(conn, rev) => (conn, rev),
+                            EntryState::Park(exclude) => {
+                                if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+                                    return unavailable("RPC host: no answer to approval.request");
+                                }
+                                if host.kernel.event_log().session_identity() != identity {
+                                    return unavailable("session changed before approval.request");
+                                }
+                                let Some(pair) = rpc
+                                    .wait_for_reattached_answerer(
+                                        AnswererWaitKind::Approval,
+                                        &host,
+                                        &sid,
+                                        &identity,
+                                        exclude,
+                                        cancel.as_ref(),
+                                    )
+                                    .await
+                                else {
+                                    return unavailable("RPC host disconnected");
+                                };
+                                pair
+                            }
+                        };
+                        let v = loop {
+                            // Drain already-queued kernel tap events (notably `approval/requested`) onto the
+                            // wire before emitting the `approval.request` callback so clients observe the
+                            // lifecycle event before the interactive prompt.
+                            let flushed = if let Some(c) = cancel.as_ref() {
+                                tokio::select! {
+                                    biased;
+                                    _ = c.cancelled() => false,
+                                    ok = cur_conn.flush_events() => ok,
+                                }
+                            } else {
+                                cur_conn.flush_events().await
+                            };
+                            #[cfg(test)]
+                            tests::wait_flush_gate().await;
                             if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
                                 return unavailable("RPC host: no answer to approval.request");
                             }
                             if host.kernel.event_log().session_identity() != identity {
                                 return unavailable("session changed before approval.request");
                             }
-                            let Some(pair) = rpc
-                                .wait_for_reattached_answerer(
-                                    AnswererWaitKind::Approval,
-                                    &host,
-                                    &sid,
-                                    &identity,
-                                    exclude,
-                                    cancel.as_ref(),
-                                )
-                                .await
-                            else {
-                                return unavailable("RPC host disconnected");
-                            };
-                            pair
-                        }
-                    };
-                    let v = loop {
-                        // Drain already-queued kernel tap events (notably `approval/requested`) onto the
-                        // wire before emitting the `approval.request` callback so clients observe the
-                        // lifecycle event before the interactive prompt.
-                        let flushed = if let Some(c) = cancel.as_ref() {
-                            tokio::select! {
-                                biased;
-                                _ = c.cancelled() => false,
-                                ok = cur_conn.flush_events() => ok,
-                            }
-                        } else {
-                            cur_conn.flush_events().await
-                        };
-                        #[cfg(test)]
-                        tests::wait_flush_gate().await;
-                        if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-                            return unavailable("RPC host: no answer to approval.request");
-                        }
-                        if host.kernel.event_log().session_identity() != identity {
-                            return unavailable("session changed before approval.request");
-                        }
-                        if !flushed {
-                            if can_park(&cur_conn, cur_cap_rev)
-                                && let Some((next_conn, next_rev)) = rpc
-                                    .wait_for_reattached_answerer(
-                                        AnswererWaitKind::Approval,
-                                        &host,
-                                        &sid,
-                                        &identity,
-                                        Some(cur_conn.id),
-                                        cancel.as_ref(),
-                                    )
-                                    .await
-                            {
-                                cur_conn = next_conn;
-                                cur_cap_rev = next_rev;
-                                continue;
-                            }
-                            return unavailable("RPC host: no answer to approval.request");
-                        }
-                        if cur_conn.closed.get()
-                            || cur_conn.cap_revision.get() != cur_cap_rev
-                            || !cur_conn.is_answerer_on(&host)
-                            || !cur_conn.caps.borrow().approvals
-                            || !access::authorize(&cur_conn, &host, access::Op::Answerer).is_allowed()
-                        {
-                            if can_park(&cur_conn, cur_cap_rev)
-                                && let Some((next_conn, next_rev)) = rpc
-                                    .wait_for_reattached_answerer(
-                                        AnswererWaitKind::Approval,
-                                        &host,
-                                        &sid,
-                                        &identity,
-                                        Some(cur_conn.id),
-                                        cancel.as_ref(),
-                                    )
-                                    .await
-                            {
-                                cur_conn = next_conn;
-                                cur_cap_rev = next_rev;
-                                continue;
-                            }
-                            return unavailable("RPC host withdrew capabilities.approvals");
-                        }
-                        let request = cur_conn.call_result_tagged(
-                            methods::APPROVAL_REQUEST,
-                            Some(sid.clone()),
-                            None,
-                            params_json.clone(),
-                            cur_conn.approval_timeout.get(),
-                        );
-                        let result = if let Some(c) = cancel.as_ref() {
-                            tokio::select! {
-                                biased;
-                                _ = c.cancelled() => None,
-                                value = request => if c.is_cancelled() { None } else { Some(value) },
-                            }
-                        } else {
-                            Some(request.await)
-                        };
-                        if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-                            return unavailable("RPC host: no answer to approval.request");
-                        }
-                        if host.kernel.event_log().session_identity() != identity {
-                            return unavailable("session changed during approval.request");
-                        }
-                        match result {
-                            Some(Ok(v)) => {
-                                if cur_conn.closed.get()
-                                    || cur_conn.cap_revision.get() != cur_cap_rev
-                                    || !cur_conn.is_answerer_on(&host)
-                                    || !cur_conn.caps.borrow().approvals
-                                    || !access::authorize(&cur_conn, &host, access::Op::Answerer).is_allowed()
-                                {
-                                    if can_park(&cur_conn, cur_cap_rev)
-                                        && let Some((next_conn, next_rev)) = rpc
-                                            .wait_for_reattached_answerer(
-                                                AnswererWaitKind::Approval,
-                                                &host,
-                                                &sid,
-                                                &identity,
-                                                Some(cur_conn.id),
-                                                cancel.as_ref(),
-                                            )
-                                            .await
-                                    {
-                                        cur_conn = next_conn;
-                                        cur_cap_rev = next_rev;
-                                        continue;
-                                    }
-                                    return unavailable("RPC host withdrew capabilities.approvals");
-                                }
-                                break v;
-                            }
-                            Some(Err(mare_kernel::ServiceCallError::CallbackTimeout)) => {
-                                if cur_conn.closed.get()
-                                    || cur_conn.cap_revision.get() != cur_cap_rev
-                                    || !cur_conn.is_answerer_on(&host)
-                                    || !cur_conn.caps.borrow().approvals
-                                    || !access::authorize(&cur_conn, &host, access::Op::Answerer).is_allowed()
-                                {
-                                    return unavailable("RPC host withdrew capabilities.approvals");
-                                }
-                                return unavailable("RPC host: no answer to approval.request");
-                            }
-                            Some(Err(_)) | None => {
+                            if !flushed {
                                 if can_park(&cur_conn, cur_cap_rev)
                                     && let Some((next_conn, next_rev)) = rpc
                                         .wait_for_reattached_answerer(
@@ -525,66 +471,174 @@ fn subscribe_approvals_on(
                                     cur_cap_rev = next_rev;
                                     continue;
                                 }
-                                if cur_conn.closed.get()
-                                    || cur_conn.cap_revision.get() != cur_cap_rev
-                                    || !cur_conn.is_answerer_on(&host)
-                                    || !cur_conn.caps.borrow().approvals
-                                    || !access::authorize(&cur_conn, &host, access::Op::Answerer).is_allowed()
-                                {
-                                    return unavailable("RPC host withdrew capabilities.approvals");
-                                }
                                 return unavailable("RPC host: no answer to approval.request");
                             }
-                        }
-                    };
-                    match serde_json::from_value::<proto::ApprovalRequestResult>(v) {
-                        Ok(r) => {
-                            let decision = r.decision.as_str().to_string();
-                            let reason = if matches!(decision.as_str(), "deny" | "abort") {
-                                let trimmed = r.reason.as_deref().map(str::trim).unwrap_or("");
-                                if trimmed.is_empty() {
-                                    Some("declined by the user".to_string())
-                                } else if trimmed.starts_with("declined by the user") {
-                                    Some(trimmed.to_string())
-                                } else {
-                                    Some(format!("declined by the user: {trimmed}"))
+                            if cur_conn.closed.get()
+                                || cur_conn.cap_revision.get() != cur_cap_rev
+                                || !cur_conn.is_answerer_on(&host)
+                                || !cur_conn.caps.borrow().approvals
+                                || !access::authorize(&cur_conn, &host, access::Op::Answerer).is_allowed()
+                            {
+                                if can_park(&cur_conn, cur_cap_rev)
+                                    && let Some((next_conn, next_rev)) = rpc
+                                        .wait_for_reattached_answerer(
+                                            AnswererWaitKind::Approval,
+                                            &host,
+                                            &sid,
+                                            &identity,
+                                            Some(cur_conn.id),
+                                            cancel.as_ref(),
+                                        )
+                                        .await
+                                {
+                                    cur_conn = next_conn;
+                                    cur_cap_rev = next_rev;
+                                    continue;
+                                }
+                                return unavailable("RPC host withdrew capabilities.approvals");
+                            }
+                            let request = cur_conn.call_result_tagged(
+                                methods::APPROVAL_REQUEST,
+                                Some(sid.clone()),
+                                None,
+                                params_json.clone(),
+                                cur_conn.approval_timeout.get(),
+                            );
+                            let result = if let Some(c) = cancel.as_ref() {
+                                tokio::select! {
+                                    biased;
+                                    _ = c.cancelled() => None,
+                                    value = request => if c.is_cancelled() { None } else { Some(value) },
                                 }
                             } else {
-                                r.reason
+                                Some(request.await)
                             };
-                            let result = vote(&decision, reason, r.amendment)?;
-                            if let Value::Table(ref t) = result {
-                                t.set("source", "host")?;
-                                if matches!(decision.as_str(), "allow" | "allow_session" | "allow_amend")
-                                    && let Some(binding) = a[0]
-                                        .get("approval_binding")
-                                        .and_then(mare_binding::approval::Binding::from_json)
-                                {
-                                    let arguments = if kind == "tool" {
-                                        a[0].get("arguments").cloned().unwrap_or(J::Null)
-                                    } else {
-                                        J::Null
-                                    };
-                                    let token = mare_binding::approval::issue(&lua, binding, arguments, &decision);
-                                    t.set("human_approval", token)?;
+                            if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+                                return unavailable("RPC host: no answer to approval.request");
+                            }
+                            if host.kernel.event_log().session_identity() != identity {
+                                return unavailable("session changed during approval.request");
+                            }
+                            match result {
+                                Some(Ok(v)) => {
+                                    if cur_conn.closed.get()
+                                        || cur_conn.cap_revision.get() != cur_cap_rev
+                                        || !cur_conn.is_answerer_on(&host)
+                                        || !cur_conn.caps.borrow().approvals
+                                        || !access::authorize(&cur_conn, &host, access::Op::Answerer).is_allowed()
+                                    {
+                                        if can_park(&cur_conn, cur_cap_rev)
+                                            && let Some((next_conn, next_rev)) = rpc
+                                                .wait_for_reattached_answerer(
+                                                    AnswererWaitKind::Approval,
+                                                    &host,
+                                                    &sid,
+                                                    &identity,
+                                                    Some(cur_conn.id),
+                                                    cancel.as_ref(),
+                                                )
+                                                .await
+                                        {
+                                            cur_conn = next_conn;
+                                            cur_cap_rev = next_rev;
+                                            continue;
+                                        }
+                                        return unavailable("RPC host withdrew capabilities.approvals");
+                                    }
+                                    break v;
                                 }
-                                if let Some(permissions) = r.permissions {
-                                    t.set(
-                                        "permissions",
-                                        json_to_lua(
-                                            &lua,
-                                            &serde_json::to_value(permissions).map_err(mlua::Error::external)?,
-                                        )?,
-                                    )?;
+                                Some(Err(mare_kernel::ServiceCallError::CallbackTimeout)) => {
+                                    if cur_conn.closed.get()
+                                        || cur_conn.cap_revision.get() != cur_cap_rev
+                                        || !cur_conn.is_answerer_on(&host)
+                                        || !cur_conn.caps.borrow().approvals
+                                        || !access::authorize(&cur_conn, &host, access::Op::Answerer).is_allowed()
+                                    {
+                                        return unavailable("RPC host withdrew capabilities.approvals");
+                                    }
+                                    return unavailable("RPC host: no answer to approval.request");
                                 }
-                                if let Some(scope) = r.scope {
-                                    t.set("scope", scope.as_str())?;
+                                Some(Err(_)) | None => {
+                                    if can_park(&cur_conn, cur_cap_rev)
+                                        && let Some((next_conn, next_rev)) = rpc
+                                            .wait_for_reattached_answerer(
+                                                AnswererWaitKind::Approval,
+                                                &host,
+                                                &sid,
+                                                &identity,
+                                                Some(cur_conn.id),
+                                                cancel.as_ref(),
+                                            )
+                                            .await
+                                    {
+                                        cur_conn = next_conn;
+                                        cur_cap_rev = next_rev;
+                                        continue;
+                                    }
+                                    if cur_conn.closed.get()
+                                        || cur_conn.cap_revision.get() != cur_cap_rev
+                                        || !cur_conn.is_answerer_on(&host)
+                                        || !cur_conn.caps.borrow().approvals
+                                        || !access::authorize(&cur_conn, &host, access::Op::Answerer).is_allowed()
+                                    {
+                                        return unavailable("RPC host withdrew capabilities.approvals");
+                                    }
+                                    return unavailable("RPC host: no answer to approval.request");
                                 }
                             }
-                            Ok(result)
+                        };
+                        match serde_json::from_value::<proto::ApprovalRequestResult>(v) {
+                            Ok(r) => {
+                                let decision = r.decision.as_str().to_string();
+                                let reason = if matches!(decision.as_str(), "deny" | "abort") {
+                                    let trimmed = r.reason.as_deref().map(str::trim).unwrap_or("");
+                                    if trimmed.is_empty() {
+                                        Some("declined by the user".to_string())
+                                    } else if trimmed.starts_with("declined by the user") {
+                                        Some(trimmed.to_string())
+                                    } else {
+                                        Some(format!("declined by the user: {trimmed}"))
+                                    }
+                                } else {
+                                    r.reason
+                                };
+                                let result = vote(&decision, reason, r.amendment)?;
+                                if let Value::Table(ref t) = result {
+                                    t.set("source", "host")?;
+                                    if matches!(decision.as_str(), "allow" | "allow_session" | "allow_amend")
+                                        && let Some(binding) = a[0]
+                                            .get("approval_binding")
+                                            .and_then(mare_binding::approval::Binding::from_json)
+                                    {
+                                        let arguments = if kind == "tool" {
+                                            a[0].get("arguments").cloned().unwrap_or(J::Null)
+                                        } else {
+                                            J::Null
+                                        };
+                                        let token = mare_binding::approval::issue(&lua, binding, arguments, &decision);
+                                        t.set("human_approval", token)?;
+                                    }
+                                    if let Some(permissions) = r.permissions {
+                                        t.set(
+                                            "permissions",
+                                            json_to_lua(
+                                                &lua,
+                                                &serde_json::to_value(permissions).map_err(mlua::Error::external)?,
+                                            )?,
+                                        )?;
+                                    }
+                                    if let Some(scope) = r.scope {
+                                        t.set("scope", scope.as_str())?;
+                                    }
+                                }
+                                Ok(result)
+                            }
+                            Err(e) => vote("deny", Some(format!("RPC host: invalid approval answer: {e}")), None),
                         }
-                        Err(e) => vote("deny", Some(format!("RPC host: invalid approval answer: {e}")), None),
                     }
+                    .await;
+                    wait_guard.finish().await;
+                    out
                 }
             })?;
             let opts = mare_kernel::HostVoter { timeout: Some(std::time::Duration::ZERO), ..Default::default() };

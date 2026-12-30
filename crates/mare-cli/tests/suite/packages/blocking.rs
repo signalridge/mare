@@ -567,7 +567,7 @@ async fn readiness_refuses_in_one_order_and_before_anything_is_sent() {
         expose(&h);
         exec(&h, "C.cordis:get('policy'):voter('request/ready', function() if mare.g.veto then return { decision = 'deny', reason = 'user veto' } end end)").await;
         let pick = "L:set_model('anthropic/claude-sonnet-5-5', { save = false }); mare.g.veto = true";
-        let missing = "model anthropic/claude-sonnet-5-5: Anthropic is not configured: run `mare login anthropic`";
+        let missing = "model anthropic/claude-sonnet-5-5: Anthropic is not configured: run `printenv ANTHROPIC_API_KEY | mare login anthropic --with-api-key`";
         global(&h, "L", h.service_table("llm").unwrap());
         exec(&h, pick).await;
         let reason = blocked_reason(&h).await.unwrap();

@@ -168,7 +168,7 @@ mare.plugin("statusline", { command = "~/bin/statusline.sh", command_timeout_ms 
 
 ## 言語
 
-mare はシステムの言語に従います。`LC_ALL`、`LC_MESSAGES`、`LANG` のうち最初に設定されているものを使います。英語、簡体字中国語 (`zh-CN`)、日本語 (`ja`) を内蔵しており、それ以外の言語では英語で表示します。自分で選ぶには、`/config` または `init.lua` で `locale` オプションを設定します:
+mare はシステムの言語に従います。`LC_ALL`、`LC_MESSAGES`、`LANG` のうち最初に設定されているものを使います。英語、簡体字中国語 (`zh-CN`)、日本語 (`ja`) を内蔵しており、それ以外の言語では英語で表示します。自分で選ぶには `/language` を実行します。リストを移動するとその言語ですぐに表示され、Enter で `state.json` に保存、Esc で前の言語に戻ります。`/language ja` は直接設定し、`/language auto` は再びシステムに従います。同じ設定は `locale` オプションでもあり、`/config` または `init.lua` で設定できます。次回の起動では、保存した選択より `init.lua` が優先されます:
 
 ```lua
 mare.o.locale = "ja"   -- "auto" (既定)、"en"、"zh-CN"、"ja"
@@ -177,6 +177,8 @@ mare.o.locale = "ja"   -- "auto" (既定)、"en"、"zh-CN"、"ja"
 `MARE_LOCALE=ja mare` はその実行にだけ適用されます。Windows や、これらの変数が設定されていない環境では、`locale` を設定してください。
 
 現在翻訳されているのは、プロジェクトの信頼確認、承認プロンプト、デスクトップ通知です。それ以外のインターフェースは英語です。言語を変えても、モデルが見る内容、コマンド名とオプション名、ログ、`--json` と RPC の出力は変わりません。モデルはあなたが書いた言語で答えます。
+
+`mare acp` ではセッションごとに言語を持ちます。切り替えはそのセッションにだけ適用され、ほかのセッションは次回の起動から保存した選択を使います。プラグインで言語を追加することもできます。[プラグインを書く](../extend/writing-a-plugin.md#プラグインのテキストを翻訳する)を参照してください。
 
 ## その他の外観オプション
 
@@ -189,7 +191,7 @@ mare.o.locale = "ja"   -- "auto" (既定)、"en"、"zh-CN"、"ja"
 | `spinner` | グリフのリスト、または `{ frames = {...}, still = "•" }` | スピナーのグリフ。 |
 | `ui.working` | `{ glyph, label, elapsed, tokens, interrupt_hint, sep, tools, interval_ms, text_throttle_ms, frames, glyphs, verbs }` | 作業中の行のきめ細かな見た目設定 (既定 `{ glyph = "ember", label = "glint", elapsed = "auto", tokens = true, interrupt_hint = true, sep = "dot", tools = "still", text_throttle_ms = 250 }`)。 |
 | `ui.tool_call`、`ui.stopping` | `{ spinner = "braille" }` / `{ spinner = true }` | ツール実行中・停止処理中のスピナー (`false` で静止ドット)。 |
-| `markdown` | `{ glyphs = {...}, code_line_numbers = false, math = true }` | Markdown の描画 (`icons = "nerd"` のときフェンスコードブロック見出しに言語アイコンが付く)。`math` は [`$…$` と `$$…$$`](../use/tui.md#数式) を Unicode で表示します。`false` ではソースをコードのスタイルで表示します。 |
+| `markdown` | `{ glyphs = {...}, code_line_numbers = false, math = true }` | Markdown の描画 (`icons = "nerd"` のときフェンスコードブロック見出しに言語アイコンが付く)。`math` は [TeX の数式](../use/tui.md#数式)を Unicode で表示します。`false` ではソースをコードのスタイルで表示します。 |
 | `logo` | `true`、`false`、`"compact"` | 起動時のロゴ。 |
 | `reduce_motion` | 真偽値 | アニメーションの代わりに静的なテキストにします。 |
 | `images_protocol` | `kitty`、`iterm2`、`sixel`、`none` | ターミナルの画像プロトコル。未設定の場合は検出されます。 |

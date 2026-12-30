@@ -606,6 +606,7 @@ Context compaction completed (succeeded, cancelled, failed, or stalled).
 | `error` | `{ code: string, data?: any, message: string }` |  |  |
 | `message` | `string \| null` |  |  |
 | `offloaded_count` | `integer \| null` |  |  |
+| `precomputed` | `boolean \| null` |  | The summary was written in the background before compaction was due. |
 | `pruned_count` | `integer \| null` |  |  |
 | `reason` | `string` | 是 |  |
 | `stalled` | `boolean \| null` |  |  |
@@ -628,9 +629,31 @@ Context compaction completed (succeeded, cancelled, failed, or stalled).
 }
 ```
 
+### `compact/queued`
+
+A manual compaction was queued for the next step boundary or turn end, replaced, or dropped/started. `queued = false` ends the wait for the queue: if the request runs it emits `compact/started` and then `compact/completed` (except on a session error/close, which skips `compact/completed`); if no `compact/started` follows, it was withdrawn or did not run (e.g. `/compact --cancel`, `agent.cancel`, Lua `compact.cancel`, interrupt, session switch, `compact/before` veto, missing model budget, or unmappable prepared request).
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `required` | 否 | 否 | `continue` |
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `focus` | `string` |  |  |
+| `queued` | `boolean` | 是 |  |
+
+**示例**
+
+```json
+{
+  "focus": "keep migration ids",
+  "queued": true
+}
+```
+
 ### `compact/stage`
 
-Best-effort compaction pipeline stage diagnostic.
+Best-effort compaction pipeline stage diagnostic. `stage` is a name from the `stages` option, or `precomputed`: swapping in the summary written in the background, before the configured stages.
 
 | 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
 |---|---|---|---|---|
@@ -706,6 +729,34 @@ Background job state changed.
     "started_at_ms": 1700000000000,
     "status": "running"
   }
+}
+```
+
+## locale
+
+### `locale/changed`
+
+The active interface language changed.
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `required` | 否 | 是 | `continue` |
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `chain` | `string[]` | 是 |  |
+| `label` | `string` | 是 |  |
+| `locale` | `string` | 是 |  |
+
+**示例**
+
+```json
+{
+  "chain": [
+    "ja"
+  ],
+  "label": "日本語",
+  "locale": "ja"
 }
 ```
 

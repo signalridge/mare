@@ -112,7 +112,7 @@ local function make_model_admission(ctx, S, metrics, run_compact)
 end
 
 ---@param ctx mare.Ctx
-local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
+local function make_prepare_request(ctx, cfg, S, metrics, run_compact, start_background, run_manual_with_notices)
 	-- Only the prepared request can account for additions made by request/build and tool binding.
 	---@param req mare.LlmRequest
 	---@param history mare.Message[]
@@ -121,29 +121,120 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 		if S.busy then
 			return { messages = msgs, compacted = false }
 		end
+		local function record_pending(tokens)
+			if not model then
+				return
+			end
+			local tools_svc = S.svc.tools or ctx:get("tools")
+			S.pending_request = {
+				tokens = tokens,
+				model = model.ref,
+				version = S.version,
+				overhead_epoch = S.overhead_epoch,
+				tools_rev = tools_svc and tools_svc.revision and tools_svc:revision() or 0,
+			}
+		end
+		local function map_history_into_request()
+			local lib = require("mare_lib")
+			local repair_tool_order = require("mare_lib.repair_tool_order")
+			local current = ctx.agent:messages()
+			local same = lib.equal_messages(repair_tool_order(current), history)
+			local start = same and lib.find_history(msgs, history) or nil
+			return lib, repair_tool_order, start
+		end
+		local reserved = req.params_overlay and req.params_overlay.reserved or req.max_tokens
+		local function make_prepared(budget, local_used, breakdown)
+			return function()
+				return {
+					model = model,
+					budget = budget,
+					overhead = local_used - metrics.estimate(history),
+					breakdown = breakdown,
+					system = req.system,
+					tools = req.tools,
+					history = require("mare_lib").copy_deep(history),
+				}
+			end
+		end
+		if S.pending_manual then
+			local pending = S.clear_pending_manual()
+			local budget = model and metrics.budgets(model, reserved) or nil
+			local local_used, breakdown = metrics.request_tokens(req)
+			local lib, repair_tool_order, start = map_history_into_request()
+			if not start then
+				ctx.bus:emit("host/notice", {
+					level = "warning",
+					text = "Queued compaction skipped: the prepared request cannot be mapped uniquely to the current history",
+				})
+				record_pending(local_used)
+				return { messages = msgs, compacted = false }
+			end
+			local prepared_cleanup
+			if budget then
+				S.prepared = make_prepared(budget, local_used, breakdown)()
+				prepared_cleanup = setmetatable({}, {
+					__close = function()
+						S.prepared = nil
+					end,
+				})
+			end
+			local _guard <close> = prepared_cleanup
+			local version = S.version
+			local called, res = run_manual_with_notices(function()
+				return run_compact(pending.focus, {
+					reason = "manual",
+					in_turn = true,
+					cancel = req.cancel,
+				})
+			end)
+			local after_canonical = repair_tool_order(ctx.agent:messages())
+			local changed = S.version ~= version
+				or (
+					called
+					and type(res) == "table"
+					and res.status == "compacted"
+					and not lib.equal_messages(after_canonical, history)
+				)
+			if changed then
+				msgs = lib.replace_history(msgs, start, #history, after_canonical)
+			end
+			if called and type(res) == "table" and (res.status == "compacted" or res.status == "unchanged") then
+				if S.prepared then
+					S.last_compacted = metrics.estimate(ctx.agent:messages()) + S.prepared.overhead
+				end
+			end
+			local pending_tokens = local_used
+			if changed then
+				pending_tokens = metrics.request_tokens({
+					system = req.system,
+					tools = req.tools,
+					output_schema = req.output_schema,
+					messages = msgs,
+				})
+			end
+			record_pending(pending_tokens)
+			return { messages = msgs, compacted = changed }
+		end
 		if cfg.auto and model then
-			local reserved = req.params_overlay and req.params_overlay.reserved or req.max_tokens
 			local budget, err = metrics.budgets(model, reserved)
 			if not budget then
 				error(err, 0)
 			end
 			local limit = budget.limit
 			local local_used, breakdown = metrics.request_tokens(req)
+			S.last_request = {
+				model_ref = model.ref,
+				system = req.system,
+				tools = req.tools,
+				output_schema = req.output_schema,
+				reserved = reserved,
+			}
 			local used = local_used
 			local usage_valid, measured = metrics.usage_valid(model)
 			if usage_valid and type(S.local_at_usage) == "number" then
 				used = math.max(used, measured + (local_used - S.local_at_usage))
 			end
-			local function record_pending(tokens)
-				local tools_svc = S.svc.tools or ctx:get("tools")
-				S.pending_request = {
-					tokens = tokens,
-					model = model.ref,
-					version = S.version,
-					overhead_epoch = S.overhead_epoch,
-					tools_rev = tools_svc and tools_svc.revision and tools_svc:revision() or 0,
-				}
-			end
+			local prepared = make_prepared(budget, local_used, breakdown)
 			if (S.stalled or S.length_cap_key) and limit and used <= limit * 0.9 then
 				S.reset_compaction_guard()
 			end
@@ -154,11 +245,7 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 				and (not S.last_compacted or local_used > S.last_compacted)
 				and mare.task.clock() >= (S.retry_at or 0)
 			then
-				local lib = require("mare_lib")
-				local repair_tool_order = require("mare_lib.repair_tool_order")
-				local current = ctx.agent:messages()
-				local same = lib.equal_messages(repair_tool_order(current), history)
-				local start = same and lib.find_history(msgs, history) or nil
+				local lib, repair_tool_order, start = map_history_into_request()
 				if not start then
 					ctx.bus:emit("host/notice", {
 						level = "warning",
@@ -167,15 +254,7 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 					record_pending(local_used)
 					return { messages = msgs, compacted = false }
 				end
-				S.prepared = {
-					model = model,
-					budget = budget,
-					overhead = local_used - metrics.estimate(history),
-					breakdown = breakdown,
-					system = req.system,
-					tools = req.tools,
-					history = lib.copy_deep(history),
-				}
+				S.prepared = prepared()
 				local cleanup <close> = setmetatable({}, {
 					__close = function()
 						S.prepared = nil
@@ -241,14 +320,18 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 				end
 			end
 			record_pending(local_used)
+			-- speculative work: its failure must not fail the request
+			local ok, err = pcall(start_background, req, used, limit, prepared)
+			if not ok then
+				mare.log("warn", "background summary not started: " .. tostring(err))
+			end
 		end
 		return { messages = msgs, compacted = false }
 	end
 end
 
-function M.create(ctx, cfg, S, metrics, compact, run_compact)
+function M.create(ctx, cfg, S, metrics, compact, run_compact, start_background)
 	local on_model_changing = make_model_admission(ctx, S, metrics, run_compact)
-	local prepare_request = make_prepare_request(ctx, cfg, S, metrics, run_compact)
 
 	local function on_overflow(req)
 		local called, res = pcall(run_compact, nil, {
@@ -260,6 +343,38 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact)
 
 	local manual_cmd_depth = 0
 	local deferred_cmd_error = nil
+	local deferred_cmd_notified = false
+
+	local function run_manual_with_notices(fn)
+		local prev_err, prev_notified = deferred_cmd_error, deferred_cmd_notified
+		deferred_cmd_error, deferred_cmd_notified = nil, false
+		manual_cmd_depth = manual_cmd_depth + 1
+		local ok, res = pcall(fn)
+		manual_cmd_depth = manual_cmd_depth - 1
+		local pending_err, already_notified = deferred_cmd_error, deferred_cmd_notified
+		deferred_cmd_error, deferred_cmd_notified = prev_err, prev_notified
+		if mare.ui.connected() then
+			if not ok then
+				local kind = type(res) == "table" and res.data and res.data.kind or nil
+				if kind ~= "cancelled" and not already_notified then
+					if pending_err then
+						ui.notify("Compaction failed: " .. pending_err, "error")
+					else
+						local msg = type(res) == "table" and res.message or res
+						ui.notify("Compaction skipped: " .. tostring(msg), "warning")
+					end
+				end
+			elseif type(res) == "table" and res.status == "nothing_to_compact" then
+				ui.notify("Compaction skipped: nothing to compact", "warning")
+			elseif pending_err and not already_notified then
+				ui.notify("Compaction failed: " .. pending_err, "error")
+			end
+		end
+		return ok, res
+	end
+
+	local prepare_request =
+		make_prepare_request(ctx, cfg, S, metrics, run_compact, start_background, run_manual_with_notices)
 
 	local function on_completed(ev)
 		if ev.reason ~= "auto" and ev.status == "completed" then
@@ -283,9 +398,14 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact)
 			local msg = require("mare_lib").error_message(ev.error) or tostring(ev.error)
 			if ev.changed then
 				ui.notify("Compaction incomplete: " .. msg, "warning")
+				if manual_cmd_depth > 0 then
+					deferred_cmd_notified = true
+				end
 			elseif manual_cmd_depth > 0 then
 				if not suppressed then
 					deferred_cmd_error = msg
+				else
+					deferred_cmd_notified = true
 				end
 			elseif not suppressed then
 				ui.notify("Compaction failed: " .. msg, "error")
@@ -314,9 +434,35 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact)
 	end
 
 	local function run_command(args)
+		local raw = type(args) == "string" and args:match("^%s*(.-)%s*$") or ""
+		if raw == "--cancel" then
+			if S.pending_manual then
+				S.clear_pending_manual()
+				if mare.ui.connected() then
+					ui.notify("Queued compaction removed", "info")
+				end
+				return true, "Queued compaction removed"
+			end
+			if mare.ui.connected() then
+				ui.notify("No queued compaction", "info")
+			end
+			return true, "No queued compaction"
+		end
+		local focus = raw ~= "" and raw or nil
+		if S.busy then
+			if mare.ui.connected() then
+				ui.notify("Compaction already running", "warning")
+			end
+			return false, "already compacting"
+		end
 		if ctx.agent:activity().busy then
-			ui.notify("Wait for the current run to finish", "warning")
-			return false, "Wait for the current run to finish"
+			S.queue_pending_manual(focus)
+			return { status = "queued", focus = focus }
+		end
+		-- If a previous turn ended while S.busy was set, clear the leftover queued request so it
+		-- cannot run a second time on the next turn.
+		if S.pending_manual then
+			S.clear_pending_manual()
 		end
 		local session = S.svc.session
 		local owner = session and session.info and session:info().session_id or nil
@@ -327,33 +473,97 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact)
 			then
 				return
 			end
-			deferred_cmd_error = nil
-			manual_cmd_depth = manual_cmd_depth + 1
-			local ok, res = pcall(compact.run, compact, ctx, args)
-			manual_cmd_depth = manual_cmd_depth - 1
-			local pending_err = deferred_cmd_error
-			deferred_cmd_error = nil
-			if not ok then
-				local kind = type(res) == "table" and res.data and res.data.kind or nil
-				if kind ~= "cancelled" then
-					local msg = type(res) == "table" and res.message or res
-					ui.notify("Compaction skipped: " .. tostring(msg), "warning")
-				end
-			elseif type(res) == "table" and res.status == "nothing_to_compact" then
-				ui.notify("Compaction skipped: nothing to compact", "warning")
-			elseif pending_err then
-				ui.notify("Compaction failed: " .. pending_err, "error")
+			run_manual_with_notices(function()
+				return compact.run(compact, ctx, focus)
+			end)
+			if mare.ui.connected() then
+				mare.ui.working(nil)
 			end
-			mare.ui.working(nil)
 		end)
+	end
+
+	local function run_queued(focus, claim)
+		run_manual_with_notices(function()
+			return run_compact(focus, {
+				reason = "manual",
+				in_turn = true,
+				claimed = claim,
+			})
+		end)
+		if mare.ui.connected() then
+			mare.ui.working(nil)
+		end
+	end
+
+	local function on_turn_completed()
+		local last = S.last_request
+		if
+			not (cfg.auto and cfg.background and last)
+			or S.busy
+			or S.stalled
+			or mare.task.clock() < (S.retry_at or 0)
+			or mare.mode == "print"
+			or mare.mode == "json"
+			or mare.mode == "child"
+		then
+			return
+		end
+		local model = ctx.llm:current()
+		if not model or model.ref ~= last.model_ref then
+			return
+		end
+		local history = require("mare_lib.repair_tool_order")(ctx.agent:messages())
+		if #history == 0 then
+			return
+		end
+		local budget = metrics.budgets(model, last.reserved)
+		if not budget then
+			return
+		end
+		local req = {
+			model = model,
+			system = last.system,
+			tools = last.tools,
+			output_schema = last.output_schema,
+			messages = history,
+			params_overlay = last.reserved and { reserved = last.reserved } or nil,
+		}
+		local ok_tok, local_used, breakdown = pcall(metrics.request_tokens, req)
+		if not ok_tok then
+			mare.log("warn", "background summary not started: " .. tostring(local_used))
+			return
+		end
+		local used = local_used
+		local usage_valid, measured = metrics.usage_valid(model)
+		if usage_valid and type(S.local_at_usage) == "number" then
+			used = math.max(used, measured + (local_used - S.local_at_usage))
+		end
+		local function prepared()
+			return {
+				model = model,
+				budget = budget,
+				overhead = local_used - metrics.estimate(history),
+				breakdown = breakdown,
+				system = last.system,
+				tools = last.tools,
+				history = require("mare_lib").copy_deep(history),
+			}
+		end
+		-- speculative work: its failure must not fail the turn
+		local ok, err = pcall(start_background, req, used, budget.limit, prepared, { allow_over = true })
+		if not ok then
+			mare.log("warn", "background summary not started: " .. tostring(err))
+		end
 	end
 
 	return {
 		on_model_changing = on_model_changing,
 		prepare_request = prepare_request,
+		on_turn_completed = on_turn_completed,
 		on_overflow = on_overflow,
 		on_completed = on_completed,
 		run_command = run_command,
+		run_queued = run_queued,
 	}
 end
 

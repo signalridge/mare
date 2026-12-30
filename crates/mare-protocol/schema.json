@@ -3359,6 +3359,13 @@
                   ]
                 },
                 "summary": true,
+                "precomputed": {
+                  "description": "The summary was written in the background before compaction was due.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "stalled": {
                   "type": [
                     "boolean",
@@ -5259,6 +5266,13 @@
           },
           "cwd": {
             "type": "string"
+          },
+          "environment": {
+            "description": "Non-local execution environment id, when the call targets a remote environment.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "reason": {
             "description": "why approval is needed (from the policy vote)",
@@ -7439,6 +7453,13 @@
                   ]
                 },
                 "summary": true,
+                "precomputed": {
+                  "description": "The summary was written in the background before compaction was due.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "stalled": {
                   "type": [
                     "boolean",
@@ -9260,6 +9281,13 @@
                   ]
                 },
                 "summary": true,
+                "precomputed": {
+                  "description": "The summary was written in the background before compaction was due.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "stalled": {
                   "type": [
                     "boolean",

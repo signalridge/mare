@@ -35,6 +35,7 @@ Files you write and edit.
 | `AGENTS.md` | Your own instructions, loaded into every session. Per directory mare loads the first of `AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md` that exists. |
 | `SYSTEM.md` | Replaces the default system prompt. |
 | `APPEND_SYSTEM.md` | Text appended to the system prompt. |
+| `COMPACT.md` | Replaces the local compaction summary format and merge rules (user config directory only; never read from a project). |
 | `mcp.json` | MCP servers. See [MCP](../use/mcp.md). |
 | `auth.json` | Credentials stored by `mare login`, mode 0600. Next to it: `auth.json.lock` while a login or refresh runs and `auth.json.bak` after a repair. |
 | `mare-lock.json` | Package lockfile: the exact revision of every installed package. See [Packages](../configure/packages.md). |
@@ -51,6 +52,7 @@ Runtime state written by mare. Rebuildable session indexes are marked below. Kee
 | `sessions/` | Saved sessions. See below. |
 | `log/mare.log` | The log (created lazily on first log line). Rotates at 10 MiB and keeps five old files, `mare.log.1` to `mare.log.5`. Set the level with `MARE_LOG`. |
 | `crashes/<timestamp>/report.txt` | A redacted crash report, written when a panic ends mare. |
+| `reports/<time>.md` | A redacted bug report written by `/report` (or `/report session` to include the last 10 messages), mode 0600, never overwriting an existing file (`-2`, `-3`, ... on same-second collisions). |
 | `history.jsonl` | Prompt history for the editor. Not written with `prompt_history = "memory"` or in a `--no-session` run. |
 | `lua-history` | History of the Lua console. Not written in a `--no-session` run; `lua-console`'s `history_max = 0` turns it off. |
 | `permissions.json` | Permission rules you saved from approval prompts; revoke them with `/permission rules`. `permissions.json.lock` guards writes. |
@@ -64,6 +66,7 @@ Runtime state written by mare. Rebuildable session indexes are marked below. Kee
 | `spill-results/` | Recoverable tool output, private to the owning session (see the `spill.*` methods in [RPC](../integrate/rpc.md)). |
 | `host/token`, `host/.token.lock` | Bearer token for the local HTTP/WS web listener (`mare --web`, rotated with `mare token rotate`), mode 0600, and its lock file. |
 | `web/<pid>-<id>.json` | Running host web listener endpoint metadata read by `mare web url` (host-protected alongside `host/`, removed on shutdown; stale entries are pruned), mode 0600. |
+| `attach/<pid>.sock` | The socket through which `mare bg attach` shows a [detachable session](../use/background.md) (host-protected alongside `host/`, removed on exit), mode 0600. |
 | `quarantine/` | Unsaved session JSONL records quarantined when normal session persistence fails. |
 | `mcp.log` | Output of MCP servers. |
 | `mcp-approvals.json` | Saved project and `$MARE_MCP_CONFIG` MCP server approvals (keyed by server name and config hash). |

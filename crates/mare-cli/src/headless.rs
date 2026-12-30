@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use mare_host::Host;
 
 mod background;
+#[path = "headless_usage.rs"]
+mod usage;
 
 /// Runtime-owned records are serialized/flushed on the dedicated bounded writer.
 async fn write_out(output: &crate::headless_output::Output, line: crate::headless_output::Line) {
@@ -362,9 +364,9 @@ struct HeadlessRunState {
     requested_calls: std::collections::HashMap<String, serde_json::Value>,
     child_requests: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, serde_json::Value>>>,
     approval_contexts: std::collections::HashMap<String, (Option<u64>, Option<serde_json::Value>)>,
-    /// the run's cost so far (the usage plugin's running total): `settled.usage.cost` (the agent
-    /// result's usage has tokens only)
-    run_cost: Option<serde_json::Value>,
+    /// the run's cost and descendant breakdown so far (from `usage/changed`), copied into
+    /// `settled.usage` (the agent result's usage has tokens only)
+    run_usage: usage::RunUsage,
 }
 
 impl HeadlessRunState {
@@ -377,7 +379,7 @@ impl HeadlessRunState {
             requested_calls: std::collections::HashMap::new(),
             child_requests: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             approval_contexts: std::collections::HashMap::new(),
-            run_cost: None,
+            run_usage: usage::RunUsage::default(),
         }
     }
 
@@ -421,11 +423,7 @@ impl HeadlessRunState {
             }
             mare_kernel::HeadlessRecord::Event(event) => event,
         };
-        if ev.name == "usage/changed"
-            && let Some(c) = ev.payload.get("cost")
-        {
-            self.run_cost = Some(c.clone());
-        }
+        self.run_usage.observe(&ev.name, &ev.payload);
         if ev.name == "item/completed"
             && let Some(item) = ev.payload.get("item")
         {
@@ -808,7 +806,7 @@ fn build_settled(
     res: &Result<Value>,
     forced: Option<Outcome>,
     approval_abort: bool,
-    run_cost: &mut Option<Value>,
+    run_usage: &mut usage::RunUsage,
 ) -> (headless::Settled, bool, Option<String>) {
     let mut invalid_output = false;
     let mut save_warning = None;
@@ -846,9 +844,7 @@ fn build_settled(
                 (None, _, _, None) => Outcome::Completed,
             };
             let mut usage = v.get("usage").cloned();
-            if let (Some(serde_json::Value::Object(u)), Some(c)) = (usage.as_mut(), run_cost.take()) {
-                u.insert("cost".into(), c);
-            }
+            run_usage.apply(&mut usage);
             let stop_reason = v.get("stop_reason").and_then(|s| s.as_str()).map(str::to_string);
             let truncated = v.get("truncated").and_then(|t| t.as_bool()).unwrap_or(false);
             (
@@ -1148,7 +1144,7 @@ async fn run_inner(
         return Ok(code);
     }
     let (settled, invalid_output, save_warning) =
-        build_settled(&res, forced, state.approval_abort, &mut state.run_cost);
+        build_settled(&res, forced, state.approval_abort, &mut state.run_usage);
     let notes = StderrNotes {
         save_warning: save_warning.as_deref(),
         effort_warnings: &effort_warnings,

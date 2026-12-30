@@ -51,6 +51,7 @@ mare.plugin("context", {
 | --- | --- |
 | `SYSTEM.md` | Replaces the whole default system prompt. |
 | `APPEND_SYSTEM.md` | Adds text at the end of the default prompt. |
+| `COMPACT.md` | Replaces the local compaction summary format and merge rules (user config dir only). See [Summary prompt](usage-and-compaction.md#summary-prompt). |
 
 mare looks in `.mare/` of the project resource root (the nearest directory up to the git root containing `.mare/` or `.mcp.json`; only if the project is trusted), then in `~/.config/mare/`. Replacing the prompt removes every default section, including the sandbox and tool descriptions, so the model no longer sees them. mare says so at startup and in `mare doctor`; use `APPEND_SYSTEM.md` unless you mean it.
 

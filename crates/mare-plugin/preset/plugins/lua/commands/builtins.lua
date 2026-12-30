@@ -303,6 +303,16 @@ local function register_ops(ctx, commands)
 		end,
 	})
 
+	reg("report", {
+		args = "[session]",
+		auto_execute = true,
+		description = "Write a redacted bug report file (/report [session])",
+		acp_args = false,
+		run = function(args)
+			return require("commands.report")(ctx, args)
+		end,
+	})
+
 	reg("theme", {
 		description = "Pick the theme flavor (auto / dark / light / installed flavors)",
 		acp_args = false,

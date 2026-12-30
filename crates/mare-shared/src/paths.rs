@@ -137,6 +137,11 @@ pub fn web_listeners_dir() -> PathBuf {
     state_dir().join("web")
 }
 
+/// Attach sockets of running detachable sessions (`0700` `<state>/attach/`, host-protected).
+pub fn attach_dir() -> PathBuf {
+    state_dir().join("attach")
+}
+
 pub fn user_plugins_dir() -> PathBuf {
     config_dir().join("plugins")
 }

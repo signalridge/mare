@@ -12,7 +12,7 @@ use serde_json::Value as J;
 
 use super::helpers::{find_session, resolve_cwd, same_directory, translate_mcp_servers};
 use super::{
-    AcpErr, apply_additional_directories, check_started_host, register_new_host, session_host_options,
+    AcpErr, apply_additional_directories, check_started_host, register_new_host, require_ready, session_host_options,
     session_lookup_error, start_host,
 };
 
@@ -43,6 +43,8 @@ pub(super) async fn open(
             if !same_directory(&source.host.cwd, &cwd) {
                 return Err(cwd_mismatch());
             }
+            // asked of the source: forking writes the new session's file before its host is checked
+            require_ready(&source.host).await?;
             let opts = session_host_options(base, cwd.clone(), mcp, None);
             let rt = manager.fork_session(&req.source, opts).await.map_err(|e| AcpErr::Internal(e.to_string()))?;
             if let Err(err) = check_started_host(&rt.host, strict_config, Some(&req.session_id)).await {

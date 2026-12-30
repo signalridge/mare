@@ -195,13 +195,19 @@ end)
         |kind: &str| events.iter().position(|ev| ev["type"] == kind).unwrap_or_else(|| panic!("no {kind}: {stdout}"));
     let completed = position("subagent/completed");
     assert!(position("turn/completed") < completed, "the child must outlive the parent's turn: {stdout}");
-    let child_cost = events[completed]["data"]["spend"]["cost"].as_f64().unwrap();
+    let child_spend = &events[completed]["data"]["spend"];
+    let child_cost = child_spend["cost"].as_f64().unwrap();
     let usage = &events.last().unwrap()["data"]["usage"];
     // the faux model costs $1 / $2 per million input / output tokens
     let own_cost = (usage["input"].as_f64().unwrap() + 2.0 * usage["output"].as_f64().unwrap()) / 1e6;
     assert!(child_cost > 0.0 && own_cost > 0.0, "{stdout}");
     let cost = usage["cost"].as_f64().unwrap();
     assert!((cost - own_cost - child_cost).abs() < 1e-9, "{cost} is not {own_cost} + {child_cost}");
+    let descendants = &usage["descendants"];
+    assert_eq!(descendants["runs"], 1, "{usage}");
+    for field in ["requests", "input", "output", "cache_read", "cache_write", "cost", "cost_unknown"] {
+        assert_eq!(descendants[field], child_spend[field], "{field}: {usage} vs {child_spend}");
+    }
 }
 
 /// Headless exit codes: each outcome has its code, and `settled` says the same.
@@ -213,6 +219,7 @@ fn headless_exit_codes_follow_the_outcome_and_are_in_settled() {
     assert_eq!((code, s["exit_code"].as_i64(), s["reason"].as_str()), (Some(0), Some(0), Some("completed")), "{s}");
     // the run's total cost rides on settled.usage (live tests and evals report it)
     assert!(s["usage"]["cost"].is_number(), "settled.usage.cost: {s}");
+    assert!(s["usage"].get("descendants").is_none(), "settled.usage.descendants without subagents: {s}");
     // 4: --max-turns reached (the model keeps calling tools)
     let (code, s) = headless_run(
         json!([tool("true"), tool("true"), tool("true"), { "text": "never" }]),

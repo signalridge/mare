@@ -81,6 +81,18 @@ impl App {
                 }
                 self.fullscreen_scroll_bottom();
             }
+            "transcript.prev_prompt" => {
+                if !self.is_fullscreen() {
+                    return false;
+                }
+                self.fullscreen_jump_prompt(-1);
+            }
+            "transcript.next_prompt" => {
+                if !self.is_fullscreen() {
+                    return false;
+                }
+                self.fullscreen_jump_prompt(1);
+            }
             // all key bindings, searchable; `?`
             // runs it on an empty input (its default binding's `when`)
             "keymap-help" => self.open_keymap_help(),
@@ -118,6 +130,17 @@ impl App {
                 self.push_notice((format!("{label} is not supported on Windows"), "info".into(), Instant::now()))
             }
             "suspend" => self.suspend_requested = true,
+            "detach" => {
+                if crate::detach::is_worker() {
+                    self.detach_terminal();
+                } else {
+                    self.push_notice((
+                        "This session is not detachable (start with MARE_DETACHABLE=1 or --set detachable=true)".into(),
+                        "info".into(),
+                        Instant::now(),
+                    ));
+                }
+            }
             // select mode: the mouse selects text in the live area, release copies
             "select-mode" => {
                 if self.select.active() {

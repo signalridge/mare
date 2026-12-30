@@ -192,6 +192,7 @@
 ---@field error? {code: string, data?: any, message: string}
 ---@field message? string|nil
 ---@field offloaded_count? integer|nil
+---@field precomputed? boolean|nil
 ---@field pruned_count? integer|nil
 ---@field reason string
 ---@field stalled? boolean|nil
@@ -209,7 +210,13 @@
 --- `compact/overflow` (`mode = waterfall`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@alias mare.event.compact__overflow table<string, any>
 
---- Best-effort compaction pipeline stage diagnostic.
+--- A manual compaction was queued for the next step boundary or turn end, replaced, or dropped/started. `queued = false` ends the wait for the queue: if the request runs it emits `compact/started` and then `compact/completed` (except on a session error/close, which skips `compact/completed`); if no `compact/started` follows, it was withdrawn or did not run (e.g. `/compact --cancel`, `agent.cancel`, Lua `compact.cancel`, interrupt, session switch, `compact/before` veto, missing model budget, or unmappable prepared request).
+--- `compact/queued` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class (exact) mare.event.compact__queued
+---@field focus? string
+---@field queued boolean
+
+--- Best-effort compaction pipeline stage diagnostic. `stage` is a name from the `stages` option, or `precomputed`: swapping in the summary written in the background, before the configured stages.
 --- `compact/stage` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = true`, `retain = false`, `on_error = continue`)
 ---@class mare.event.compact__stage
 ---@field changed? boolean
@@ -398,7 +405,7 @@
 ---@field turn_id? string|nil
 ---@field item_id string
 ---@field status "pending"|"running"|"completed"|"failed"|"denied"|"cancelled"|"persist_failed"
----@field item? (({type: string, entry_id?: string|nil, message?: table<string, any>|nil, content?: any, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, message?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, tool_call_id: string, name: string, provider_call_id?: string|nil, arguments?: any, status: "pending"|"running"|"completed"|"failed"|"denied"|"cancelled"|"persist_failed", entry_id?: string|nil, result_entry_id?: string|nil, result?: table|nil, message?: ({role: "tool_result", tool_call_id: string, content: ({type: any, text: string, truncated?: boolean}|{type: any, mime: string, data: string, path?: string, bytes?: integer, truncated?: any}|{type: any, mime: string, path?: string, bytes: integer, truncated: any}|{type: string})[], [string]: any})|nil, result_status?: ("success"|"error"|"denied"|"cancelled"|"persist_failed")|nil, execution_status?: "unknown"|nil, info?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, kind?: string|nil, message?: table<string, any>|nil, data?: any, entry?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, reason?: string|nil, tokens_before?: number|nil, tokens_after?: number|nil, pruned_count?: integer|nil, offloaded_count?: integer|nil, changed?: boolean|nil, summary?: any, stalled?: boolean|nil, error?: {code: string, message: string, data?: any}|nil, cancelled?: boolean|nil, truncated?: boolean|nil, [string]: any}))|nil
+---@field item? (({type: string, entry_id?: string|nil, message?: table<string, any>|nil, content?: any, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, message?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, tool_call_id: string, name: string, provider_call_id?: string|nil, arguments?: any, status: "pending"|"running"|"completed"|"failed"|"denied"|"cancelled"|"persist_failed", entry_id?: string|nil, result_entry_id?: string|nil, result?: table|nil, message?: ({role: "tool_result", tool_call_id: string, content: ({type: any, text: string, truncated?: boolean}|{type: any, mime: string, data: string, path?: string, bytes?: integer, truncated?: any}|{type: any, mime: string, path?: string, bytes: integer, truncated: any}|{type: string})[], [string]: any})|nil, result_status?: ("success"|"error"|"denied"|"cancelled"|"persist_failed")|nil, execution_status?: "unknown"|nil, info?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, kind?: string|nil, message?: table<string, any>|nil, data?: any, entry?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, reason?: string|nil, tokens_before?: number|nil, tokens_after?: number|nil, pruned_count?: integer|nil, offloaded_count?: integer|nil, changed?: boolean|nil, summary?: any, precomputed?: boolean|nil, stalled?: boolean|nil, error?: {code: string, message: string, data?: any}|nil, cancelled?: boolean|nil, truncated?: boolean|nil, [string]: any}))|nil
 ---@field item_omitted? boolean|nil
 ---@field [string] any
 
@@ -422,7 +429,7 @@
 ---@field turn_id? string|nil
 ---@field item_id string
 ---@field step_id? string|nil
----@field item ({type: string, entry_id?: string|nil, message?: table<string, any>|nil, content?: any, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, message?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, tool_call_id: string, name: string, provider_call_id?: string|nil, arguments?: any, status: "pending"|"running"|"completed"|"failed"|"denied"|"cancelled"|"persist_failed", entry_id?: string|nil, result_entry_id?: string|nil, result?: table|nil, message?: ({role: "tool_result", tool_call_id: string, content: ({type: any, text: string, truncated?: boolean}|{type: any, mime: string, data: string, path?: string, bytes?: integer, truncated?: any}|{type: any, mime: string, path?: string, bytes: integer, truncated: any}|{type: string})[], [string]: any})|nil, result_status?: ("success"|"error"|"denied"|"cancelled"|"persist_failed")|nil, execution_status?: "unknown"|nil, info?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, kind?: string|nil, message?: table<string, any>|nil, data?: any, entry?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, reason?: string|nil, tokens_before?: number|nil, tokens_after?: number|nil, pruned_count?: integer|nil, offloaded_count?: integer|nil, changed?: boolean|nil, summary?: any, stalled?: boolean|nil, error?: {code: string, message: string, data?: any}|nil, cancelled?: boolean|nil, truncated?: boolean|nil, [string]: any})
+---@field item ({type: string, entry_id?: string|nil, message?: table<string, any>|nil, content?: any, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, message?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, tool_call_id: string, name: string, provider_call_id?: string|nil, arguments?: any, status: "pending"|"running"|"completed"|"failed"|"denied"|"cancelled"|"persist_failed", entry_id?: string|nil, result_entry_id?: string|nil, result?: table|nil, message?: ({role: "tool_result", tool_call_id: string, content: ({type: any, text: string, truncated?: boolean}|{type: any, mime: string, data: string, path?: string, bytes?: integer, truncated?: any}|{type: any, mime: string, path?: string, bytes: integer, truncated: any}|{type: string})[], [string]: any})|nil, result_status?: ("success"|"error"|"denied"|"cancelled"|"persist_failed")|nil, execution_status?: "unknown"|nil, info?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, kind?: string|nil, message?: table<string, any>|nil, data?: any, entry?: table<string, any>|nil, truncated?: boolean|nil, [string]: any})|({type: string, entry_id?: string|nil, reason?: string|nil, tokens_before?: number|nil, tokens_after?: number|nil, pruned_count?: integer|nil, offloaded_count?: integer|nil, changed?: boolean|nil, summary?: any, precomputed?: boolean|nil, stalled?: boolean|nil, error?: {code: string, message: string, data?: any}|nil, cancelled?: boolean|nil, truncated?: boolean|nil, [string]: any})
 ---@field [string] any
 
 --- Background job state changed.
@@ -1326,7 +1333,7 @@
 ---@field width? integer
 ---@field [string] any
 
---- Interactive UI resumed after suspend.
+--- The terminal came back (after suspend, or a detachable session was attached again).
 --- `ui/resume` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@alias mare.event.ui__resume table
 
@@ -1466,6 +1473,7 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "compact/completed", listener: (fun(data: mare.event.compact__completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "compact/idle", listener: (fun(data: mare.event.compact__idle, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "compact/overflow", listener: (fun(data: mare.event.compact__overflow, ev: mare.EventEnvelope): ({handled?: boolean, succeeded?: boolean, [string]: any}|nil)), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "compact/queued", listener: (fun(data: mare.event.compact__queued, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "compact/stage", listener: (fun(data: mare.event.compact__stage, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "compact/started", listener: (fun(data: mare.event.compact__started, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "compact/summary-error", listener: (fun(data: mare.event.compact__summary_error, ev: mare.EventEnvelope): ({summary?: string, [string]: any}|nil)), options?: boolean|mare.OnOptions): fun()

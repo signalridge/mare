@@ -56,11 +56,13 @@ esac
 | 命令 | 代码 |
 |---|---|
 | `mare doctor` | 所有检查通过时为 0，任何检查失败时为 1。`--json` 使用相同的代码。 |
+| `mare bg ...` | `list`（以及无子命令的 `mare bg`）：0。`attach`：分离或被接管时为 0，接入期间会话结束时为会话自身的退出码，连接丢失、意外退出或被拒绝时为 1，未找到、有歧义、当前目录没有唯一的分离会话、试图接入自己或不是可用终端时为 2。`stop`：正常停止时为 0，超时（30 秒）、连接丢失或被拒绝时为 1，未找到或有歧义时为 2。 |
 | `mare session ...` | `new`、`list`、`fork`、`archive`、`unarchive`、`delete`：成功为 0（`new` 和 `fork` 打印 id）；`new` 未创建会话、`delete` 被取消或操作失败时为 1；`--limit` 无效、会话选择器无法解析或存在歧义，或非 TTY 标准输入下执行 `delete` 未传 `--yes` 时为 2。 |
 | `mare test` | 全部测试通过为 0，有测试用例失败为 1，参数错误、用例发现失败、宿主启动失败或 spec 加载/语法错误时为 2。 |
 | `mare token rotate` | 成功为 0，失败为 1。 |
 | `mare web url` | 成功为 0（打印带 `?token=` 的登录链接），没有运行中的监听服务或令牌读取失败时为 1。 |
 | `mare login`、`mare logout`、`mare model refresh` | 成功为 0，失败为 1；宿主无法启动或 `--with-api-key` 在标准输入上没有密钥时为 2。 |
+| `mare acp --login` | 使用 `mare login` 的退出码（成功为 0，失败为 1；宿主无法启动、非 TTY 且未指定 provider，或默认 provider 只接受 API 密钥时为 2）。 |
 | `mare mcp ...` | `mare mcp list` 在成功或仅非必需服务器连接失败时返回 0，在配置错误、项目审批错误或 `required` 服务器失败时返回 1。其他 `mare mcp ...` 子命令在成功时返回 0，在配置、连接或操作失败时返回 1。 |
 | `mare peer send` | 接收会话接受消息后为 0（打印 `held`、`delivered` 或 `handled`）。目标缺失、消息被拒绝或 30 秒内没有回答时为 1。 |
 | `mare sandbox status` | 0。带 `--require-full` 时，除非所有沙箱隔离能力都已完全强制执行，否则为 1（目前在 Windows 上即使增强自检通过也会因未强制每次调用的网络隔离而返回 1）。 |

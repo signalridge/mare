@@ -440,6 +440,7 @@ Result:
 | `messages` | `object[]` |  |  |
 | `reason` | `"manual"` |  |  |
 | `summarize_only` | `boolean` |  |  |
+| `when_busy` | `"reject" \| "queue"` |  |  |
 | `session_id` | `string` | yes |  |
 | `expected_epoch` | `string` |  |  |
 
@@ -448,7 +449,7 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `dropped` | `integer` |  |  |
-| `status` | `"compacted" \| "nothing_to_compact" \| "unchanged" \| "summarized"` | yes |  |
+| `status` | `"compacted" \| "nothing_to_compact" \| "unchanged" \| "summarized" \| "queued"` | yes |  |
 | `summary` | `string` |  |  |
 | `tokens_after` | `integer` | yes |  |
 | `tokens_before` | `integer` | yes |  |
@@ -894,6 +895,45 @@ Result:
 | `tool_update` | `"addition_only"` |  |  |
 | `unavailable_reason` | `string` |  |  |
 | `wire_route` | `string` |  |  |
+
+### locale
+
+#### `locale.get`
+
+No parameters.
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `locale` | `string` | yes |  |
+| `preference` | `string` | yes |  |
+| `source` | `"option" \| "system" \| "default"` | yes |  |
+
+#### `locale.list`
+
+No parameters.
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `{ code: string, fallback?: string, label: string, origin: string }[]` | yes |  |
+
+#### `locale.select`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `locale` | `string` | yes |  |
+| `save` | `boolean` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `locale` | `string` | yes |  |
+| `preference` | `string` | yes |  |
+| `source` | `"option" \| "system" \| "default"` | yes |  |
 
 ### mcp
 
@@ -3442,6 +3482,7 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | `diff` | `string \| null` |  | proposed change (patch / edit), when the tool writes files |
 | `host` | `string \| null` |  | host:port (kind = network) |
 | `cwd` | `string` | yes |  |
+| `environment` | `string \| null` |  | Non-local execution environment id, when the call targets a remote environment. |
 | `reason` | `string \| null` |  | why approval is needed (from the policy vote) |
 | `side_effect` | `string \| null` |  | "read" \| "write" \| "external" |
 | `unconfined` | `boolean` |  | runs outside the local sandbox (MCP / RPC-host tools) (default `false`) |

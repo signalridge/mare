@@ -131,6 +131,7 @@ impl App {
         let ExternalEditorSession { exe, file, saved_tokens, pending_editor_cmds, pending_pastes, child: _ } = session;
         take_back_terminal();
         self.reacquire_terminal(app_now());
+        self.finish_pending_attach();
         match status {
             Ok(s) if s.success() => {
                 if let Ok(text) = std::fs::read_to_string(&file.0) {

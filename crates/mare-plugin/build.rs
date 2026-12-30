@@ -698,6 +698,7 @@ fn compile_config_engine(lua: &mlua::Lua, out: &Path) {
         ("config_api.lua", "@core/config_api"),
         ("config_api_ui_layout.lua", "@core/config_api_ui_layout"),
         ("config_api_appearance.lua", "@core/config_api_appearance"),
+        ("config_api_invocation.lua", "@core/config_api_invocation"),
         ("config_api_validate.lua", "@core/config_api_validate"),
         ("config_packages.lua", "@core/config_packages"),
         ("config_introspect.lua", "@core/config_introspect"),

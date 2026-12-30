@@ -121,7 +121,12 @@ async fn cancelling_directory_choice_discards_unactivated_target_without_checkpo
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
         assert_eq!(index_rows(), rows_before);
         assert_eq!(ix.lock().unwrap().checkpoint(&path).unwrap(), checkpoint_before);
-        assert!(mare_store::SessionFile::open_existing(&path, None).is_ok());
+        // a cancel during the open lets it finish in the background, which then releases the lock
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while let Err(error) = mare_store::SessionFile::open_existing(&path, None) {
+            assert!(std::time::Instant::now() < deadline, "the cancelled load kept the session locked: {error:#}");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         let (ok, err): (bool, String) = eval(
             &h,
             r#"
