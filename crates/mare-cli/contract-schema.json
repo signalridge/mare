@@ -3347,6 +3347,123 @@
       "type": "object"
     }
   },
+  "locale.get": {
+    "description": "The active language `locale`, the `locale` option as `preference`, and where the language comes from: the option, the system's locale variables, or neither (\"default\", English).",
+    "params": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "locale": {
+          "type": "string"
+        },
+        "preference": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "option",
+            "system",
+            "default"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "locale",
+        "preference",
+        "source"
+      ],
+      "type": "object"
+    }
+  },
+  "locale.list": {
+    "description": "Installed languages: English, then in the order they were added. `label` is the language's own name, `fallback` the language that fills its missing translations.",
+    "params": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "fallback": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "origin": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "label",
+              "origin"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "locale.select": {
+    "description": "Switch to an installed language, or to \"auto\" for the system language. save defaults to false (process only); a saved choice is used on the next start unless init.lua sets `locale`.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "locale": {
+          "type": "string"
+        },
+        "save": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "locale"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "locale": {
+          "type": "string"
+        },
+        "preference": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "option",
+            "system",
+            "default"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "locale",
+        "preference",
+        "source"
+      ],
+      "type": "object"
+    }
+  },
   "mcp.connect": {
     "description": "Connect one configured MCP server and return its status.",
     "params": {

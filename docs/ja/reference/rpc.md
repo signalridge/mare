@@ -895,6 +895,45 @@ Return redacted config metadata, provenance, and redacted warnings.
 | `unavailable_reason` | `string` |  |  |
 | `wire_route` | `string` |  |  |
 
+### locale
+
+#### `locale.get`
+
+パラメーターなし。
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `locale` | `string` | はい |  |
+| `preference` | `string` | はい |  |
+| `source` | `"option" \| "system" \| "default"` | はい |  |
+
+#### `locale.list`
+
+パラメーターなし。
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `data` | `{ code: string, fallback?: string, label: string, origin: string }[]` | はい |  |
+
+#### `locale.select`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `locale` | `string` | はい |  |
+| `save` | `boolean` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `locale` | `string` | はい |  |
+| `preference` | `string` | はい |  |
+| `source` | `"option" \| "system" \| "default"` | はい |  |
+
 ### mcp
 
 #### `mcp.connect`

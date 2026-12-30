@@ -367,6 +367,17 @@ Defined in `types/mare/services/llm.gen.lua`.
 | `ctx.llm:wire(name)` | Look up registered wire `name`; returns `(stream_fn, owner_plugin)` or nil. |
 | `ctx.llm:wire_owner(name)` | Return the plugin name that owns or declares wire `name`, or nil. |
 
+## ctx.locale
+
+Defined in `types/mare/services/locale.gen.lua`.
+
+| | |
+|---|---|
+| `ctx.locale:add_language(opts)` | Add a language owned by the caller; `code` is a tag such as "ko" and its texts come from `mare.i18n.register`. `label` is the language's own name. `fallback` is an installed language, asked for the texts this one lacks. A code already installed, a fallback that is not installed and a fallback cycle fail without changing anything. A `locale` option waiting for this language takes effect at once. |
+| `ctx.locale:get()` | The active language `locale`, the `locale` option as `preference`, and where the language comes from: the option, the system's locale variables, or neither ("default", English). |
+| `ctx.locale:list()` | Installed languages: English, then in the order they were added. `label` is the language's own name, `fallback` the language that fills its missing translations. |
+| `ctx.locale:select(locale, opts)` | Switch to an installed language, or to "auto" for the system language. save defaults to false (process only); a saved choice is used on the next start unless init.lua sets `locale`. |
+
 ## ctx.mcp
 
 Defined in `types/mare/services/mcp.gen.lua`.

@@ -11,7 +11,7 @@ mare は Lua で設定します。init.lua の場所、設定のレイヤーの�
 | `~/.config/mare/plugins/` | あなた自身のプラグイン。[プラグイン](../extend/plugins.md) を参照。 |
 | `<project>/.mare/init.lua` | プロジェクトリソースルート (`.mare/` または `.mcp.json` を持つ最寄りのディレクトリ、git ルートまで) のプロジェクト設定。信頼済みのプロジェクトでのみ実行されます。 |
 | `<project>/.mare/lua/`、`<project>/.mare/plugins/` | プロジェクトのモジュールとプラグイン。 |
-| `~/.local/state/mare/state.json` | 実行時に行った選択 (`/model`、`/effort`、`/theme`、`/config` での編集)。手で編集しないでください。 |
+| `~/.local/state/mare/state.json` | 実行時に行った選択 (`/model`、`/effort`、`/theme`、`/language`、`/config` での編集)。手で編集しないでください。 |
 | `~/.config/mare/mare-lock.json` | パッケージのロックファイル。[パッケージ](packages.md) を参照。 |
 
 `$XDG_CONFIG_HOME` と `$XDG_STATE_HOME` が設定されている場合は、それぞれ `~/.config` と `~/.local/state` の代わりに使われます。`MARE_HOME=<dir>` を設定すると、すべてが `<dir>/config`、`<dir>/state`、`<dir>/data`、`<dir>/cache` の下に移動します。使い捨ての環境に便利です。
@@ -25,7 +25,7 @@ mare は Lua で設定します。init.lua の場所、設定のレイヤーの�
 | # | レイヤー | 例 |
 |---|---|---|
 | 1 | 既定値 | [オプション](options.md) に記載された値。 |
-| 2 | `state.json` | `/model`、`/effort`、`/theme` で保存されたもの。 |
+| 2 | `state.json` | `/model`、`/effort`、`/theme`、`/language` で保存されたもの。 |
 | 3 | ユーザーの `init.lua` | `mare.setup { model = "..." }` |
 | 4 | プロジェクトの `.mare/init.lua` | 同じ API。信頼済みのプロジェクトのみ。 |
 | 5 | 環境変数 | `MARE_BORDER=single` |

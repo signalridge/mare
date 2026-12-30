@@ -80,7 +80,7 @@ mare.setup { editor = "nvim" }
 | コンテキスト | `/init`、`/memory`、`/context`、`/add-dir` |
 | 安全性 | `/permission` (`/permissions`)、`/yolo`、`/approval` |
 | 確認 | `/status`、`/usage`、`/diff`、`/jobs`、`/mcp`、`/doctor`、`/config`、`/debug` |
-| インターフェース | `/theme`、`/statusline`、`/hotkeys`、`/terminal-setup`、`/show-reasoning`、`/notifications` |
+| インターフェース | `/theme`、`/language`、`/statusline`、`/hotkeys`、`/terminal-setup`、`/show-reasoning`、`/notifications` |
 | その他 | `/btw`、`/reload`、`/plugins`、`/exit` (`/quit`) |
 
 コマンド一覧はどのプラグインが有効かによって変わります。お使いの環境での正確な一覧は `/help` で確認してください。完全なリファレンスは [スラッシュコマンド](../reference/slash-commands.md) にあります。

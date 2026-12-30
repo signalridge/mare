@@ -193,6 +193,22 @@ end
 
 The first argument is the namespace: use your plugin's name. The function runs only when that language is active. Call `T` where the text is drawn, not once at load, so that it follows a language switch; mare redraws after one. Keep `{placeholders}`, `/commands` and key names as they are in a translation, and never translate text that the model also reads, such as tool descriptions and results.
 
+A language pack is a plugin that adds a language and translates the namespaces of others. `core` is the text drawn by mare itself, and each built-in plugin uses its own name:
+
+```lua
+-- lang-ko.lua
+return {
+  name = "lang-ko",
+  inject = { "locale" },
+  apply = function(ctx)
+    mare.i18n.register("core", "ko", function() return require("lang-ko.core") end)
+    ctx.locale:add_language({ code = "ko", label = "한국어", fallback = "en" })
+  end,
+}
+```
+
+`label` is the language's own name, shown by `/language`. `fallback` is an installed language that fills in what the pack lacks. The language leaves with the plugin.
+
 ### Subagent child VMs (`mare.mode == "child"`)
 
 Subagents running in the same trusted workspace inherit the project's trust state, so project plugins execute `apply(ctx)` again inside each child VM (a different workspace still evaluates its own trust). Register tools and permission hooks before checking `mare.mode`, and guard startup actions that should run only in the parent session:

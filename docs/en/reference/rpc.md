@@ -895,6 +895,45 @@ Result:
 | `unavailable_reason` | `string` |  |  |
 | `wire_route` | `string` |  |  |
 
+### locale
+
+#### `locale.get`
+
+No parameters.
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `locale` | `string` | yes |  |
+| `preference` | `string` | yes |  |
+| `source` | `"option" \| "system" \| "default"` | yes |  |
+
+#### `locale.list`
+
+No parameters.
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `{ code: string, fallback?: string, label: string, origin: string }[]` | yes |  |
+
+#### `locale.select`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `locale` | `string` | yes |  |
+| `save` | `boolean` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `locale` | `string` | yes |  |
+| `preference` | `string` | yes |  |
+| `source` | `"option" \| "system" \| "default"` | yes |  |
+
 ### mcp
 
 #### `mcp.connect`

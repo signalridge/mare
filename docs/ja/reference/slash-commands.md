@@ -33,6 +33,7 @@
 | `/init` | Analyze the codebase and create or update AGENTS.md |  |
 | `/jobs` | Background jobs: view output or stop one |  |
 | `/label [text]` | Label the current point in the session tree (/label &lt;text&gt;; empty clears) |  |
+| `/language [auto\|<code>]` | Pick the interface language (auto / en / zh-CN / ja / installed languages) |  |
 | `/login [provider]` | Log in to a provider (/login [provider]) |  |
 | `/logout [provider]` | Remove a provider's stored credentials (/logout [provider]) |  |
 | `/lua [code]` | Run Lua in mare's running state (/lua [code]) (TUI local command) |  |

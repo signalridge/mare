@@ -11,7 +11,7 @@
 | `~/.config/mare/plugins/` | 你自己的插件。见[插件](../extend/plugins.md)。 |
 | `<project>/.mare/init.lua` | 项目资源根（最近含 `.mare/` 或 `.mcp.json` 的目录，止于 git 根）中的项目配置。仅在受信任的项目中运行。 |
 | `<project>/.mare/lua/`、`<project>/.mare/plugins/` | 项目的模块和插件。 |
-| `~/.local/state/mare/state.json` | 运行时做出的选择（`/model`、`/effort`、`/theme`、`/config` 的编辑）。不要手动编辑。 |
+| `~/.local/state/mare/state.json` | 运行时做出的选择（`/model`、`/effort`、`/theme`、`/language`、`/config` 的编辑）。不要手动编辑。 |
 | `~/.config/mare/mare-lock.json` | 包锁定文件。见[包](packages.md)。 |
 
 设置了 `$XDG_CONFIG_HOME` 和 `$XDG_STATE_HOME` 时，它们会取代 `~/.config` 和 `~/.local/state`。`MARE_HOME=<dir>` 会把一切移到 `<dir>/config`、`<dir>/state`、`<dir>/data` 和 `<dir>/cache` 之下，适合做一次性的环境。
@@ -25,7 +25,7 @@
 | # | 层 | 示例 |
 |---|---|---|
 | 1 | 默认值 | [选项](options.md)中列出的值。 |
-| 2 | `state.json` | 由 `/model`、`/effort`、`/theme` 保存。 |
+| 2 | `state.json` | 由 `/model`、`/effort`、`/theme`、`/language` 保存。 |
 | 3 | 用户 `init.lua` | `mare.setup { model = "..." }` |
 | 4 | 项目 `.mare/init.lua` | API 相同，仅限受信任的项目。 |
 | 5 | 环境变量 | `MARE_BORDER=single` |
