@@ -692,12 +692,33 @@ async fn first_refresh_applies_fresh_models_dev_to_static_seeds() {
 }
 
 /// Logging in from an API key to ChatGPT OAuth and logging back out updates `speed` immediately
-/// for models already cached in the running process.
+/// for models already cached in the running process, while keeping bundled metadata for built-in
+/// seeds missing from a stale disk `models.dev.json` cache.
 #[tokio::test]
 async fn login_and_logout_switch_speed_offer_in_running_process() {
     local(async {
         let mut env = TestEnv::new().await;
         env.set_var("OPENAI_API_KEY", "sk-env");
+        let cache_dir = env.home.path().join("state/models-cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(
+            cache_dir.join("models.dev.json"),
+            json!({
+                "fetched_at": 9999999999_i64,
+                "providers": {
+                    "openai": {
+                        "gpt-6.2-sol": {
+                            "name": "Disk Sol",
+                            "reasoning": true,
+                            "limit": { "input": 111111, "output": 22222 },
+                            "cost": { "input": 0.1, "output": 0.2 },
+                        },
+                    },
+                },
+            })
+            .to_string(),
+        )
+        .unwrap();
         let server = api_key_server(vec![], &[]).await;
         let h = env
             .host()
@@ -718,16 +739,28 @@ async fn login_and_logout_switch_speed_offer_in_running_process() {
         global(&h, "LLM", h.service_table("llm").unwrap());
         exec(
             &h,
-            r#"function SPEED()
-                 local params = LLM:capabilities("openai/gpt-6.1-terra").parameters
-                 for _, p in ipairs(params) do
-                   if p.parameter_id == "speed" then return table.concat(p.values, ",") .. "=" .. tostring(p.default) end
+            r#"function STATE()
+                 local m = assert(LLM:resolve("openai/gpt-6.1-terra"))
+                 local sp = "none"
+                 for _, p in ipairs(LLM:capabilities(m.ref).parameters) do
+                   if p.parameter_id == "speed" then sp = table.concat(p.values, ",") .. "=" .. tostring(p.default) end
                  end
-                 return "none"
+                 return sp, m.cost and m.cost.input or -1, m.cost and m.cost.output or -1, m.context_window
                end"#,
         )
         .await;
-        assert_eq!(eval::<String>(&h, "return SPEED()").await, "standard,flex=standard");
+        let check = |h: &Arc<Host>, want_speed: &str| {
+            let h = Arc::clone(h);
+            let want_speed = want_speed.to_string();
+            async move {
+                let (sp, inp, out, win): (String, f64, f64, i64) = eval(&h, "return STATE()").await;
+                assert_eq!(sp, want_speed);
+                assert!((inp - 1.0).abs() < 1e-9, "expected bundled input cost 1.0, got {inp}");
+                assert!((out - 5.0).abs() < 1e-9, "expected bundled output cost 5.0, got {out}");
+                assert_eq!(win, 922_000, "expected bundled context_window 922000, got {win}");
+            }
+        };
+        check(&h, "standard,flex=standard").await;
 
         // Switch API key -> ChatGPT OAuth in the running process.
         exec(
@@ -737,7 +770,7 @@ async fn login_and_logout_switch_speed_offer_in_running_process() {
                C.cordis:emit("llm/login", { provider = "openai" })"#,
         )
         .await;
-        assert_eq!(eval::<String>(&h, "return SPEED()").await, "none");
+        check(&h, "none").await;
 
         // Log back out of ChatGPT OAuth -> OPENAI_API_KEY env is active again.
         exec(
@@ -746,7 +779,7 @@ async fn login_and_logout_switch_speed_offer_in_running_process() {
                C.cordis:emit("llm/logout", { provider = "openai" })"#,
         )
         .await;
-        assert_eq!(eval::<String>(&h, "return SPEED()").await, "standard,flex=standard");
+        check(&h, "standard,flex=standard").await;
         h.shutdown().await;
     })
     .await

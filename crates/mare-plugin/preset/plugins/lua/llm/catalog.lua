@@ -1302,20 +1302,24 @@ return function(D)
 		end
 		local changed = false
 		for ref, raw_seed in pairs(raw_seeds) do
-			if
-				raw_seed.provider == pname and (not require_match or mdev().lookup(md_table, pid, raw_seed.id) ~= nil)
-			then
-				local rebuilt, src = build_static_model(ref, raw_seed, cur_p, md_table)
-				if model_changed(static_models[ref], rebuilt) then
-					changed = true
-				end
-				static_models[ref] = rebuilt
-				local cur_m = models[ref]
-				if cur_m and not cur_m.listed then
-					local next_m = apply_overrides(clone_model(rebuilt), src)
-					if model_changed(cur_m, next_m) then
-						models[ref] = next_m
+			if raw_seed.provider == pname then
+				local matched = pid ~= nil
+					and type(md_table) == "table"
+					and mdev().lookup(md_table, pid, raw_seed.id) ~= nil
+				if not require_match or matched then
+					local seed_md = matched and md_table or (load_bundled_models_dev() or md_table)
+					local rebuilt, src = build_static_model(ref, raw_seed, cur_p, seed_md)
+					if model_changed(static_models[ref], rebuilt) then
 						changed = true
+					end
+					static_models[ref] = rebuilt
+					local cur_m = models[ref]
+					if cur_m and not cur_m.listed then
+						local next_m = apply_overrides(clone_model(rebuilt), src)
+						if model_changed(cur_m, next_m) then
+							models[ref] = next_m
+							changed = true
+						end
 					end
 				end
 			end
