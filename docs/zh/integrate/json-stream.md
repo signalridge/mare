@@ -84,7 +84,7 @@ mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="item/d
 | 字段 | 含义 |
 |---|---|
 | `text` | 最终的助手文本：后台任务把智能体唤醒出更多轮次时，是最后一轮的文本。 |
-| `usage` | 整个运行的 token 计数，以及用量插件报告了费用时的 `cost`。 |
+| `usage` | 整个运行的 token 计数，以及用量插件报告了费用时的 `cost`。`cost` 包含子智能体运行；`descendants` 是其中子智能体的部分（有子智能体运行完成后出现）。 |
 | `error` | 运行失败时的结构化错误对象 `{code, message, data?}`。 |
 | `exit_code` | 进程退出码。 |
 | `reason` | 运行结束的原因。 |

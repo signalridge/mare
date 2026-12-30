@@ -84,7 +84,7 @@ mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="item/d
 | フィールド | 意味 |
 |---|---|
 | `text` | アシスタントの最終テキスト。バックグラウンドの作業がエージェントをさらにターンへ起こした場合は、最後のターンのもの。 |
-| `usage` | 実行全体のトークン数。usage プラグインがコストを報告した場合は `cost` も。 |
+| `usage` | 実行全体のトークン数。usage プラグインがコストを報告した場合は `cost` も。`cost` にはサブエージェントの実行分も含まれ、`descendants` はその内訳です（サブエージェントの実行が完了すると付与されます）。 |
 | `error` | 実行が失敗した場合の構造化エラーオブジェクト `{code, message, data?}`。 |
 | `exit_code` | プロセスの終了コード。 |
 | `reason` | 実行が終了した理由。 |
