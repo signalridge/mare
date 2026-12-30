@@ -38,6 +38,70 @@ local function notify_failure(ctx, cmd_label, fail_prefix, err)
 	ui.notify(fail_prefix .. clean_error(err), "error")
 end
 
+local function has_item(list, value)
+	for _, item in ipairs(list or {}) do
+		if item == value then
+			return true
+		end
+	end
+	return false
+end
+
+local function failure_for(report, id)
+	local prefix = "plugin " .. id .. " failed"
+	for _, line in ipairs(report and report.failures or {}) do
+		if type(line) == "string" and (line == prefix or line:sub(1, #prefix + 2) == prefix .. ": ") then
+			return line == prefix and "failed to apply" or clean_error(line:sub(#prefix + 3))
+		end
+	end
+	return nil
+end
+
+local function format_plugin_failure(name, active, detail)
+	local state = active and "previous version stays active" or "previous version is no longer active"
+	return ("%s reload failed (%s): %s"):format(name, state, detail)
+end
+
+local function is_plugin_failure_line(line, failed_ids)
+	for id in pairs(failed_ids) do
+		local prefix = "plugin " .. id .. " failed"
+		if line == prefix or line:sub(1, #prefix + 2) == prefix .. ": " then
+			return true
+		end
+	end
+	return false
+end
+
+local function collect_failure_lines(report, target)
+	local lines = {}
+	local failed_list = report and report.failed_plugins or {}
+	local failed_ids = {}
+	local ordered = {}
+	if target and has_item(failed_list, target) then
+		ordered[#ordered + 1] = target
+		failed_ids[target] = true
+	end
+	for _, id in ipairs(failed_list) do
+		if not failed_ids[id] then
+			ordered[#ordered + 1] = id
+			failed_ids[id] = true
+		end
+	end
+	for _, id in ipairs(ordered) do
+		local status = mare.plugins.status(id)
+		local detail = failure_for(report, id)
+			or (status.failure and status.failure.summary)
+			or "plugin failed to apply; see /plugins"
+		lines[#lines + 1] = format_plugin_failure(id, status.active, detail)
+	end
+	for _, line in ipairs(report and report.failures or {}) do
+		if type(line) == "string" and not is_plugin_failure_line(line, failed_ids) then
+			lines[#lines + 1] = clean_error(line)
+		end
+	end
+	return lines, target ~= nil and failed_ids[target] == true
+end
+
 return function(ctx, args)
 	if args == "config" and mare.reload_config then
 		-- re-run init.lua, diff, reload only the affected plugins
@@ -86,10 +150,25 @@ return function(ctx, args)
 	end
 	ctx:spawn(function()
 		local ok, res = pcall(function()
-			return ctx.kernel:reload(name)
+			return ctx.kernel:reload_report(name)
 		end)
 		if ok then
-			ui.notify(("Reloaded %d plugin(s)"):format(#res))
+			local failure_lines, target_failed = collect_failure_lines(res, name)
+			local target_status = name and mare.plugins.status(name) or nil
+			if #failure_lines > 0 then
+				if name and not target_failed and target_status and target_status.active then
+					ui.notify(("Reloaded %s with plugin failures; check warnings"):format(name), "warning")
+				end
+				for _, line in ipairs(failure_lines) do
+					ui.notify(line, "error")
+				end
+			elseif name and target_status and not target_status.active then
+				local detail = (target_status.failure and target_status.failure.summary)
+					or "plugin is not active; see /plugins"
+				ui.notify(format_plugin_failure(name, false, detail), "error")
+			else
+				ui.notify(("Reloaded %d plugin(s)"):format(#(res.applied or {})))
+			end
 		else
 			notify_failure(ctx, name and ("/reload " .. name) or "/reload", "Reload failed: ", res)
 		end

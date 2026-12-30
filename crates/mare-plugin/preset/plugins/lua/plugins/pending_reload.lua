@@ -19,16 +19,68 @@ local function clean_error(err)
 	return cleaned ~= "" and cleaned or (msg:gsub("%s+$", ""))
 end
 
-local function first_new_problem(problems, start_after, name)
-	local prefix = "plugin " .. name .. " "
-	for i = start_after + 1, #problems do
-		local line = problems[i]
-		if type(line) == "string" and line:sub(1, #prefix) == prefix then
-			local body = line:sub(#prefix + 1)
-			return ("plugin %s %s"):format(name, clean_error(body))
+local function has_item(list, value)
+	for _, item in ipairs(list or {}) do
+		if item == value then
+			return true
+		end
+	end
+	return false
+end
+
+local function failure_for(report, id)
+	local prefix = "plugin " .. id .. " failed"
+	for _, line in ipairs(report and report.failures or {}) do
+		if type(line) == "string" and (line == prefix or line:sub(1, #prefix + 2) == prefix .. ": ") then
+			return line == prefix and "failed to apply" or clean_error(line:sub(#prefix + 3))
 		end
 	end
 	return nil
+end
+
+local function format_plugin_failure(name, active, detail)
+	local state = active and "previous version stays active" or "previous version is no longer active"
+	return ("%s reload failed (%s): %s"):format(name, state, detail)
+end
+
+local function is_plugin_failure_line(line, failed_ids)
+	for id in pairs(failed_ids) do
+		local prefix = "plugin " .. id .. " failed"
+		if line == prefix or line:sub(1, #prefix + 2) == prefix .. ": " then
+			return true
+		end
+	end
+	return false
+end
+
+local function collect_failure_lines(report, target)
+	local lines = {}
+	local failed_list = report and report.failed_plugins or {}
+	local failed_ids = {}
+	local ordered = {}
+	if target and has_item(failed_list, target) then
+		ordered[#ordered + 1] = target
+		failed_ids[target] = true
+	end
+	for _, id in ipairs(failed_list) do
+		if not failed_ids[id] then
+			ordered[#ordered + 1] = id
+			failed_ids[id] = true
+		end
+	end
+	for _, id in ipairs(ordered) do
+		local status = mare.plugins.status(id)
+		local detail = failure_for(report, id)
+			or (status.failure and status.failure.summary)
+			or "plugin failed to apply; see /plugins"
+		lines[#lines + 1] = format_plugin_failure(id, status.active, detail)
+	end
+	for _, line in ipairs(report and report.failures or {}) do
+		if type(line) == "string" and not is_plugin_failure_line(line, failed_ids) then
+			lines[#lines + 1] = clean_error(line)
+		end
+	end
+	return lines, target ~= nil and failed_ids[target] == true
 end
 
 local function add_unique(list, value)
@@ -157,9 +209,8 @@ function M.create(ctx)
 	local function attempt_plugin(entry)
 		while #entry.names > 0 do
 			local name = entry.names[1]
-			local prev_problems = #ctx.kernel:problems()
 			local ok, res = pcall(function()
-				return ctx.kernel:reload(name)
+				return ctx.kernel:reload_report(name)
 			end)
 			if shared.entry ~= entry then
 				return
@@ -175,30 +226,21 @@ function M.create(ctx)
 					return wait_retry(entry)
 				end
 				local status = mare.plugins.status(name)
-				local detail = clean_error(err)
-				if status.active then
-					entry.done[#entry.done + 1] = ("%s reload failed (previous version stays active): %s"):format(
-						name,
-						detail
-					)
-				else
-					entry.done[#entry.done + 1] = ("%s reload failed (previous version is no longer active): %s"):format(
-						name,
-						detail
-					)
-				end
+				entry.done[#entry.done + 1] = format_plugin_failure(name, status.active, clean_error(err))
 			else
+				local failure_lines, target_failed = collect_failure_lines(res, name)
 				local status = mare.plugins.status(name)
-				if status.active then
-					entry.done[#entry.done + 1] = name .. " reloaded"
-				else
-					local detail = first_new_problem(ctx.kernel:problems(), prev_problems, name)
-						or (status.failure and status.failure.summary)
-						or "plugin is not active; see /plugins"
-					entry.done[#entry.done + 1] = ("%s reload failed (previous version is no longer active): %s"):format(
-						name,
-						detail
-					)
+				if not target_failed then
+					if status.active then
+						entry.done[#entry.done + 1] = name .. " reloaded"
+					else
+						local detail = (status.failure and status.failure.summary)
+							or "plugin is not active; see /plugins"
+						entry.done[#entry.done + 1] = format_plugin_failure(name, false, detail)
+					end
+				end
+				for _, line in ipairs(failure_lines) do
+					entry.done[#entry.done + 1] = line
 				end
 			end
 			table.remove(entry.names, 1)

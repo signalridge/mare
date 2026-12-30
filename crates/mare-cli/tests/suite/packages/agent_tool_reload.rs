@@ -467,23 +467,35 @@ async fn reload_full_refuses_ephemeral_session() {
     .await
 }
 
-/// When a single-plugin reload passes prepare but its new `apply()` throws, `ctx.kernel:reload`
-/// returns without throwing while dropping the previous version. The notice must never claim
-/// "<name> reloaded"; it must report the real failure and that the previous version is no longer
-/// active, on both the first failure and a repeated reload of the same broken file.
+/// When a single-plugin reload passes prepare but its new `apply()` throws (for a plugin WITH
+/// `inject`), `loader:replace` rolls back the full old definition (`name`, `inject`, `Config`,
+/// `config`, `apply`). The old tool still answers, event handlers run once (not twice), no
+/// `"without inject"` problem appears, and the notice reports `"previous version stays active"`
+/// with the real error on both the first and repeated failure.
 #[tokio::test]
 async fn single_plugin_apply_failure_reports_real_error_not_reloaded() {
     local(async {
         let env = TestEnv::new().await;
-        let tg_path = write_user_plugin(&env, "tg", &tool_plugin_source("tg", "tg_tool", "ok"));
+        let tg_path = write_user_plugin(
+            &env,
+            "tg",
+            r#"return { name = "tg", inject = { "tools" }, apply = function(ctx)
+  ctx.tools:register("tg_tool", { description = "Greeting tool", parameters = { type = "object" },
+    execute = function() return { content = "ok" } end })
+  ctx:on("commands/changed", function() mare._ping_count = (mare._ping_count or 0) + 1 end)
+end }
+"#,
+        );
         let script = json!([
             { "text": "saw first apply error" },
             { "text": "saw second apply error" }
         ]);
         let h = host(&env, script).await;
-        exec(&h, "ANSWER = function() return 2 end").await;
+        exec(&h, "ANSWER = function() return 2 end; mare._ping_count = 0").await;
 
         assert!(eval::<bool>(&h, "return mare.plugins.status('tg').active and T:get('tg_tool') ~= nil").await);
+        exec(&h, r#"C.cordis.bus:emit("commands/changed", {})"#).await;
+        assert_eq!(eval::<i64>(&h, "return mare._ping_count").await, 1);
 
         std::fs::write(
             &tg_path,
@@ -495,26 +507,278 @@ async fn single_plugin_apply_failure_reports_real_error_not_reloaded() {
         exec(&h, r#"C.cordis.bus:emit("agent/settled", { busy = false })"#).await;
         wait_turns(&h, 1, "woken turn after first apply failure").await;
 
-        assert!(!eval::<bool>(&h, "return mare.plugins.status('tg').active").await);
+        assert!(eval::<bool>(&h, "return mare.plugins.status('tg').active").await);
+        let tool_out: String =
+            eval(&h, r#"return T:get("tg_tool").execute({}, { cancel = mare.task.token() }).content"#).await;
+        assert_eq!(tool_out, "ok");
+        exec(&h, r#"C.cordis.bus:emit("commands/changed", {})"#).await;
+        assert_eq!(eval::<i64>(&h, "return mare._ping_count").await, 2, "event handler must fire once, not twice");
+        let probs: Vec<String> = eval(&h, "return C.cordis:get('kernel'):problems()").await;
+        assert!(
+            !probs.iter().any(|p| p.contains("without inject")),
+            "rollback must preserve inject; problems: {probs:?}"
+        );
         let (msg1, tools1): (String, Vec<String>) =
             eval(&h, "return REQUESTS[#REQUESTS].messages, REQUESTS[#REQUESTS].tools").await;
         assert!(!msg1.contains("[plugins] tg reloaded"), "must not report failed apply as reloaded: {msg1}");
         assert!(
-            msg1.contains("tg reload failed (previous version is no longer active)") && msg1.contains("boom setup"),
+            msg1.contains("tg reload failed (previous version stays active)") && msg1.contains("boom setup"),
             "{msg1}"
         );
-        assert!(!tools1.iter().any(|t| t == "tg_tool"), "old tool should be gone: {tools1:?}");
+        assert!(tools1.iter().any(|t| t == "tg_tool"), "old tool should stay offered: {tools1:?}");
 
         // Repeat with the exact same failing file (remembered for this session).
         let r = call(&h, json!({ "action": "reload", "name": "tg" })).await;
         assert_eq!((&r["ok"], &r["kind"]), (&json!(true), &json!("plugin")), "{r}");
         exec(&h, r#"C.cordis.bus:emit("agent/settled", { busy = false })"#).await;
         wait_turns(&h, 2, "woken turn after second apply failure").await;
+        assert!(eval::<bool>(&h, "return mare.plugins.status('tg').active").await);
+        exec(&h, r#"C.cordis.bus:emit("commands/changed", {})"#).await;
+        assert_eq!(eval::<i64>(&h, "return mare._ping_count").await, 3, "event handler must still fire once");
+        let probs2: Vec<String> = eval(&h, "return C.cordis:get('kernel'):problems()").await;
+        assert!(
+            !probs2.iter().any(|p| p.contains("without inject")),
+            "repeated rollback must preserve inject; problems: {probs2:?}"
+        );
         let msg2: String = eval(&h, "return REQUESTS[#REQUESTS].messages").await;
         assert!(!msg2.contains("[plugins] tg reloaded"), "must not report repeated failure as reloaded: {msg2}");
         assert!(
-            msg2.contains("tg reload failed (previous version is no longer active)") && msg2.contains("boom setup"),
+            msg2.contains("tg reload failed (previous version stays active)") && msg2.contains("boom setup"),
             "{msg2}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// When a plugin WITHOUT `inject` fails in `apply()`, the old version stays active, its event
+/// handler runs once (not twice), and the notice reports `"previous version stays active"` with
+/// the real error instead of `"<name> reloaded"`.
+#[tokio::test]
+async fn single_plugin_apply_failure_without_inject_keeps_old_version() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = write_user_plugin(
+            &env,
+            "noinj",
+            r#"return { name = "noinj", apply = function(ctx)
+  mare._noinj_ver = "v1"
+  ctx:on("commands/changed", function() mare._ping_noinj = (mare._ping_noinj or 0) + 1 end)
+end }
+"#,
+        );
+        let h = host(&env, json!([{ "text": "saw noinj error" }])).await;
+        exec(&h, "ANSWER = function() return 2 end; mare._ping_noinj = 0").await;
+        assert!(eval::<bool>(&h, "return mare.plugins.status('noinj').active and mare._noinj_ver == 'v1'").await);
+        exec(&h, r#"C.cordis.bus:emit("commands/changed", {})"#).await;
+        assert_eq!(eval::<i64>(&h, "return mare._ping_noinj").await, 1);
+
+        std::fs::write(&path, "return { name = 'noinj', apply = function() error('boom noinj') end }\n").unwrap();
+        let r = call(&h, json!({ "action": "reload", "name": "noinj" })).await;
+        assert_eq!((&r["ok"], &r["kind"]), (&json!(true), &json!("plugin")), "{r}");
+        exec(&h, r#"C.cordis.bus:emit("agent/settled", { busy = false })"#).await;
+        wait_turns(&h, 1, "woken turn after noinj apply failure").await;
+
+        assert!(eval::<bool>(&h, "return mare.plugins.status('noinj').active").await);
+        exec(&h, r#"C.cordis.bus:emit("commands/changed", {})"#).await;
+        assert_eq!(eval::<i64>(&h, "return mare._ping_noinj").await, 2, "event handler must fire once, not twice");
+        let msg: String = eval(&h, "return REQUESTS[#REQUESTS].messages").await;
+        assert!(!msg.contains("[plugins] noinj reloaded"), "{msg}");
+        assert!(
+            msg.contains("noinj reload failed (previous version stays active)") && msg.contains("boom noinj"),
+            "{msg}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// If the new `apply()` fails AND the previous version can no longer restart either, the plugin
+/// stays inactive and the notice reports `"previous version is no longer active"` with the error.
+#[tokio::test]
+async fn single_plugin_apply_failure_when_old_cannot_restart_reports_inactive() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = write_user_plugin(
+            &env,
+            "flaky",
+            r#"return { name = "flaky", inject = { "tools" }, apply = function(ctx)
+  if FAIL_OLD then error("old cannot restart") end
+  ctx.tools:register("flaky_tool", { description = "Flaky tool", parameters = { type = "object" },
+    execute = function() return { content = "ok" } end })
+end }
+"#,
+        );
+        let h = host(&env, json!([{ "text": "saw inactive error" }])).await;
+        exec(&h, "ANSWER = function() return 2 end; FAIL_OLD = false").await;
+        assert!(eval::<bool>(&h, "return mare.plugins.status('flaky').active and T:get('flaky_tool') ~= nil").await);
+
+        exec(&h, "FAIL_OLD = true").await;
+        std::fs::write(
+            &path,
+            "return { name = 'flaky', inject = { 'tools' }, apply = function() error('new boom') end }\n",
+        )
+        .unwrap();
+        let r = call(&h, json!({ "action": "reload", "name": "flaky" })).await;
+        assert_eq!((&r["ok"], &r["kind"]), (&json!(true), &json!("plugin")), "{r}");
+        exec(&h, r#"C.cordis.bus:emit("agent/settled", { busy = false })"#).await;
+        wait_turns(&h, 1, "woken turn after inactive apply failure").await;
+
+        assert!(!eval::<bool>(&h, "return mare.plugins.status('flaky').active").await);
+        let (msg, tools): (String, Vec<String>) =
+            eval(&h, "return REQUESTS[#REQUESTS].messages, REQUESTS[#REQUESTS].tools").await;
+        assert!(!msg.contains("[plugins] flaky reloaded"), "{msg}");
+        assert!(
+            msg.contains("flaky reload failed (previous version is no longer active)") && msg.contains("new boom"),
+            "{msg}"
+        );
+        assert!(!tools.iter().any(|t| t == "flaky_tool"), "old tool should be gone: {tools:?}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// When reloading a provider succeeds but a dependent plugin fails during restart, the woken
+/// notice reports the dependent failure truthfully too.
+#[tokio::test]
+async fn single_plugin_reload_reports_dependent_failure() {
+    local(async {
+        let env = TestEnv::new().await;
+        write_user_plugin(
+            &env,
+            "prov",
+            r#"return { name = "prov", apply = function(ctx)
+  ctx:provide("prov_svc", { hello = function() return "hi" end })
+end }
+"#,
+        );
+        write_user_plugin(
+            &env,
+            "dep",
+            r#"return { name = "dep", inject = { "prov_svc" }, apply = function()
+  DEP_APPLIES = (DEP_APPLIES or 0) + 1
+  if DEP_APPLIES > 1 then error("dep boom") end
+end }
+"#,
+        );
+        let h = host(&env, json!([{ "text": "saw dependent failure" }])).await;
+        exec(&h, "ANSWER = function() return 2 end").await;
+        assert!(
+            eval::<bool>(&h, "return mare.plugins.status('prov').active and mare.plugins.status('dep').active").await
+        );
+
+        let r = call(&h, json!({ "action": "reload", "name": "prov" })).await;
+        assert_eq!((&r["ok"], &r["kind"]), (&json!(true), &json!("plugin")), "{r}");
+        exec(&h, r#"C.cordis.bus:emit("agent/settled", { busy = false })"#).await;
+        wait_turns(&h, 1, "woken turn after dependent failure").await;
+
+        let msg: String = eval(&h, "return REQUESTS[#REQUESTS].messages").await;
+        assert!(msg.contains("prov reloaded"), "{msg}");
+        assert!(
+            msg.contains("dep reload failed (previous version is no longer active)") && msg.contains("dep boom"),
+            "{msg}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Typed `/reload <name>` reports the real apply error and rollback status instead of printing
+/// `"Reloaded N plugin(s)"`.
+#[tokio::test]
+async fn typed_reload_command_reports_apply_failure_truthfully() {
+    local(async {
+        let env = TestEnv::new().await;
+        let tg_path = write_user_plugin(&env, "tg", &tool_plugin_source("tg", "tg_tool", "ok"));
+        let h = env.host().user_config(false).builtins(&["commands"]).build_unchecked_exposed().await;
+        exec(
+            &h,
+            r#"NOTICES = {}
+               mare.ui.notify = function(text) NOTICES[#NOTICES + 1] = tostring(text) end"#,
+        )
+        .await;
+        assert!(eval::<bool>(&h, "return mare.plugins.status('tg').active and T:get('tg_tool') ~= nil").await);
+
+        std::fs::write(
+            &tg_path,
+            "return { name = 'tg', inject = { 'tools' }, apply = function() error('boom setup') end }\n",
+        )
+        .unwrap();
+        exec(&h, r#"C.cordis:get("commands"):run("/reload tg")"#).await;
+        wait_until(WAIT_SECS, "typed /reload notice", || {
+            let h = h.clone();
+            async move { eval::<i64>(&h, "return #NOTICES").await >= 1 }
+        })
+        .await;
+
+        let notices: Vec<String> = eval(&h, "return NOTICES").await;
+        let joined = notices.join("\n");
+        assert!(!joined.contains("Reloaded "), "must not claim Reloaded N plugin(s): {joined}");
+        assert!(
+            joined.contains("tg reload failed (previous version stays active)") && joined.contains("boom setup"),
+            "{joined}"
+        );
+        assert!(eval::<bool>(&h, "return mare.plugins.status('tg').active").await);
+        let tool_out: String =
+            eval(&h, r#"return T:get("tg_tool").execute({}, { cancel = mare.task.token() }).content"#).await;
+        assert_eq!(tool_out, "ok");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Option/config reload rollback via `loader:replace` restores both `inject` and the previous
+/// plugin config (`storeEntry.options.config` and `fiber.config`).
+#[tokio::test]
+async fn option_config_reload_rollback_preserves_inject_and_old_config() {
+    local(async {
+        let env = TestEnv::new().await;
+        let init_path = env.config_dir().join("init.lua");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(&init_path, "mare.plugin('optp', { label = 'v1' })\n").unwrap();
+        let plugin_path = write_user_plugin(
+            &env,
+            "optp",
+            r#"return {
+  name = "optp",
+  inject = { "tools" },
+  config_schema = { label = { type = "string", default = "default" } },
+  apply = function(ctx, cfg)
+    if cfg.label == "bad" then error("bad config") end
+    ctx.tools:register("optp_tool", {
+      description = "Returns configured label",
+      parameters = { type = "object" },
+      execute = function() return { content = cfg.label } end,
+    })
+  end,
+}
+"#,
+        );
+        let h = env.host().user_config(true).build_unchecked_exposed().await;
+        let before: String =
+            eval(&h, r#"return T:get("optp_tool").execute({}, { cancel = mare.task.token() }).content"#).await;
+        assert_eq!(before, "v1");
+
+        // Change init.lua option to a value that fails apply(), and bump the plugin file so
+        // loader:replace runs with the new row.config and rolls back on failure.
+        std::fs::write(&init_path, "mare.plugin('optp', { label = 'bad' })\n").unwrap();
+        let src = std::fs::read_to_string(&plugin_path).unwrap();
+        std::fs::write(&plugin_path, format!("{src}\n-- reload trigger\n")).unwrap();
+        let res = h.reload_config().await.unwrap();
+        let failures = res["failures"].as_array().unwrap();
+        assert!(
+            failures.iter().any(|f| f.as_str().unwrap_or("").contains("optp")),
+            "expected optp failure in reload_config report: {res}"
+        );
+
+        assert!(eval::<bool>(&h, "return mare.plugins.status('optp').active").await);
+        let after: String =
+            eval(&h, r#"return T:get("optp_tool").execute({}, { cancel = mare.task.token() }).content"#).await;
+        assert_eq!(after, "v1", "rollback must restore previous config");
+        let probs: Vec<String> = eval(&h, "return C.cordis:get('kernel'):problems()").await;
+        assert!(
+            !probs.iter().any(|p| p.contains("without inject")),
+            "rollback must preserve inject; problems: {probs:?}"
         );
         h.shutdown().await;
     })
