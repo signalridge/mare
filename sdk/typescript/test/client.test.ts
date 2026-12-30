@@ -12,64 +12,45 @@ import {
   UsageError,
   type EventParams,
   type PublicEvent,
+  type UnknownEvent,
 } from "../src/index.js";
 import { FakeServer } from "./fake-server.js";
 
 const execFileAsync = promisify(execFile);
 
-function assertExhaustivePublicEvent(ev: PublicEvent): string {
-  switch (ev.type) {
-    case "approval/changed":
-    case "approval/requested":
-    case "approval/resolved":
-    case "approval/review-result":
-    case "compact/completed":
-    case "compact/stage":
-    case "compact/started":
-    case "host/notice":
-    case "interaction/requested":
-    case "interaction/resolved":
-    case "item/completed":
-    case "item/delta":
-    case "item/started":
-    case "jobs/changed":
-    case "locale/changed":
-    case "model/changed":
-    case "permission/changed":
-    case "queue/changed":
-    case "session/changed":
-    case "session/navigated":
-    case "status/changed":
-    case "step/completed":
-    case "step/started":
-    case "subagent/completed":
-    case "subagent/progress":
-    case "subagent/started":
-    case "tasks/changed":
-    case "tasks/progress":
-    case "turn/completed":
-    case "turn/started":
-    case "ui/card":
-    case "ui/keymap-changed":
-    case "ui/print":
-    case "usage/changed":
-    case "web/providers-changed":
-      return ev.type;
-    default: {
-      const unreachable: never = ev;
-      return unreachable;
-    }
+function readTurnId(ev: PublicEvent): string | undefined {
+  if (ev.type === "turn/started") {
+    // @ts-expect-error -- turn_id is narrowed to string by the discriminated union
+    const wrongType: number = ev.data.turn_id;
+    void wrongType;
+    return ev.data.turn_id;
   }
+  return undefined;
 }
 
 describe("Mare client core", () => {
-  it("keeps PublicEvent union exhaustive", () => {
-    const sample: PublicEvent = {
+  it("narrows PublicEvent by type and delivers UnknownEvent to listeners", async () => {
+    const started: PublicEvent = {
       type: "turn/started",
       seq: 1,
-      data: { turn_id: "t1" } as Extract<PublicEvent, { type: "turn/started" }>["data"],
+      data: { turn_id: "t1", trigger: "user" },
     };
-    assert.equal(assertExhaustivePublicEvent(sample), "turn/started");
+    assert.equal(readTurnId(started), "t1");
+
+    const unknown: UnknownEvent = {
+      type: "custom/plugin-event",
+      seq: 2,
+      data: { custom: true },
+    };
+
+    const server = new FakeServer();
+    await using mare = await Mare.fromTransport(server);
+    const seen: EventParams[] = [];
+    mare.on("event", (ev) => seen.push(ev));
+    server.emitNotification("event", unknown);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]?.type, "custom/plugin-event");
+    assert.deepEqual(seen[0]?.data, { custom: true });
   });
 
   it("rejects incompatible major protocol version and closes transport", async () => {
