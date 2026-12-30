@@ -148,6 +148,36 @@ describe("WebSocketTransport", () => {
       redactToken(`bad ${secret} and ${encodeURIComponent(secret)}`, secret),
       "bad [REDACTED] and [REDACTED]",
     );
+
+    // Strip URL userinfo (username and password) from toString() and connect errors.
+    const tUserInfo = await WebSocketTransport.connect({
+      url: "ws://alice:SECRETPW@127.0.0.1:9999/rpc",
+      socketFactory: (url, init) => {
+        const ws = new MockWebSocket(url, init);
+        queueMicrotask(() => ws.open());
+        return ws;
+      },
+    });
+    assert.ok(!tUserInfo.toString().includes("alice"));
+    assert.ok(!tUserInfo.toString().includes("SECRETPW"));
+    await tUserInfo.close();
+
+    const probe = createNetServer();
+    await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
+    const closedPort = (probe.address() as { port: number }).port;
+    await new Promise<void>((r) => probe.close(() => r()));
+    await assert.rejects(
+      WebSocketTransport.connect({
+        url: `ws://alice:SECRETPW@127.0.0.1:${closedPort}/rpc`,
+        connectTimeoutMs: 2000,
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof TransportClosedError);
+        assert.ok(!err.message.includes("alice"));
+        assert.ok(!err.message.includes("SECRETPW"));
+        return true;
+      },
+    );
   });
 
   it("reads tokenFile at connect time and names the file without exposing contents", async () => {

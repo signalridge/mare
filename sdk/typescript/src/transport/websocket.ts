@@ -81,6 +81,8 @@ export function redactToken(text: string, token: string | undefined): string {
 function sanitizeUrl(raw: string): string {
   try {
     const parsed = new URL(raw);
+    parsed.username = "";
+    parsed.password = "";
     if (parsed.searchParams.has("token")) {
       parsed.searchParams.set("token", "[REDACTED]");
     }
