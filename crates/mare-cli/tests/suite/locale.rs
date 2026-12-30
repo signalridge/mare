@@ -668,8 +668,165 @@ async fn subagent_remember_rule_line_follows_locale_in_zh_cn() {
             screen.contains("不再询问") && !screen.contains("don't ask again") && !screen.contains("SPOOFED"),
             "subagent remember-rule line must be localized from the verified rule:\n{screen}"
         );
+        assert!(
+            screen.contains("对 `write` 调用 不再询问"),
+            "zh-CN approval rule must keep spaces around the backticked code word:\n{screen}"
+        );
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("dialog closed", |s| !s.contains("允许并记住 (A):")).await;
+    })
+    .await
+}
+
+/// Non-interactive `/status` (Q5) and `/report`'s written Markdown file stay English even when
+/// `locale = "zh-CN"`.
+#[tokio::test]
+async fn headless_status_and_report_stay_english_under_zh_cn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["locale-default", "commands", "session", "llm", "usage", "permissions"])
+            .config(json!({ "locale": "zh-CN" }))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+        let status: String = eval(&h, r#"return CM:run("/status").result"#).await;
+        assert!(
+            status.contains("version") && status.contains("model") && status.contains("Usage"),
+            "headless /status must stay English:\n{status}"
+        );
+        assert!(
+            !status.contains("版本") && !status.contains("用量") && !status.contains("登录状态"),
+            "headless /status must not translate labels under zh-CN:\n{status}"
+        );
+
+        let receipt: String = eval(&h, r#"return CM:run("/report").result"#).await;
+        assert!(receipt.contains("Report saved to "), "unexpected receipt: {receipt}");
+        let reports_dir = env.home.path().join("state").join("reports");
+        let report_file = std::fs::read_dir(&reports_dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().and_then(|s| s.to_str()) == Some("md"))
+            .expect("report file written");
+        let body = std::fs::read_to_string(&report_file).unwrap();
+        assert!(
+            body.contains("# mare report")
+                && body.contains("## Checks")
+                && body.contains("## Plugins")
+                && body.contains("## Options set"),
+            "report file must stay English:\n{body}"
+        );
+        assert!(
+            !body.contains("全部检查通过") && !body.contains("诊断"),
+            "report file must not contain translated UI text:\n{body}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Selecting the translated "View read-only" option in the resume-cwd picker must dispatch by
+/// action id rather than comparing `items[i].label` against English text.
+#[tokio::test]
+async fn resume_cwd_picker_selects_readonly_under_zh_cn() {
+    crate::suite::tui::local(async {
+        let config = json!({
+            "locale": "zh-CN",
+            "terminal": { "alternate_screen": "always" },
+            "plugins": {
+                "locale-default": { "enabled": true },
+                "session": { "enabled": true, "resume_cwd": "ask" },
+            },
+        });
+        let mut t = Term::build(json!([]), config, json!({}), 100, 30, |env| {
+            let other_dir = env.home.path().join("other-project");
+            std::fs::create_dir_all(&other_dir).unwrap();
+            let store_dir = env.home.path().join("state").join("sessions").join(mare_store::cwd_slug(&env.cwd));
+            std::fs::create_dir_all(&store_dir).unwrap();
+            let sid = "01950000-0000-7000-8000-000000000099";
+            let path = store_dir.join(format!("{sid}.jsonl"));
+            let header = json!({
+                "type": "session",
+                "version": mare_store::CURRENT_VERSION,
+                "session_id": sid,
+                "cwd": other_dir.to_string_lossy(),
+                "created_at_ms": 1_700_000_000_000u64,
+            });
+            let msg = json!({
+                "type": "message",
+                "entry_id": "e1",
+                "message": { "role": "user", "content": [{ "type": "text", "text": "hello from other" }] },
+            });
+            std::fs::write(&path, format!("{header}\n{msg}\n")).unwrap();
+        })
+        .await;
+        let path = t
+            ._env
+            .home
+            .path()
+            .join("state")
+            .join("sessions")
+            .join(mare_store::cwd_slug(&t._env.cwd))
+            .join("01950000-0000-7000-8000-000000000099.jsonl");
+        global(&t.vt.host, "SESS", t.vt.host.service_table("session").unwrap());
+        t.submit(&format!("/resume {}", path.to_string_lossy())).await;
+        t.until("resume cwd picker", |s| s.contains("只读查看")).await;
+        // Move down to the last row ("View read-only" / "只读查看") and confirm.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("opened read-only", |s| s.contains("只读视图") || s.contains("hello from other")).await;
+        let readonly: bool = eval(&t.vt.host, r#"return SESS:info().readonly == true"#).await;
+        assert!(readonly, "choosing translated View read-only must open the session read-only");
+    })
+    .await
+}
+
+/// `/model` keeps its picker chrome translated while filtering and selection still match the
+/// untranslated model ref/id.
+#[tokio::test]
+async fn model_picker_filters_by_id_under_zh_cn() {
+    crate::suite::tui::local(async {
+        let config = json!({
+            "locale": "zh-CN",
+            "terminal": { "alternate_screen": "always" },
+            "plugins": {
+                "locale-default": { "enabled": true },
+            },
+        });
+        let mut t = Term::with(json!([]), config, 100, 30).await;
+        global(&t.vt.host, "LLM", t.vt.host.service_table("llm").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+            LLM:register_provider({
+                provider = "picktest",
+                label = "Picktest",
+                no_key = true,
+                models = {
+                    { model_id = "alpha-one", name = "Alpha One" },
+                    { model_id = "beta-two", name = "Beta Two" },
+                },
+                stream = function() end,
+            })
+            "#,
+        )
+        .await;
+        t.submit("/model").await;
+        t.until("model picker in zh-CN", |s| s.contains("选择模型")).await;
+        for ch in "beta-two".chars() {
+            t.key(KeyCode::Char(ch), Modifiers::NONE);
+        }
+        t.until("filtered to beta-two", |s| s.contains("picktest/beta-two") && !s.contains("alpha-one")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("model picker closed", |s| !s.contains("选择模型")).await;
+        wait_until(5, "model switched", || async {
+            eval::<String>(&t.vt.host, r#"return LLM:current() and LLM:current().ref or """#).await
+                == "picktest/beta-two"
+        })
+        .await;
     })
     .await
 }

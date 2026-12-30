@@ -94,6 +94,7 @@ return {
 	["Remove an old `keybind = shift+enter=text:\\n` (it sends Ctrl+J, not Shift+Enter)."] = "请移除旧的 `keybind = shift+enter=text:\\n`（它发送的是 Ctrl+J，不是 Shift+Enter）。",
 	["Report failed: {err}"] = "生成报告失败：{err}",
 	["Report saved to {path}{note} — check it before sharing. Bug report form link is at the top of the file."] = "报告已保存到 {path}{note} — 分享前请先检查。Bug 报告表单链接位于文件顶部。",
+	["Running checks"] = "正在运行检查",
 	["Select model (current: {model})"] = "选择模型（当前：{model}）",
 	["Settings → Profiles → Keys → General → enable “Report keys using CSI u”."] = "Settings → Profiles → Keys → General → 启用 “Report keys using CSI u”。",
 	["Shift+Enter works once the terminal reports modified keys:"] = "终端启用修饰键上报后即可使用 Shift+Enter：",

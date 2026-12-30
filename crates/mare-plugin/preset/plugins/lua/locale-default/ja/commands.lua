@@ -94,6 +94,7 @@ return {
 	["Remove an old `keybind = shift+enter=text:\\n` (it sends Ctrl+J, not Shift+Enter)."] = "古い `keybind = shift+enter=text:\\n` は削除してください（Shift+Enter ではなく Ctrl+J を送ります）。",
 	["Report failed: {err}"] = "レポート作成に失敗しました: {err}",
 	["Report saved to {path}{note} — check it before sharing. Bug report form link is at the top of the file."] = "レポートを {path}{note} に保存しました — 共有前に内容を確認してください。バグ報告フォームのリンクはファイル先頭にあります。",
+	["Running checks"] = "チェックを実行中",
 	["Select model (current: {model})"] = "モデルを選択（現在: {model}）",
 	["Settings → Profiles → Keys → General → enable “Report keys using CSI u”."] = "Settings → Profiles → Keys → General → “Report keys using CSI u” を有効にします。",
 	["Shift+Enter works once the terminal reports modified keys:"] = "端末が修飾キー通知を有効にすると Shift+Enter が動作します:",
