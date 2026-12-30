@@ -1,5 +1,7 @@
 -- ui.tool_denied: a refused tool call: tells a denied / blocked result apart and draws it as
 -- "✗ Tool args — denied: reason"; part of the `ui` plugin, constructed by ui.transcript.
+local T = mare.i18n.bind("ui")
+
 return function(deps)
 	local ctx, U, unwrap_call_tool = deps.ctx, deps.U, deps.unwrap_call_tool
 
@@ -94,10 +96,10 @@ return function(deps)
 			spans[#spans + 1] = ui.Span(mare.text.sanitize(arg)):hl(arg_style)
 		end
 		if type(source) == "string" and source ~= "" then
-			spans[#spans + 1] = ui.Span(" via " .. source):hl("MareDim")
+			spans[#spans + 1] = ui.Span(T(" via {source}", { source = source })):hl("MareDim")
 		end
 		local reason = denied_reason(res)
-		local suffix = reason and (" — denied: " .. reason) or " — denied"
+		local suffix = reason and T(" — denied: {reason}", { reason = reason }) or T(" — denied")
 		spans[#spans + 1] = ui.Span(suffix):hl("MareToolError")
 		local head = ui.Paragraph(ui.Line(spans), { ui.Span("  ") })
 		if not expanded then

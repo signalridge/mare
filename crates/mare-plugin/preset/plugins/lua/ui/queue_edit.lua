@@ -4,6 +4,8 @@
 -- unchanged, an emptied input removes it. Which key becomes which `input/queue-*` event is
 -- decided by `mare-tui/src/queue_keys.rs`; this holds the state and the list. Constructed once
 -- by the ui plugin.
+local T = mare.i18n.bind("ui")
+
 return function(deps)
 	local ctx, U, service = deps.ctx, deps.U, deps.service
 	local M = {}
@@ -62,7 +64,7 @@ return function(deps)
 			return agent_service:update_queued(id, { input = text, images = images, image_markers = image_markers })
 		end)
 		if not ok then
-			U.notify("Queued input was not changed: " .. tostring(result), "error")
+			U.notify(T("Queued input was not changed: {err}", { err = tostring(result) }), "error")
 		end
 		return ok, result
 	end
@@ -83,15 +85,17 @@ return function(deps)
 			local lines = {}
 			for _, it in ipairs(list) do
 				local text = string.gsub(it.entry.text or "", "%s+", " ")
-				local mark, note = ascii and "  > " or "  ↳ ", it.kind == "steer" and "  (steering)" or "  (queued)"
+				local mark, note =
+					ascii and "  > " or "  ↳ ", it.kind == "steer" and T("  (steering)") or T("  (queued)")
 				if selected and it.entry.input_id == selected.input_id then
 					mark = ascii and "  * " or "  ▸ "
 				elseif editing and it.entry.input_id == editing.input_id then
-					mark, note = ascii and "  ~ " or "  ✎ ", "  (editing)"
+					mark, note = ascii and "  ~ " or "  ✎ ", T("  (editing)")
 				end
 				local active = (selected and it.entry.input_id == selected.input_id)
 					or (editing and it.entry.input_id == editing.input_id)
-				local body = ui.Span(mare.text.trunc_width(text, math.max(10, width - 24)))
+				local used_w = mare.text.width(mark) + mare.text.width(note)
+				local body = ui.Span(mare.text.trunc_width(text, math.max(10, width - used_w)))
 				lines[#lines + 1] = ui.Line({
 					ui.Span(mark):hl(active and "MareAccent" or "MareDim"),
 					active and body or body:hl("MareMuted"),

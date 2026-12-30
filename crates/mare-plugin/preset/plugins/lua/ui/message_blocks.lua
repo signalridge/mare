@@ -2,6 +2,8 @@
 -- `session/loaded` replay: the user's prompt with its attachment chips, "⎿ Interrupted",
 -- `!cmd` output, notices, custom messages / entries, and the assistant text helpers; part of
 -- the `ui` plugin, constructed by ui.transcript, which passes its view state `S`.
+local T = mare.i18n.bind("ui")
+
 return function(deps)
 	local ctx, cfg, U, S = deps.ctx, deps.cfg, deps.U, deps.S
 	local push_done, clean_error = deps.push_done, deps.clean_error
@@ -31,7 +33,7 @@ return function(deps)
 				function(attrs, body)
 					local from = attrs:match('from="([^"]*)"')
 					if from then
-						add_chip("from " .. unescape_xml(from))
+						add_chip(T("from {from}", { from = unescape_xml(from) }))
 					end
 					return unescape_xml(body)
 				end
@@ -40,13 +42,17 @@ return function(deps)
 		-- Strip `<file path="...">...</file>` and `<directory path="...">...</directory>` data blocks
 		-- attached for the model, keeping clean unescaped attachment chips for the transcript.
 		for _, tag in ipairs({ "file", "directory" }) do
-			local kind_label = tag == "directory" and "dir" or "file"
+			local is_dir = tag == "directory"
+			local function chip(raw_path)
+				local p = unescape_xml(raw_path)
+				return is_dir and T("dir: {path}", { path = p }) or T("file: {path}", { path = p })
+			end
 			work = string.gsub(work, "(<" .. tag .. ' path="([^"]*)">\n.-\n</' .. tag .. ">)", function(_, raw_path)
-				add_chip(kind_label .. ": " .. unescape_xml(raw_path))
+				add_chip(chip(raw_path))
 				return ""
 			end)
 			work = string.gsub(work, "(<" .. tag .. ' path="([^"]*)">\n?</' .. tag .. ">)", function(_, raw_path)
-				add_chip(kind_label .. ": " .. unescape_xml(raw_path))
+				add_chip(chip(raw_path))
 				return ""
 			end)
 		end
@@ -133,7 +139,7 @@ return function(deps)
 		push_done("info", {
 			node = ui.Line({
 				ui.Span("  ⎿  "):hl("MareToolGutter"),
-				ui.Span("Interrupted"):hl("MareWarning"),
+				ui.Span(T("Interrupted")):hl("MareWarning"),
 			}),
 		})
 	end
@@ -155,12 +161,12 @@ return function(deps)
 		local text = string.gsub(body or "", "%s+$", "")
 		local empty_fail = text == "" and code ~= nil and code ~= 0
 		if text == "" then
-			text = empty_fail and ("[exit %d]"):format(code) or "(no output)"
+			text = empty_fail and T("[exit {code}]", { code = code }) or T("(no output)")
 		end
 		local head = ui.Line({
 			ui.Span("! "):hl(code == 0 and "MareAccent" or "MareError"),
 			ui.Span(cmd):hl("MareToolName"),
-			ui.Span((not empty_fail and code ~= nil and code > 0) and (" (exit %d)"):format(code) or "")
+			ui.Span((not empty_fail and code ~= nil and code > 0) and T(" (exit {code})", { code = code }) or "")
 				:hl("MareError"),
 		})
 		local function node(expanded)
@@ -208,7 +214,7 @@ return function(deps)
 		if not status_part then
 			status_part = detail
 		end
-		status_part = string.gsub(status_part, " %(output truncated:.-%)$", " (truncated)")
+		status_part = string.gsub(status_part, " %(output truncated:.-%)$", T(" (truncated)"))
 		local resolved = trim_non_empty(label)
 		if not resolved then
 			local looked = resolve_subagent_name(sid)
@@ -218,7 +224,7 @@ return function(deps)
 				resolved = string.sub(sid, 1, 8)
 			end
 		end
-		return ("Subagent %s %s"):format(resolved, status_part)
+		return T("Subagent {name} {status}", { name = resolved, status = status_part })
 	end
 
 	local function push_notification(m)
@@ -283,7 +289,7 @@ return function(deps)
 			return text
 		end
 		local sep = (text == "" or text:sub(-1) == "\n") and "\n" or "\n\n"
-		return text .. sep .. "Sources:\n" .. table.concat(lines, "\n")
+		return text .. sep .. T("Sources:") .. "\n" .. table.concat(lines, "\n")
 	end
 
 	local function invoke_custom_renderer(label, compact_fn, expanded_fn, payload, block_kind)
@@ -316,7 +322,7 @@ return function(deps)
 		local expanded_fn = spec and (spec.expanded or spec.render or compact_fn)
 		if compact_fn then
 			local rendered = invoke_custom_renderer(
-				"message renderer error (" .. tostring(m.custom_type) .. ")",
+				T("message renderer error ({type})", { type = tostring(m.custom_type) }),
 				compact_fn,
 				expanded_fn,
 				m,
@@ -346,7 +352,7 @@ return function(deps)
 			return
 		end
 		invoke_custom_renderer(
-			"entry renderer error (" .. tostring(e.kind) .. ")",
+			T("entry renderer error ({kind})", { kind = tostring(e.kind) }),
 			r.compact or r.expanded,
 			r.expanded or r.compact,
 			e,

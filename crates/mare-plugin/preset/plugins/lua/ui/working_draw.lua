@@ -5,6 +5,7 @@
 -- `info.still` (reduce_motion: the core draws only still frames): each part is its still node,
 -- with no animation frames built.
 local ui = mare.ui
+local T = mare.i18n.bind("ui")
 local tips = require("ui.tips")
 local M = {}
 
@@ -201,7 +202,7 @@ function M.tail(L, info)
 		parts[#parts + 1] = info.detail
 	end
 	if L.interrupt_hint ~= false and L.interrupt_hint ~= "off" and info.interrupt_key then
-		parts[#parts + 1] = info.interrupt_key .. " to interrupt"
+		parts[#parts + 1] = T("{key} to interrupt", { key = info.interrupt_key })
 	end
 	for _, h in ipairs(info.hints or {}) do
 		parts[#parts + 1] = h
@@ -245,7 +246,7 @@ end
 function M.row(L, data, info)
 	if info.stopping then
 		local g = stopping_glyph(L, data, info)
-		local hint = ui.Line({ ui.Span(info.stop_hint or "stopping… (Ctrl+C again to force)"):hl("MareDim") })
+		local hint = ui.Line({ ui.Span(info.stop_hint or T("stopping… (Ctrl+C again to force)")):hl("MareDim") })
 		if g then
 			return ui.Row({ g, hint })
 		end
