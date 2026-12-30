@@ -4,18 +4,26 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Callable, Mapping
-from typing import Any, Protocol
+from collections.abc import AsyncIterator, Callable, Mapping
+from typing import Any, Literal, Protocol
 
 from ._connection import CallbackContext, JsonRpcConnection
+from ._events import EventsFilter
 from ._protocol_gen import (
+    AgentCancelResult,
     AgentPromptResult,
+    AgentSteerResult,
     AgentWaitParams,
     AgentWaitResult,
     ApprovalRequestParams,
+    EmptyResult,
     MareLiveSession,
+    PermissionsSetResult,
+    SessionCloseResult,
 )
-from .errors import MareRpcError, UnsupportedError, attach_request_id
+from ._turn_router import SessionTurnRouter
+from .errors import MareRpcError, TransportClosedError, UnsupportedError, attach_request_id
+from .turn import SessionEvent, TurnHandle
 
 ApprovalHandler = Callable[[ApprovalRequestParams, CallbackContext], Any]
 TurnResult = dict[str, Any]
@@ -43,9 +51,32 @@ def _cancel_wait_task(
     return asyncio.get_running_loop().create_task(run())
 
 
+def _delete_queued_task(
+    connection: JsonRpcConnection,
+    session_id: str,
+    input_id: str,
+) -> asyncio.Task[None]:
+    async def run() -> None:
+        try:
+            await asyncio.wait_for(
+                connection.request(
+                    "agent.delete_queued",
+                    {"session_id": session_id, "input_id": input_id},
+                ),
+                timeout=CANCEL_WAIT_TIMEOUT_S,
+            )
+        except Exception:
+            return
+
+    return asyncio.get_running_loop().create_task(run())
+
+
 class SessionHost(Protocol):
     @property
     def connection(self) -> JsonRpcConnection: ...
+
+    @property
+    def events_filter(self) -> EventsFilter | None: ...
 
     def supports(self, method: str) -> bool: ...
 
@@ -85,6 +116,12 @@ class Session:
         self._approval_handler: ApprovalHandler | None = on_approval
         self._closed = False
         self._bg_tasks: set[asyncio.Task[None]] = set()
+        self._router = SessionTurnRouter(
+            self.id,
+            self._host.connection,
+            self._host.supports,
+            self._host.events_filter,
+        )
 
     @property
     def epoch(self) -> str:
@@ -111,17 +148,213 @@ class Session:
         self._host.sync_capabilities()
 
     def _dispatch_event(self, event: dict[str, Any]) -> None:
-        del event
+        self._router.handle_event(event)
 
     def _dispatch_lagged(self, lagged: dict[str, Any]) -> None:
-        del lagged
+        self._router.handle_lagged(lagged)
 
     def _dispatch_snapshot(self, snapshot: dict[str, Any]) -> None:
-        del snapshot
+        self._router.handle_snapshot(snapshot)
 
     def _dispatch_close(self, err: BaseException) -> None:
-        del err
         self._closed = True
+        self._router.handle_transport_closed(err)
+
+    def turn(self, turn_id: str, *, max_buffer: int | None = None) -> TurnHandle:
+        """Late-join an already-started turn (receives future events only)."""
+        return self._router.join_turn(turn_id, max_buffer=max_buffer)
+
+    def events(self, *, max_buffer: int | None = None) -> AsyncIterator[SessionEvent]:
+        """Stream all events for this session, including `snapshot` and `lagged` markers."""
+        return self._router.subscribe_events(max_buffer=max_buffer)
+
+    async def stream(
+        self,
+        prompt: str | list[dict[str, Any]],
+        *,
+        when_busy: Literal["queue", "reject"] = "queue",
+        output_schema: dict[str, Any] | None = None,
+        effort: str | None = None,
+        request_id: str | None = None,
+        max_buffer: int | None = None,
+    ) -> TurnHandle:
+        """Submit a prompt and return a `TurnHandle` for streaming, steering, and cancellation."""
+        if not self._host.supports("agent.prompt"):
+            raise UnsupportedError("agent.prompt")
+
+        req_id = request_id if request_id is not None else str(uuid.uuid4())
+        await self._host.await_pending_capabilities()
+
+        params: dict[str, Any] = {
+            "session_id": self.id,
+            "input": prompt,
+            "request_id": req_id,
+            "when_busy": when_busy,
+        }
+        if output_schema is not None:
+            params["output_schema"] = output_schema
+        if effort is not None:
+            params["effort"] = effort
+
+        handle: TurnHandle | None = None
+        handle_error: BaseException | None = None
+        cancelled = False
+
+        def on_result(raw: Any) -> None:
+            nonlocal handle, handle_error
+            if cancelled or not isinstance(raw, dict):
+                return
+            try:
+                turn_id = raw.get("turn_id")
+                if isinstance(turn_id, str) and turn_id:
+                    handle = self._router.create_started_handle(turn_id, max_buffer=max_buffer)
+                elif raw.get("status") == "queued" and isinstance(raw.get("input_id"), str) and raw["input_id"]:
+                    handle = self._router.create_queued_handle(raw["input_id"], max_buffer=max_buffer)
+            except BaseException as exc:
+                handle_error = exc
+
+        self._router.begin_pending_prompt()
+        loop = asyncio.get_running_loop()
+        prompt_task: asyncio.Task[Any] = loop.create_task(
+            self._host.connection.request("agent.prompt", params, on_result=on_result)
+        )
+        self._track_bg(prompt_task)
+        try:
+            prompt_result = await asyncio.shield(prompt_task)
+        except asyncio.CancelledError:
+            cancelled = True
+            self._cancel_stream_prompt_in_flight(prompt_task)
+            raise
+        except Exception as exc:
+            if handle_error is not None:
+                raise handle_error from None
+            raise attach_request_id(exc, req_id) from None
+        finally:
+            self._router.end_pending_prompt()
+
+        if handle_error is not None:
+            raise handle_error
+        if handle is None:
+            raise _prompt_error(prompt_result, req_id)
+        return handle
+
+    def _cancel_stream_prompt_in_flight(self, prompt_task: asyncio.Task[Any]) -> None:
+        def cleanup(finished: asyncio.Task[Any]) -> None:
+            if finished.cancelled() or finished.exception() is not None:
+                return
+            if self._host.connection.is_closed:
+                return
+            res = finished.result()
+            if not isinstance(res, dict):
+                return
+            turn_id = res.get("turn_id")
+            if isinstance(turn_id, str) and turn_id and self._host.supports("agent.cancel"):
+                self._track_bg(_cancel_wait_task(self._host.connection, self.id, turn_id))
+            elif (
+                res.get("status") == "queued"
+                and isinstance(res.get("input_id"), str)
+                and res["input_id"]
+                and self._host.supports("agent.delete_queued")
+            ):
+                self._track_bg(_delete_queued_task(self._host.connection, self.id, res["input_id"]))
+
+        if prompt_task.done():
+            cleanup(prompt_task)
+        else:
+            prompt_task.add_done_callback(cleanup)
+
+    async def steer(
+        self,
+        prompt: str | list[dict[str, Any]],
+        *,
+        expected_turn_id: str | None = None,
+        request_id: str | None = None,
+        client_id: str | None = None,
+        source: str | None = None,
+    ) -> AgentSteerResult:
+        """Inject steering input into the session's active turn."""
+        if not self._host.supports("agent.steer"):
+            raise UnsupportedError("agent.steer")
+        req_id = request_id if request_id is not None else str(uuid.uuid4())
+        params: dict[str, Any] = {
+            "session_id": self.id,
+            "input": prompt,
+            "request_id": req_id,
+        }
+        if expected_turn_id is not None:
+            params["expected_turn_id"] = expected_turn_id
+        if client_id is not None:
+            params["client_id"] = client_id
+        if source is not None:
+            params["source"] = source
+        try:
+            return await self._host.connection.request("agent.steer", params)
+        except Exception as exc:
+            raise attach_request_id(exc, req_id) from None
+
+    async def cancel(
+        self,
+        *,
+        turn_id: str | None = None,
+        halt: bool = False,
+        clear_queue: bool | None = None,
+        reason: str | None = None,
+        request_id: str | None = None,
+    ) -> AgentCancelResult:
+        """Cancel or halt a turn on this session."""
+        if not self._host.supports("agent.cancel"):
+            raise UnsupportedError("agent.cancel")
+        params: dict[str, Any] = {
+            "session_id": self.id,
+            "mode": "halt" if halt else "cancel",
+        }
+        if turn_id is not None:
+            params["turn_id"] = turn_id
+        if clear_queue is not None:
+            params["clear_queue"] = clear_queue
+        if reason is not None:
+            params["reason"] = reason
+        if request_id is not None:
+            params["request_id"] = request_id
+        return await self._host.connection.request("agent.cancel", params)
+
+    async def set_options(self, values: Mapping[str, Any]) -> EmptyResult:
+        """Set session options via `options.set`."""
+        if not self._host.supports("options.set"):
+            raise UnsupportedError("options.set")
+        return await self._host.connection.request(
+            "options.set",
+            {"session_id": self.id, "values": dict(values)},
+        )
+
+    async def set_permission(
+        self,
+        name: str,
+        *,
+        confirm: bool | None = None,
+    ) -> PermissionsSetResult:
+        """Switch the session's permission preset via `permissions.set`."""
+        if not self._host.supports("permissions.set"):
+            raise UnsupportedError("permissions.set")
+        params: dict[str, Any] = {"session_id": self.id, "name": name}
+        if confirm is not None:
+            params["confirm"] = confirm
+        return await self._host.connection.request("permissions.set", params)
+
+    async def close(self, *, if_unused: bool | None = None) -> SessionCloseResult:
+        """Close this session via `session.close` and detach active listeners if closed."""
+        if not self._host.supports("session.close"):
+            raise UnsupportedError("session.close")
+        params: dict[str, Any] = {"session_id": self.id}
+        if if_unused is not None:
+            params["if_unused"] = if_unused
+        result: SessionCloseResult = await self._host.connection.request("session.close", params)
+        if result.get("closed") is not False:
+            self._closed = True
+            self._router.handle_session_closed(TransportClosedError("session closed"))
+            await self._drain_bg_tasks()
+            self._host.on_session_closed(self.id)
+        return result
 
     def _track_bg(self, task: asyncio.Task[None]) -> None:
         self._bg_tasks.add(task)
@@ -134,6 +367,7 @@ class Session:
         task.add_done_callback(done)
 
     async def _drain_bg_tasks(self) -> None:
+        await self._router.drain_tasks()
         tasks = list(self._bg_tasks)
         for task in tasks:
             if not task.done():

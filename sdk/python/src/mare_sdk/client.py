@@ -30,6 +30,7 @@ from ._protocol_gen import (
     EmptyResult,
     EventsListResult,
     MareLiveSession,
+    McpElicitationParams,
     OptionsSetParams,
     PermissionsSetParams,
     PermissionsSetResult,
@@ -63,7 +64,12 @@ from .errors import (
 from .session import ApprovalHandler, Session
 
 ClientInfo = dict[str, str]
+ElicitationHandler = Callable[[McpElicitationParams, CallbackContext], Any]
+UiHandler = Callable[[Any, CallbackContext], Any]
+UiHandlers = Mapping[str, UiHandler | None]
 
+_UI_KEYS = ("select", "input", "confirm", "editor", "questions")
+_UNSET: Any = object()
 _SERVER_PROTOCOL_RE = re.compile(r"server speaks ([^\s)]+)")
 
 
@@ -101,6 +107,10 @@ class _SessionHostAdapter:
     def connection(self) -> JsonRpcConnection:
         return self._client.connection
 
+    @property
+    def events_filter(self) -> EventsFilter | None:
+        return self._client._events
+
     def supports(self, method: str) -> bool:
         return self._client.supports(method)
 
@@ -127,6 +137,8 @@ class Mare:
         approval_timeout_ms: int | None = None,
         shutdown_timeout_ms: int = DEFAULT_SHUTDOWN_TIMEOUT_MS,
         on_approval: ApprovalHandler | None = None,
+        on_elicitation: ElicitationHandler | None = None,
+        ui: UiHandlers | None = None,
     ) -> None:
         self._transport = transport
         self._events = events
@@ -135,6 +147,8 @@ class Mare:
         self._approval_timeout_ms = approval_timeout_ms
         self._shutdown_timeout_s = max(0.0, shutdown_timeout_ms / 1000.0)
         self._client_approval_handler: ApprovalHandler | None = on_approval
+        self._elicitation_handler: ElicitationHandler | None = None
+        self._ui_handlers: dict[str, UiHandler] = {}
         self._loop = asyncio.get_running_loop()
 
         self.connection = JsonRpcConnection(
@@ -163,6 +177,10 @@ class Mare:
         self._pending_capability_error: BaseException | None = None
 
         self.connection.set_callback_handler("approval.request", self._handle_approval)
+        if on_elicitation is not None:
+            self._apply_elicitation_handler(on_elicitation)
+        if ui is not None:
+            self._apply_ui_handlers(ui)
 
     @classmethod
     async def spawn(
@@ -186,6 +204,8 @@ class Mare:
         shutdown_timeout_ms: int = DEFAULT_SHUTDOWN_TIMEOUT_MS,
         kill_timeout_ms: int = DEFAULT_KILL_TIMEOUT_MS,
         on_approval: ApprovalHandler | None = None,
+        on_elicitation: ElicitationHandler | None = None,
+        ui: UiHandlers | None = None,
     ) -> Mare:
         """Spawn `mare --rpc` over stdio, complete handshake, and subscribe to events."""
         transport = await StdioTransport.spawn(
@@ -213,6 +233,8 @@ class Mare:
             approval_timeout_ms=approval_timeout_ms,
             shutdown_timeout_ms=shutdown_timeout_ms,
             on_approval=on_approval,
+            on_elicitation=on_elicitation,
+            ui=ui,
         )
 
     @classmethod
@@ -226,6 +248,8 @@ class Mare:
         approval_timeout_ms: int | None = None,
         shutdown_timeout_ms: int = DEFAULT_SHUTDOWN_TIMEOUT_MS,
         on_approval: ApprovalHandler | None = None,
+        on_elicitation: ElicitationHandler | None = None,
+        ui: UiHandlers | None = None,
     ) -> Mare:
         """Initialize a `Mare` client over any custom `Transport`."""
         client = cls(
@@ -236,6 +260,8 @@ class Mare:
             approval_timeout_ms=approval_timeout_ms,
             shutdown_timeout_ms=shutdown_timeout_ms,
             on_approval=on_approval,
+            on_elicitation=on_elicitation,
+            ui=ui,
         )
         try:
             await client._handshake()
@@ -326,6 +352,102 @@ class Mare:
         self._client_approval_handler = handler
         self._schedule_capability_sync()
 
+    def on_elicitation(self, handler: ElicitationHandler | None) -> None:
+        """Install or clear the `mcp.elicitation` callback handler."""
+        self._apply_elicitation_handler(handler)
+        self._schedule_capability_sync()
+
+    def ui(
+        self,
+        handlers: UiHandlers | None = None,
+        *,
+        select: UiHandler | None = _UNSET,
+        input: UiHandler | None = _UNSET,
+        confirm: UiHandler | None = _UNSET,
+        editor: UiHandler | None = _UNSET,
+        questions: UiHandler | None = _UNSET,
+    ) -> None:
+        """Merge UI callback handlers; pass `None` for a key to remove it."""
+        merged: dict[str, UiHandler | None] = dict(handlers) if handlers is not None else {}
+        for key, value in (
+            ("select", select),
+            ("input", input),
+            ("confirm", confirm),
+            ("editor", editor),
+            ("questions", questions),
+        ):
+            if value is not _UNSET:
+                merged[key] = value
+        self._apply_ui_handlers(merged)
+        self._schedule_capability_sync()
+
+    async def fork_session(
+        self,
+        session_id: str,
+        *,
+        before_item_id: str | None = None,
+        name: str | None = None,
+        request_id: str | None = None,
+        on_approval: ApprovalHandler | None = None,
+    ) -> Session:
+        """Fork an existing session with an idempotent `request_id`."""
+        if not self.supports("session.fork"):
+            raise UnsupportedError("session.fork")
+        reserves_approval = on_approval is not None
+        if reserves_approval:
+            self._pending_session_approvals += 1
+        try:
+            await self._sync_capabilities_for_approval(reserves_approval)
+            req_id = request_id if request_id is not None else str(uuid.uuid4())
+            params: dict[str, Any] = {"session_id": session_id, "request_id": req_id}
+            if before_item_id is not None:
+                params["before_item_id"] = before_item_id
+            if name is not None:
+                params["name"] = name
+
+            registered: Session | None = None
+
+            def on_result(raw: Any) -> None:
+                nonlocal registered
+                registered = self._register_session(raw, on_approval=on_approval)
+
+            try:
+                await self.connection.request("session.fork", params, on_result=on_result)
+            except Exception as exc:
+                raise attach_request_id(exc, req_id) from None
+            assert registered is not None
+            return registered
+        finally:
+            if reserves_approval:
+                self._pending_session_approvals -= 1
+                self._schedule_capability_sync()
+
+    async def list_sessions(
+        self, params: SessionListParams | Mapping[str, Any] | None = None
+    ) -> SessionListResult:
+        """List sessions via `session.list`."""
+        if not self.supports("session.list"):
+            raise UnsupportedError("session.list")
+        return await self.connection.request("session.list", {} if params is None else dict(params))
+
+    async def archive_session(self, session_id: str) -> SessionArchiveResult:
+        """Archive a closed session via `session.archive`."""
+        if not self.supports("session.archive"):
+            raise UnsupportedError("session.archive")
+        return await self.connection.request("session.archive", {"session_id": session_id})
+
+    async def unarchive_session(self, session_id: str) -> SessionUnarchiveResult:
+        """Unarchive a session via `session.unarchive`."""
+        if not self.supports("session.unarchive"):
+            raise UnsupportedError("session.unarchive")
+        return await self.connection.request("session.unarchive", {"session_id": session_id})
+
+    async def delete_session(self, session_id: str) -> SessionDeleteResult:
+        """Irreversibly delete a closed session via `session.delete` (no client confirmation guard)."""
+        if not self.supports("session.delete"):
+            raise UnsupportedError("session.delete")
+        return await self.connection.request("session.delete", {"session_id": session_id})
+
     async def start_session(
         self,
         *,
@@ -411,6 +533,31 @@ class Mare:
         if not task.cancelled():
             task.exception()
 
+    def _apply_elicitation_handler(self, handler: ElicitationHandler | None) -> None:
+        self._elicitation_handler = handler
+        if handler is None:
+            self.connection.set_callback_handler("mcp.elicitation", None)
+        else:
+            self.connection.set_callback_handler(
+                "mcp.elicitation",
+                lambda params, ctx: handler(params, ctx),
+            )
+
+    def _apply_ui_handlers(self, handlers: UiHandlers) -> None:
+        for key in _UI_KEYS:
+            if key not in handlers:
+                continue
+            fn = handlers[key]
+            if fn is None:
+                self._ui_handlers.pop(key, None)
+                self.connection.set_callback_handler(f"ui.{key}", None)
+            else:
+                self._ui_handlers[key] = fn
+                self.connection.set_callback_handler(
+                    f"ui.{key}",
+                    lambda params, ctx, _fn=fn: _fn(params, ctx),
+                )
+
     def _handle_approval(self, params: Any, ctx: CallbackContext) -> Any:
         req: ApprovalRequestParams = params
         session = self._sessions.get(req.get("session_id", ""))
@@ -425,9 +572,9 @@ class Mare:
             has_approval = any(s.approval_handler is not None for s in self._sessions.values())
         return {
             "callbacks": False,
-            "ui": False,
+            "ui": bool(self._ui_handlers),
             "approvals": has_approval,
-            "elicitation": False,
+            "elicitation": self._elicitation_handler is not None,
         }
 
     async def _handshake(self) -> None:
@@ -575,9 +722,10 @@ class Mare:
         if self._pending_capability_task is not None and not self._pending_capability_task.done():
             self._pending_capability_task.cancel()
             await asyncio.gather(self._pending_capability_task, return_exceptions=True)
-        for session in list(self._sessions.values()):
-            await session._drain_bg_tasks()
+        sessions = list(self._sessions.values())
         await self.connection.dispose()
+        for session in sessions:
+            await session._drain_bg_tasks()
         self._event_router.dispose()
         self._sessions.clear()
         await self._transport.close()
@@ -603,6 +751,8 @@ async def spawn(
     shutdown_timeout_ms: int = DEFAULT_SHUTDOWN_TIMEOUT_MS,
     kill_timeout_ms: int = DEFAULT_KILL_TIMEOUT_MS,
     on_approval: ApprovalHandler | None = None,
+    on_elicitation: ElicitationHandler | None = None,
+    ui: UiHandlers | None = None,
 ) -> Mare:
     """Convenience wrapper for `Mare.spawn(...)`."""
     return await Mare.spawn(
@@ -624,6 +774,8 @@ async def spawn(
         shutdown_timeout_ms=shutdown_timeout_ms,
         kill_timeout_ms=kill_timeout_ms,
         on_approval=on_approval,
+        on_elicitation=on_elicitation,
+        ui=ui,
     )
 
 
@@ -636,6 +788,8 @@ async def from_transport(
     approval_timeout_ms: int | None = None,
     shutdown_timeout_ms: int = DEFAULT_SHUTDOWN_TIMEOUT_MS,
     on_approval: ApprovalHandler | None = None,
+    on_elicitation: ElicitationHandler | None = None,
+    ui: UiHandlers | None = None,
 ) -> Mare:
     """Convenience wrapper for `Mare.from_transport(...)`."""
     return await Mare.from_transport(
@@ -646,4 +800,6 @@ async def from_transport(
         approval_timeout_ms=approval_timeout_ms,
         shutdown_timeout_ms=shutdown_timeout_ms,
         on_approval=on_approval,
+        on_elicitation=on_elicitation,
+        ui=ui,
     )
