@@ -726,6 +726,7 @@
 | `ctx.ui:context(name, opts)` | Register a plugin-scoped keymap subcontext; removed when the caller is disposed. |
 | `ctx.ui:delete_keymap(context, key)` | Delete the topmost runtime keymap binding of a key sequence in a context. |
 | `ctx.ui:delete_markdown(document_id)` | Remove a caller-owned Markdown document and cancel its pending work. |
+| `ctx.ui:detachable()` | Return the name `mare bg attach` uses for this session in a detachable worker, or nil. |
 | `ctx.ui:editor(opts)` | Open an interactive multi-line editor dialog and return the edited text or `nil, err`. |
 | `ctx.ui:editor_config(opts)` | Configure editor appearance options (`prompt`, `placeholder`, `busy_placeholder`, `border`, `shell`, `suggestion`). `suggestion` is a transient placeholder shown while the editor is empty and the agent idle; `false` removes it and the `placeholder` shows again. |
 | `ctx.ui:editor_cursor()` | Return the current 0-based editor cursor position `{row, col}` aligned to grapheme boundaries. |
@@ -1703,6 +1704,7 @@
 | `ui.clear()` |  |
 | `ui.exit(opts)` | Leave mare. Without `force`, an exit guard (`ui.exit_guard`) gets to ask first. |
 | `ui.exit_guard(on)` | While on, a user's exit (quit keys, /exit) emits `app/exit-requested` instead of quitting; the guard's owner calls `ui.exit{ force = true }` once confirmed (the jobs plugin does this while background jobs, subagents or workflow runs are running). |
+| `ui.detachable()` | The name `mare bg attach` uses for this session in a detachable worker, or nil otherwise. |
 | `ui.render_text(node, width)` |  |
 | `ui.style(name, spec)` | Set (or with one argument, read) a named style. |
 | `ui.styles()` |  |
