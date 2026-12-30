@@ -15,13 +15,16 @@ const ROOM: i64 = 40_000;
 /// tokens) and records every request in `REQS`. Summary requests wait while `HOLD` is set, and
 /// end as aborted when their token is cancelled.
 const MODEL: &str = r###"
-    REQS, STEPS, EVENTS, HOLD, ABORTED, SUMMARY = {}, {}, {}, nil, 0, "## Summary\nHELD-SUMMARY"
+    REQS, STEPS, EVENTS, HOLD, ABORTED, FAIL_SUMMARY, SUMMARY = {}, {}, {}, nil, 0, false, "## Summary\nHELD-SUMMARY"
     L:provider("faux").stream = function(req, sink)
         local messages = require("mare_lib").copy_deep(req.messages)
         for _, m in ipairs(messages) do m.turn_id = nil end
         REQS[#REQS + 1] = { purpose = req.purpose, system = req.system,
             tools = mare.json.encode(req.tools), messages = messages }
         if req.purpose == "compact" then
+            if FAIL_SUMMARY then
+                return { role = "assistant", stop_reason = "error", error = "summary provider down", content = {} }
+            end
             if HOLD and mare.task.select(function() HOLD:wait() end, function() req.cancel:wait() end) == 2 then
                 ABORTED = ABORTED + 1
                 return { role = "assistant", stop_reason = "aborted", content = {} }
@@ -68,12 +71,24 @@ impl Fixture {
     }
 
     async fn with(env: &TestEnv, compact: serde_json::Value, mode: mare_shared::ui::Mode) -> Self {
+        Self::with_extra(env, compact, json!({}), mode).await
+    }
+
+    async fn with_extra(
+        env: &TestEnv,
+        compact: serde_json::Value,
+        extra: serde_json::Value,
+        mode: mare_shared::ui::Mode,
+    ) -> Self {
         let limit = super::stages::overhead(env).await + ROOM;
         let mut b =
             env.host().builtins(&["compact", "usage"]).faux(json!([])).config(json!({ "plugins": { "compact": {
             "threshold_tokens": limit, "keep_recent_tokens": 1, "recent_user_tokens": 0, "stages": ["local"]
         } } }));
         b = b.config(json!({ "plugins": { "compact": compact } }));
+        if !extra.as_object().is_none_or(|o| o.is_empty()) {
+            b = b.config(extra);
+        }
         b.opts.mode = mode;
         let h = b.build().await;
         expose(&h);
@@ -439,6 +454,200 @@ async fn a_subagent_sends_no_background_summary() {
                 f.summary_written(expected).await;
             }
             assert_eq!(f.summaries().await, expected, "{mode:?}");
+            f.h.shutdown().await;
+        }
+    })
+    .await
+}
+
+/// opencode `session-compaction.test.ts:1659`: overflow compaction swaps in the held summary.
+#[tokio::test]
+async fn overflow_compaction_swaps_in_the_background_summary() {
+    local(async {
+        let env = TestEnv::new().await;
+        let f = Fixture::new(&env, json!({})).await;
+        f.near().await;
+        f.turn("THIRD", "third answer", f.limit - 3000).await;
+        f.summary_written(1).await;
+        let ok: bool = eval(
+            &f.h,
+            r#"local res = C.cordis.bus:waterfall("compact/overflow", {})
+            return res and res.handled == true and res.succeeded == true"#,
+        )
+        .await;
+        assert!(ok, "overflow compaction must succeed");
+        assert_eq!(f.summaries().await, 1, "overflow must reuse the held summary");
+        assert_eq!(f.events().await, "precomputed:true completed:true");
+        let msgs: String = eval(&f.h, "return mare.json.encode(A:list_messages().data)").await;
+        assert!(msgs.contains("HELD-SUMMARY") && msgs.contains("third answer") && !msgs.contains("FIRST"), "{msgs}");
+        f.h.shutdown().await;
+    })
+    .await
+}
+
+/// Codex `async_compaction_tests.rs:19` ("manual ready reuse"); opencode `compaction.ts:318`:
+/// focus-free manual `/compact` reuses the held summary, while a focused one skips it.
+#[tokio::test]
+async fn focus_free_manual_compact_reuses_background_summary_and_focus_skips_it() {
+    local(async {
+        for focus in [None, Some("keep ids")] {
+            let env = TestEnv::new().await;
+            let f = Fixture::new(&env, json!({})).await;
+            global(&f.h, "K", f.h.service_table("compact").unwrap());
+            f.near().await;
+            f.turn("THIRD", "third answer", f.limit - 3000).await;
+            f.summary_written(1).await;
+            exec(&f.h, r###"SUMMARY = "## Summary\nFRESH-SUMMARY""###).await;
+            let lua = match focus {
+                None => "return K:run().status",
+                Some(instr) => &format!(r#"return K:run({instr:?}).status"#),
+            };
+            let status: String = eval(&f.h, lua).await;
+            assert_eq!(status, "compacted");
+            let msgs: String = eval(&f.h, "return mare.json.encode(A:list_messages().data)").await;
+            if focus.is_none() {
+                assert_eq!(f.summaries().await, 1, "focus-free manual must reuse held summary");
+                assert_eq!(f.events().await, "precomputed:true completed:true");
+                assert!(msgs.contains("HELD-SUMMARY") && !msgs.contains("FRESH-SUMMARY"), "{msgs}");
+            } else {
+                // Without a fixed cut, the local stage may add a split-turn request beside the main one.
+                assert!(f.summaries().await >= 2, "focused manual must send a fresh summary request");
+                assert_eq!(f.events().await, "local:true completed:nil");
+                assert!(msgs.contains("FRESH-SUMMARY") && !msgs.contains("HELD-SUMMARY"), "{msgs}");
+                let has_focus: bool = eval(
+                    &f.h,
+                    r#"local s = SUMMARIES()
+                    for i = 2, #s do
+                        if mare.json.encode(s[i].messages):find("keep ids", 1, true) then return true end
+                    end
+                    return false"#,
+                )
+                .await;
+                assert!(has_focus, "focused manual request must include the focus text");
+            }
+            f.h.shutdown().await;
+        }
+    })
+    .await
+}
+
+/// opencode `session-compaction.test.ts:1562`: once the verbatim tail after a ready summary
+/// exceeds 40% of the message budget, discard it and summarize again from the newer anchor.
+#[tokio::test]
+async fn a_background_summary_that_fell_behind_is_replaced_from_a_newer_anchor() {
+    local(async {
+        let env = TestEnv::new().await;
+        let overhead = super::stages::overhead(&env).await;
+        // Message budget ≈ overhead + 46k, so 40% is ≈ 19-20k tokens.
+        // Keep headroom explicit so limit stays at overhead + ROOM (40k).
+        let window = overhead + 50_000;
+        let f = Fixture::with_extra(
+            &env,
+            json!({ "headroom_tokens": 1_000 }),
+            json!({ "models": { "faux/echo": { "context_window": window, "max_output": 4_000 } } }),
+            mare_shared::ui::Mode::Print,
+        )
+        .await;
+        f.near().await;
+        f.turn("THIRD", "third answer", f.limit - 3000).await;
+        f.summary_written(1).await;
+
+        // Put the burst in an assistant reply so the cumulative provider usage on the next
+        // prepare_request stays below the 40k threshold while the verbatim tail exceeds 40%
+        // of the message budget (window = overhead + 50k, max_output = 4k).
+        let msg_budget = overhead + 46_000;
+        let target = (msg_budget as f64 * 0.48) as i64;
+        global(&f.h, "BURST_TARGET", target);
+        let burst: String = eval(
+            &f.h,
+            r#"local unit = string.rep("chunk ", 500)
+            local per = mare.text.tokens(unit)
+            local n = math.ceil(BURST_TARGET / per)
+            return "BURST-BODY " .. string.rep(unit, n)"#,
+        )
+        .await;
+        f.turn("ASK-BURST", &burst, f.limit - 2000).await;
+        f.turn("FOURTH", "fourth answer", f.limit + 1000).await;
+        f.summary_written(2).await;
+
+        assert_eq!(f.events().await, "", "no compaction happened before crossing the threshold");
+        assert_eq!(f.summaries().await, 2, "tail past 40% of message budget must replace the held summary");
+        let last_sum: String = eval(&f.h, "local s = SUMMARIES() return mare.json.encode(s[#s].messages)").await;
+        assert!(
+            last_sum.contains("third answer") && last_sum.contains("ASK-BURST"),
+            "new summary covers earlier turns: {last_sum}"
+        );
+        assert!(!last_sum.contains("BURST-BODY"), "new summary ends before the newer anchor");
+
+        f.turn("FIFTH", "fifth answer", 2000).await;
+        assert_eq!(f.summaries().await, 2, "compaction swaps in the replacement without another request");
+        assert_eq!(f.events().await, "precomputed:true completed:true");
+        assert!(f.last_request().await.contains("BURST-BODY"), "the anchor reply stays verbatim");
+        f.h.shutdown().await;
+    })
+    .await
+}
+
+/// opencode `session-compaction.test.ts:1586`: two failures stop background starts until the next
+/// compaction completes and resets the failure count.
+#[tokio::test]
+async fn two_background_failures_stop_starts_until_the_next_compaction() {
+    local(async {
+        let env = TestEnv::new().await;
+        let f = Fixture::new(&env, json!({})).await;
+        global(&f.h, "K", f.h.service_table("compact").unwrap());
+        f.near().await;
+        exec(&f.h, "FAIL_SUMMARY = true").await;
+
+        f.turn("THIRD", "third answer", f.limit - 3000).await;
+        wait_until(WAIT_SECS, "first failure", || eval::<bool>(&f.h, "return #SUMMARIES() == 1")).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        f.turn("FOURTH", "fourth answer", f.limit - 2000).await;
+        wait_until(WAIT_SECS, "second failure", || eval::<bool>(&f.h, "return #SUMMARIES() == 2")).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        f.turn("FIFTH", "fifth answer", f.limit - 1000).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(f.summaries().await, 2, "two failures in a row stop further background starts");
+
+        // A completed compaction resets the failure counter so the next cycle can start again.
+        exec(&f.h, "FAIL_SUMMARY = false").await;
+        let status: String = eval(&f.h, "return K:run().status").await;
+        assert_eq!(status, "compacted");
+        let after_manual = f.summaries().await;
+        assert!(after_manual > 2, "manual compaction must send summary request(s)");
+        let side_before: i64 = eval(&f.h, "return U:totals().side_requests").await;
+        f.turn(&format!("SIXTH {}", "words ".repeat(3000)), "sixth answer", f.limit - 4000).await;
+        f.turn("SEVENTH", "seventh answer", f.limit - 3000).await;
+        f.summary_written(side_before + 1).await;
+        assert_eq!(f.summaries().await, after_manual + 1, "after a completed compaction, background summaries resume");
+        f.h.shutdown().await;
+    })
+    .await
+}
+
+/// Turn-end starts a background summary in interactive modes (even when the reply crossed the
+/// threshold, opencode `session-compaction.test.ts:1676`), but never in one-shot `print`/`json`.
+#[tokio::test]
+async fn turn_end_starts_a_background_summary_only_outside_headless_modes() {
+    local(async {
+        use mare_shared::ui::Mode;
+        for (mode, expected) in [(Mode::Tui, 1), (Mode::Print, 0), (Mode::Json, 0)] {
+            let env = TestEnv::new().await;
+            let f = Fixture::with(&env, json!({}), mode).await;
+            // Reply pushes context past threshold on turn 2: prepare_request was far below, so
+            // only turn/completed can start the summary.
+            f.turn(&format!("FIRST {}", "words ".repeat(3000)), "first answer", f.limit - ROOM + 3000).await;
+            f.turn("SECOND", "second answer", f.limit + 1000).await;
+            if expected > 0 {
+                f.summary_written(expected).await;
+                assert_eq!(f.summaries().await, 1, "{mode:?}: turn end starts background summary");
+                f.turn("THIRD", "third answer", 2000).await;
+                assert_eq!(f.summaries().await, 1, "{mode:?}: next request swaps it in");
+                assert_eq!(f.events().await, "precomputed:true completed:true");
+            } else {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                assert_eq!(f.summaries().await, 0, "{mode:?}: headless mode skips turn-end background start");
+            }
             f.h.shutdown().await;
         }
     })
