@@ -2,6 +2,8 @@
 -- (day headings, forks under their parent), each row's select item and its preview pane.
 -- Part of the `session` plugin's browser (session/browser.lua); pure building, no I/O but the
 -- lazily read conversation tail of the highlighted row.
+local T = mare.i18n.bind("session")
+local fmt = require("session.fmt")
 return function(deps)
 	local msg_text, own_prompt = deps.msg_text, deps.own_prompt
 	local M = {}
@@ -10,13 +12,13 @@ return function(deps)
 	local function relative_time(ms)
 		local d = (mare.task.now() - ms) / 1000
 		if d < 60 then
-			return "just now"
+			return T("just now")
 		elseif d < 3600 then
-			return ("%dm ago"):format(d // 60)
+			return T("{n}m ago", { n = d // 60 })
 		elseif d < 86400 then
-			return ("%dh ago"):format(d // 3600)
+			return T("{n}h ago", { n = d // 3600 })
 		elseif d < 7 * 86400 then
-			return ("%dd ago"):format(d // 86400)
+			return T("{n}d ago", { n = d // 86400 })
 		end
 		return mare.date("%Y-%m-%d", ms)
 	end
@@ -28,12 +30,12 @@ return function(deps)
 		end
 		local now = mare.task.now()
 		if day(ms) == day(now) then
-			return "Today"
+			return T("Today")
 		elseif day(ms) == day(now - 86400000) then
-			return "Yesterday"
+			return T("Yesterday")
 		end
 		local d = math.max(2, math.floor((now - ms) / 86400000))
-		return d < 30 and (d .. " days ago") or mare.date("%Y-%m", ms)
+		return d < 30 and T("{n} days ago", { n = d }) or mare.date("%Y-%m", ms)
 	end
 
 	-- preview pane for a session row: the index fields at
@@ -63,25 +65,32 @@ return function(deps)
 	end
 
 	local function session_preview(s, with_tail, short)
-		local meta = function(k, v)
-			return ui.Line({ ui.Span(("%-9s"):format(k)):hl("MareDim"), ui.Span(tostring(v or "")) })
-		end
-		local items = {
-			ui.Line({ ui.Span(s.title or s.preview or "(empty)"):hl("MareTitle") }),
-			ui.Gap(1),
-			meta("updated", relative_time(s.updated_at_ms or 0)),
-			meta("messages", s.messages or "?"),
-			meta("id", (short or string.sub(s.session_id or "?", 1, 8)) .. "  " .. (s.session_id or "")),
+		local rows = {
+			{ T("updated"), relative_time(s.updated_at_ms or 0) },
+			{ T("messages"), s.messages or "?" },
+			{ T("id"), (short or string.sub(s.session_id or "?", 1, 8)) .. "  " .. (s.session_id or "") },
 		}
 		if s.cwd then
-			items[#items + 1] = meta("cwd", s.cwd)
+			rows[#rows + 1] = { T("cwd"), s.cwd }
 		end
 		local el = env_label(s)
 		if el then
-			items[#items + 1] = meta("env", el)
+			rows[#rows + 1] = { T("env"), el }
 		end
 		if s.labels then
-			items[#items + 1] = meta("labels", table.concat(s.labels, ", "))
+			rows[#rows + 1] = { T("labels"), table.concat(s.labels, ", ") }
+		end
+		local col_w = 9
+		for _, kv in ipairs(rows) do
+			col_w = math.max(col_w, mare.text.width(kv[1]) + 1)
+		end
+		local items = {
+			ui.Line({ ui.Span(s.title or s.preview or T("(empty)")):hl("MareTitle") }),
+			ui.Gap(1),
+		}
+		for _, kv in ipairs(rows) do
+			items[#items + 1] =
+				ui.Line({ ui.Span(fmt.pad_col(kv[1], col_w, 1)):hl("MareDim"), ui.Span(tostring(kv[2] or "")) })
 		end
 		local tail = with_tail and tail_cache[s.path]
 		if with_tail and tail == nil then
@@ -106,8 +115,11 @@ return function(deps)
 		end
 		if tail and #tail > 0 then
 			items[#items + 1] = ui.Gap(1)
+			local you_lbl = T("you")
+			local mare_lbl = "mare"
+			local who_w = math.max(5, mare.text.width(you_lbl) + 1, mare.text.width(mare_lbl) + 1)
 			for _, t in ipairs(tail) do
-				local who = t.role == "user" and "you  " or "mare "
+				local who = fmt.pad_col(t.role == "user" and you_lbl or mare_lbl, who_w, 1)
 				items[#items + 1] = ui.Line({
 					ui.Span(who):hl(t.role == "user" and "MareAccent" or "MareDim"),
 					ui.Span(t.text):hl("MareMuted"),
@@ -196,24 +208,24 @@ return function(deps)
 	local SEGMENTS = {
 		-- the session's name, else its first prompt
 		title = function(s)
-			return mare.text.trunc_width(s.title or s.preview or "(empty)", 60), "MareText"
+			return mare.text.trunc_width(s.title or s.preview or T("(empty)"), 60), "MareText"
 		end,
 		time = function(s)
 			return relative_time(s.updated_at_ms or 0), "MareMuted"
 		end,
 		-- the dense table keeps the time in a column of its own
 		time_col = function(s)
-			return ("%-9s"):format(relative_time(s.updated_at_ms or 0)), "MareMuted"
+			return fmt.pad_col(relative_time(s.updated_at_ms or 0), 9, 1), "MareMuted"
 		end,
 		-- the session open here, in another process (its peer registry entry), or one whose last
 		-- run never closed it
 		mark = function(_, info)
 			if info.current then
-				return "← current", "MareSuccess"
+				return T("← current"), "MareSuccess"
 			elseif info.open then
-				return "◌ open in " .. info.open, "MareWarning"
+				return T("◌ open in {peer}", { peer = info.open }), "MareWarning"
 			elseif info.crashed then
-				return "⚠ crashed", "MareError"
+				return T("⚠ crashed"), "MareError"
 			end
 		end,
 		-- the shortest prefix (8+ digits) no other session shares: what `-r <id>` takes back
@@ -270,7 +282,10 @@ return function(deps)
 			return s.git_branch, "MareMuted"
 		end,
 		messages = function(s)
-			return s.messages and (s.messages .. " msgs"), "MareDim"
+			if not s.messages then
+				return nil, "MareDim"
+			end
+			return s.messages == 1 and T("{n} msg", { n = s.messages }) or T("{n} msgs", { n = s.messages }), "MareDim"
 		end,
 		labels = function(s)
 			return s.labels and table.concat(s.labels, ", "), "MareAccent"
@@ -371,29 +386,33 @@ return function(deps)
 			end
 		end
 		add(
-			"Session",
+			T("Session"),
 			s.session_id .. (info.short and info.short ~= s.session_id and ("  (" .. info.short .. ")") or "")
 		)
 		add(
-			"Created",
+			T("Created"),
 			s.created_at_ms
 				and (relative_time(s.created_at_ms) .. " · " .. mare.date("%Y-%m-%d %H:%M", s.created_at_ms))
 		)
 		add(
-			"Updated",
+			T("Updated"),
 			s.updated_at_ms
 				and (relative_time(s.updated_at_ms) .. " · " .. mare.date("%Y-%m-%d %H:%M", s.updated_at_ms))
 		)
-		add("Directory", s.cwd)
-		add("Environment", env_label(s))
-		add("Branch", s.git_branch)
-		add("Messages", s.messages)
-		add("Last input", s.last_input and mare.text.trunc_width((s.last_input:gsub("%s+", " ")), 100))
+		add(T("Directory"), s.cwd)
+		add(T("Environment"), env_label(s))
+		add(T("Branch"), s.git_branch)
+		add(T("Messages"), s.messages)
+		add(T("Last input"), s.last_input and mare.text.trunc_width((s.last_input:gsub("%s+", " ")), 100))
+		local col_w = 12
+		for _, kv in ipairs(out) do
+			col_w = math.max(col_w, mare.text.width(kv[1] .. ":") + 1)
+		end
 		local lines = {}
 		for i, kv in ipairs(out) do
 			lines[i] = ui.Line({
 				ui.Span(i == #out and "  └ " or "  │ "):hl("MareSubtle"),
-				ui.Span(("%-12s"):format(kv[1] .. ":")):hl("MareDim"),
+				ui.Span(fmt.pad_col(kv[1] .. ":", col_w, 1)):hl("MareDim"),
 				ui.Span(kv[2]):hl("MareMuted"),
 			})
 		end
@@ -473,7 +492,7 @@ return function(deps)
 		end
 		local function append_unsupported()
 			for _, path in ipairs(unsupported or {}) do
-				local hint = "Version unsupported — delete with /delete <path>"
+				local hint = T("Version unsupported — delete with /delete <path>")
 				local lines = {}
 				for _, line in ipairs(wrap_text(path, (look.width or 72) - 2)) do
 					lines[#lines + 1] = ui.Line({ ui.Span(line):hl("MareMuted") })
@@ -494,11 +513,10 @@ return function(deps)
 		local unsupported_added = false
 		for i, r in ipairs(rows) do
 			if i > limit then
+				local rem = #rows - limit
 				row({
-					label = ("▼ %d more session%s — Enter to load"):format(
-						#rows - limit,
-						#rows - limit == 1 and "" or "s"
-					),
+					label = rem == 1 and T("▼ {n} more session — Enter to load", { n = rem })
+						or T("▼ {n} more sessions — Enter to load", { n = rem }),
 				}, { more = true })
 				break
 			end
@@ -507,7 +525,7 @@ return function(deps)
 				group = r.group
 				row({ label = "── " .. group .. " ──", header = true }, { header = true })
 			end
-			local label = s.title or s.preview or "(empty)"
+			local label = s.title or s.preview or T("(empty)")
 			local detail = relative_time(s.updated_at_ms or 0)
 			-- typing filters on label + detail:
 			-- a named session shows its first message here so both can be searched
@@ -515,7 +533,9 @@ return function(deps)
 				detail = mare.text.trunc_width(s.preview, 40) .. " · " .. detail
 			end
 			if s.messages then
-				detail = detail .. " · " .. s.messages .. " msgs"
+				detail = detail
+					.. " · "
+					.. (s.messages == 1 and T("{n} msg", { n = s.messages }) or T("{n} msgs", { n = s.messages }))
 			end
 			-- the git branch the session ran on
 			if s.git_branch then
@@ -564,7 +584,8 @@ return function(deps)
 		end
 		if more and more > 0 and #rows <= limit then
 			row({
-				label = ("▼ %d more session%s — Enter to load"):format(more, more == 1 and "" or "s"),
+				label = more == 1 and T("▼ {n} more session — Enter to load", { n = more })
+					or T("▼ {n} more sessions — Enter to load", { n = more }),
 			}, { more = true })
 		end
 		return items, map

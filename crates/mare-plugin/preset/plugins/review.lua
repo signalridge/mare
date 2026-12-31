@@ -50,6 +50,7 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
+		local T = mare.i18n.bind("review")
 		-- the optional services, read on each call; commands is a follower below
 		local follow = require("mare_lib").follow
 		local svc = { changes = follow(ctx, "changes"), llm = follow(ctx, "llm") }
@@ -114,7 +115,7 @@ return {
 						end
 						local _, err = run_review(target)
 						if err then
-							ui.notify("Review: " .. tostring(err), "warning")
+							ui.notify(T("Review: {err}", { err = tostring(err) }), "warning")
 						end
 					end)
 				end,

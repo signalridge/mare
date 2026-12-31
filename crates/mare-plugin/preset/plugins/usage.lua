@@ -18,6 +18,7 @@ return {
 	inject = { "llm", "bus" },
 	provide = { "usage" },
 	apply = function(ctx)
+		local T = mare.i18n.bind("usage")
 		-- the optional session service, read on each call
 		local session = require("mare_lib").follow(ctx, "session")
 		local U = {
@@ -47,7 +48,11 @@ return {
 			local text = "Usage was not saved and will be lost" .. (detail and (": " .. tostring(detail)) or "")
 			mare.log("warn", text)
 			if mare.ui.connected() then
-				ui.notify(text, "warning")
+				ui.notify(
+					detail and T("Usage was not saved and will be lost: {detail}", { detail = tostring(detail) })
+						or T("Usage was not saved and will be lost"),
+					"warning"
+				)
 			end
 		end
 
@@ -471,42 +476,171 @@ return {
 				acp_args = false,
 				description = "Token usage, cost and subscription quota for this session",
 				run = function()
-					local function row(name, v)
-						return ui.Line({ ui.Span(("%-13s"):format(name)):hl("MareMuted"), ui.Span(tostring(v)) })
+					if not ui.connected() then
+						return U
 					end
-					---@type mare.Node[]
-					local lines = {
-						row(
-							"requests",
-							tostring(U.requests)
+					local function pad_col(s, col_w)
+						local text = tostring(s or "")
+						return text .. string.rep(" ", math.max(1, col_w - mare.text.width(text)))
+					end
+					local function cost_ui(t)
+						local subscription = t.subscription_requests or 0
+						if subscription > 0 and t.requests == subscription then
+							return T("subscription, not billed")
+						end
+						local s = (t.cost_unknown and t.cost == 0) and T("unknown") or ("$%.4f"):format(t.cost or 0)
+						if t.cost_unknown and (t.cost or 0) > 0 then
+							s = s .. T(" (incomplete)")
+						end
+						if subscription > 0 then
+							s = s
 								.. (
-									U.side_requests > 0
-										and ("  (%d outside the conversation)"):format(U.side_requests)
-									or ""
+									subscription == 1
+										and T(" (+{n} subscription request, not billed)", { n = subscription })
+									or T(" (+{n} subscription requests, not billed)", { n = subscription })
 								)
-						),
-						row("input", k(U.input)),
-						row(
-							"output",
-							k(U.output) .. (U.reasoning ~= nil and (" (%s reasoning)"):format(k(U.reasoning)) or "")
-						),
-						row("cache read", k(U.cache_read)),
-						row(
-							"cache write",
+						end
+						return s
+					end
+					local function descendants_ui(d)
+						local runs = d.runs == 1 and T("{n} run", { n = d.runs }) or T("{n} runs", { n = d.runs })
+						local reqs = d.requests == 1 and T("{n} request", { n = d.requests })
+							or T("{n} requests", { n = d.requests })
+						local toks = T("{n} tokens", {
+							n = k((d.input or 0) + (d.output or 0) + (d.cache_read or 0) + (d.cache_write or 0)),
+						})
+						return T("{runs} · {reqs} · {toks} · {cost}", {
+							runs = runs,
+							reqs = reqs,
+							toks = toks,
+							cost = cost_ui(d),
+						})
+					end
+					local function window_ui(mins)
+						if not mins then
+							return T("window")
+						end
+						if mins >= 7 * 24 * 60 - 60 then
+							return T("weekly")
+						end
+						if mins >= 24 * 60 then
+							return T("{n}d", { n = math.floor(mins / 1440 + 0.5) })
+						end
+						return T("{n}h", { n = math.max(1, math.floor(mins / 60 + 0.5)) })
+					end
+					local function reset_ui(reset_at_ms)
+						if not reset_at_ms then
+							return ""
+						end
+						local left = (reset_at_ms - mare.task.now()) / 1000
+						if left <= 0 then
+							return T(" · resets now")
+						end
+						if left < 3600 then
+							return T(" · resets in {m}m", { m = math.ceil(left / 60) })
+						end
+						if left < 48 * 3600 then
+							return T(" · resets in {h}h {m}m", {
+								h = math.floor(left / 3600),
+								m = math.floor(left % 3600 / 60),
+							})
+						end
+						return T(" · resets in {d}d", { d = math.floor(left / 86400 + 0.5) })
+					end
+					local rows = {
+						{
+							T("requests"),
+							tostring(U.requests) .. (U.side_requests > 0 and T(
+								"  ({n} outside the conversation)",
+								{ n = U.side_requests }
+							) or ""),
+						},
+						{ T("input"), k(U.input) },
+						{
+							T("output"),
+							k(U.output) .. (U.reasoning ~= nil and T(" ({n} reasoning)", { n = k(U.reasoning) }) or ""),
+						},
+						{ T("cache read"), k(U.cache_read) },
+						{
+							T("cache write"),
 							k(U.cache_write)
-								.. (U.cache_write_1h > 0 and (" (%s 1h)"):format(k(U.cache_write_1h)) or "")
-						),
-						row("cost", usage.cost_text(usage, ctx)),
+								.. (U.cache_write_1h > 0 and T(" ({n} 1h)", { n = k(U.cache_write_1h) }) or ""),
+						},
+						{
+							T("cost"),
+							cost_ui({
+								requests = U.requests + (U.descendants and U.descendants.requests or 0),
+								subscription_requests = U.subscription_requests
+									+ (U.descendants and U.descendants.subscription_requests or 0),
+								cost = U.cost,
+								cost_unknown = U.cost_unknown,
+							}),
+						},
 					}
 					if U.descendants then
-						lines[#lines + 1] = row("  subagents", mare_lib.descendants_text(U.descendants))
+						rows[#rows + 1] = { T("  subagents"), descendants_ui(U.descendants) }
 					end
-					local q = usage.quota_lines(usage, ctx)
+					local col_w = 13
+					for _, r in ipairs(rows) do
+						col_w = math.max(col_w, mare.text.width(r[1]) + 1)
+					end
+					---@type mare.Node[]
+					local lines = {}
+					for _, r in ipairs(rows) do
+						lines[#lines + 1] = ui.Line({
+							ui.Span(pad_col(r[1], col_w)):hl("MareMuted"),
+							ui.Span(tostring(r[2])),
+						})
+					end
+					local q = {}
+					local names = {}
+					for p in pairs(limits) do
+						names[#names + 1] = p
+					end
+					table.sort(names)
+					for _, p in ipairs(names) do
+						local l = limits[p]
+						for _, key in ipairs({ "primary", "secondary" }) do
+							local w = l[key]
+							if w and w.used_percent then
+								local used = math.floor(w.used_percent + 0.5)
+								q[#q + 1] = {
+									text = T("{provider} {window}: {used}% used, {left}% left{reset}", {
+										provider = p,
+										window = window_ui(w.window_minutes),
+										used = used,
+										left = math.max(0, 100 - used),
+										reset = reset_ui(w.reset_at_ms),
+									}),
+									warning = w.used_percent >= 90,
+									gauge = w.used_percent / 100,
+								}
+							end
+						end
+						if l.reached then
+							q[#q + 1] = {
+								text = T("{provider}: limit reached ({reason})", {
+									provider = p,
+									reason = tostring(l.reached),
+								}),
+								warning = true,
+							}
+						end
+						if l.credits then
+							q[#q + 1] = {
+								text = T("{provider} credits: {credits}", {
+									provider = p,
+									credits = tostring(l.credits),
+								}),
+							}
+						end
+					end
 					lines[#lines + 1] = ui.Gap()
-					lines[#lines + 1] = ui.Line({ ui.Span("Quota"):hl("MareHeading") })
+					lines[#lines + 1] = ui.Line({ ui.Span(T("Quota")):hl("MareHeading") })
 					if #q == 0 then
 						lines[#lines + 1] = ui.Line({
-							ui.Span("no quota reported yet (subscriptions report it with each response)"):hl("MareDim"),
+							ui.Span(T("no quota reported yet (subscriptions report it with each response)"))
+								:hl("MareDim"),
 						})
 					end
 					for _, l in ipairs(q) do
@@ -518,9 +652,7 @@ return {
 						spans[#spans + 1] = ui.Span(l.text):hl(l.warning and "MareWarning" or "MareText")
 						lines[#lines + 1] = ui.Line(spans)
 					end
-					if ui.connected() then
-						ui.overlay("Usage", ui.Lines(lines))
-					end
+					ui.overlay(T("Usage"), ui.Lines(lines))
 					return U
 				end,
 			})

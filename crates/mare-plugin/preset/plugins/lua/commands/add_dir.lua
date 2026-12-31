@@ -1,7 +1,6 @@
-local T = mare.i18n.bind("environments")
-
 -- /add-dir: implementation of the command registered by plugins/commands.lua (the entry
 -- layer); loaded on the first /add-dir. Runs in the commands plugin's env.
+local T = mare.i18n.bind("commands")
 return function(ctx, args)
 	local envs = ctx:get("environments")
 	local binding = envs and envs.child_binding and envs:child_binding() or nil
@@ -13,7 +12,7 @@ return function(ctx, args)
 	end
 	if args == "" then
 		ui.overlay(
-			"Workspace",
+			T("Workspace"),
 			ui.Lines((function()
 				local out = {}
 				for _, d in ipairs(mare.workspace.dirs()) do
@@ -28,7 +27,7 @@ return function(ctx, args)
 	local sess = ctx:get("session")
 	if sess and sess.add_workspace_dirs then
 		sess:add_workspace_dirs({ p })
-		ui.notify("Added to workspace: " .. p, "success")
+		ui.notify(T("Added to workspace: {path}", { path = p }), "success")
 		return
 	end
 	local st = mare.fs.stat(p)
@@ -40,5 +39,5 @@ return function(ctx, args)
 		error(tostring(err), 0)
 	end
 	ctx.bus:emit("workspace/changed", { dirs = mare.workspace.dirs() })
-	ui.notify("Added to workspace: " .. p, "success")
+	ui.notify(T("Added to workspace: {path}", { path = p }), "success")
 end

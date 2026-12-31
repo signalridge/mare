@@ -1,5 +1,6 @@
 -- /reload: implementation of the command registered by plugins/commands.lua (the entry
 -- layer); loaded on the first /reload. Runs in the commands plugin's env.
+local T = mare.i18n.bind("commands")
 local reload_report = require("mare_lib.reload_report")
 local clean_error = reload_report.clean_error
 
@@ -10,23 +11,28 @@ local function busy_notice(ctx, cmd_label, err)
 	end
 	if msg:find("model request is active", 1, true) then
 		if require("commands.availability").busy(ctx) then
-			return ("%s isn't available while a turn is running (Esc stops it)"):format(cmd_label)
+			return T("{cmd} isn't available while a turn is running (Esc stops it)", { cmd = cmd_label })
 		end
-		return ("%s isn't available while a model request is active (Esc stops it)"):format(cmd_label)
+		return T("{cmd} isn't available while a model request is active (Esc stops it)", { cmd = cmd_label })
 	end
 	if msg:find("reload already in progress", 1, true) then
-		return ("%s isn't available while a reload is already in progress; retry afterwards"):format(cmd_label)
+		return T("{cmd} isn't available while a reload is already in progress; retry afterwards", { cmd = cmd_label })
 	end
-	return ("%s isn't available right now: %s"):format(cmd_label, clean_error(msg))
+	return T("{cmd} isn't available right now: {err}", { cmd = cmd_label, err = clean_error(msg) })
 end
 
-local function notify_failure(ctx, cmd_label, fail_prefix, err)
+local function notify_failure(ctx, cmd_label, fail_kind, err)
 	local busy = busy_notice(ctx, cmd_label, err)
 	if busy then
 		ui.notify(busy, "warning")
 		return
 	end
-	ui.notify(fail_prefix .. clean_error(err), "error")
+	local detail = clean_error(err)
+	if fail_kind == "config" then
+		ui.notify(T("Config reload failed: {err}", { err = detail }), "error")
+	else
+		ui.notify(T("Reload failed: {err}", { err = detail }), "error")
+	end
 end
 
 return function(ctx, args)
@@ -35,22 +41,23 @@ return function(ctx, args)
 		ctx:spawn(function()
 			local ok, res = pcall(mare.reload_config)
 			if not ok then
-				notify_failure(ctx, "/reload config", "Config reload failed: ", res)
+				notify_failure(ctx, "/reload config", "config", res)
 				return
 			end
 			local changed = res.changed or {}
 			local failures = res.failures or {}
 			local reloaded = res.reloaded or {}
 			ui.notify(
-				#failures > 0 and "Config reloaded with plugin failures; check warnings"
-					or #changed == 0 and #reloaded > 0 and ("Config reloaded: retried %s"):format(
-						table.concat(reloaded, ", ")
+				#failures > 0 and T("Config reloaded with plugin failures; check warnings")
+					or #changed == 0 and #reloaded > 0 and T(
+						"Config reloaded: retried {plugins}",
+						{ plugins = table.concat(reloaded, ", ") }
 					)
-					or #changed == 0 and "Config reloaded: no changes"
-					or ("Config reloaded: %s changed; reloaded %s"):format(
-						table.concat(changed, ", "),
-						#reloaded > 0 and table.concat(reloaded, ", ") or "no plugins"
-					),
+					or #changed == 0 and T("Config reloaded: no changes")
+					or T("Config reloaded: {changed} changed; reloaded {reloaded}", {
+						changed = table.concat(changed, ", "),
+						reloaded = #reloaded > 0 and table.concat(reloaded, ", ") or T("no plugins"),
+					}),
 				#failures > 0 and "warning" or "success"
 			)
 			for _, failure in ipairs(failures) do
@@ -70,7 +77,7 @@ return function(ctx, args)
 		ctx:spawn(function()
 			local ok, err = pcall(mare.reload)
 			if not ok then
-				notify_failure(ctx, "/reload", "Reload failed: ", err)
+				notify_failure(ctx, "/reload", "reload", err)
 			end
 		end)
 		return
@@ -84,7 +91,7 @@ return function(ctx, args)
 			local target_status = name and mare.plugins.status(name) or nil
 			if #failure_lines > 0 then
 				if name and not target_failed and target_status and target_status.active then
-					ui.notify(("Reloaded %s with plugin failures; check warnings"):format(name), "warning")
+					ui.notify(T("Reloaded {name} with plugin failures; check warnings", { name = name }), "warning")
 				end
 				for _, line in ipairs(failure_lines) do
 					ui.notify(line, "error")
@@ -94,10 +101,10 @@ return function(ctx, args)
 					or "plugin is not active; see /plugins"
 				ui.notify(reload_report.format_plugin_failure(name, false, detail), "error")
 			else
-				ui.notify(("Reloaded %d plugin(s)"):format(#(res.applied or {})))
+				ui.notify(T("Reloaded {n} plugin(s)", { n = #(res.applied or {}) }))
 			end
 		else
-			notify_failure(ctx, name and ("/reload " .. name) or "/reload", "Reload failed: ", res)
+			notify_failure(ctx, name and ("/reload " .. name) or "/reload", "reload", res)
 		end
 		for _, p in ipairs(ctx.kernel:problems()) do
 			ui.notify(p, "warning")

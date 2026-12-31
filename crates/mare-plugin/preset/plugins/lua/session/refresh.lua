@@ -3,6 +3,7 @@
 -- another, and every reconcile that changed rows bumps `changes`, so a picker that read the
 -- index before the change knows it is stale however the reconcile was started (startup,
 -- another picker, a lookup). Constructed once by the session entry.
+local T = mare.i18n.bind("session")
 return function(ctx, warn_unsupported)
 	local M = { changes = 0 }
 	local waiting -- list of channels while a reconcile runs
@@ -17,7 +18,7 @@ return function(ctx, warn_unsupported)
 		local notice_fn = coroutine.isyieldable() and mare.store.index_notice_async or mare.store.index_notice
 		local ok, why = pcall(notice_fn)
 		if ok and why then
-			ui.notify(("session index rebuilt (%s)"):format(why), "info")
+			ui.notify(T("session index rebuilt ({why})", { why = why }), "info")
 		end
 	end
 

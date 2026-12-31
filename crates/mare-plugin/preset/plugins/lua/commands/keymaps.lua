@@ -1,5 +1,6 @@
 -- commands.keymaps: editor key bindings for model selection, cycling, effort, and model params;
 -- part of the `commands` plugin (plugins/commands.lua).
+local T = mare.i18n.bind("commands")
 local M = {}
 
 local function cycle_model(ctx)
@@ -12,14 +13,15 @@ local function cycle_model(ctx)
 		end
 	end
 	if #list < 2 then
-		ui.notify("No other model to switch to: /model picks one; `favorite_models` lists models to cycle", "info")
+		ui.notify(T("No other model to switch to: /model picks one; `favorite_models` lists models to cycle"), "info")
 		return
 	end
 	local cur = ctx:get("llm"):current()
 	local at = cur and table.find(list, cur.ref) or 0
-	local nxt = list[at % #list + 1]
+	local next_at = at % #list + 1
+	local nxt = list[next_at]
 	ctx:get("llm"):set_model(nxt)
-	ui.notify(("Model: %s (%d/%d)"):format(nxt, table.find(list, nxt), #list))
+	ui.notify(T("Model: {model} ({index}/{total})", { model = nxt, index = next_at, total = #list }))
 end
 
 ---@param key string

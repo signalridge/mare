@@ -183,6 +183,21 @@ impl TestEnv {
     }
 }
 
+fn remove_dir_with_sharing_retry(path: &Path) -> std::io::Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            // Windows ERROR_SHARING_VIOLATION (os error 32): a just-killed child process can
+            // briefly still hold the directory handle open while the kernel finishes teardown.
+            Err(error) if cfg!(windows) && error.raw_os_error() == Some(32) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50)); // sleep-ok: bounded retry for Windows handle release
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 impl Drop for TestEnv {
     fn drop(&mut self) {
         let mut cleanup_errors = Vec::new();
@@ -193,7 +208,7 @@ impl Drop for TestEnv {
             if keep {
                 continue;
             }
-            if let Err(error) = std::fs::remove_dir_all(dir.path()) {
+            if let Err(error) = remove_dir_with_sharing_retry(dir.path()) {
                 let entries = std::fs::read_dir(dir.path())
                     .map(|entries| entries.filter_map(Result::ok).map(|e| e.path()).collect::<Vec<_>>());
                 let message =

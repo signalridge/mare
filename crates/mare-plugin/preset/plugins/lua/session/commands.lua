@@ -1,6 +1,7 @@
 -- session.commands: the session slash commands (/new /resume /retry /name /undo /tree
 -- /fork /clone /label /archive /delete /continue /session);
 -- part of the `session` plugin (plugins/session.lua), loaded at the start of its apply.
+local T = mare.i18n.bind("session")
 ---@param D { ctx: mare.Ctx, cfg: table, S: table, session: table, store: table, history: table, pickers: table, follow: table, metadata: table, lifecycle: table, move_leaf: function, set_name: function, rewind: { build_editor_prompt: (fun(e: any): (string, {keep_draft?: boolean, prepend?: boolean, images?: table[], image_markers?: {text:string,offset:integer}[]})), build_branch_summary: function, user_text: function, when: function, rewind_to: function, undoable: function } }
 return function(D)
 	local ctx, cfg, S, session = D.ctx, D.cfg, D.S, D.session
@@ -84,7 +85,7 @@ return function(D)
 		description = "Start a new session",
 		run = function()
 			if new_pending then
-				ui.notify("A new session is already waiting for the current turn to stop", "warning")
+				ui.notify(T("A new session is already waiting for the current turn to stop"), "warning")
 				return
 			end
 			local was_busy = ctx.agent:activity().busy
@@ -95,11 +96,11 @@ return function(D)
 					ui.notify(msg, "warning")
 					return false, msg
 				end
-				if not ui.confirm("A turn is running. Interrupt it and start a new session?", false) then
+				if not ui.confirm(T("A turn is running. Interrupt it and start a new session?"), false) then
 					return
 				end
 				if new_pending then
-					ui.notify("A new session is already waiting for the current turn to stop", "warning")
+					ui.notify(T("A new session is already waiting for the current turn to stop"), "warning")
 					return
 				end
 				was_busy = ctx.agent:activity().busy
@@ -116,7 +117,7 @@ return function(D)
 				end
 				if not aborted then
 					new_pending = false
-					ui.notify("Could not cancel the previous turn: " .. tostring(abort_err), "warning")
+					ui.notify(T("Could not cancel the previous turn: {err}", { err = tostring(abort_err) }), "warning")
 					return
 				end
 				ctx:spawn(function()
@@ -131,18 +132,23 @@ return function(D)
 							D.store.drain_accepted_writes()
 						end
 						if S.id ~= old_id then
-							return "Could not start a new session: the active session changed"
+							return T("Could not start a new session: the active session changed")
 						end
 						session_svc():create()
 					end)
 					new_pending = false
 					if not ok then
 						ui.notify(
-							"Could not start a new session: " .. tostring(type(err) == "table" and err.message or err),
+							T(
+								"Could not start a new session: {err}",
+								{ err = tostring(type(err) == "table" and err.message or err) }
+							),
 							"warning"
 						)
 					elseif err then
-						ui.notify(err, "warning")
+						local fmt = require("session.fmt")
+						local shown = fmt.translate_error(fmt.translator(ui.connected and ui.connected()), err)
+						ui.notify(shown, "warning")
 					end
 				end)
 				return
@@ -154,14 +160,26 @@ return function(D)
 		local p, known = resolve_resume(args, true)
 		if not p then
 			local msg = known or ("No session matches " .. args)
-			ui.notify(msg, "warning")
+			local fmt = require("session.fmt")
+			local shown = known
+				or (
+					fmt.active_translated(ui.connected and ui.connected())
+						and T("No session matches {args}", { args = args })
+					or msg
+				)
+			ui.notify(shown, "warning")
 			return false, msg
 		end
 		local svc = session_svc()
 		local ok, res = pcall(svc.load, svc, { path = p })
 		if not ok then
 			local msg = error_message(res)
-			ui.notify(msg, "warning")
+			local fmt = require("session.fmt")
+			local connected = ui.connected and ui.connected()
+			local translated, matched = fmt.translate_error(fmt.translator(connected), msg)
+			local shown = matched and translated
+				or (fmt.active_translated(connected) and T("Could not resume session: {err}", { err = msg }) or msg)
+			ui.notify(shown, "warning")
 			return false, msg
 		end
 		return true, res
@@ -224,7 +242,7 @@ return function(D)
 				end
 			end
 			if not last then
-				ui.notify("Nothing to retry")
+				ui.notify(T("Nothing to retry"))
 				return
 			end
 			local copy_deep = require("mare_lib").copy_deep
@@ -259,7 +277,7 @@ return function(D)
 			end
 			local moved, merr = session.set_leaf(session, ctx, last.parent_entry_id)
 			if not moved then
-				ui.notify("Not retried: " .. tostring(merr), "warning")
+				ui.notify(T("Not retried: {err}", { err = tostring(merr) }), "warning")
 				return
 			end
 			ctx.bus:emit("session/retry", { from = last.entry_id })
@@ -289,12 +307,12 @@ return function(D)
 		description = "Name this session (/name <title>)",
 		run = function(args)
 			if args == "" then
-				ui.notify("Session: " .. (S.name or "(unnamed)"))
+				ui.notify(T("Session: {name}", { name = S.name or T("(unnamed)") }))
 				return
 			end
 			local ok, err = D.set_name(args)
 			ui.notify(
-				ok and ("Session named: " .. args) or ("Not named: " .. tostring(err)),
+				ok and T("Session named: {name}", { name = args }) or T("Not named: {err}", { err = tostring(err) }),
 				ok and "info" or "warning"
 			)
 		end,
@@ -313,7 +331,7 @@ return function(D)
 				ensure_full()
 				local list = undoable()
 				if #list == 0 then
-					ui.notify("Nothing to undo")
+					ui.notify(T("Nothing to undo"))
 					return
 				end
 				local n = tonumber(args)
@@ -324,7 +342,11 @@ return function(D)
 					-- /undo N: fork at the Nth-last user message
 					n = math.max(1, math.floor(n))
 					if n > #list then
-						ui.notify(("Only %d prompt%s to undo"):format(#list, #list == 1 and "" or "s"), "warning")
+						ui.notify(
+							#list == 1 and T("Only {n} prompt to undo", { n = #list })
+								or T("Only {n} prompts to undo", { n = #list }),
+							"warning"
+						)
 						return
 					end
 					rewind_to(list[#list - n + 1])
@@ -335,14 +357,15 @@ return function(D)
 				local items = {}
 				for i = #list, 1, -1 do
 					local e = list[i]
+					local back = #list - i + 1
 					items[#items + 1] = {
 						label = mare.text.trunc_width((string.gsub(user_text(e.message), "%s+", " ")), 76),
-						detail = (#list - i + 1 == 1 and "last prompt" or (#list - i + 1) .. " back")
+						detail = (back == 1 and T("last prompt") or T("{n} back", { n = back }))
 							.. (when(e) ~= "" and (" · " .. when(e)) or ""),
 					}
 				end
 				local i = ui.select({
-					title = "Rewind the conversation to before which prompt? (files stay — /rewind)",
+					title = T("Rewind the conversation to before which prompt? (files stay — /rewind)"),
 					items = items,
 				})
 				if i and not refuse_busy("/undo") then
@@ -436,9 +459,9 @@ return function(D)
 	local function fork_at(e)
 		if not has_completed_turn_before(e.parent_entry_id) then
 			if session_has_completed_turn() then
-				ui.notify("No earlier turn to fork before (use /clone to duplicate this session)", "info")
+				ui.notify(T("No earlier turn to fork before (use /clone to duplicate this session)"), "info")
 			else
-				ui.notify("No earlier completed turn to fork before", "info")
+				ui.notify(T("No earlier completed turn to fork before"), "info")
 			end
 			return
 		end
@@ -446,12 +469,12 @@ return function(D)
 		local text, opts = D.rewind.build_editor_prompt(e)
 		local created = session_svc():fork({ session_id = S.id, before_item_id = e.entry_id })
 		ui.set_editor(text, opts)
-		ui.notify("Forked to new session")
+		ui.notify(T("Forked to new session"))
 		return created
 	end
 	local function refuse_readonly_fork()
 		if S.readonly and S.lenient and S.path then
-			ui.notify("Cannot fork a damaged session safely; back up or repair the source first", "warning")
+			ui.notify(T("Cannot fork a damaged session safely; back up or repair the source first"), "warning")
 			return true
 		end
 		return false
@@ -477,10 +500,10 @@ return function(D)
 						return fork_at(e)
 					end
 				end
-				ui.notify("Nothing to fork yet")
+				ui.notify(T("Nothing to fork yet"))
 				return
 			elseif args ~= "pick" then
-				ui.notify("Usage: /fork (from your latest message) or /fork pick", "warning")
+				ui.notify(T("Usage: /fork (from your latest message) or /fork pick"), "warning")
 				return
 			end
 			ctx:spawn(function()
@@ -497,7 +520,7 @@ return function(D)
 					end
 				end
 				if #list == 0 then
-					ui.notify("Nothing to fork yet")
+					ui.notify(T("Nothing to fork yet"))
 					return
 				end
 				---@type mare.SelectItem[]
@@ -507,14 +530,14 @@ return function(D)
 					items[i] = {
 						label = (on_path[e.entry_id] and "● " or "○ ")
 							.. mare.text.trunc_width((string.gsub(user_text(e.message), "%s+", " ")), 76),
-						detail = (on_path[e.entry_id] and "" or "other branch · ") .. when(e),
+						detail = (on_path[e.entry_id] and "" or T("other branch · ")) .. when(e),
 					}
 					if on_path[e.entry_id] then
 						sel = i
 					end
 				end
 				local i = ui.select({
-					title = "Fork from message (● this branch, ○ another)",
+					title = T("Fork from message (● this branch, ○ another)"),
 					items = items,
 					selected = sel,
 				})
@@ -545,14 +568,19 @@ return function(D)
 						"^session%.fork failed: source session `[^`\r\n]+` has no persisted file$"
 					) ~= nil or msg:match("^source session `[^`\r\n]+` has no persisted file$") ~= nil or msg == "session.fork failed: Cannot fork: source has no recorded completed turn"))
 					or (err_code == "unknown_session" and msg == "fork target session has no persisted file")
+				local fmt = require("session.fmt")
+				local connected = ui.connected and ui.connected()
+				local translated, matched = fmt.translate_error(fmt.translator(connected), msg)
+				local shown = matched and translated
+					or (fmt.active_translated(connected) and T("Could not clone session: {err}", { err = msg }) or msg)
 				if not is_empty_refusal and type(err_code) == "string" then
-					ui.notify(msg, "warning")
+					ui.notify(shown, "warning")
 					error(cloned, 0)
 				end
-				ui.notify(msg, "warning")
+				ui.notify(shown, "warning")
 				return false, msg
 			end
-			ui.notify("Cloned session")
+			ui.notify(T("Cloned session"))
 			return cloned
 		end,
 	})
@@ -566,7 +594,7 @@ return function(D)
 				return
 			end
 			if not S.leaf then
-				ui.notify("Nothing to label yet")
+				ui.notify(T("Nothing to label yet"))
 				return
 			end
 			local ok, err = add({
@@ -576,12 +604,12 @@ return function(D)
 				created_at_ms = require("mare_lib").to_epoch_ms(mare.task.now()),
 			})
 			if not ok then
-				ui.notify("Label not saved: " .. tostring(err), "warning")
+				ui.notify(T("Label not saved: {err}", { err = tostring(err) }), "warning")
 				return
 			end
 			S.labels[S.leaf] = args ~= "" and args or nil
 			index_update()
-			ui.notify(args ~= "" and ("Labeled: " .. args) or "Label cleared")
+			ui.notify(args ~= "" and T("Labeled: {label}", { label = args }) or T("Label cleared"))
 		end,
 	})
 	reg("archive", {
@@ -592,7 +620,7 @@ return function(D)
 				return
 			end
 			if not S.path or not mare.fs.exists(S.path) or not S.file then
-				ui.notify("Nothing saved to archive")
+				ui.notify(T("Nothing saved to archive"))
 				return
 			end
 			local name = S.name or string.match(S.path, "([^/\\]+)$")
@@ -612,7 +640,7 @@ return function(D)
 				},
 			})
 			if not switched then
-				ui.notify("Not archived: " .. error_message(serr), "warning")
+				ui.notify(T("Not archived: {err}", { err = error_message(serr) }), "warning")
 				return
 			end
 			local iok, ierr = pcall(mare.store.index_append, { path = prev_path })
@@ -622,11 +650,14 @@ return function(D)
 			local failures = D.metadata.archive_children(prev_id, true, ts)
 			if #failures > 0 then
 				ui.notify(
-					"Archived " .. name .. " (" .. D.metadata.format_child_failures(failures, "archived") .. ")",
+					T("Archived {label} ({err})", {
+						label = name,
+						err = D.metadata.format_child_failures(failures, "archived"),
+					}),
 					"warning"
 				)
 			else
-				ui.notify("Archived " .. name .. " (/resume, Ctrl+A lists archived sessions)")
+				ui.notify(T("Archived {label} (/resume, Ctrl+A lists archived sessions)", { label = name }))
 			end
 		end,
 	})
@@ -635,171 +666,7 @@ return function(D)
 		description = "Delete this session, or delete a session file by path",
 		args = "[path]",
 		run = function(args)
-			local function rollback_delete(path, err)
-				local msg = tostring(type(err) == "table" and err.message or err)
-				local rok, rerr = pcall(D.lifecycle.load_file, path, nil, { skip_policy = true })
-				if not rok then
-					ui.notify(
-						"Session not deleted: " .. msg .. " (rollback failed: " .. tostring(rerr) .. ")",
-						"warning"
-					)
-				else
-					ui.notify("Session not fully deleted: " .. msg, "warning")
-				end
-			end
-			ctx:spawn(function()
-				local requested = (args or ""):match("^%s*(.-)%s*$")
-				if requested ~= "" then
-					local ok, resolved = pcall(mare.fs.resolve, requested)
-					local path = ok and resolved and mare.store.resolve_path(resolved) or nil
-					if not path then
-						ui.notify("Session file not found: " .. requested, "warning")
-						return
-					end
-					local current = S.path and mare.store.resolve_path(mare.fs.resolve(S.path))
-					if not current or mare.store.plain_path(path) ~= mare.store.plain_path(current) then
-						if not ui.confirm(("Delete session file %q permanently?"):format(path), false) then
-							return
-						end
-						local deleted, err = pcall(session.delete, session, ctx, path)
-						if deleted then
-							ui.notify("Deleted session file " .. path)
-						else
-							ui.notify(
-								"Session not fully deleted: " .. tostring(type(err) == "table" and err.message or err),
-								"warning"
-							)
-						end
-						return
-					end
-				end
-				if not S.path or not mare.fs.exists(S.path) then
-					ui.notify("Nothing saved to delete")
-					return
-				end
-				local p, id = S.path, S.id
-				local was_busy = ctx.agent:activity().busy or D.store.turn_active()
-				if was_busy and not ui.connected() then
-					refuse_busy("/delete")
-					return
-				end
-				local prompt = was_busy and "A turn is running. Interrupt it and delete this session permanently?"
-					or "Delete this session permanently?"
-				if not ui.confirm(prompt, false) then
-					return
-				end
-				local now_busy = ctx.agent:activity().busy or D.store.turn_active()
-				if not was_busy and now_busy then
-					refuse_busy("/delete")
-					return
-				end
-				local pending_ok, pending_res = pcall(D.store.requests_pending, id)
-				if not pending_ok then
-					ui.notify("Session not deleted: " .. error_message(pending_res), "warning")
-					return
-				end
-				if now_busy or pending_res or (D.store.has_active_writes and D.store.has_active_writes()) then
-					if ctx.agent:activity().busy then
-						local aborted, abort_err = pcall(ctx.agent.cancel, ctx.agent)
-						if not aborted then
-							ui.notify("Session not deleted: " .. error_message(abort_err), "warning")
-							return
-						end
-					end
-					local dok, drained, why = pcall(D.store.drain_side, function()
-						return D.store.turn_active()
-					end, id, false)
-					if not dok then
-						ui.notify("Session not deleted: " .. error_message(drained), "warning")
-						return
-					end
-					if not drained then
-						ui.notify("Session not deleted: " .. tostring(why), "warning")
-						return
-					end
-					if D.store.drain_accepted_writes then
-						D.store.drain_accepted_writes()
-					end
-					if S.id ~= id or S.path ~= p then
-						ui.notify("Session not deleted: the active session changed", "warning")
-						return
-					end
-					if D.store.turn_active() then
-						ui.notify("Session not deleted: a turn is still running or ending", "warning")
-						return
-					end
-				end
-				local svc = session_svc()
-				if ctx.kernel:session_capacity() == "multi" then
-					-- In multi-runtime mode, `svc:close(id)` shuts down this host/VM, so require
-					-- an idle session, arm the delete barrier while holding the switch lease, and
-					-- remove the files while the VM is still alive. Failed deletes disarm the
-					-- barrier and roll back cleanly without destroying the active runtime.
-					local ok, err
-					do
-						local lease_ok, lease = pcall(D.store.begin_switch)
-						if not lease_ok then
-							ui.notify(
-								"Session not deleted: " .. tostring(type(lease) == "table" and lease.message or lease),
-								"warning"
-							)
-							return
-						end
-						local _lease_guard <close> = lease
-						local prep_ok, prepared, prep_err = pcall(D.store.begin_delete, id)
-						if not prep_ok or not prepared then
-							local msg = not prep_ok and prepared or prep_err
-							ui.notify(
-								"Session not deleted: " .. tostring(type(msg) == "table" and msg.message or msg),
-								"warning"
-							)
-							return
-						end
-						local del_ok, del_res, del_err = pcall(D.metadata.delete_and_emit, p, id)
-						if del_ok and del_res then
-							ok = true
-						else
-							ok = false
-							err = not del_ok and del_res or del_err
-						end
-					end
-					if ok then
-						ui.clear()
-						ui.notify("Deleted session")
-						local close_ok, close_err = pcall(svc.close, svc, id)
-						if not close_ok then
-							ui.notify(
-								"Deleted session, but failed to unload runtime: "
-									.. tostring(type(close_err) == "table" and close_err.message or close_err),
-								"warning"
-							)
-						end
-					else
-						D.store.cancel_delete()
-						rollback_delete(p, err)
-					end
-					return
-				end
-				-- Explicitly close first via the session service / orchestrator: `session.delete`
-				-- never switches implicitly and cannot remove an open session journal while this
-				-- process holds its lock.
-				local switched, serr = pcall(svc.close, svc, id)
-				if not switched then
-					ui.notify(
-						"Session not deleted: " .. tostring(type(serr) == "table" and serr.message or serr),
-						"warning"
-					)
-					return
-				end
-				local ok, err = pcall(session.delete, session, ctx, p or id)
-				if ok then
-					ui.notify("Deleted session")
-				else
-					-- Rollback bypasses `session/before-switch` policy (`skip_policy` is internal to
-					-- the built-in session provider and intentionally not exposed on `session.load`).
-					rollback_delete(p, err)
-				end
-			end)
+			return require("session.delete_cmd")(D, args, session_svc, error_message, refuse_busy)
 		end,
 	})
 	reg("continue", {
@@ -811,9 +678,14 @@ return function(D)
 				local ok, err = pcall(ctx.agent.continue, ctx.agent)
 				local err_tbl = not ok and type(err) == "table" and err --[[@as table]] or nil
 				if err_tbl and err_tbl.code == "agent.no_pending_work" then
-					ui.notify("Nothing to continue: the last turn completed", "info")
+					ui.notify(T("Nothing to continue: the last turn completed"), "info")
 				elseif not ok then
-					ui.notify(tostring(err_tbl and err_tbl.message or err), "warning")
+					local msg = tostring(err_tbl and err_tbl.message or err)
+					local fmt = require("session.fmt")
+					local shown = fmt.active_translated(ui.connected and ui.connected())
+							and T("Could not continue: {err}", { err = msg })
+						or msg
+					ui.notify(shown, "warning")
 				end
 			end)
 		end,
@@ -832,16 +704,25 @@ return function(D)
 						pcall(copy.text, copy, S.id, "the session-id message")
 					end)
 				end
-				ui.notify("Session id: " .. tostring(S.id))
+				ui.notify(T("Session id: {id}", { id = tostring(S.id) }))
 				return
 			end
-			local lines = {
-				ui.Line({ ui.Span("id      "):hl("MareMuted"), S.id or "" }),
-				ui.Line({ ui.Span("name    "):hl("MareMuted"), S.name or "(unnamed)" }),
-				ui.Line({ ui.Span("file    "):hl("MareMuted"), S.path or "(not saved yet)" }),
-				ui.Line({ ui.Span("entries "):hl("MareMuted"), tostring(#S.list) }),
+			local rows = {
+				{ T("id"), S.id or "" },
+				{ T("name"), S.name or T("(unnamed)") },
+				{ T("file"), S.path or T("(not saved yet)") },
+				{ T("entries"), tostring(#S.list) },
 			}
-			ui.overlay("Session", ui.Lines(lines))
+			local col_w = 8
+			for _, kv in ipairs(rows) do
+				col_w = math.max(col_w, mare.text.width(kv[1]) + 1)
+			end
+			local fmt = require("session.fmt")
+			local lines = {}
+			for i, kv in ipairs(rows) do
+				lines[i] = ui.Line({ ui.Span(fmt.pad_col(kv[1], col_w, 1)):hl("MareMuted"), kv[2] })
+			end
+			ui.overlay(T("Session"), ui.Lines(lines))
 		end,
 	})
 end

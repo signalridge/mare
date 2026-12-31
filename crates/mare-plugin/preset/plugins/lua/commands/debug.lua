@@ -1,9 +1,12 @@
 -- /debug: implementation of the command registered by plugins/commands.lua (the entry
 -- layer); loaded on the first /debug. Runs in the commands plugin's env.
+local T = mare.i18n.bind("commands")
 return function(ctx)
+	local connected = ui.connected and ui.connected()
+	local T = require("commands.fmt").translator(connected)
 	local lines = {}
 	local log = mare.paths.log .. "/mare.log"
-	lines[#lines + 1] = ui.Line({ ui.Span("log: " .. log):hl("MareAccent") })
+	lines[#lines + 1] = ui.Line({ ui.Span(T("log: {path}", { path = log })):hl("MareAccent") })
 	local window = mare.fs.read_window(log, { offset = 1, limit = 1 })
 	if window then
 		window = mare.fs.read_window(log, { offset = math.max(1, window.total - 99), limit = 100 })
@@ -13,7 +16,7 @@ return function(ctx)
 			lines[#lines + 1] = ui.Line({ ui.Span(line):hl("MareMuted") })
 		end
 	else
-		lines[#lines + 1] = ui.Line({ ui.Span("no log yet (" .. log .. ")"):hl("MareDim") })
+		lines[#lines + 1] = ui.Line({ ui.Span(T("no log yet ({path})", { path = log })):hl("MareDim") })
 	end
 
 	local crashes = {}
@@ -27,10 +30,12 @@ return function(ctx)
 	end)
 	lines[#lines + 1] = ui.Gap()
 	if #crashes > 0 then
-		lines[#lines + 1] = ui.Line({ ui.Span(("crash reports: %d (newest first)"):format(#crashes)):hl("MareError") })
+		lines[#lines + 1] = ui.Line({
+			ui.Span(T("crash reports: {n} (newest first)", { n = #crashes })):hl("MareError"),
+		})
 		for i = 1, math.min(5, #crashes) do
 			local report = mare.paths.crashes .. "/" .. crashes[i] .. "/report.txt"
-			local missing = mare.fs.exists(report) and "" or " (no report.txt)"
+			local missing = mare.fs.exists(report) and "" or T(" (no report.txt)")
 			local date = os.date("%Y-%m-%d %H:%M:%S", tonumber(crashes[i]) // 1000)
 			lines[#lines + 1] = ui.Line({ ui.Span(date .. "  " .. report .. missing):hl("MareMuted") })
 		end
@@ -41,12 +46,13 @@ return function(ctx)
 			lines[#lines + 1] = ui.Line({ ui.Span(line):hl("MareMuted") })
 		end
 	else
-		lines[#lines + 1] = ui.Line({ ui.Span("no crash reports (" .. mare.paths.crashes .. ")"):hl("MareDim") })
+		lines[#lines + 1] =
+			ui.Line({ ui.Span(T("no crash reports ({path})", { path = mare.paths.crashes })):hl("MareDim") })
 	end
 	local node = ui.Lines(lines)
-	local headless_client = (mare.mode == "rpc" or mare.mode == "acp") and not (ui.connected and ui.connected())
+	local headless_client = (mare.mode == "rpc" or mare.mode == "acp") and not connected
 	if not headless_client then
-		ui.overlay("Debug", node)
+		ui.overlay(T("Debug"), node)
 	end
 	return ui.render_text(node, 120)
 end

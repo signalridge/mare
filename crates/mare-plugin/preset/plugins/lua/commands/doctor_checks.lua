@@ -1,4 +1,5 @@
 -- commands.doctor_checks: diagnostic checks shared by /doctor and /report.
+local T = mare.i18n.bind("commands")
 local M = {}
 
 function M.collect(ctx)
@@ -86,7 +87,7 @@ function M.collect(ctx)
 			)
 		end
 	end
-	mare.ui.working("Running checks")
+	mare.ui.working(T("Running checks"))
 	local plugin_checks = {}
 	local ok, err = pcall(function()
 		ctx.bus:emit("kernel/doctor", plugin_checks)

@@ -56,6 +56,86 @@ fn tree_drop_removes_early_registration_on_setup_error() {
     assert!(LIVE.lock().unwrap().as_ref().is_none_or(|map| !map.contains_key(&pid)));
 }
 
+#[tokio::test]
+async fn dropping_a_live_owned_tree_keeps_it_registered_until_shutdown_confirms_exit() {
+    use std::os::unix::process::CommandExt;
+    let lua = Lua::new();
+    let owner = Owner::of(&lua);
+    let mut cmd = std::process::Command::new("sleep");
+    cmd.arg("30").process_group(0);
+    let mut child = cmd.spawn().unwrap();
+    let pid = child.id();
+    let tree = Tree::new(Some(pid), Some(owner.clone()));
+    drop(tree);
+    assert!(
+        owner.0.lock().unwrap().contains_key(&pid),
+        "dropping a live owned tree must leave it registered until end_all_graceful confirms exit"
+    );
+    let unconfirmed = end_all_graceful(&lua).await;
+    assert!(unconfirmed.is_empty(), "shutdown must confirm exit of dropped tree: {unconfirmed:?}");
+    let _ = child.wait();
+    assert!(!platform::tree_alive(Some(pid)), "dropped tree must be ended by shutdown");
+    assert!(
+        !owner.0.lock().unwrap().contains_key(&pid),
+        "end_all_graceful must unregister confirmed-stopped dropped tree"
+    );
+    assert!(
+        LIVE.lock().unwrap().as_ref().is_none_or(|map| !map.contains_key(&pid)),
+        "end_all_graceful must remove confirmed-stopped dropped tree from LIVE"
+    );
+}
+
+#[tokio::test]
+async fn dropping_a_live_owned_tree_unregisters_after_exit_without_shutdown() {
+    use std::os::unix::process::CommandExt;
+    let lua = Lua::new();
+    let owner = Owner::of(&lua);
+    let mut cmd = std::process::Command::new("sleep");
+    cmd.arg("30").process_group(0);
+    let mut child = cmd.spawn().unwrap();
+    let pid = child.id();
+    let tree = Tree::new(Some(pid), Some(owner.clone()));
+    drop(tree);
+    assert!(
+        owner.0.lock().unwrap().contains_key(&pid),
+        "live dropped tree must stay registered while the OS finishes killing it"
+    );
+    let _ = child.wait();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while owner.0.lock().unwrap().contains_key(&pid)
+        || LIVE.lock().unwrap().as_ref().is_some_and(|map| map.contains_key(&pid))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "dropped tree pid {pid} remained in Owner or LIVE after exit without shutdown"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[test]
+fn runtime_shutdown_while_dropped_tree_wait_is_pending_terminates_cleanly() {
+    use std::os::unix::process::CommandExt;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let mut cmd = std::process::Command::new("sleep");
+    cmd.arg("30").process_group(0);
+    let mut child = cmd.spawn().unwrap();
+    let pid = child.id();
+    let lua = Lua::new();
+    let owner = Owner::of(&lua);
+    rt.block_on(async {
+        let tree = Tree::new(Some(pid), Some(owner.clone()));
+        drop(tree);
+        assert!(
+            owner.0.lock().unwrap().contains_key(&pid),
+            "dropped live tree must be handed to the background wait task"
+        );
+    });
+    drop(rt);
+    let _ = child.wait();
+    assert!(!platform::tree_alive(Some(pid)), "dropped tree must not survive runtime shutdown");
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn end_all_graceful_kills_other_pgrp_in_session_after_leader_exits() {
