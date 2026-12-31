@@ -543,6 +543,14 @@ return function(D)
 			until not again
 			syncing = false
 		end
+		D.sync_commands = sync
+		sub:effect(function()
+			return function()
+				if D.sync_commands == sync then
+					D.sync_commands = nil
+				end
+			end
+		end, "context template and skill commands")
 		sync()
 		-- a skill the agent wrote, a git pull, a new workspace; the readiness check before a
 		-- prompt calls D.sync_commands when an instruction file or skill changed. The scans
@@ -552,14 +560,6 @@ return function(D)
 		end
 		sub:on("turn/completed", sync_later)
 		sub:on("workspace/changed", sync_later)
-		D.sync_commands = sync
-		sub:effect(function()
-			return function()
-				if D.sync_commands == sync then
-					D.sync_commands = nil
-				end
-			end
-		end, "context template and skill commands")
 		-- /skills also lists what the scan warned about or skipped (warnings are
 		-- shown there and in doctor, never as a startup interruption)
 		local base = commands:get("skills")

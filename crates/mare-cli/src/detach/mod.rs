@@ -25,6 +25,8 @@ mod launch;
 #[cfg(unix)]
 mod relay;
 #[cfg(unix)]
+mod resume;
+#[cfg(unix)]
 mod serve;
 
 use std::sync::Mutex;
@@ -35,8 +37,8 @@ use crate::cli::{BgCmd, Cli, Cmd};
 
 #[cfg(unix)]
 pub(crate) use serve::{
-    detach, fail_background_startup, init_session, is_background, is_worker, mark_startup_ready, name, observe_host,
-    set_name, watch,
+    detach, fail_background_startup, init_session, is_attached, is_background, is_worker, mark_startup_ready, name,
+    observe_host, set_name, subscribe_attached, watch,
 };
 
 /// Set by the launcher for the worker, which removes it: the terminal size to start with.
@@ -122,10 +124,16 @@ pub(crate) fn launch(cli: &Cli) -> Option<i32> {
     }
     if is_worker()
         || cli.command.is_some()
-        || !wanted(cli)
         || crate::resolve_mode(cli) != Mode::Tui
         || crate::plain::is_dumb(&|k| std::env::var(k).ok())
     {
+        return None;
+    }
+    #[cfg(unix)]
+    if let Some(code) = resume::try_attach(cli) {
+        return Some(code);
+    }
+    if !wanted(cli) {
         return None;
     }
     let reason = match start() {
@@ -273,6 +281,14 @@ mod unsupported {
         false
     }
 
+    pub(crate) fn is_attached() -> bool {
+        false
+    }
+
+    pub(crate) fn subscribe_attached() -> Option<tokio::sync::watch::Receiver<bool>> {
+        None
+    }
+
     pub(crate) fn mark_startup_ready() {}
 
     pub(crate) fn fail_background_startup(_: &str) -> bool {
@@ -299,8 +315,8 @@ mod unsupported {
 use unsupported::{bg, launch_bg, start};
 #[cfg(not(unix))]
 pub(crate) use unsupported::{
-    detach, fail_background_startup, init_session, is_background, is_worker, mark_startup_ready, name, observe_host,
-    set_name, watch,
+    detach, fail_background_startup, init_session, is_attached, is_background, is_worker, mark_startup_ready, name,
+    observe_host, set_name, subscribe_attached, watch,
 };
 
 #[cfg(test)]

@@ -389,20 +389,19 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
             .as_ref()
             .and_then(|o| o.get::<Option<String>>("cwd").ok().flatten())
             .or_else(|| mare_tbl.as_ref().and_then(|m| m.get::<Option<String>>("cwd").ok().flatten()));
-        let home: Option<String> = opts
-            .as_ref()
-            .and_then(|o| o.get::<Option<String>>("home").ok().flatten())
-            .or_else(|| {
-                mare_tbl
-                    .as_ref()
-                    .and_then(|m| m.get::<Table>("fs").ok())
-                    .and_then(|fs| fs.get::<Option<String>>("home").ok().flatten())
-            })
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .or_else(|| std::env::var_os("USERPROFILE"))
-                    .map(|s| s.to_string_lossy().into_owned())
-            });
+        let home: Option<String> = match opts.as_ref().and_then(|o| o.get::<Option<String>>("home").ok().flatten()) {
+            Some(s) if s.is_empty() => None,
+            Some(s) => Some(s),
+            None => mare_tbl
+                .as_ref()
+                .and_then(|m| m.get::<Table>("fs").ok())
+                .and_then(|fs| fs.get::<Option<String>>("home").ok().flatten())
+                .or_else(|| {
+                    std::env::var_os("HOME")
+                        .or_else(|| std::env::var_os("USERPROFILE"))
+                        .map(|s| s.to_string_lossy().into_owned())
+                }),
+        };
         let bash = shell == Shell::Bash;
         let mut background = false;
         let (p, mut literals) = match cmd {

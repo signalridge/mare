@@ -178,16 +178,21 @@ return function(D)
 		-- one cap for everything, the user file included; 0 = off
 		local budget = cfg.project_doc_max_bytes or 32 * 1024
 		local seen = {} -- realpath / content -> true: one file reached twice counts once
-		-- ancestors of cwd up to (and including) the project root
+		-- ancestors of cwd up to (and including) the project root; skipped in remote-bound sessions
+		-- so local project AGENTS.md / CLAUDE.md are never sent while the user-global file is kept
+		local remote = D.is_remote_bound and D.is_remote_bound() or false
 		local chain = {}
-		local ancestors, root = D.ancestor_dirs()
-		for _, d in ipairs(ancestors) do
-			table.insert(chain, 1, d)
+		local project_root = mare.cwd
+		if not remote then
+			local ancestors, root = D.ancestor_dirs()
+			for _, d in ipairs(ancestors) do
+				table.insert(chain, 1, d)
+			end
+			if not root then
+				chain = { mare.cwd } -- no marker found: only the cwd
+			end
+			project_root = root or mare.cwd
 		end
-		if not root then
-			chain = { mare.cwd } -- no marker found: only the cwd
-		end
-		local project_root = root or mare.cwd
 		--- the first usable file of `dir` (AGENTS.override.md, AGENTS.md, CLAUDE.md)
 		local function pick(dir, scope)
 			for _, name in ipairs(cfg.files) do
@@ -207,8 +212,10 @@ return function(D)
 		-- file and outward — when the budget runs out the farthest (root) files go first
 		local by_priority = {}
 		by_priority[#by_priority + 1] = budget > 0 and pick(mare.paths.config, "user") or nil
-		for i = #chain, 1, -1 do
-			by_priority[#by_priority + 1] = budget > 0 and pick(chain[i], "project") or nil
+		if not remote then
+			for i = #chain, 1, -1 do
+				by_priority[#by_priority + 1] = budget > 0 and pick(chain[i], "project") or nil
+			end
 		end
 		local left = budget
 		for _, f in ipairs(by_priority) do

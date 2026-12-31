@@ -54,6 +54,16 @@ return function(deps)
 			end
 		end
 	end
+	local function env_label(s)
+		if type(s.env_id) ~= "string" or s.env_id == "" or s.env_id == "local" then
+			return nil
+		end
+		if type(s.env_cwd) == "string" and s.env_cwd ~= "" then
+			return s.env_id .. ":" .. s.env_cwd
+		end
+		return s.env_id
+	end
+
 	local function session_preview(s, with_tail, short)
 		local rows = {
 			{ T("updated"), relative_time(s.updated_at_ms or 0) },
@@ -62,6 +72,10 @@ return function(deps)
 		}
 		if s.cwd then
 			rows[#rows + 1] = { T("cwd"), s.cwd }
+		end
+		local el = env_label(s)
+		if el then
+			rows[#rows + 1] = { T("env"), el }
 		end
 		if s.labels then
 			rows[#rows + 1] = { T("labels"), table.concat(s.labels, ", ") }
@@ -203,11 +217,13 @@ return function(deps)
 		time_col = function(s)
 			return fmt.pad_col(relative_time(s.updated_at_ms or 0), 9, 1), "MareMuted"
 		end,
-		-- the session open here, in another process (its peer registry entry), or one whose last
-		-- run never closed it
+		-- the session open here, in another process (its peer registry entry — marked background
+		-- when it is a detached worker), or one whose last run never closed it
 		mark = function(_, info)
 			if info.current then
 				return T("← current"), "MareSuccess"
+			elseif info.open and info.bg == "detached" then
+				return T("◌ background · {name}", { name = info.open }), "MareWarning"
 			elseif info.open then
 				return T("◌ open in {peer}", { peer = info.open }), "MareWarning"
 			elseif info.crashed then
@@ -226,6 +242,18 @@ return function(deps)
 		-- another root (a worktree), its name; in "All" the `~`-relative path. Shortened first
 		-- when the row is too long, from the left (the end of a path says most)
 		dir = function(s, info)
+			local el = env_label(s)
+			if el then
+				local parts
+				if type(s.env_cwd) == "string" and s.env_cwd ~= "" then
+					-- Keep `env_id:` in the non-shrinking prefix slot so narrow rows shorten only the path.
+					parts = { { "⌁ " .. s.env_id .. ":", "MareAccent" }, { s.env_cwd, "MareMuted" } }
+				else
+					parts = { { "⌁ " .. s.env_id, "MareAccent" } }
+				end
+				parts.shrink = true
+				return parts
+			end
 			if not s.cwd then
 				return nil
 			end
@@ -374,6 +402,7 @@ return function(deps)
 				and (relative_time(s.updated_at_ms) .. " · " .. mare.date("%Y-%m-%d %H:%M", s.updated_at_ms))
 		)
 		add(T("Directory"), s.cwd)
+		add(T("Environment"), env_label(s))
 		add(T("Branch"), s.git_branch)
 		add(T("Messages"), s.messages)
 		add(T("Last input"), s.last_input and mare.text.trunc_width((s.last_input:gsub("%s+", " ")), 100))
@@ -520,9 +549,14 @@ return function(deps)
 			if show_cwd and s.cwd then
 				detail = detail .. " · " .. s.cwd
 			end
+			local el = env_label(s)
+			if el then
+				detail = detail .. " · " .. el
+			end
 			local info = {
 				current = s.session_id ~= nil and s.session_id == marks.current,
 				open = s.session_id and (marks.open or {})[s.session_id],
+				bg = s.session_id and (marks.bg or {})[s.session_id] or nil,
 				crashed = (marks.crashed or {})[s.path],
 				short = (look.short or {})[s.session_id or ""] or string.sub(s.session_id or "?", 1, 8),
 				all = show_cwd,
@@ -566,6 +600,7 @@ return function(deps)
 		LOOK_ORDER = M.LOOK_ORDER,
 		relative_time = relative_time,
 		day_group = day_group,
+		env_label = env_label,
 		session_preview = session_preview,
 		picker_rows = picker_rows,
 		picker_items = picker_items,

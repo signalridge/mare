@@ -178,6 +178,7 @@ return {
 	["est., incl. system/tools"] = "推定、システム/ツール含む",
 	["expired (refreshed on the next request)"] = "期限切れ（次回リクエスト時に更新）",
 	["expires {date}"] = "有効期限 {date}",
+	["extra directories are local; not available on {env}"] = "追加ディレクトリはローカル専用です。{env} では利用できません",
 	["failed to apply"] = "適用に失敗しました",
 	["file"] = "ファイル",
 	["folded"] = "折りたたみ",

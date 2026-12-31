@@ -178,6 +178,7 @@ return {
 	["est., incl. system/tools"] = "估算，含系统提示与工具",
 	["expired (refreshed on the next request)"] = "已过期（下次请求时刷新）",
 	["expires {date}"] = "过期时间 {date}",
+	["extra directories are local; not available on {env}"] = "额外目录属于本机；在 {env} 上不可用",
 	["failed to apply"] = "应用失败",
 	["file"] = "文件",
 	["folded"] = "已折叠",

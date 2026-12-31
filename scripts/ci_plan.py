@@ -290,19 +290,170 @@ def _git(root: pathlib.Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _strip_rust_comments_and_strings(text: str) -> str:
+    """Replace Rust comments and string/char literal bodies with whitespace or empty quotes."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if c == "/" and nxt == "/":
+            nl = text.find("\n", i)
+            i = n if nl == -1 else nl
+            continue
+        if c == "/" and nxt == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if text[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            out.append(" ")
+            continue
+        if c == "r" or (c == "b" and nxt == "r"):
+            j = i + (2 if c == "b" else 1)
+            prev = text[i - 1] if i > 0 else ""
+            if not (prev.isalnum() or prev == "_"):
+                hashes = 0
+                while j < n and text[j] == "#":
+                    hashes += 1
+                    j += 1
+                if j < n and text[j] == '"':
+                    end_pat = '"' + ("#" * hashes)
+                    end = text.find(end_pat, j + 1)
+                    if end == -1:
+                        i = n
+                    else:
+                        out.extend("\n" * text[j + 1 : end].count("\n"))
+                        i = end + len(end_pat)
+                    out.append('""')
+                    continue
+        if c == '"':
+            j = i + 1
+            while j < n:
+                ch = text[j]
+                if ch == "\\":
+                    j += 2
+                    continue
+                if ch == '"':
+                    j += 1
+                    break
+                if ch == "\n":
+                    out.append("\n")
+                j += 1
+            out.append('""')
+            i = j
+            continue
+        if c == "'":
+            if nxt == "\\" and i + 3 < n and text[i + 3] == "'":
+                out.append("''")
+                i += 4
+                continue
+            if i + 2 < n and nxt != "'" and text[i + 2] == "'":
+                out.append("''")
+                i += 3
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+_PLATFORM_STD_OS_RE = re.compile(r"\bstd::os::(?:unix|windows)\b")
+_PLATFORM_CFG_CALL_RE = re.compile(r"\b(cfg_attr|cfg\s*!?)\s*\(")
+_PLATFORM_CFG_TOKEN_RE = re.compile(r"\b(?:unix|windows|target_os)\b")
+
+
+def rust_has_platform_cfg(text: str) -> bool:
+    """Return True when Rust source has cfg/cfg_attr/cfg! platform conditions or std::os::unix/windows."""
+    code = _strip_rust_comments_and_strings(text)
+    if _PLATFORM_STD_OS_RE.search(code):
+        return True
+    n = len(code)
+    for m in _PLATFORM_CFG_CALL_RE.finditer(code):
+        is_cfg_attr = m.group(1) == "cfg_attr"
+        start = m.end()
+        depth = 1
+        i = start
+        cond_end = None
+        while i < n and depth > 0:
+            ch = code[i]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            elif ch == "," and depth == 1 and is_cfg_attr and cond_end is None:
+                cond_end = i
+            i += 1
+        if depth != 0:
+            end = n
+        elif is_cfg_attr and cond_end is not None:
+            end = cond_end
+        else:
+            end = i - 1
+        if _PLATFORM_CFG_TOKEN_RE.search(code[start:end]):
+            return True
+    return False
+
+
+def _read_git_file(root: pathlib.Path, rev: str, path: str) -> str | None:
+    res = subprocess.run(
+        ["git", "show", f"{rev}:{path}"],
+        cwd=root,
+        capture_output=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        return None
+    return res.stdout.decode("utf-8", errors="replace")
+
+
+def _file_has_platform_cfg(
+    root: pathlib.Path,
+    path: str,
+    *,
+    base: str | None = None,
+    head: str | None = None,
+) -> bool:
+    if not path.endswith(".rs"):
+        return False
+    if base and head and base != ZERO_SHA:
+        # Check both sides of the diff so removing the last cfg still triggers a Windows build.
+        for rev in (base, head):
+            content = _read_git_file(root, rev, path)
+            if content is not None and rust_has_platform_cfg(content):
+                return True
+        return False
+    # When the planner receives only file names (no diff refs), reading the file as it is now is enough.
+    disk_path = root / path
+    if not disk_path.is_file():
+        return False
+    return rust_has_platform_cfg(disk_path.read_text(encoding="utf-8", errors="replace"))
+
+
+def _resolve_diff_base(root: pathlib.Path, base: str | None) -> str | None:
+    if base:
+        return base
+    if _git(root, "rev-parse", "--verify", "HEAD^2").returncode == 0:
+        return "HEAD^1"
+    pr_base = os.environ.get("PR_BASE_SHA", "").strip()
+    return pr_base or None
+
+
 def resolve_changed_files(
     root: pathlib.Path,
     *,
     base: str | None = None,
     head: str = "HEAD",
 ) -> tuple[list[str] | None, str]:
-    if not base:
-        if _git(root, "rev-parse", "--verify", "HEAD^2").returncode == 0:
-            base = "HEAD^1"
-        else:
-            pr_base = os.environ.get("PR_BASE_SHA", "").strip()
-            if pr_base:
-                base = pr_base
+    base = _resolve_diff_base(root, base)
     if not base or base == ZERO_SHA:
         return None, "missing diff base commit"
 
@@ -336,6 +487,7 @@ class _PlanState:
     run_doctests: bool = False
     run_windows_sandbox: bool = False
     windows_sandbox_only: bool = True
+    windows_compile_only: bool = False
     scopes: set[str] = field(default_factory=set)
     cli_common_preds: set[str] = field(default_factory=set)
     cli_linux_preds: set[str] = field(default_factory=set)
@@ -1146,6 +1298,8 @@ def compute_plan(
     graph: WorkspaceGraph | None = None,
     root: pathlib.Path = ROOT,
     diff_reason: str = "",
+    base: str | None = None,
+    head: str | None = None,
 ) -> dict[str, Any]:
     state = _PlanState()
 
@@ -1173,6 +1327,19 @@ def compute_plan(
         if not matched:
             state.mark_fail_wide(f"unmatched path {path!r}")
             break
+
+    if (
+        not state.fail_wide
+        and "windows" not in state.platforms
+        and (state.seed_crates or state.explicit_packages or state.all_workspace_crates)
+        and any(_file_has_platform_cfg(root, path, base=base, head=head) for path in norm_files)
+    ):
+        # Compile-only on Windows so platform-gated code still builds under -D warnings without
+        # adding macOS (scarce runner) or running tests the planner did not ask for.
+        state.platforms.add("windows")
+        state.windows_compile_only = True
+        state.windows_sandbox_only = False
+        state.scopes.add("windows_compile")
 
     if not state.reasons:
         state.reasons.append(diff_reason or f"classified {len(norm_files)} file(s)")
@@ -1213,7 +1380,7 @@ def _finalize_plan(
             # Pure Windows sandbox change only needs mare-cli for win_sandbox + windows_sandbox_ci.ps1.
             if not pkgs:
                 pkgs = ["mare-cli"]
-        flt = _build_platform_filter(platform=plat, packages=pkgs, state=state) if enabled else ""
+        flt = "" if (plat == "windows" and state.windows_compile_only) else (_build_platform_filter(platform=plat, packages=pkgs, state=state) if enabled else "")
         # If Windows only needs the dedicated win_sandbox + enhanced steps, keep nextest_filter empty for the generic step.
         if (
             plat == "windows"
@@ -1233,7 +1400,14 @@ def _finalize_plan(
             "packages_args": pkg_args,
             "filter": flt,
             "run_doctests": bool(enabled and plat == "linux" and state.run_doctests),
-            **({"run_sandbox": bool(enabled and state.run_windows_sandbox)} if plat == "windows" else {}),
+            **(
+                {
+                    "run_sandbox": bool(enabled and state.run_windows_sandbox),
+                    "compile_only": bool(enabled and state.windows_compile_only),
+                }
+                if plat == "windows"
+                else {}
+            ),
         }
 
     # Canonical top-level nextest_filter prefers narrowed common/platform view (macos/linux).
@@ -1282,6 +1456,7 @@ def _finalize_plan(
         "run_macos": platform_plans["macos"]["enabled"],
         "run_windows": platform_plans["windows"]["enabled"],
         "run_windows_sandbox": bool(platform_plans["windows"]["enabled"] and state.run_windows_sandbox),
+        "windows_compile_only": bool(platform_plans["windows"]["enabled"] and state.windows_compile_only),
         "cargo_packages": selected_packages,
         "cargo_packages_args": cargo_packages_args,
         "nextest_filter": canonical_filter,
@@ -1301,6 +1476,7 @@ def write_github_outputs(plan: dict[str, Any], out_path: pathlib.Path) -> None:
         "run_macos": "true" if plan["run_macos"] else "false",
         "run_windows": "true" if plan["run_windows"] else "false",
         "run_windows_sandbox": "true" if plan["run_windows_sandbox"] else "false",
+        "windows_compile_only": "true" if plan["windows_compile_only"] else "false",
         "cargo_packages_args": plan["cargo_packages_args"],
         "nextest_filter": plan["nextest_filter"],
         "linux_packages_args": plan["linux"]["packages_args"],
@@ -1550,7 +1726,11 @@ class CiPlanSelfTests(unittest.TestCase):
 
     def test_linux_sandbox_and_neutral_leaves_stay_linux_only(self):
         bwrap_plan = compute_plan(files=["crates/mare-binding/src/ossandbox/bwrap.rs"], graph=self.graph)
-        self.assertEqual(bwrap_plan["platforms"], ["linux"])
+        # bwrap.rs is unconditionally declared in ossandbox/mod.rs and contains cfg(unix)/cfg(target_os),
+        # so Windows compiles tests without running them or Windows sandbox steps.
+        self.assertEqual(bwrap_plan["platforms"], ["linux", "windows"])
+        self.assertTrue(bwrap_plan["windows_compile_only"])
+        self.assertEqual(bwrap_plan["windows"]["filter"], "")
         self.assertFalse(bwrap_plan["run_windows_sandbox"])
 
         spec_plan = compute_plan(files=["crates/mare-plugin/preset/tests/lib/foo_spec.lua"], graph=self.graph)
@@ -1560,7 +1740,9 @@ class CiPlanSelfTests(unittest.TestCase):
         self.assertIn("suite::lua_specs::", spec_plan["linux"]["filter"])
 
         store_plan = compute_plan(files=["crates/mare-store/src/files.rs"], graph=self.graph)
-        self.assertEqual(store_plan["platforms"], ["linux"])
+        self.assertEqual(store_plan["platforms"], ["linux", "windows"])
+        self.assertTrue(store_plan["windows_compile_only"])
+        self.assertEqual(store_plan["windows"]["filter"], "")
 
         for path in ("crates/mare-exec/src/codec.rs", "crates/mare-binding/src/exec_server/fs.rs"):
             exec_plan = compute_plan(files=[path], graph=self.graph)
@@ -1664,13 +1846,132 @@ class CiPlanSelfTests(unittest.TestCase):
                 for needle in ("suite::tools::apply_patch::", "suite::tools::edit::"):
                     self.assertIn(needle, plan[plat]["filter"], f"{path} {plat}")
         # a neighbouring tools suite or plugin file keeps its own plan
-        for path in (
-            "crates/mare-cli/tests/suite/tools/read_write_ls.rs",
-            "crates/mare-plugin/preset/plugins/lua/tools/search.lua",
+        read_write_plan = compute_plan(files=["crates/mare-cli/tests/suite/tools/read_write_ls.rs"], graph=self.graph)
+        self.assertNotIn("file_tools", read_write_plan["scopes"])
+        # read_write_ls.rs has cfg(unix), so it gets compile-only on Windows (no test filter).
+        self.assertTrue(read_write_plan["windows_compile_only"])
+        self.assertEqual(read_write_plan["windows"]["filter"], "")
+
+        search_plan = compute_plan(files=["crates/mare-plugin/preset/plugins/lua/tools/search.lua"], graph=self.graph)
+        self.assertFalse(search_plan["run_windows"])
+        self.assertNotIn("file_tools", search_plan["scopes"])
+
+    def test_platform_cfg_triggers_windows_compile_only(self):
+        # Matcher contract: positive and negative forms.
+        for src in (
+            "#[cfg(unix)]\nfn f() {}",
+            "#[cfg(windows)]\nfn f() {}",
+            '#[cfg(target_os = "linux")]\nfn f() {}',
+            '#[cfg(all(not(test), any(unix, target_os = "freebsd")))] fn f() {}',
+            "#[cfg_attr(unix, allow(dead_code))]\nfn f() {}",
+            '#[cfg_attr(target_os = "windows", allow(unused))]\nfn f() {}',
+            "fn f() { if cfg!(unix) {} }",
+            'fn f() { if cfg!(target_os = "macos") {} }',
+            "use std::os::unix::fs::PermissionsExt;",
+            "use std::os::windows::ffi::OsStrExt;",
+            'let s = "http://example.com";\n#[cfg(unix)]\nfn f() {}',
         ):
-            plan = compute_plan(files=[path], graph=self.graph)
-            self.assertFalse(plan["run_windows"], path)
-            self.assertNotIn("file_tools", plan["scopes"], path)
+            self.assertTrue(rust_has_platform_cfg(src), src)
+
+        for src in (
+            "#[cfg(test)]\nmod tests {}",
+            "#[cfg(not(debug_assertions))]\nfn f() {}",
+            "// #[cfg(unix)]\nfn f() {}",
+            "/* cfg(windows) */\nfn f() {}",
+            'fn f() { let s = "cfg(unix) std::os::windows"; }',
+            '#[cfg_attr(feature = "x", allow(unix_only_name))]\nfn f() {}',
+        ):
+            self.assertFalse(rust_has_platform_cfg(src), src)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            suite_dir = tmp_path / "crates/mare-cli/tests/suite"
+            suite_dir.mkdir(parents=True)
+
+            # 1) Test file with cfg(unix) only -> Windows compile-only, no macOS, required once in summary.
+            (suite_dir / "unix_only.rs").write_text("#[cfg(unix)]\n#[test]\nfn t() {}\n", encoding="utf-8")
+            unix_plan = compute_plan(
+                files=["crates/mare-cli/tests/suite/unix_only.rs"],
+                graph=self.graph,
+                root=tmp_path,
+            )
+            self.assertFalse(unix_plan["fail_wide"])
+            self.assertEqual(unix_plan["platforms"], ["linux", "windows"])
+            self.assertTrue(unix_plan["run_windows"])
+            self.assertTrue(unix_plan["windows_compile_only"])
+            self.assertTrue(unix_plan["windows"]["compile_only"])
+            self.assertEqual(unix_plan["windows"]["packages"], ["mare-cli"])
+            self.assertEqual(unix_plan["windows"]["packages_args"], "-p mare-cli")
+            self.assertEqual(unix_plan["windows"]["filter"], "")
+            self.assertFalse(unix_plan["run_windows_sandbox"])
+            self.assertFalse(unix_plan["run_macos"])
+            self.assertEqual(unix_plan["expected_jobs"].count("test-windows"), 1)
+            out_file = tmp_path / "github_output"
+            write_github_outputs(unix_plan, out_file)
+            outputs = dict(
+                line.split("=", 1) for line in out_file.read_text(encoding="utf-8").splitlines() if "=" in line
+            )
+            self.assertEqual(outputs["run_windows"], "true")
+            self.assertEqual(outputs["windows_compile_only"], "true")
+            self.assertEqual(outputs["windows_filter"], "")
+
+            # 2) Test file without any platform condition -> Linux only.
+            (suite_dir / "plain.rs").write_text("#[test]\nfn t() {}\n", encoding="utf-8")
+            plain_plan = compute_plan(
+                files=["crates/mare-cli/tests/suite/plain.rs"],
+                graph=self.graph,
+                root=tmp_path,
+            )
+            self.assertEqual(plain_plan["platforms"], ["linux"])
+            self.assertFalse(plain_plan["run_windows"])
+            self.assertFalse(plain_plan["windows_compile_only"])
+            self.assertNotIn("test-windows", plain_plan["expected_jobs"])
+
+            # 3) Diff mode: removing the last cfg(unix) still triggers Windows compile-only.
+            git_env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+            def _git_run(*args: str) -> str:
+                return subprocess.check_output(["git", *args], cwd=tmp_path, env=git_env, text=True).strip()
+
+            _git_run("init", "-q")
+            rel = "crates/mare-cli/tests/suite/removed_cfg.rs"
+            target = tmp_path / rel
+            target.write_text("#[cfg(unix)]\n#[test]\nfn t() {}\n", encoding="utf-8")
+            _git_run("add", rel)
+            _git_run("commit", "-q", "-m", "add cfg")
+            c1 = _git_run("rev-parse", "HEAD")
+            target.write_text("#[test]\nfn t() {}\n", encoding="utf-8")
+            _git_run("add", rel)
+            _git_run("commit", "-q", "-m", "remove cfg")
+            c2 = _git_run("rev-parse", "HEAD")
+
+            diff_plan = compute_plan(files=[rel], graph=self.graph, root=tmp_path, base=c1, head=c2)
+            self.assertTrue(diff_plan["run_windows"])
+            self.assertTrue(diff_plan["windows_compile_only"])
+            self.assertEqual(diff_plan["expected_jobs"].count("test-windows"), 1)
+            no_diff_plan = compute_plan(files=[rel], graph=self.graph, root=tmp_path)
+            self.assertFalse(no_diff_plan["run_windows"])
+
+        # 4) Lua-only change -> Linux only, no Windows compile.
+        lua_plan = compute_plan(files=["crates/mare-plugin/preset/plugins/agent.lua"], graph=self.graph)
+        self.assertEqual(lua_plan["platforms"], ["linux"])
+        self.assertFalse(lua_plan["run_windows"])
+        self.assertFalse(lua_plan["windows_compile_only"])
+        self.assertNotIn("test-windows", lua_plan["expected_jobs"])
+
+        # 5) Source file already planned for all platforms -> normal Windows test run, single job.
+        all_plat_plan = compute_plan(files=["crates/mare-tui/src/live_input.rs"], graph=self.graph)
+        self.assertEqual(all_plat_plan["platforms"], ["linux", "macos", "windows"])
+        self.assertTrue(all_plat_plan["run_windows"])
+        self.assertFalse(all_plat_plan["windows_compile_only"])
+        self.assertFalse(all_plat_plan["windows"]["compile_only"])
+        self.assertTrue(all_plat_plan["windows"]["filter"])
+        self.assertEqual(all_plat_plan["expected_jobs"].count("test-windows"), 1)
 
     def test_dependabot_cargo_lock_and_workflow_pins_trigger_trivy(self):
         lock_plan = compute_plan(files=["Cargo.lock"], graph=self.graph)
@@ -1876,9 +2177,13 @@ def main() -> int:
         if args.files is not None:
             files: list[str] | None = list(args.files)
             reason = f"explicit files ({len(files)})"
+            base = args.base
+            head = args.head if args.base else None
         else:
-            files, reason = resolve_changed_files(ROOT, base=args.base, head=args.head)
-        plan = compute_plan(files=files, root=ROOT, diff_reason=reason)
+            base = _resolve_diff_base(ROOT, args.base)
+            head = args.head
+            files, reason = resolve_changed_files(ROOT, base=base, head=head)
+        plan = compute_plan(files=files, root=ROOT, diff_reason=reason, base=base, head=head)
         if args.github_output:
             write_github_outputs(plan, pathlib.Path(args.github_output))
         if args.json or not args.github_output:

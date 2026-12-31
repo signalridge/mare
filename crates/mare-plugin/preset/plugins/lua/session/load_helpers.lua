@@ -2,6 +2,61 @@
 local T = mare.i18n.bind("session")
 local M = {}
 
+local function shell_quote(arg)
+	if arg ~= "" and arg:match("^[A-Za-z0-9%.%_/%:@%-]+$") then
+		return arg
+	end
+	return "'" .. arg:gsub("'", "'\\''") .. "'"
+end
+
+local function attach_command(label)
+	local quoted = shell_quote(label)
+	if label:sub(1, 1) == "-" then
+		return "mare bg attach -- " .. quoted
+	end
+	return "mare bg attach " .. quoted
+end
+
+--- If `session_id` (or the header of `path`) is held by a detachable worker, return its
+--- shell-quoted `mare bg attach` command.
+local function background_holder_cmd(path, known)
+	if not mare.peers then
+		return nil
+	end
+	local session_id = known and known.session_id or nil
+	if type(session_id) ~= "string" or session_id == "" then
+		local ok_h, header = pcall(mare.store.read_header, path)
+		if ok_h and type(header) == "table" and type(header.session_id) == "string" then
+			session_id = header.session_id
+		end
+	end
+	if type(session_id) ~= "string" or session_id == "" then
+		return nil
+	end
+	local ok, list = pcall(mare.peers.list)
+	if not ok or type(list) ~= "table" then
+		return nil
+	end
+	local ok_me, me = pcall(function()
+		return mare.peers.self and mare.peers.self() or nil
+	end)
+	me = ok_me and me or nil
+	for _, p in ipairs(list) do
+		if type(p) == "table" and not (me and me.pid == p.pid) and type(p.detachable) == "table" then
+			local sid = p.session_id
+			if type(sid) ~= "string" or sid == "" then
+				local sess = type(p.plugins) == "table" and p.plugins.session
+				sid = type(sess) == "table" and sess.session_id or nil
+			end
+			if sid == session_id then
+				local label = (type(p.name) == "string" and p.name ~= "") and p.name or tostring(p.pid)
+				return attach_command(label), p.detachable.attached == true
+			end
+		end
+	end
+	return nil
+end
+
 local function one_line_err(err)
 	local s = tostring(err)
 	s = s:match("^(.-)\nstack traceback:") or s
@@ -57,7 +112,21 @@ function M.resolve_unopened_mode(D, path, known, f)
 	local hint = here and "this session is already open in this mare process (e.g. by a sub-agent)"
 		or corrupt and ("this session file is damaged and was left untouched (" .. msg .. ")")
 		or "this session is open in another mare process"
+	local bg_hint
+	if locked and not here and not corrupt then
+		local attach_cmd, attached = background_holder_cmd(path, known)
+		if attach_cmd then
+			if attached then
+				bg_hint = T("open in another terminal — `{cmd}` takes it over", { cmd = attach_cmd })
+			else
+				bg_hint = T("running in the background — `{cmd}`", { cmd = attach_cmd })
+			end
+		end
+	end
 	if not mare.ui.connected() then
+		if bg_hint then
+			hint = hint .. " (" .. bg_hint .. ")"
+		end
 		if locked and not corrupt and mare.args and mare.args.fork_session then
 			local read_ok, err = pcall(D.read_validated_fork_snapshot, path, known and known.session_id or nil)
 			if not read_ok then
@@ -110,7 +179,12 @@ function M.resolve_unopened_mode(D, path, known, f)
 		detail = corrupt and T("unreadable lines are skipped; nothing is written")
 			or T("nothing is written; tools with side effects won't run"),
 	}
-	local i = ui.select({ title = hint, items = items })
+	---@type mare.UiSelectOpts
+	local select_opts = { title = hint, items = items }
+	if bg_hint then
+		select_opts.body = bg_hint
+	end
+	local i = ui.select(select_opts)
 	if i == nil then
 		require("mare_lib").fail("cancelled", "session switch cancelled")
 	end

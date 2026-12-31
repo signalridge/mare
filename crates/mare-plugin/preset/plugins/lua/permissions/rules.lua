@@ -133,7 +133,7 @@ return function(D)
 		end
 		return roots
 	end
-	local function path_globs(pattern)
+	local function path_globs(pattern, where)
 		if type(pattern) ~= "string" or pattern == "" then
 			return nil, "invalid path pattern"
 		end
@@ -145,9 +145,22 @@ return function(D)
 		local is_home = pattern == "~"
 			or pattern:sub(1, 2) == "~/"
 			or (mare.os == "windows" and pattern:sub(1, 2) == "~\\")
+		local is_remote = where and where.remote == true
 		local roots
 		if is_home then
-			roots = anchor_roots_for_home()
+			if is_remote then
+				roots = rule_env.pair_roots(where.home, where.real_home)
+				if #roots == 0 then
+					return nil, "remote home directory is unknown"
+				end
+			else
+				roots = anchor_roots_for_home()
+			end
+		elseif is_remote and D.lib.is_project_relative(pattern) then
+			roots = rule_env.pair_roots(where.base, where.real_base)
+			if #roots == 0 then
+				return nil, "remote working directory is unknown"
+			end
 		elseif D.lib.is_project_relative(pattern) then
 			roots = anchor_roots_for_project(proj)
 		end
@@ -301,11 +314,11 @@ return function(D)
 		cwd_ok = cwd_ok,
 	}
 	local tighten_parse
-	local function rule_for(seg, nested_shell, cwd, shell, env)
-		return rule_env.rule_for(rule_env_deps, seg, nested_shell, cwd, shell, env)
+	local function rule_for(seg, nested_shell, cwd, shell, where)
+		return rule_env.rule_for(rule_env_deps, seg, nested_shell, cwd, shell, where)
 	end
-	local function tool_rule(call, env)
-		return rule_env.tool_rule(rule_env_deps, call, env)
+	local function tool_rule(call, where)
+		return rule_env.tool_rule(rule_env_deps, call, where)
 	end
 	local function operation_matches(rule, op)
 		return rule.op == nil or rule.op == op or (rule.op == "write" and (op == "create" or op == "delete"))
@@ -318,8 +331,13 @@ return function(D)
 			or (scope == "workspace-write" and p and mare.proc.sandbox.within(p, { mare.cwd }))
 			or (scope:match("^write:(.+)$") and p and mare.proc.sandbox.within(p, { scope:sub(7) }))
 	end
-	local function sensitive_exempt(call, item)
+	local function sensitive_exempt(call, item, where)
 		if item.recursive or not item.physical then
+			return false
+		end
+		local is_remote = item.target ~= nil or (where and where.remote == true)
+		local target_env = item.target or (where and where.env)
+		if is_remote and not target_env then
 			return false
 		end
 		for _, r in ipairs(all_rules()) do
@@ -331,12 +349,12 @@ return function(D)
 				and r.tool == call.name
 				and r.path
 				and not r.argv
-				and rule_env.env_matches(r, nil)
+				and (is_remote and r.env == target_env or (not is_remote and rule_env.env_matches(r, nil)))
 				and operation_matches(r, item.op)
 				and scope_covers(r, item)
-				and cwd_ok(r.cwd, call.cwd, false)
+				and cwd_ok(r.cwd, call.cwd, false, where)
 			then
-				local globs = path_globs(r.path)
+				local globs = path_globs(r.path, where)
 				if globs then
 					local logical_hit, physical_hit = false, false
 					for _, glob in ipairs(globs) do
@@ -354,6 +372,7 @@ return function(D)
 		return false
 	end
 	local function path_verdict(call, info)
+		local where = rule_env.where_of(info, call.cwd)
 		local candidates = {}
 		for _, r in ipairs(all_rules()) do
 			local err, ignored = validate_rule(r)
@@ -364,7 +383,7 @@ return function(D)
 				and not r.argv
 				and (not r.tool or r.tool == call.name)
 				and rule_env.env_matches(r, info.environment)
-				and cwd_ok(r.cwd, call.cwd, r.decision ~= "allow")
+				and cwd_ok(r.cwd, call.cwd, r.decision ~= "allow", where)
 			then
 				candidates[#candidates + 1] = r
 			end
@@ -389,46 +408,48 @@ return function(D)
 			local logical_allowed, physical_allowed = false, false
 			for _, r in ipairs(candidates) do
 				if operation_matches(r, item.op) then
-					local globs = r.path and path_globs(r.path) or nil
-					if r.path and not globs then
-						return { decision = "forbidden", justification = "path pattern could not be evaluated" }
+					local globs, abort = rule_env.rule_globs(path_globs, r, where)
+					if type(abort) == "table" then
+						return abort
 					end
-					local function hit(path)
-						if not globs then
-							return not item.recursive or r.decision ~= "allow"
-						end
-						for _, glob in ipairs(globs) do
-							if item.recursive then
-								if r.decision == "allow" then
-									if glob:covers_recursive(path) then
+					if not abort then
+						local function hit(path)
+							if not globs then
+								return not item.recursive or r.decision ~= "allow"
+							end
+							for _, glob in ipairs(globs) do
+								if item.recursive then
+									if r.decision == "allow" then
+										if glob:covers_recursive(path) then
+											return true
+										end
+									elseif glob:overlaps(path) then
 										return true
 									end
-								elseif glob:overlaps(path) then
+								elseif glob:matches(path, r.decision ~= "allow") then
 									return true
 								end
-							elseif glob:matches(path, r.decision ~= "allow") then
-								return true
 							end
+							return false
 						end
-						return false
-					end
-					local logical, physical = hit(item.logical), item.physical and hit(item.physical) or false
-					if (logical or physical) and r.decision == "forbidden" then
-						return r
-					end
-					if (logical or physical) and r.decision == "prompt" then
-						prompt = r
-					end
-					if r.decision == "allow" then
-						if scope_covers(r, item) then
-							logical_allowed = logical_allowed or logical
-							physical_allowed = physical_allowed or physical
-							if logical or physical then
-								matched_rules[#matched_rules + 1] = r
-								if not scope_seen then
-									scope, scope_seen = r.scope, true
-								elseif r.scope ~= scope then
-									scope_ok = false
+						local logical, physical = hit(item.logical), item.physical and hit(item.physical) or false
+						if (logical or physical) and r.decision == "forbidden" then
+							return r
+						end
+						if (logical or physical) and r.decision == "prompt" then
+							prompt = r
+						end
+						if r.decision == "allow" then
+							if scope_covers(r, item) then
+								logical_allowed = logical_allowed or logical
+								physical_allowed = physical_allowed or physical
+								if logical or physical then
+									matched_rules[#matched_rules + 1] = r
+									if not scope_seen then
+										scope, scope_seen = r.scope, true
+									elseif r.scope ~= scope then
+										scope_ok = false
+									end
 								end
 							end
 						end
@@ -567,22 +588,11 @@ return function(D)
 	--- Evaluate shell rules on the parsed command. Returns
 	--- { parsed, segs = {{argv, op, rule}}, decision = "forbidden"|"prompt"|"allow"|nil,
 	---   rule = the deciding rule, unmatched = n }
-	local function shell_verdict(call, repr, env)
+	local function shell_verdict(call, repr, where)
+		local env = where and where.env or nil
 		local shell = repr.shell or (mare.os == "windows" and "powershell" or "bash")
 		local command = repr.text
-		local parse_cwd = call.cwd or mare.cwd
-		local parsed
-		if repr.kind == "shell" then
-			parsed = mare.text.shell_parse(command, { shell = shell, cwd = parse_cwd })
-		elseif repr.kind == "argv" then
-			parsed = mare.text.shell_parse(repr.argv, { shell = shell, cwd = parse_cwd })
-		else
-			parsed = {
-				analyzable = false,
-				reason = repr.reason or "command representation is not analyzable",
-				segments = {},
-			}
-		end
+		local parsed = rule_env.parse_repr(repr, shell, call.cwd or mare.cwd, where)
 		-- the built-in parse is the only authority ( fixes its parser, a complex
 		-- parse switches auto-approval off). `permission/parse` listeners get a copy and may
 		-- only tighten: mark the command or single segments not analyzable, add deny reasons,
@@ -601,7 +611,7 @@ return function(D)
 			-- `forbidden` rule as `deny` instead of downgrading it to a word-scan `ask`
 			local seg_prompt
 			for _, seg in ipairs(parsed.segments or {}) do
-				local r = rule_for(seg, parsed.script ~= nil, call.cwd, shell, env)
+				local r = rule_for(seg, parsed.script ~= nil, call.cwd, shell, where)
 				if r and r.decision == "forbidden" then
 					v.decision, v.rule = "forbidden", r
 					return v
@@ -656,7 +666,7 @@ return function(D)
 					and r.argv[1]
 					and r.decision ~= "allow"
 					and rule_env.env_matches(r, env)
-					and cwd_ok(r.cwd, call.cwd, true)
+					and cwd_ok(r.cwd, call.cwd, true, where)
 				then
 					local decision = (r.decision == "forbidden" and seen[exe_key(r.argv[1], shell)]) and "forbidden"
 						or "prompt"
@@ -684,7 +694,7 @@ return function(D)
 		local all_allow, scope_ok, scope = true, true, nil
 		for i, seg in ipairs(parsed.segments) do
 			-- a segment a plugin marked not analyzable never matches an allow rule
-			local r = rule_for(seg, parsed.script ~= nil, call.cwd, shell, env)
+			local r = rule_for(seg, parsed.script ~= nil, call.cwd, shell, where)
 			if seg.unanalyzable and r and r.decision == "allow" then
 				r = nil
 			end
