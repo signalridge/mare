@@ -1144,3 +1144,551 @@ async fn remote_journal_local_isolation_changed_gen_offline_cap_bytes_and_tilde(
     })
     .await;
 }
+
+#[tokio::test]
+async fn fix1_approved_write_new_and_existing_edit_patch_and_preview_locations() {
+    local(async {
+        let env = TestEnv::new().await;
+        let remote_dir = tempfile::tempdir().unwrap();
+        let remote_cwd = remote_dir.path().to_string_lossy().into_owned();
+        std::fs::write(remote_dir.path().join("exist.txt"), "old1\n").unwrap();
+        std::fs::write(remote_dir.path().join("p_upd.txt"), "u1\n").unwrap();
+        std::fs::write(remote_dir.path().join("p_mov.txt"), "m1\n").unwrap();
+        std::fs::write(remote_dir.path().join("p_del.txt"), "d1\n").unwrap();
+        std::fs::write(env.cwd.join("local_exist.txt"), "l1\n").unwrap();
+
+        let h = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "plugins": {
+                    "permissions": { "enabled": true, "preset": "auto" },
+                    "environments": {
+                        "default": "dev-box",
+                        "list": {
+                            "dev-box": { "command": exec_server_cmd(None), "cwd": remote_cwd }
+                        }
+                    }
+                }
+            }),
+            json!({}),
+            true,
+        )
+        .await;
+
+        let res = eval_json(
+            &h,
+            &format!(
+                r#"
+                local T = C.cordis:get("tools")
+                local function ex(call)
+                    local locs
+                    local r = T:execute(call, {{
+                        on_state = function() return true end,
+                        approve = function(_c, info)
+                            if info and info.approval_detail then
+                                locs = info.approval_detail.locations
+                            end
+                            return {{ decision = "allow" }}
+                        end,
+                    }})
+                    return r, locs
+                end
+                -- 1. Approved write to a NEW file must succeed (not fail stale).
+                local w_new, w_new_locs = ex({{ id = "wn", name = "write", arguments = {{ path = "new_file.txt", content = "hello new\n" }} }})
+                -- 2. Approved write to an existing file.
+                ex({{ id = "re", name = "read", arguments = {{ path = "exist.txt" }} }})
+                local w_ex = ex({{ id = "we", name = "write", arguments = {{ path = "exist.txt", content = "updated\n" }} }})
+                -- 3. Approved edit.
+                local ed = ex({{ id = "ed", name = "edit", arguments = {{ path = "exist.txt", old_string = "updated", new_string = "edited" }} }})
+                -- 4. Approved apply_patch (add, update, move, delete).
+                ex({{ id = "r1", name = "read", arguments = {{ path = "p_upd.txt" }} }})
+                ex({{ id = "r2", name = "read", arguments = {{ path = "p_mov.txt" }} }})
+                ex({{ id = "r3", name = "read", arguments = {{ path = "p_del.txt" }} }})
+                local patch = table.concat({{
+                    "*** Begin Patch",
+                    "*** Add File: p_add.txt",
+                    "+added",
+                    "*** Update File: p_upd.txt",
+                    "@@",
+                    "-u1",
+                    "+u2",
+                    "*** Update File: p_mov.txt",
+                    "*** Move to: p_mov_dst.txt",
+                    "@@",
+                    "-m1",
+                    "+m2",
+                    "*** Delete File: p_del.txt",
+                    "*** End Patch",
+                    "",
+                }}, "\n")
+                local ap, ap_locs = ex({{ id = "ap", name = "apply_patch", arguments = {{ input = patch }} }})
+                return {{
+                    w_new = w_new,
+                    w_new_locs = w_new_locs,
+                    w_ex = w_ex,
+                    ed = ed,
+                    ap = ap,
+                    ap_locs = ap_locs,
+                    local_write_pv = T:get("write").preview({{ path = "local_exist.txt", content = "l2\n" }}, {local_cwd:?}),
+                    local_edit_pv = T:get("edit").preview({{ path = "local_exist.txt", old_string = "l1", new_string = "l2" }}, {local_cwd:?}),
+                }}
+                "#,
+                local_cwd = env.cwd.to_string_lossy()
+            ),
+        )
+        .await;
+
+        assert!(res["w_new"]["is_error"].is_null(), "approved write to new file failed: {}", res["w_new"]);
+        assert_eq!(std::fs::read_to_string(remote_dir.path().join("new_file.txt")).unwrap(), "hello new\n");
+        let expected_new_loc = format!("dev-box:{}/new_file.txt", remote_cwd);
+        assert_eq!(
+            res["w_new_locs"],
+            json!([{ "path": expected_new_loc }]),
+            "remote preview location must be <env>:<abs path>: {}",
+            res["w_new_locs"]
+        );
+        assert!(res["w_ex"]["is_error"].is_null(), "approved overwrite failed: {}", res["w_ex"]);
+        assert!(res["ed"]["is_error"].is_null(), "approved edit failed: {}", res["ed"]);
+        assert_eq!(std::fs::read_to_string(remote_dir.path().join("exist.txt")).unwrap(), "edited\n");
+        assert!(res["ap"]["is_error"].is_null(), "approved apply_patch failed: {}", res["ap"]);
+        let ap_summary = res["ap"]["content"].as_str().unwrap();
+        assert!(
+            ap_summary.contains("dev-box:p_add.txt")
+                && ap_summary.contains("dev-box:p_upd.txt")
+                && ap_summary.contains("dev-box:p_mov_dst.txt")
+                && ap_summary.contains("dev-box:p_del.txt"),
+            "remote apply_patch summary must use dev-box:<rel>: {ap_summary}"
+        );
+        let expected_local_full = env.cwd.join("local_exist.txt").to_string_lossy().into_owned();
+        assert_eq!(
+            res["local_write_pv"]["full_path"], expected_local_full,
+            "local write preview full_path must stay absolute: {}",
+            res["local_write_pv"]
+        );
+        assert_eq!(
+            res["local_edit_pv"]["full_path"], expected_local_full,
+            "local edit preview full_path must stay absolute: {}",
+            res["local_edit_pv"]
+        );
+        assert_eq!(std::fs::read_to_string(remote_dir.path().join("p_add.txt")).unwrap(), "added\n");
+        assert_eq!(std::fs::read_to_string(remote_dir.path().join("p_upd.txt")).unwrap(), "u2\n");
+        assert!(!remote_dir.path().join("p_mov.txt").exists());
+        assert_eq!(std::fs::read_to_string(remote_dir.path().join("p_mov_dst.txt")).unwrap(), "m2\n");
+        assert!(!remote_dir.path().join("p_del.txt").exists());
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fix1_apply_patch_symlink_merge_expected_hash_case_move_and_messages() {
+    local(async {
+        let env = TestEnv::new().await;
+        let remote_dir = tempfile::tempdir().unwrap();
+        let remote_cwd = remote_dir.path().to_string_lossy().into_owned();
+        let real_a = remote_dir.path().join("a.txt");
+        let link_a = remote_dir.path().join("link.txt");
+        std::fs::write(&real_a, "one\ntwo\nthree\n").unwrap();
+        std::os::unix::fs::symlink(&real_a, &link_a).unwrap();
+
+        let not_a_dir = remote_dir.path().join("file_not_dir");
+        std::fs::write(&not_a_dir, "x").unwrap();
+
+        let h = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "plugins": {
+                    "permissions": { "enabled": true, "preset": "full-access" },
+                    "environments": {
+                        "default": "dev-box",
+                        "list": {
+                            "dev-box": { "command": exec_server_cmd(None), "cwd": remote_cwd }
+                        }
+                    }
+                }
+            }),
+            json!({}),
+            true,
+        )
+        .await;
+
+        let res = eval_json(
+            &h,
+            r#"
+            local T = C.cordis:get("tools")
+            local function ex(call)
+                return T:execute(call, { on_state = function() return true end })
+            end
+            ex({ id = "ra", name = "read", arguments = { path = "a.txt" } })
+            local patch = table.concat({
+                "*** Begin Patch",
+                "*** Update File: a.txt",
+                "@@",
+                "-two",
+                "+2",
+                "*** Update File: link.txt",
+                "@@",
+                "-three",
+                "+3",
+                "*** End Patch",
+                "",
+            }, "\n")
+            local sym_patch = ex({ id = "ps", name = "apply_patch", arguments = { input = patch } })
+            -- Write under a file-as-parent must name the requested file, never .mare-tmp-
+            local bad_dir = ex({ id = "wd", name = "write", arguments = { path = "file_not_dir/child.txt", content = "hi" } })
+            -- Grouped rewind failure message when offline
+            local rchange = require("changes.remote")
+            local grouped, is_bad = rchange.format_report({
+                restored = {},
+                failed = {
+                    { path = "dev-box:a", error = "offline boom" },
+                    { path = "dev-box:b", error = "offline boom" },
+                    { path = "dev-box:c", error = "offline boom" },
+                },
+            }, "t1")
+            return { sym_patch = sym_patch, bad_dir = bad_dir, grouped = grouped, is_bad = is_bad }
+            "#,
+        )
+        .await;
+
+        assert!(res["sym_patch"]["is_error"].is_null(), "symlink update patch failed: {}", res["sym_patch"]);
+        assert_eq!(
+            std::fs::read_to_string(&real_a).unwrap(),
+            "one\n2\n3\n",
+            "both updates through a.txt and link.txt must land (no lost update)"
+        );
+        let bad_msg = res["bad_dir"]["content"].as_str().unwrap();
+        assert!(
+            bad_msg.contains("child.txt") && !bad_msg.contains(".mare-tmp-"),
+            "error must name requested file, not temp file: {bad_msg}"
+        );
+        let grouped = res["grouped"].as_str().unwrap();
+        assert!(
+            grouped.contains("dev-box:a, dev-box:b, dev-box:c (offline boom)"),
+            "rewind failures with same reason must be grouped: {grouped}"
+        );
+        assert_eq!(res["is_bad"], true);
+
+        h.shutdown().await;
+
+        // Executor-side expected_hash for remote apply_patch: proxy captures fs/rename and mutates
+        // the file right before forwarding rename -> executor must reject with stale.
+        let target_b = remote_dir.path().join("hash_b.txt");
+        std::fs::write(&target_b, "orig\n").unwrap();
+        let proxy_hash = remote_dir.path().join("race_rename.py");
+        std::fs::write(
+            &proxy_hash,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, subprocess, sys, threading
+p = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+def pump_out():
+    for line in p.stdout:
+        sys.stdout.buffer.write(line)
+        sys.stdout.buffer.flush()
+threading.Thread(target=pump_out, daemon=True).start()
+raced = False
+for line in sys.stdin.buffer:
+    try:
+        msg = json.loads(line)
+    except Exception:
+        msg = {{}}
+    if not raced and msg.get("method") == "fs/rename":
+        raced = True
+        with open({target_b:?}, "w") as f:
+            f.write("raced!\n")
+    p.stdin.write(line)
+    p.stdin.flush()
+p.wait()
+"#,
+                target_b = target_b.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&proxy_hash, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let h_hash = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "plugins": {
+                    "permissions": { "enabled": true, "preset": "full-access" },
+                    "environments": {
+                        "default": "hb",
+                        "list": {
+                            "hb": {
+                                "command": [proxy_hash.to_string_lossy(), mare_bin(), "exec-server", "--stdio"],
+                                "cwd": remote_cwd
+                            }
+                        }
+                    }
+                }
+            }),
+            json!({}),
+            true,
+        )
+        .await;
+        let race_res = eval_json(
+            &h_hash,
+            r#"
+            local T = C.cordis:get("tools")
+            local function ex(call)
+                return T:execute(call, { on_state = function() return true end })
+            end
+            ex({ id = "rb", name = "read", arguments = { path = "hash_b.txt" } })
+            local patch = "*** Begin Patch\n*** Update File: hash_b.txt\n@@\n-orig\n+patched\n*** End Patch\n"
+            return ex({ id = "pb", name = "apply_patch", arguments = { input = patch } })
+            "#,
+        )
+        .await;
+        assert_eq!(race_res["is_error"], true, "apply_patch must fail stale on concurrent race: {race_res}");
+        assert!(race_res["content"].as_str().unwrap().contains("stale"), "{race_res}");
+        assert_eq!(std::fs::read_to_string(&target_b).unwrap(), "raced!\n");
+        h_hash.shutdown().await;
+
+        // Case-only move on a simulated case-insensitive target: must NOT call fs/remove on Foo.txt.
+        let foo_path = remote_dir.path().join("Foo.txt");
+        std::fs::write(&foo_path, "case1\n").unwrap();
+        let ops_log = remote_dir.path().join("case_ops.log");
+        let proxy_ci = remote_dir.path().join("case_proxy.py");
+        std::fs::write(
+            &proxy_ci,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, subprocess, sys, threading
+p = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+def pump_out():
+    for line in p.stdout:
+        sys.stdout.buffer.write(line)
+        sys.stdout.buffer.flush()
+threading.Thread(target=pump_out, daemon=True).start()
+for line in sys.stdin.buffer:
+    try:
+        msg = json.loads(line)
+    except Exception:
+        msg = {{}}
+    m = msg.get("method")
+    if m in ("fs/remove", "fs/rename"):
+        with open({ops_log:?}, "a") as lf:
+            lf.write(json.dumps({{"method": m, "params": msg.get("params")}}) + "\n")
+    p.stdin.write(line)
+    p.stdin.flush()
+p.wait()
+"#,
+                ops_log = ops_log.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&proxy_ci, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let h_ci = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "plugins": {
+                    "permissions": { "enabled": true, "preset": "full-access" },
+                    "environments": {
+                        "default": "ci",
+                        "list": {
+                            "ci": {
+                                "command": [proxy_ci.to_string_lossy(), mare_bin(), "exec-server", "--stdio"],
+                                "cwd": remote_cwd
+                            }
+                        }
+                    }
+                }
+            }),
+            json!({}),
+            true,
+        )
+        .await;
+        let ci_res = eval_json(
+            &h_ci,
+            r#"
+            local T = C.cordis:get("tools")
+            local function ex(call)
+                return T:execute(call, { on_state = function() return true end })
+            end
+            ex({ id = "rc", name = "read", arguments = { path = "Foo.txt" } })
+            local patch = "*** Begin Patch\n*** Update File: Foo.txt\n*** Move to: foo.txt\n@@\n-case1\n+case2\n*** End Patch\n"
+            return ex({ id = "pc", name = "apply_patch", arguments = { input = patch } })
+            "#,
+        )
+        .await;
+        assert!(ci_res["is_error"].is_null(), "case-only move failed: {ci_res}");
+        assert_eq!(std::fs::read_to_string(remote_dir.path().join("foo.txt")).unwrap(), "case2\n");
+        let ops_text = std::fs::read_to_string(&ops_log).unwrap_or_default();
+        assert!(
+            !ops_text.contains("Foo.txt") || !ops_text.contains("\"fs/remove\""),
+            "case-only move must rename instead of removing Foo.txt: {ops_text}"
+        );
+        h_ci.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fix1_cancelled_write_removes_temp_and_edit_round_trip_budget() {
+    local(async {
+        let home = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let slow_target = dir.path().join("slow.bin");
+        std::fs::write(&slow_target, b"ORIGINAL").unwrap();
+
+        // Slow proxy: delays the 2nd fs/write chunk so we can cancel the write future mid-flight.
+        let proxy_slow = dir.path().join("slow_write.py");
+        let saw_chunk2 = dir.path().join("saw_chunk2");
+        std::fs::write(
+            &proxy_slow,
+            format!(
+                r#"#!/usr/bin/env python3
+import subprocess, sys, threading, time
+p = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+def pump_out():
+    for line in p.stdout:
+        sys.stdout.buffer.write(line)
+        sys.stdout.buffer.flush()
+threading.Thread(target=pump_out, daemon=True).start()
+wrote = 0
+for line in sys.stdin.buffer:
+    if b'"method":"fs/write"' in line:
+        wrote += 1
+        if wrote == 2:
+            open({saw_chunk2:?}, "w").close()
+            time.sleep(0.5)
+    p.stdin.write(line)
+    p.stdin.flush()
+p.wait()
+"#,
+                saw_chunk2 = saw_chunk2.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&proxy_slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let handle = connect(
+            "slow-box",
+            raw_launch(
+                vec![proxy_slow.to_string_lossy().into_owned(), mare_bin().into(), "exec-server".into(), "--stdio".into()],
+                &cwd,
+                home.path(),
+            ),
+        );
+        let conn = handle.open().await.unwrap();
+        let big = vec![b'Z'; 2 * 1024 * 1024 + 100];
+        let target_s = slow_target.to_string_lossy().into_owned();
+        let wopts = WriteTargetOptions { atomic: true, ..Default::default() };
+        let cancelled = {
+            let write_fut = conn.write_file(
+                &target_s,
+                &big,
+                &wopts,
+                |tmp| handle.record_orphan_temp(tmp.to_owned()),
+                |tmp| handle.clear_orphan_temp(tmp),
+            );
+            tokio::pin!(write_fut);
+            tokio::select! {
+                _ = &mut write_fut => false,
+                _ = async {
+                    wait_until(WAIT_SECS, "chunk 2 reached proxy", || async { saw_chunk2.exists() }).await;
+                } => true,
+            }
+        };
+        assert!(cancelled, "expected write future to be cancelled at chunk 2");
+        // `write_fut` was dropped at the block boundary while `handle` and `conn` stay open!
+        wait_until(WAIT_SECS, "temp file removed promptly after write cancellation", || async {
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().starts_with(".mare-tmp-"))
+        })
+        .await;
+        assert_eq!(std::fs::read(&slow_target).unwrap(), b"ORIGINAL");
+        handle.close();
+
+        // Round-trip count for remote edit without dialog: <= 14 total requests.
+        let env = TestEnv::new().await;
+        let rt_file = dir.path().join("rt.txt");
+        std::fs::write(&rt_file, "hello\n").unwrap();
+        let count_log = dir.path().join("rt_count.log");
+        let proxy_cnt = dir.path().join("count.py");
+        std::fs::write(
+            &proxy_cnt,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, subprocess, sys, threading
+p = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+def pump_out():
+    for line in p.stdout:
+        sys.stdout.buffer.write(line)
+        sys.stdout.buffer.flush()
+threading.Thread(target=pump_out, daemon=True).start()
+for line in sys.stdin.buffer:
+    try:
+        msg = json.loads(line)
+    except Exception:
+        msg = {{}}
+    if msg.get("method") and msg.get("method") != "initialize":
+        with open({count_log:?}, "a") as lf:
+            lf.write(msg["method"] + "\n")
+    p.stdin.write(line)
+    p.stdin.flush()
+p.wait()
+"#,
+                count_log = count_log.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&proxy_cnt, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let h_rt = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "plugins": {
+                    "permissions": { "enabled": true, "preset": "full-access" },
+                    "environments": {
+                        "default": "rt-box",
+                        "list": {
+                            "rt-box": {
+                                "command": [proxy_cnt.to_string_lossy(), mare_bin(), "exec-server", "--stdio"],
+                                "cwd": cwd
+                            }
+                        }
+                    }
+                }
+            }),
+            json!({}),
+            true,
+        )
+        .await;
+        let _ = eval_json(
+            &h_rt,
+            r#"
+            local T = C.cordis:get("tools")
+            return T:execute({ id = "r1", name = "read", arguments = { path = "rt.txt" } }, { on_state = function() return true end })
+            "#,
+        )
+        .await;
+        let _ = std::fs::write(&count_log, "");
+        let ed_res = eval_json(
+            &h_rt,
+            r#"
+            local T = C.cordis:get("tools")
+            return T:execute({ id = "e1", name = "edit", arguments = { path = "rt.txt", old_string = "hello", new_string = "world" } }, { on_state = function() return true end })
+            "#,
+        )
+        .await;
+        assert!(ed_res["is_error"].is_null(), "edit failed: {ed_res}");
+        let reqs: Vec<String> =
+            std::fs::read_to_string(&count_log).unwrap_or_default().lines().map(String::from).collect();
+        assert!(
+            reqs.len() <= 14,
+            "remote edit without dialog sent {} requests (limit 14): {reqs:?}",
+            reqs.len()
+        );
+        h_rt.shutdown().await;
+    })
+    .await;
+}
