@@ -32,6 +32,7 @@ pub mod schema;
 pub mod schema_redaction;
 pub mod session_barrier;
 pub mod style;
+pub mod term_env;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod time;

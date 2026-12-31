@@ -120,7 +120,7 @@ impl App {
             self.keymap.bindable_contexts().into_iter().flat_map(|c| self.keymap.bindings(c)).collect();
         binds.sort();
         binds.dedup_by(|a, b| a.0 == b.0);
-        let terms = mare_tui::keyconflict::terminal_id(&|k| std::env::var(k).ok());
+        let terms = mare_tui::keyconflict::terminal_id(&mare_shared::term_env::var);
         mare_tui::keyconflict::find(&binds, &self.conflict_table, &terms)
     }
 
