@@ -146,7 +146,7 @@ fn the_running_kernels_stat_record_is_accepted_as_complete() {
 
 #[test]
 fn signal_other_groups_skips_leader_group_so_polite_signals_are_never_duplicated() {
-    let groups = BTreeMap::from([(42, 42), (60, 61), (75, 76)]);
+    let groups = BTreeMap::from([(42, vec![42]), (60, vec![61]), (75, vec![76])]);
     let mut signalled_other = Vec::new();
     signal_groups_with(
         groups.clone(),
@@ -172,4 +172,29 @@ fn signal_other_groups_skips_leader_group_so_polite_signals_are_never_duplicated
     )
     .unwrap();
     assert_eq!(signalled_all, vec![42, 60, 75], "unfiltered SIGKILL path still covers every group");
+}
+
+#[test]
+fn signal_groups_still_signals_when_one_member_exits_before_recheck() {
+    let fake = Fake::new()
+        .stat(42, stat(42, "sh", "S", 42, 42))
+        .stat(60, stat(60, "leader", "S", 60, 42))
+        .stat(61, stat(61, "worker", "S", 60, 42));
+    let groups = groups_in(&fake.pids(), 42, &mut |p| fake.read(p), &mut |p| {
+        fake.kernel.get(&p).copied().unwrap_or(Member::Unknown)
+    });
+    assert_eq!(groups.get(&60), Some(&vec![60, 61]));
+
+    let mut signalled = Vec::new();
+    signal_groups_with(
+        groups,
+        None,
+        |member, _pgid| member != 61,
+        |pgid| {
+            signalled.push(pgid);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(signalled, vec![42, 60], "group 60 must still be signaled when member 61 exits before recheck");
 }

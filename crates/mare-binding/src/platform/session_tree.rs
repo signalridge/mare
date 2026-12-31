@@ -96,27 +96,27 @@ fn groups_in(
     session: u32,
     read: &mut impl FnMut(i32) -> io::Result<Vec<u8>>,
     kernel: &mut impl FnMut(i32) -> Member,
-) -> BTreeMap<i32, i32> {
-    let mut groups = BTreeMap::new();
+) -> BTreeMap<i32, Vec<i32>> {
+    let mut groups: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
     for &pid in pids {
         // An unreadable member still has a group to signal; the kernel places it.
         if let Member::Ids { sid, pgid } = classify(pid, read(pid), kernel)
             && sid == session
             && pgid > 0
         {
-            groups.insert(pgid, pid);
+            groups.entry(pgid).or_default().push(pid);
         }
     }
     groups
 }
 
 #[cfg(target_os = "linux")]
-fn groups(session: u32) -> io::Result<BTreeMap<i32, i32>> {
+fn groups(session: u32) -> io::Result<BTreeMap<i32, Vec<i32>>> {
     Ok(groups_in(&proc_pids()?, session, &mut read_stat, &mut kernel_ids))
 }
 
 #[cfg(target_os = "macos")]
-fn groups(session: u32) -> io::Result<BTreeMap<i32, i32>> {
+fn groups(session: u32) -> io::Result<BTreeMap<i32, Vec<i32>>> {
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     if count < 0 {
         return Err(io::Error::last_os_error());
@@ -127,12 +127,12 @@ fn groups(session: u32) -> io::Result<BTreeMap<i32, i32>> {
     if got < 0 || got as usize >= pids.len() {
         return Err(io::Error::other("incomplete process snapshot"));
     }
-    let mut groups = BTreeMap::new();
+    let mut groups: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
     for pid in pids.into_iter().take(got as usize) {
         if pid > 0 && unsafe { libc::getsid(pid) } == session as i32 {
             let group = unsafe { libc::getpgid(pid) };
             if group > 0 {
-                groups.insert(group, pid);
+                groups.entry(group).or_default().push(pid);
             }
         }
     }
@@ -140,7 +140,7 @@ fn groups(session: u32) -> io::Result<BTreeMap<i32, i32>> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn groups(_session: u32) -> io::Result<BTreeMap<i32, i32>> {
+fn groups(_session: u32) -> io::Result<BTreeMap<i32, Vec<i32>>> {
     Err(io::Error::other("session inspection unsupported"))
 }
 
@@ -172,7 +172,7 @@ fn tree_alive_in(
 }
 
 fn signal_groups_with<Check, Send>(
-    groups: BTreeMap<i32, i32>,
+    groups: BTreeMap<i32, Vec<i32>>,
     exclude_pgid: Option<i32>,
     mut still_in_group: Check,
     mut send_signal: Send,
@@ -182,12 +182,13 @@ where
     Send: FnMut(i32) -> io::Result<()>,
 {
     let mut first_error = None;
-    for (pgid, member) in groups {
+    for (pgid, members) in groups {
         if exclude_pgid == Some(pgid) {
             continue;
         }
-        // Recheck kernel identity immediately before each group signal.
-        if !still_in_group(member, pgid) {
+        // Recheck kernel identity immediately before each group signal; if one member
+        // exited since the snapshot, another surviving member still anchors the group.
+        if !members.iter().any(|&member| still_in_group(member, pgid)) {
             continue;
         }
         if let Err(e) = send_signal(pgid)
