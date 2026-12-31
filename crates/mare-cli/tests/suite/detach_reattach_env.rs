@@ -101,8 +101,11 @@ fn caps_plugin(caps_file: &Path) -> String {
             local_only = true,
             description = "write caps json",
             run = function()
+                local data = mare.ui.caps()
+                data.env_ssh_call = mare.env("SSH_CONNECTION")
+                data.env_ssh_get = mare.env.get("SSH_CONNECTION")
                 local f = assert(io.open({caps_path:?}, "w"))
-                f:write(mare.json.encode(mare.ui.caps()))
+                f:write(mare.json.encode(data))
                 f:close()
             end,
         }})
@@ -111,6 +114,13 @@ fn caps_plugin(caps_file: &Path) -> String {
             description = "send auto notification",
             run = function()
                 mare.ui.notify_os("PING", {{ protocol = "auto", bell = true }})
+            end,
+        }})
+        ctx.commands:register("border", {{
+            local_only = true,
+            description = "toggle border option",
+            run = function()
+                mare.o.border = mare.o.border == "single" and "rounded" or "single"
             end,
         }})
     end,
@@ -141,6 +151,10 @@ fn read_caps(p: &mut PtySession, caps_file: &Path) -> Value {
 
 fn send_ping(p: &mut PtySession) {
     send_slash(p, "/ping", "send auto notification");
+}
+
+fn send_border(p: &mut PtySession) {
+    send_slash(p, "/border", "toggle border option");
 }
 
 fn send_detach(p: &mut PtySession) {
@@ -226,6 +240,8 @@ fn pty_reattach_updates_capabilities_notifications_tmux_and_agent_link() {
     assert_eq!(c1["multiplexer"], "", "{c1}");
     assert_eq!(c1["term_program"], "kitty", "{c1}");
     assert_eq!(c1["term"], "xterm-kitty", "{c1}");
+    assert!(c1["env_ssh_call"].is_null(), "{c1}");
+    assert!(c1["env_ssh_get"].is_null(), "{c1}");
 
     let mark1 = p1.bytes().len();
     send_ping(&mut p1);
@@ -241,9 +257,11 @@ fn pty_reattach_updates_capabilities_notifications_tmux_and_agent_link() {
     send_detach(&mut p1);
     assert_eq!(p1.wait_exit_code(15), Some(0));
 
-    // 2. Second terminal: xterm-256color, no COLORTERM, no TERM_PROGRAM, agent 2.
+    // 2. Second terminal: xterm-256color, no COLORTERM, no TERM_PROGRAM, agent 2, SSH_CONNECTION.
+    let ssh_conn = "10.0.0.1 12345 10.0.0.2 22";
     let mut p2 = clear_term_env(d.attach(worker))
         .env("TERM", "xterm-256color")
+        .env("SSH_CONNECTION", ssh_conn)
         .env("SSH_AUTH_SOCK", agent2.to_str().unwrap())
         .pty(COLS, ROWS);
     p2.wait_screen("xterm attached", |s| s.contains(READY));
@@ -256,6 +274,20 @@ fn pty_reattach_updates_capabilities_notifications_tmux_and_agent_link() {
     assert_eq!(c2["hyperlinks"], false, "{c2}");
     assert_eq!(c2["term_program"], "", "{c2}");
     assert_eq!(c2["term"], "xterm-256color", "{c2}");
+    assert_eq!(c2["env_ssh_call"], ssh_conn, "{c2}");
+    assert_eq!(c2["env_ssh_get"], ssh_conn, "{c2}");
+
+    // Changing a UI option triggers `apply_shell()` -> `mare.ui.set_color_mode()`, which must
+    // keep 256-color mode (no truecolor SGR).
+    let border2 = p2.bytes().len();
+    send_border(&mut p2);
+    p2.wait_raw("256-color border redraw", |r| r.get(border2..).is_some_and(|s| contains_bytes(s, "┌".as_bytes())));
+    let border2_bytes = p2.bytes();
+    assert!(
+        !contains_bytes(&border2_bytes[border2..], b"\x1b[38;2;")
+            && !contains_bytes(&border2_bytes[border2..], b"\x1b[48;2;"),
+        "option change brought back truecolor SGR on 256-color terminal"
+    );
 
     let mark2 = p2.bytes().len();
     send_ping(&mut p2);
@@ -283,11 +315,16 @@ fn pty_reattach_updates_capabilities_notifications_tmux_and_agent_link() {
     assert_eq!(c3["images"], "none", "{c3}");
     assert_eq!(c3["hyperlinks"], false, "{c3}");
     assert_eq!(c3["term"], "dumb", "{c3}");
+    assert!(c3["env_ssh_call"].is_null(), "absent SSH_CONNECTION must be nil after reattach: {c3}");
+    assert!(c3["env_ssh_get"].is_null(), "absent SSH_CONNECTION must be nil after reattach: {c3}");
+    let border3 = p3.bytes().len();
+    send_border(&mut p3);
+    p3.wait_raw("NO_COLOR border redraw", |r| r.get(border3..).is_some_and(|s| contains_bytes(s, "╭".as_bytes())));
     let dumb_bytes = p3.bytes();
     let dumb_slice = &dumb_bytes[mark3..];
     assert!(
         !contains_bytes(dumb_slice, b"\x1b[38;") && !contains_bytes(dumb_slice, b"\x1b[48;"),
-        "NO_COLOR frame must not emit RGB/256 color SGR"
+        "NO_COLOR frame (including after option change) must not emit RGB/256 color SGR"
     );
     let ping3 = p3.bytes().len();
     send_ping(&mut p3);
@@ -400,4 +437,145 @@ fn pty_older_client_without_term_env_still_attaches_and_bg_agent_lifecycle() {
     let stop = d.run_bg(&["bg", "stop", &worker.to_string()]);
     assert!(stop.status.success(), "stderr={}", String::from_utf8_lossy(&stop.stderr));
     wait_until("agent link removed on stop", || std::fs::symlink_metadata(&link).is_err());
+}
+
+#[test]
+fn pty_reattach_clipboard_follows_attached_tmux_and_ssh() {
+    let Some(d) = Detachable::new("pty_reattach_clipboard_follows_attached_tmux_and_ssh") else { return };
+    let fake_bin = d.path().join("fake-bin");
+    std::fs::create_dir_all(&fake_bin).unwrap();
+    let tmux_log = d.path().join("tmux.log");
+    let copy_res = d.path().join("copy.json");
+    let fake_tmux = fake_bin.join("tmux");
+    let script = format!(
+        r#"#!/bin/sh
+printf 'TMUX=%s PANE=%s ARGS=%s\n' "${{TMUX:-}}" "${{TMUX_PANE:-}}" "$*" >> {log:?}
+case "$1" in
+  display-message) echo '$1' ;;
+  show-environment) exit 0 ;;
+  show-options)
+    case "$*" in
+      *set-clipboard*) echo 'on' ;;
+      *allow-passthrough*) echo 'on' ;;
+    esac
+    ;;
+  list-clients) printf '100\tfocused\t/dev/pts/1\n' ;;
+  show-messages) printf 'Ms: (string) \\033]52;c;%%p1%%s\\007\n' ;;
+  load-buffer) cat >/dev/null ;;
+esac
+exit 0
+"#,
+        log = tmux_log
+    );
+    std::fs::write(&fake_tmux, script).unwrap();
+    std::fs::set_permissions(&fake_tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path_env = format!("{}:{}", fake_bin.display(), std::env::var("PATH").unwrap_or_default());
+
+    let plugin = format!(
+        r#"return {{
+    name = "clip-probe",
+    inject = {{ "commands" }},
+    apply = function(ctx)
+        ctx.commands:register("copya", {{
+            local_only = true,
+            description = "copy payload A",
+            run = function()
+                local res = mare.clipboard.copy("FROM_A")
+                local f = assert(io.open({copy_res:?}, "w"))
+                f:write(mare.json.encode(res))
+                f:close()
+            end,
+        }})
+        ctx.commands:register("copyssh", {{
+            local_only = true,
+            description = "copy payload SSH",
+            run = function()
+                local res = mare.clipboard.copy("OUT_SSH")
+                local f = assert(io.open({copy_res:?}, "w"))
+                f:write(mare.json.encode(res))
+                f:close()
+            end,
+        }})
+        ctx.commands:register("copyb", {{
+            local_only = true,
+            description = "copy payload B",
+            run = function()
+                local res = mare.clipboard.copy("FROM_B")
+                local f = assert(io.open({copy_res:?}, "w"))
+                f:write(mare.json.encode(res))
+                f:close()
+            end,
+        }})
+    end,
+}}"#
+    );
+
+    let run_copy = |p: &mut PtySession, cmd: &str, hint: &str| -> Value {
+        let _ = std::fs::remove_file(&copy_res);
+        send_slash(p, cmd, hint);
+        p.wait_file(&copy_res)
+    };
+
+    // 1. Start inside tmux A.
+    let mut p1 = clear_term_env(d.cmd())
+        .faux(json!([{ "text": "OK" }]))
+        .plugin("clip-probe", &plugin)
+        .env("PATH", &path_env)
+        .env("MARE_DETACHABLE", "1")
+        .env("TERM", "tmux-256color")
+        .env("TMUX", "/tmp/tmux-A/default,1,0")
+        .env("TMUX_PANE", "%1")
+        .pty(COLS, ROWS);
+    p1.wait_screen("tmux A ready", |s| s.contains(READY));
+    let worker = d.worker();
+    let r1 = run_copy(&mut p1, "/copya", "copy payload A");
+    assert_eq!(r1["ok"], true, "{r1}");
+    assert_eq!(r1["method"], "tmux", "{r1}");
+    let log1 = std::fs::read_to_string(&tmux_log).unwrap_or_default();
+    assert!(log1.contains("TMUX=/tmp/tmux-A/default,1,0 PANE=%1"), "expected tmux A in log: {log1}");
+    assert!(log1.contains("load-buffer"), "expected load-buffer in log: {log1}");
+    send_detach(&mut p1);
+    assert_eq!(p1.wait_exit_code(15), Some(0));
+
+    // 2. Reattach outside tmux over SSH: OSC 52 on the terminal, nothing sent to fake tmux.
+    let _ = std::fs::remove_file(&tmux_log);
+    let mut p2 = clear_term_env(d.attach(worker))
+        .env("PATH", &path_env)
+        .env("TERM", "xterm-256color")
+        .env("SSH_CONNECTION", "10.0.0.1 12345 10.0.0.2 22")
+        .env("SSH_TTY", "/dev/pts/9")
+        .pty(COLS, ROWS);
+    p2.wait_screen("ssh attached", |s| s.contains(READY));
+    let mark_ssh = p2.bytes().len();
+    let r2 = run_copy(&mut p2, "/copyssh", "copy payload SSH");
+    assert_eq!(r2["ok"], true, "{r2}");
+    assert_eq!(r2["method"], "osc52", "{r2}");
+    p2.wait_raw("OSC 52 on ssh terminal", |r| r.get(mark_ssh..).is_some_and(|s| contains_bytes(s, b"\x1b]52;c;")));
+    let log2 = std::fs::read_to_string(&tmux_log).unwrap_or_default();
+    assert!(log2.is_empty(), "outside tmux over SSH must not call tmux: {log2}");
+    send_detach(&mut p2);
+    assert_eq!(p2.wait_exit_code(15), Some(0));
+
+    // 3. Reattach inside tmux B: fake tmux gets B's TMUX and TMUX_PANE (never A's).
+    let _ = std::fs::remove_file(&tmux_log);
+    let mut p3 = clear_term_env(d.attach(worker))
+        .env("PATH", &path_env)
+        .env("TERM", "tmux-256color")
+        .env("TMUX", "/tmp/tmux-B/default,2,0")
+        .env("TMUX_PANE", "%2")
+        .env("SSH_CONNECTION", "10.0.0.1 12345 10.0.0.2 22")
+        .pty(COLS, ROWS);
+    p3.wait_screen("tmux B attached", |s| s.contains(READY));
+    let r3 = run_copy(&mut p3, "/copyb", "copy payload B");
+    assert_eq!(r3["ok"], true, "{r3}");
+    assert_eq!(r3["method"], "tmux", "{r3}");
+    let log3 = std::fs::read_to_string(&tmux_log).unwrap_or_default();
+    assert!(log3.contains("TMUX=/tmp/tmux-B/default,2,0 PANE=%2"), "expected tmux B in log: {log3}");
+    assert!(!log3.contains("tmux-A"), "must not talk to old tmux A: {log3}");
+    assert!(log3.contains("load-buffer"), "expected load-buffer in log: {log3}");
+    send_detach(&mut p3);
+    assert_eq!(p3.wait_exit_code(15), Some(0));
+
+    let stop = d.run_bg(&["bg", "stop", &worker.to_string()]);
+    assert!(stop.status.success(), "stderr={}", String::from_utf8_lossy(&stop.stderr));
 }

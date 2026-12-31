@@ -52,6 +52,9 @@ pub const ALLOWLIST: &[&str] = &[
     "LC_TERMINAL",
     "TERMINAL_EMULATOR",
     "NERD_FONT",
+    // SSH session markers (clipboard backend selection, browser sign-in)
+    "SSH_TTY",
+    "SSH_CONNECTION",
 ];
 
 fn overlay() -> &'static RwLock<Option<BTreeMap<String, String>>> {
@@ -111,6 +114,17 @@ pub fn var(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
+/// Apply `keys` from [`var`] onto `cmd`, removing any key that is unset in the active overlay
+/// (or process environment when no overlay is installed).
+pub fn apply_to(cmd: &mut std::process::Command, keys: &[&str]) {
+    for &key in keys {
+        match var(key) {
+            Some(val) => cmd.env(key, val),
+            None => cmd.env_remove(key),
+        };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +141,8 @@ mod tests {
             ("TERM", "xterm-256color"),
             ("TERM_PROGRAM", "kitty"),
             ("TMUX", "/tmp/tmux-1/default,1,0"),
+            ("SSH_TTY", "/dev/pts/3"),
+            ("SSH_CONNECTION", "10.0.0.1 12345 10.0.0.2 22"),
             ("OPENAI_API_KEY", "sk-secret"),
             ("PATH", "/usr/bin"),
             ("SSH_AUTH_SOCK", "/tmp/agent.sock"),
@@ -141,6 +157,8 @@ mod tests {
         assert_eq!(clean.get("TERM").map(String::as_str), Some("xterm-256color"));
         assert_eq!(clean.get("TERM_PROGRAM").map(String::as_str), Some("kitty"));
         assert_eq!(clean.get("TMUX").map(String::as_str), Some("/tmp/tmux-1/default,1,0"));
+        assert_eq!(clean.get("SSH_TTY").map(String::as_str), Some("/dev/pts/3"));
+        assert_eq!(clean.get("SSH_CONNECTION").map(String::as_str), Some("10.0.0.1 12345 10.0.0.2 22"));
         assert_eq!(clean.get("VTE_VERSION").map(String::as_str), Some(max_ok.as_str()));
         for dropped in [
             "OPENAI_API_KEY",
@@ -177,6 +195,8 @@ mod tests {
         assert_eq!(var("TERM_PROGRAM"), None);
         assert_eq!(var("KITTY_WINDOW_ID"), None);
         assert_eq!(var("TMUX"), None);
+        assert_eq!(var("SSH_TTY"), None);
+        assert_eq!(var("SSH_CONNECTION"), None);
         // Non-allowlisted key ignores overlay and reads process env.
         assert_ne!(var("PATH").as_deref(), Some("/fake"));
 

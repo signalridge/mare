@@ -103,6 +103,8 @@ function mare.install.stage_update(api_url) end
 ---@field rejected string[]
 ---@type mare.Project
 mare.project = {}
+--- On detachable sessions, terminal-identity variables (including `SSH_TTY` and `SSH_CONNECTION`)
+--- reflect the currently attached terminal; other variables read the worker's startup environment.
 ---@class mare.env
 ---@overload fun(name: string): string|nil
 ---@field os string
