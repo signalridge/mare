@@ -410,7 +410,7 @@ step "test home selftests" python3 scripts/test_nextest_test_home.py
 if [ "$is_windows" -eq 1 ]; then
 	na "release tooling selftests" "Linux/macOS only"
 else
-	step "release tooling selftests" python3 -m unittest scripts/test_prerelease_explore.py scripts/test_bench_protocol.py
+	step "release tooling selftests" python3 -m unittest scripts/test_prerelease_explore.py scripts/test_bench_protocol.py scripts/test_bench_compare.py
 fi
 step "third-party notices" sh -c 'python3 scripts/check_notices.py --self-test && python3 scripts/check_notices.py'
 step "file size ratchet" sh -c 'python3 scripts/check_file_size.py --self-test && python3 scripts/check_file_size.py'
@@ -615,11 +615,68 @@ if should_run "plugins suite"; then
 	fi
 fi
 
+run_bench_compare() {
+	ref=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)
+	if [ -z "$ref" ]; then
+		echo "accept: bench compare requires a previous v* tag ancestor of HEAD^" >&2
+		return 2
+	fi
+	sha=$(git rev-parse --short=12 "$ref^{commit}") || return 2
+	bench_src="$work/bench-ref-src"
+	bench_cand="$work/bench-cand-target"
+	bench_ref="$target_dir/bench-ref"
+	rm -rf "$bench_src" "$bench_cand"
+	mkdir -p "$bench_src" "$bench_cand" || return 2
+	bench_rc=0
+	if ! git archive "$ref" | tar -x -m -C "$bench_src"; then
+		bench_rc=2
+	elif ! (cd "$bench_src" && CARGO_TARGET_DIR="$bench_ref" cargo build --release -p mare-cli --bin mare --features faux); then
+		bench_rc=2
+	elif ! CARGO_TARGET_DIR="$bench_cand" cargo build --release -p mare-cli --bin mare --features faux; then
+		bench_rc=2
+	else
+		echo "comparing with $ref ($sha)"
+		python3 scripts/bench.py "$bench_cand/release/$mare_bin_name" --compare "$bench_ref/release/$mare_bin_name"
+		bench_rc=$?
+	fi
+	rm -rf "$bench_src" "$bench_cand"
+	return "$bench_rc"
+}
+
+step_bench_compare() {
+	should_run "bench compare" || return 0
+	echo "==> bench compare: run_bench_compare"
+	t0=$(date +%s)
+	{
+		run_bench_compare
+		echo $? >"$work/rc"
+	} 2>&1 | tee "$work/last"
+	rc=$(cat "$work/rc")
+	dur=$(($(date +%s) - t0))
+	case "$rc" in
+		0) status=pass ;;
+		2)
+			status="FAIL (cannot compare)"
+			failed=1
+			;;
+		*)
+			status=FAIL
+			failed=1
+			;;
+	esac
+	printf '| %s | %s | %ss |\n' "bench compare" "$status" "$dur" >>"$table"
+}
+
 if [ "$accept_mode" = "release" ]; then
 	step "release tests compile" run_release_tests_compile
 	step "release seams inert" run_release_seams_inert
 	step "release faux absent" run_release_faux_absent
 	step "debug seams active" run_debug_seams_active
+	if [ "$spec_platform" = "linux" ]; then
+		step_bench_compare
+	else
+		na "bench compare" "Linux-only (network isolation)"
+	fi
 fi
 
 step "temporary-file cleanup" check_tmp_leaks
