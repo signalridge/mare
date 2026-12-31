@@ -76,6 +76,38 @@ fn a_clipped_preview_counts_its_hidden_lines_in_the_right_number() {
 }
 
 #[test]
+fn clip_hints_follow_i18n_and_ignore_stale_cache_on_locale_switch() {
+    let theme = Theme::default();
+    let text = |lines: &[Line]| {
+        lines.iter().map(|l| l.spans.iter().map(|s| s.text.as_str()).collect::<String>()).collect::<Vec<_>>()
+    };
+    let rows = |n: usize| Box::new(Node::Lines((0..n).map(|i| Node::Line(Line::raw(format!("row {i}")))).collect()));
+    let node = Node::Clip { max: 2, tail: false, omitted: 5, child: rows(3) };
+    let store = mare_shared::i18n::Store::default();
+    let tx = store.bind(mare_shared::i18n::CORE_NS);
+
+    let en = text(&render_node_for_block_tr(&node, 60, &theme, 0, Some("Ctrl+O"), 77, Some(tx)));
+    assert_eq!(en[2], "… 1 more line (Ctrl+O to expand)");
+    assert_eq!(en[3], "… 5 output lines omitted (Ctrl+O for details)");
+
+    let mut dict = std::collections::HashMap::new();
+    dict.insert(
+        "{ellipsis} {count} more line ({key} to expand)".to_owned(),
+        "{ellipsis} MORE_SENTINEL:{count}:{key}".to_owned(),
+    );
+    dict.insert(
+        "{ellipsis} {count} output lines omitted ({key} for details)".to_owned(),
+        "{ellipsis} OMIT_SENTINEL:{count}:{key}".to_owned(),
+    );
+    store.put(1, mare_shared::i18n::CORE_NS, "xx", dict);
+    store.set_chain(vec!["xx".to_owned()]);
+
+    let xx = text(&render_node_for_block_tr(&node, 60, &theme, 0, Some("Ctrl+O"), 77, Some(tx)));
+    assert_eq!(xx[2], "… MORE_SENTINEL:1:Ctrl+O");
+    assert_eq!(xx[3], "… OMIT_SENTINEL:5:Ctrl+O");
+}
+
+#[test]
 fn diff_fold_enforces_total_budget_preserves_status_and_keeps_generic_clip_strict() {
     let theme = Theme::default();
     let mut items = Vec::new();

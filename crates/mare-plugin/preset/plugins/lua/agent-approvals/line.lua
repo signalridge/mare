@@ -1,6 +1,7 @@
 -- agent-approvals.line: sub-agent approvals waiting their turn as one
 -- line under the editor — `! approval needed: <child> (+N)` — while the host's
 -- `agent/approval-queue { pending = [origin, …] }` lists any.
+local T = mare.i18n.bind("agent-approvals")
 local M = {}
 
 --- what the line calls a waiting request: its label (or agent id), and the run it belongs to
@@ -11,9 +12,9 @@ function M.label_of(o)
 			return v
 		end
 	end
-	local l = s("label") or s("agent_id") or "sub-agent"
+	local l = s("label") or s("agent_id") or T("sub-agent")
 	local r = s("run_id")
-	return r and (l .. " · run " .. r) or l
+	return r and (l .. " · " .. T("run {id}", { id = r })) or l
 end
 
 local PRETTY = { left = "←", right = "→", up = "↑", down = "↓" }
@@ -51,26 +52,29 @@ function M.agents_key(empty)
 	return best and (PRETTY[best] or best) or nil
 end
 
---- the line for `labels` (oldest first), or nil when nobody waits
+--- the line for `labels` (strings or origin tables, oldest first), or nil when nobody waits
 function M.render(labels)
 	local first = labels[1]
 	if not first then
 		return nil
 	end
+	if type(first) == "table" then
+		first = M.label_of(first)
+	end
 	local U = mare.ui
 	local spans = {
 		U.Span("! ", "MareNotifyWarn"):bold(),
-		U.Span("approval needed: ", "MareMuted"),
+		U.Span(T("approval needed: "), "MareMuted"),
 		U.Span(first, "MareTitle"),
 	}
 	if #labels > 1 then
 		spans[#spans + 1] = U.Span((" (+%d)"):format(#labels - 1), "MareDim")
 	end
-	spans[#spans + 1] = U.Span("  · answered in order", "MareDim")
+	spans[#spans + 1] = U.Span(T("  · answered in order"), "MareDim")
 	-- where to see them: the agents screen, only while a bound key reaches `agents`
 	local key = M.agents_key()
 	if key then
-		spans[#spans + 1] = U.Span(" · " .. key .. " for agents", "MareDim")
+		spans[#spans + 1] = U.Span(" · " .. T("{key} for agents", { key = key }), "MareDim")
 	end
 	return U.Line(spans):wrapped()
 end

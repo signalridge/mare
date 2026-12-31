@@ -110,7 +110,7 @@ return function(outcome)
 		if not M.has_wakeable_inbox(s) and not (s.A.wake and #s.A.notes > 0) then
 			return
 		end
-		s.ctx:spawn(function()
+		s.spawn_turn(function()
 			run_pending(s, expected_session)
 		end)
 	end

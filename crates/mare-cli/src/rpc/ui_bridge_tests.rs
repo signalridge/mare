@@ -1057,6 +1057,21 @@ async fn editor_submit_validates_before_clearing_draft_and_preserves_attachments
                 msgs_str.contains(png_b64) && msgs_str.contains("image/png"),
                 "agent messages must contain submitted image block via build_input_opts: {msgs}"
             );
+            // `events.subscribe` forwards on its own cursor task, so the event carrying `png_b64`
+            // may arrive after the `ui.send_editor` reply (id=12). Keep reading with an upper bound.
+            if !saw_image_event {
+                let deadline = crate::testkit::scaled_test_timeout(Duration::from_secs(5));
+                saw_image_event = tokio::time::timeout(deadline, async {
+                    loop {
+                        let msg = rpc_read(&mut cr).await;
+                        if msg["method"] == "event" && msg.to_string().contains(png_b64) {
+                            return true;
+                        }
+                    }
+                })
+                .await
+                .unwrap_or(false);
+            }
             assert!(saw_image_event, "submitted image payload must reach emitted session events");
 
             drop(cw);
