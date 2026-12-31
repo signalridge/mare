@@ -391,11 +391,13 @@ return function(D)
 			ui.transcript(title, transcript_node(ok and entries or {}), opts)
 			return true
 		end
+		-- Capture stat before the initial read so an append arriving between show(false)
+		-- and the poller's first wake is never absorbed into `last`.
+		local last = mare.fs.stat(path)
 		if not show(false) then
 			return
 		end
 		ctx:spawn(function()
-			local last = mare.fs.stat(path)
 			while gen == transcript_gen and not cancel:is_cancelled() do
 				if not mare.task.sleep(cfg.transcript_poll_ms, cancel) then
 					return

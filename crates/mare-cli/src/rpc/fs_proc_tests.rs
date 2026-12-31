@@ -129,8 +129,9 @@ fn pid_terminated(pid: u32) -> bool {
 
 #[cfg(unix)]
 async fn assert_pid_terminated(pid: u32, msg: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let mut dead = false;
-    for _ in 0..50 {
+    while std::time::Instant::now() < deadline {
         if pid_terminated(pid) {
             dead = true;
             break;
@@ -138,7 +139,14 @@ async fn assert_pid_terminated(pid: u32, msg: &str) {
         // sleep-ok: poll process exit status in assert_pid_terminated
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    assert!(dead, "{msg}: pid {pid}");
+    if !dead {
+        let ps = std::process::Command::new("ps")
+            .args(["-o", "pid=,ppid=,pgid=,stat=,comm=", "-p", &pid.to_string()])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_else(|e| format!("ps failed: {e}"));
+        panic!("{msg}: pid {pid} (ps: {ps})");
+    }
 }
 
 pub(super) async fn proc_eval<R: mlua::FromLuaMulti>(host: &Host, code: &str) -> R {

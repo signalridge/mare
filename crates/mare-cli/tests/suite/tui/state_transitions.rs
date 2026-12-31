@@ -1002,7 +1002,7 @@ async fn select_title_right_resolves_theme_and_modal_enter_delays_queued_approva
             "#,
         )
         .await;
-        t.vt.run_production_loop_for(Duration::from_millis(50)).await;
+        wait_has_modal(&mut t).await;
         assert!(t.vt.has_modal(), "input modal should be open");
 
         // Queue an approval modal behind the active input modal.
@@ -1027,7 +1027,7 @@ async fn select_title_right_resolves_theme_and_modal_enter_delays_queued_approva
             "#,
         )
         .await;
-        t.vt.run_production_loop_for(Duration::from_millis(50)).await;
+        wait_delayed_modal(&mut t, 1).await;
 
         // Press Enter to submit/close the input modal.
         let now = tokio::time::Instant::now().into_std();
@@ -1036,8 +1036,9 @@ async fn select_title_right_resolves_theme_and_modal_enter_delays_queued_approva
         assert!(!t.vt.has_modal(), "queued approval must wait the 1s cooldown after closing a modal with Enter");
 
         // Once the 1s cooldown passes, the queued approval must appear.
-        t.vt.run_production_loop_for(Duration::from_millis(900)).await;
-        assert!(t.vt.has_modal(), "queued approval must appear after the 1s cooldown");
+        let opened = t.vt.run_production_loop_until(Duration::from_millis(1200), |vt| vt.has_modal()).await;
+        assert!(opened, "queued approval must appear after the 1s cooldown");
+        t.vt.frame().await;
         let out = t.vt.output();
         t.parser.process(&out);
         assert!(t.screen().contains("echo queued"), "expected queued approval on screen:\n{}", t.screen());

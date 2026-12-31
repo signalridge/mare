@@ -598,7 +598,7 @@ return function(D)
 		if l.input == nil and type(e.input) == "table" then
 			local inp = {}
 			for _, x in ipairs(e.input) do
-				if x == "text" or x == "image" then
+				if x == "text" or x == "image" or x == "audio" or x == "video" then
 					inp[#inp + 1] = x
 				end
 			end

@@ -688,8 +688,11 @@ pub(crate) fn identity_for_registered_pid(pid: u32) -> TreeIdentity {
         && let Some(existing) = g.as_ref().and_then(|m| m.get(&pid))
     {
         #[cfg(unix)]
-        if existing.id.identity_status() == IdentityStatus::RootPresent {
-            return existing.id.clone();
+        {
+            let status = existing.id.identity_status();
+            if status == IdentityStatus::RootPresent || (existing.owners == 0 && status == IdentityStatus::RootGone) {
+                return existing.id.clone();
+            }
         }
         #[cfg(not(unix))]
         if !existing.id.confirmed_dead.load(Ordering::Acquire) {

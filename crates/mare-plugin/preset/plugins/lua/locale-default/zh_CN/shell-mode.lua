@@ -10,5 +10,6 @@ return {
 	["[command timed out]"] = "[命令已超时]",
 	["[exit {code}]"] = "[退出码 {code}]",
 	["[full output ({lines} lines, {bytes} bytes): {path}]"] = "[完整输出（{lines} 行，{bytes} 字节）：{path}]",
+	["[full output ({lines} lines, {bytes} bytes, saved locally): {path}]"] = "[完整输出（{lines} 行，{bytes} 字节，保存在本机）：{path}]",
 	["[output truncated ({lines} lines, {bytes} bytes)]"] = "[输出已截断（{lines} 行，{bytes} 字节）]",
 }

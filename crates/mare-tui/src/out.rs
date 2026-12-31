@@ -68,13 +68,13 @@ fn exit() -> &'static Exit {
                     if !captured {
                         // while external output is captured, fd 1 is a pipe: write to the
                         // saved terminal fd instead (crate::capture)
-                        match crate::capture::tty_fd() {
+                        crate::capture::with_tty_fd(|tty_fd| match tty_fd {
                             Some(fd) => write_fd(fd, &b),
                             None => {
                                 write_frame(|chunk| stdout.write(chunk), &b);
                                 let _ = stdout.flush();
                             }
-                        }
+                        });
                     }
                     let e = EXIT.get().expect("writer started after init");
                     if e.pending.fetch_sub(1, Ordering::AcqRel) == 1 {

@@ -58,7 +58,7 @@
 | `/session [id]` | Show session info (/session id copies the id) |  |
 | `/show-reasoning [on\|off]` | Toggle showing full reasoning instead of “Thought for N s” |  |
 | `/side [question]` | Open or control an ephemeral side conversation (/side [&lt;question&gt; \| back \| close]) |  |
-| `/skill:plugin-authoring` | Write a local Lua plugin tool for mare, register it in an a… |  |
+| `/skill:plugin-authoring` | Write, load, and reload a local Lua plugin tool for mare us… |  |
 | `/skills` | Browse skills; Enter loads one |  |
 | `/status` | Show version, model, session and working directory |  |
 | `/statusline` | Choose the status bar's segments (saved) |  |

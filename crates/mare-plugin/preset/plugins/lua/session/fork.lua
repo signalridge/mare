@@ -257,6 +257,14 @@ return function(D)
 					entries[#entries + 1] = table.copy(e)
 				end
 			end
+			if
+				e.type == "custom"
+				and e.kind == "media/rejected-v1"
+				and type(e.data) == "table"
+				and (e.at_entry_id == nil or e.at_entry_id == false or on_path[e.at_entry_id])
+			then
+				entries[#entries + 1] = table.copy(e)
+			end
 		end
 		local now = lib.to_epoch_ms(mare.task.now())
 		for id, label in pairs(source.labels) do

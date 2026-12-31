@@ -210,7 +210,7 @@ async fn bundled_plugin_authoring_skill_drives_write_load_call_reload_and_rollba
                 and not first.is_error
                 and first.content:find("mare.plugins.add", 1, true) ~= nil
                 and first.content:find("ctx.tools:register", 1, true) ~= nil
-                and first.content:find("/reload", 1, true) ~= nil
+                and first.content:find('action = "reload"', 1, true) ~= nil
                 and first.content:find("previous working version", 1, true) ~= nil
             "#,
         )

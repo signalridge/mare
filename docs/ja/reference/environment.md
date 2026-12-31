@@ -95,7 +95,7 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 | `COLUMNS` | 簡易モード (`TERM=dumb`) での、幅のフォールバック。 |
 | `MARE_NERD_FONT`、`NERD_FONT` | `1` で Nerd Font のアイコンセットを選びます。 |
 | `LC_ALL`、`LC_CTYPE`、`LANG` | 最初に設定されているものが、ロケールが UTF-8 かどうかを決めます。 |
-| `LC_ALL`、`LC_MESSAGES`、`LANG` | `locale` オプションが `auto` のとき、最初に設定されているものがインターフェースの言語を決めます ([言語](../configure/ui.md#言語) を参照)。 |
+| `LC_ALL`、`LC_MESSAGES`、`LANG` | `locale` オプションが `auto` のとき、空でない最初のものがインターフェースの言語を決めます。3 つとも空の場合、Windows と macOS では OS の UI 言語を使います ([言語](../configure/ui.md#言語) を参照)。 |
 | `MARE_WIDTH_METHOD` | 文字幅の測定方法を強制します: `unicode` または `wcwidth`。 |
 | `MARE_NO_TERM_PROBE` | 設定すると、背景色と機能のプローブを含む起動時の問い合わせをすべてスキップします。 |
 | `MARE_NO_OSC11` | 設定すると、OSC 11 による背景色の問い合わせだけをスキップします。他の機能のプローブは実行されます。 |
