@@ -216,6 +216,108 @@ local function collect_unknown_models(models, extra_m)
 	return unknown
 end
 
+local function validate_oauth_url(url)
+	if type(url) ~= "string" or url == "" then
+		return false, "must be a non-empty URL string"
+	end
+	if url:find("[%c%s]") then
+		return false, "must not contain whitespace or control characters"
+	end
+	local scheme, rest = url:match("^([%a][%w+.-]*)://(.*)$")
+	if not scheme or not rest then
+		return false, "must use https:// (or http:// on loopback)"
+	end
+	scheme = scheme:lower()
+	local authority = rest:match("^([^/?#]*)") or ""
+	if authority == "" then
+		return false, "must include a host"
+	end
+	if authority:find("@", 1, true) then
+		return false, "must not contain userinfo"
+	end
+	if rest:find("#", 1, true) then
+		return false, "must not contain a URL fragment"
+	end
+	local host
+	if authority:sub(1, 1) == "[" then
+		local h, after = authority:match("^%[([^%]]+)%](.*)$")
+		if not h or (after ~= "" and not after:match("^:%d+$")) then
+			return false, "has an invalid host"
+		end
+		host = h
+	else
+		local h, port = authority:match("^([^:]+):?(.*)$")
+		if not h or (port ~= "" and not port:match("^%d+$")) then
+			return false, "has an invalid host"
+		end
+		host = h
+	end
+	host = host:lower()
+	if scheme == "https" or (scheme == "http" and (host == "127.0.0.1" or host == "localhost" or host == "::1")) then
+		return true
+	end
+	return false, "must use https:// (http:// is allowed only for loopback hosts)"
+end
+
+local OAUTH_ALLOWED_FIELDS = {
+	device_url = true,
+	token_url = true,
+	client_id = true,
+	scope = true,
+	params = true,
+	revoke_url = true,
+	label = true,
+}
+
+local function validate_oauth_config(oauth)
+	if oauth == false then
+		return true
+	end
+	if type(oauth) ~= "table" or is_array(oauth) then
+		return false, "oauth", "field `oauth` — expected a table or false"
+	end
+	for k in pairs(oauth) do
+		if type(k) ~= "string" or not OAUTH_ALLOWED_FIELDS[k] then
+			return false, "oauth", ("field `oauth.%s` — unknown field"):format(tostring(k))
+		end
+	end
+	for _, field in ipairs({ "device_url", "token_url", "client_id" }) do
+		if type(oauth[field]) ~= "string" or oauth[field] == "" then
+			return false, "oauth", ("field `oauth.%s` — must be a non-empty string"):format(field)
+		end
+	end
+	for _, field in ipairs({ "device_url", "token_url", "revoke_url" }) do
+		local url = oauth[field]
+		if url ~= nil then
+			local ok, why = validate_oauth_url(url)
+			if not ok then
+				return false, "oauth", ("field `oauth.%s` — %s"):format(field, why)
+			end
+		end
+	end
+	for _, field in ipairs({ "scope", "label" }) do
+		if oauth[field] ~= nil and (type(oauth[field]) ~= "string" or oauth[field] == "") then
+			return false, "oauth", ("field `oauth.%s` — must be a non-empty string"):format(field)
+		end
+	end
+	if oauth.params ~= nil then
+		if type(oauth.params) ~= "table" or is_array(oauth.params) then
+			return false, "oauth", "field `oauth.params` — must be a map of string keys to string values"
+		end
+		for k, v in pairs(oauth.params) do
+			if type(k) ~= "string" or k == "" then
+				return false,
+					"oauth",
+					("field `oauth.params` — key %q must be a non-empty string"):format(tostring(k))
+			end
+			if type(v) ~= "string" then
+				return false, "oauth", ("field `oauth.params.%s` — expected string, got %s"):format(k, type(v))
+			end
+		end
+	end
+	return true
+end
+
 local function prepare_static_entry(tbl, p_props, m_props, extra_p_checks, extra_m_checks, id_name, allow_mixed_hooks)
 	local out = {}
 	for k, v in pairs(tbl) do
@@ -264,6 +366,12 @@ local function prepare_static_entry(tbl, p_props, m_props, extra_p_checks, extra
 			elseif type(v) ~= "function" then
 				return nil, k, ("expected a function or table for field `login`, got %s"):format(type(v))
 			end
+		elseif not allow_mixed_hooks and k == "oauth" then
+			local ok_oauth, oauth_field, oauth_why = validate_oauth_config(v)
+			if not ok_oauth then
+				return nil, oauth_field, oauth_why
+			end
+			out.oauth = copy_array_if_empty(v, p_props[k])
 		elseif extra_p_checks and extra_p_checks[k] then
 			local ok, expected = check_extra_kind(v, extra_p_checks[k])
 			if not ok then
@@ -591,6 +699,11 @@ function M.provider_from_config(id, pc, opts, wire_spec)
 		tool_update = pick(pc.tool_update, opts.tool_update),
 		no_key = pick(pc.no_key, opts.no_key),
 		login_label = pc.login_label or opts.login_label,
+		oauth_key = opts.oauth_key,
+		oauth_label = opts.oauth_label,
+		auth_keys = opts.auth_keys,
+		auth_mode = opts.auth_mode,
+		revoke = opts.revoke,
 		models_dev = pick(pc.models_dev, opts.models_dev),
 		reasoning_toggle_off = pick(pc.reasoning_toggle_off, opts.reasoning_toggle_off),
 		key_prefixes = pc.key_prefixes or opts.key_prefixes,

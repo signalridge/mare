@@ -68,20 +68,35 @@ return function(M)
 			catalog_scope = catalog_scope,
 		}
 
+		if type(entry.oauth) == "table" then
+			require("mare_lib.internal.provider_oauth")(auth, llm, name, entry)
+		end
+
 		--- Completes the provider table `p` a wire's factory builds: fills in the fields auth owns
 		--- where `p` leaves them unset, and wraps `p.stream` to mark subscription responses when
-		--- `entry.plan` is true. Returns `p`.
+		--- `entry.plan` is true or the active credential is OAuth. Returns `p`.
 		function auth.provider(p)
-			for _, field in ipairs({ "login", "login_label" }) do
-				if p[field] == nil then
+			for _, field in ipairs({
+				"oauth_key",
+				"oauth_label",
+				"auth_keys",
+				"auth_mode",
+				"login",
+				"login_label",
+				"prepare",
+				"on_unauthorized",
+				"revoke",
+			}) do
+				if p[field] == nil and auth[field] ~= nil then
 					p[field] = auth[field]
 				end
 			end
-			if entry.plan == true and type(p.stream) == "function" then
+			if (entry.plan == true or type(entry.oauth) == "table") and type(p.stream) == "function" then
 				local base_stream = p.stream
 				p.stream = function(req, sink)
+					local is_sub = entry.plan == true or (auth.use_oauth and auth.use_oauth())
 					local msg = base_stream(req, sink)
-					if type(msg) == "table" then
+					if is_sub and type(msg) == "table" then
 						msg.subscription = true
 					end
 					return msg

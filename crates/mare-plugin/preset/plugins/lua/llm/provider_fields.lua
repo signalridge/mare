@@ -42,6 +42,29 @@ local LOGIN_SCHEMA = {
 	},
 }
 
+local OAUTH_SCHEMA = {
+	oneOf = {
+		{ type = "boolean", enum = { false } },
+		{
+			type = "object",
+			additionalProperties = false,
+			required = { "device_url", "token_url", "client_id" },
+			properties = {
+				device_url = NONEMPTY_STRING,
+				token_url = NONEMPTY_STRING,
+				client_id = NONEMPTY_STRING,
+				scope = NONEMPTY_STRING,
+				params = {
+					type = "object",
+					additionalProperties = STRING,
+				},
+				revoke_url = NONEMPTY_STRING,
+				label = NONEMPTY_STRING,
+			},
+		},
+	},
+}
+
 local ESTIMATE_HINTS_SCHEMA = {
 	type = "object",
 	additionalProperties = false,
@@ -148,6 +171,7 @@ local DATA_ONLY_STATIC_PROPS = {
 	login_hint = STRING,
 	list_models = BOOLEAN,
 	plan = BOOLEAN,
+	oauth = OAUTH_SCHEMA,
 	drop_fields = TABLE,
 	transport = STRING,
 }
@@ -231,6 +255,7 @@ return {
 	TABLE = TABLE,
 	ANY = ANY,
 	LOGIN_SCHEMA = LOGIN_SCHEMA,
+	OAUTH_SCHEMA = OAUTH_SCHEMA,
 	MODEL_PROPS = MODEL_PROPS,
 	PROVIDER_FUNC_FIELDS = PROVIDER_FUNC_FIELDS,
 	WIRE_STATIC_PROPS = WIRE_STATIC_PROPS,
