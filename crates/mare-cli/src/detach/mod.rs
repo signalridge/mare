@@ -71,25 +71,10 @@ fn bg_out_path(pid: u32) -> std::path::PathBuf {
     serve::bg_out_path_in(&mare_shared::paths::log_dir(), pid)
 }
 
-/// Quote `arg` for a POSIX shell when it is empty or contains anything outside plain safe
-/// characters.
 #[cfg(any(unix, test))]
-pub(super) fn shell_quote(arg: &str) -> String {
-    if !arg.is_empty()
-        && arg.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b':' | b'@' | b'-'))
-    {
-        return arg.to_string();
-    }
-    format!("'{}'", arg.replace('\'', "'\\''"))
-}
-
-/// The exact `mare bg attach …` command for `label`, safe to run in a POSIX shell. Adds `--` when
-/// `label` starts with `-` so clap does not treat it as an option.
-#[cfg(any(unix, test))]
-pub(super) fn attach_command(label: &str) -> String {
-    let quoted = shell_quote(label);
-    if label.starts_with('-') { format!("mare bg attach -- {quoted}") } else { format!("mare bg attach {quoted}") }
-}
+pub(super) use mare_shared::ui::attach_command;
+#[cfg(test)]
+pub(super) use mare_shared::ui::shell_quote;
 
 /// In a worker, take the terminal and wait for the relay that started it; `false` in every other
 /// process. Must run before any other thread exists.

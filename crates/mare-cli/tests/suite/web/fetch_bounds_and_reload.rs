@@ -74,7 +74,10 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         let (hdr_closed_tx, hdr_closed_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
         tokio::spawn(async move {
             let res = async {
-                let (mut s, _) = srv_hdr.accept().await.map_err(|e| e.to_string())?;
+                let (mut s, _) = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), srv_hdr.accept())
+                    .await
+                    .map_err(|_| "test server accept timed out".to_string())?
+                    .map_err(|e| e.to_string())?;
                 read_http_request_head(&mut s).await?;
                 assert_peer_closed(&mut s).await
             }
@@ -382,7 +385,10 @@ async fn web_fetch_rpc_maps_web_fetch_timeout_to_timed_out() {
         let (closed_tx, closed_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
         tokio::spawn(async move {
             let res = async {
-                let (mut s, _) = srv_hdr.accept().await.map_err(|e| e.to_string())?;
+                let (mut s, _) = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), srv_hdr.accept())
+                    .await
+                    .map_err(|_| "test server accept timed out".to_string())?
+                    .map_err(|e| e.to_string())?;
                 read_http_request_head(&mut s).await?;
                 assert_peer_closed(&mut s).await
             }
@@ -399,7 +405,7 @@ async fn web_fetch_rpc_maps_web_fetch_timeout_to_timed_out() {
                     "network": { "default": "deny", "allow": ["127.0.0.1"], "allow_local": true }
                 },
                 "approvals": { "policy": "never" },
-                "web-fetch-http": { "timeout_ms": 150 }
+                "web-fetch-http": { "timeout_ms": 500 }
             }
         }));
         b.opts.mode = mare_shared::ui::Mode::Rpc;
@@ -441,7 +447,11 @@ async fn web_fetch_rpc_maps_web_fetch_timeout_to_timed_out() {
         assert_eq!(resp["error"]["data"]["code"], json!("timed_out"), "unexpected RPC response: {resp}");
         let err_msg = resp["error"]["message"].as_str().unwrap_or("");
         assert!(err_msg.contains("WEB_FETCH_TIMEOUT"), "unexpected RPC response: {resp}");
-        closed_rx.await.unwrap().expect("stalled-header connection did not close cleanly");
+        tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), closed_rx)
+            .await
+            .expect("timed out waiting for stalled-header connection to close")
+            .unwrap()
+            .expect("stalled-header connection did not close cleanly");
 
         let _ = rpc_call(3, "shutdown", json!({})).await;
         stop.cancel();

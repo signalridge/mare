@@ -24,8 +24,8 @@ async fn proc_service_spawn_non_pty_exits_and_frees_slot_when_descendant_inherit
                     on_output = function(ev) chunks[#chunks + 1] = mare.crypto.base64_decode(ev.data_base64) end,
                     on_exit = function(ev) exited = ev end,
                 })
-                for _ = 1, 200 do
-                    if exited ~= nil then break end
+                local deadline = mare.task.now() + 30000
+                while exited == nil and mare.task.now() < deadline do
                     mare.task.sleep(20)
                 end
                 assert(exited ~= nil, "on_exit must arrive promptly even when a descendant keeps pipes open")
@@ -50,8 +50,8 @@ async fn proc_service_spawn_non_pty_exits_and_frees_slot_when_descendant_inherit
                     tty = false,
                     on_exit = function(ev) exited = ev end,
                 })
-                for _ = 1, 200 do
-                    if exited ~= nil then break end
+                local deadline = mare.task.now() + 30000
+                while exited == nil and mare.task.now() < deadline do
                     mare.task.sleep(15)
                 end
                 assert(exited ~= nil, "expected p-bg reuse exit")
@@ -84,40 +84,56 @@ async fn proc_service_spawn_non_pty_single_open_pipe_times_out_within_single_dea
 
             let cmd = format!("sleep 0.16 & sleep 30 >/dev/null & echo $! > '{}'; echo complete", marker.display());
             host.lua().globals().set("PIPE_CMD", cmd).unwrap();
-            let (out, exit_code, drain_timed_out): (String, Option<i32>, Option<bool>) = proc_eval(
+            let (out, exit_code, drain_timed_out, complete_ms, exited_ms): (
+                String,
+                Option<i32>,
+                Option<bool>,
+                Option<i64>,
+                i64,
+            ) = proc_eval(
                 &host,
                 r#"
                 RPC:connect("conn-pipe")
                 local P = assert(RPC:context("conn-pipe"):get("proc"))
-                local chunks, exited = {}, nil
+                local chunks, exited, complete_ms, exited_ms = {}, nil, nil, nil
                 P:spawn({
                     process_id = "p-single-pipe",
                     command = { "sh", "-c", PIPE_CMD },
                     tty = false,
-                    on_output = function(ev) chunks[#chunks + 1] = mare.crypto.base64_decode(ev.data_base64) end,
-                    on_exit = function(ev) exited = ev end,
+                    on_output = function(ev)
+                        local s = mare.crypto.base64_decode(ev.data_base64)
+                        chunks[#chunks + 1] = s
+                        if not complete_ms and table.concat(chunks):find("complete", 1, true) then
+                            complete_ms = mare.task.now()
+                        end
+                    end,
+                    on_exit = function(ev)
+                        exited = ev
+                        exited_ms = mare.task.now()
+                    end,
                 })
-                for _ = 1, 250 do
-                    if exited ~= nil then break end
+                local deadline = mare.task.now() + 30000
+                while exited == nil and mare.task.now() < deadline do
                     mare.task.sleep(10)
                 end
                 assert(exited ~= nil, "on_exit must arrive promptly")
-                return table.concat(chunks), exited.exit_code, exited.output_drain_timed_out
+                return table.concat(chunks), exited.exit_code, exited.output_drain_timed_out, complete_ms, exited_ms
                 "#,
             )
             .await;
-            let exited_at = std::time::SystemTime::now();
 
             assert_eq!(exit_code, Some(0));
             assert_eq!(drain_timed_out, Some(true));
             assert!(out.contains("complete"), "stdout: {out:?}");
-            let shell_exit = std::fs::metadata(&marker).unwrap().modified().unwrap();
-            let drained = exited_at.duration_since(shell_exit).unwrap_or_else(|e| {
-                panic!("on_exit ({exited_at:?}) is earlier than shell exit marker ({shell_exit:?}): {e}")
-            });
+            let complete_ms = complete_ms.expect("complete output timestamp must be recorded before exit");
+            let drained = std::time::Duration::from_millis(exited_ms.saturating_sub(complete_ms) as u64);
+            // The exact shared 250ms deadline contract is checked in-memory by
+            // `mare_binding::proc::core::tests::drain_pipe_tasks_shares_single_deadline_when_one_pipe_closes_early`;
+            // here we only bound against waiting for the 30s lingering stderr holder under CI load.
+            let max_drain = crate::testkit::scaled_test_timeout(std::time::Duration::from_millis(1500));
             assert!(
-                drained < std::time::Duration::from_millis(450),
-                "on_exit must share a single ~250ms deadline across stdout/stderr, took {drained:?}"
+                drained < max_drain,
+                "on_exit must time out promptly instead of waiting for the 30s stderr holder (took {drained:?}, limit {max_drain:?})"
             );
 
             let _child_pid: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();

@@ -54,7 +54,6 @@ return function(D)
 		end
 		return running
 	end
-	local sync_exit_guard = require("jobs.exit_guard")(D, running_jobs).sync
 
 	local function public_job(job)
 		return {
@@ -77,7 +76,6 @@ return function(D)
 	end
 
 	local function changed(job)
-		sync_exit_guard()
 		-- Local listeners retain the process handle; the public event carries the typed public job shape.
 		ctx.bus:emit("jobs/internal-changed", { job = job })
 		ctx.bus:emit("jobs/changed", { job = public_job(job) })
@@ -146,7 +144,6 @@ return function(D)
 			job.status = "failed"
 		end
 		if not belongs_to_current(job) then
-			sync_exit_guard()
 			return
 		end
 		record({ event = "end", job_id = job.job_id, status = job.status, exit_code = job.exit_code })
@@ -623,7 +620,6 @@ return function(D)
 					end
 				end
 			end
-			sync_exit_guard()
 		end
 	end
 
@@ -662,7 +658,6 @@ return function(D)
 		if D.notify and D.notify.reset then
 			D.notify.reset()
 		end
-		sync_exit_guard()
 	end
 
 	-- Terminate and isolate jobs belonging to the outgoing session before a switch publishes,
@@ -680,7 +675,6 @@ return function(D)
 
 	-- resumed sessions: jobs that were running when the previous process ended are gone
 	ctx:on("session/loaded", function()
-		sync_exit_guard()
 		if not (D.svc.session and D.svc.session.list_records) then
 			return
 		end

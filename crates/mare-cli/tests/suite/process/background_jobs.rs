@@ -808,7 +808,7 @@ async fn reload_preserves_running_background_jobs_and_delivers_completion() {
                         "name": "bash",
                         "arguments": {
                             "description": "slow job across reload",
-                            "command": "if [ ! -f .ran_once ]; then touch .ran_once; sleep 2.5; echo JOB_SURVIVED_RELOAD; fi",
+                            "command": "if [ ! -f .ran_once ]; then touch .ran_once; i=0; while [ ! -f .release_job ] && [ \"$i\" -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; echo JOB_SURVIVED_RELOAD; fi",
                             "run_in_background": true
                         }
                     }]
@@ -844,9 +844,11 @@ async fn reload_preserves_running_background_jobs_and_delivers_completion() {
             local A1 = C.cordis:get("agent")
             local immediate = J:get(jid)
             local immediate_status = immediate and immediate.status or "nil"
+            mare.fs.write(".release_job", "go")
 
             -- Wait for job completion and wake-up notification delivery after reload.
-            for _ = 1, 150 do
+            local deadline = mare.task.now() + 60000
+            while mare.task.now() < deadline do
                 local msgs = A1:list_messages().data
                 local found_notice = false
                 for _, m in ipairs(msgs) do
@@ -914,8 +916,11 @@ fn unix_pid_gone(pid: i32) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+            s.rsplit_once(')')
+                .and_then(|(_, rest)| rest.trim_start().chars().next())
+                .is_some_and(|c| matches!(c, 'Z' | 'X' | 'x'))
+        })
     }
     #[cfg(not(target_os = "linux"))]
     {

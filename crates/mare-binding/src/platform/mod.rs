@@ -49,7 +49,7 @@ pub(crate) use process::signal_tree_verified;
 pub(crate) use process::spawn_std;
 pub use process::{adopt_std, exit, isolate_std, signal_tree, spawn, tree_alive};
 #[cfg(target_os = "linux")]
-pub(crate) use session_tree::alive as session_alive;
+pub(crate) use session_tree::{alive as session_alive, is_dead_proc_state};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use term::open_pty;
 #[cfg(windows)]
