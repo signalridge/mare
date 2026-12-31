@@ -2842,29 +2842,6 @@ fn issue446_empty_session_btw_and_compact_side_pty() {
 }
 
 #[cfg(unix)]
-fn wait_json_matching(
-    p: &PtySession,
-    path: &std::path::Path,
-    what: &str,
-    pred: impl Fn(&serde_json::Value) -> bool,
-) -> serde_json::Value {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    let mut last = None;
-    while std::time::Instant::now() < end {
-        if let Ok(raw) = std::fs::read_to_string(path)
-            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
-        {
-            if pred(&val) {
-                return val;
-            }
-            last = Some(val);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20)); // sleep-ok: poll JSON report convergence
-    }
-    panic!("timed out waiting for {what} in {}; last={last:?}\nscreen:\n{}", path.display(), p.screen());
-}
-
-#[cfg(unix)]
 fn spawn_xtversion_responder(
     reply: &'static [u8],
 ) -> (std::sync::Arc<std::sync::atomic::AtomicBool>, impl FnMut(&[u8]) -> Option<Vec<u8>> + Send + 'static) {
@@ -2917,18 +2894,26 @@ fn issue620_pty_term_program_vscode_overrides_inherited_markers() {
 #[test]
 fn issue620_pty_libvterm_probe_and_ui_caps_override() {
     let (answered, responder) = spawn_xtversion_responder(b"\x1bP>|libvterm 0.3.3\x1b\\\x1b[3;1R\x1b[?62;22c");
+    let caps_dir = tempfile::tempdir().unwrap();
+    let caps_dir_lit = serde_json::to_string(&caps_dir.path().to_string_lossy().into_owned()).unwrap();
+    let init_tail = format!(
+        "mare.on('ui/caps', function(c)\n\
+           if c.xtversion == 'libvterm 0.3.3' and c.images == 'none' then\n\
+             c._saw_auto_none = true\n\
+             c.images = 'iterm2'\n\
+           end\n\
+           return c\n\
+         end)\n\
+         local caps_seq = 0\n\
+         mare.on('ui/caps-changed', function(ev)\n\
+           caps_seq = caps_seq + 1\n\
+           mare.fs.write({caps_dir_lit} .. '/caps-' .. caps_seq .. '.json', mare.json.encode(ev or {{}}), {{ atomic = true }})\n\
+         end)\n"
+    );
     let cmd = MareCmd::new()
         .arg("--no-session")
         .faux(json!([]))
-        .init_tail(
-            "mare.on('ui/caps', function(c)\n\
-               if c.xtversion == 'libvterm 0.3.3' and c.images == 'none' then\n\
-                 c._saw_auto_none = true\n\
-                 c.images = 'iterm2'\n\
-               end\n\
-               return c\n\
-             end)\n",
-        )
+        .init_tail(&init_tail)
         .env("TERM", "xterm-256color")
         .env("KITTY_WINDOW_ID", "1")
         .env_remove("TERM_PROGRAM")
@@ -2937,11 +2922,38 @@ fn issue620_pty_libvterm_probe_and_ui_caps_override() {
         .env_remove("STY")
         .env_remove("ZELLIJ")
         .respond(responder);
-    let (cmd, changed_report) = cmd.report("ui/caps-changed");
     let mut p = cmd.pty(100, 24);
-    let caps = wait_json_matching(&p, &changed_report, "ui/caps waterfall override", |val| {
-        val.get("_saw_auto_none") == Some(&json!(true)) && val.get("images") == Some(&json!("iterm2"))
-    });
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(WAIT_SECS);
+    let caps = loop {
+        let mut seen = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(caps_dir.path()) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("json")
+                    && let Ok(raw) = std::fs::read_to_string(&path)
+                    && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+                {
+                    if val.get("_saw_auto_none") == Some(&json!(true)) && val.get("images") == Some(&json!("iterm2")) {
+                        seen.push((path, val));
+                        break;
+                    }
+                    seen.push((path, val));
+                }
+            }
+        }
+        if let Some((_, matched)) = seen.iter().find(|(_, val)| {
+            val.get("_saw_auto_none") == Some(&json!(true)) && val.get("images") == Some(&json!("iterm2"))
+        }) {
+            break matched.clone();
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "timed out waiting for ui/caps waterfall override in {}; seen={seen:?}\nscreen:\n{}",
+            caps_dir.path().display(),
+            p.screen()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20)); // sleep-ok: poll JSON report files
+    };
     assert!(answered.load(std::sync::atomic::Ordering::Relaxed), "probe must have been answered");
     assert_eq!(caps["xtversion"], "libvterm 0.3.3", "parsed xtversion must be recorded: {caps}");
     assert_eq!(caps["_saw_auto_none"], true, "auto-detection must resolve none before ui/caps override: {caps}");
