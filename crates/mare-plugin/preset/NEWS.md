@@ -22,6 +22,7 @@ version, `## <version>`.
 - `mare --bg [PROMPT]` starts such a session in the background (Linux and macOS): it prints the session's name and the command that attaches to it, and returns.
 - Automatic compaction no longer has to stop the turn for its summary: close to the threshold mare writes it in the background, holds it, and swaps it in when compaction is due. `/usage` counts these requests. `mare.plugin("compact", { background = false })` turns it off.
 - `/language` lists the installed interface languages, previews the one under the cursor and saves the choice; `/language ja` sets one directly. Plugins can add languages through the `locale` service.
+- On Windows and macOS, mare starts in the language of the system when none of `LC_ALL`, `LC_MESSAGES` and `LANG` is set.
 - `\(…\)` and `\[…\]` are drawn as math, like `$…$` and `$$…$$`, and a `$$` inside a sentence stays as written.
 - ACP: when a login would fix a prompt or the opening of a session, editors get the authentication-required error (`-32000`) instead of an internal error.
 - `/report` writes a file for a bug report with the version, the terminal, the settings and the end of the log. Secrets are removed, and the conversation is left out; `/report session` adds the last messages.
