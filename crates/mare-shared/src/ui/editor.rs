@@ -18,3 +18,36 @@ pub fn suggestion_arg(opts: &mlua::Table) -> mlua::Result<Option<Option<String>>
         _ => Some(None),
     })
 }
+
+/// Snapshot of the main editor state exposed synchronously to Lua (`mare.ui.get_editor` /
+/// `mare.ui.editor_state` / `editor/changed`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditorStateSnapshot {
+    pub text: String,
+    pub cursor: (usize, usize),
+    pub selection: Option<((usize, usize), (usize, usize))>,
+    pub anchor: Option<(usize, usize)>,
+    pub head: Option<(usize, usize)>,
+    pub selected_text: Option<String>,
+    pub empty: bool,
+    pub revision: u64,
+    pub images: Vec<serde_json::Value>,
+    pub image_markers: Vec<serde_json::Value>,
+}
+
+/// Synchronous mutation requested by `mare.ui` editor manipulation APIs.
+#[derive(Clone, Debug)]
+pub enum EditorSyncOp {
+    SetText(String),
+    SetCursor { row: usize, col: usize },
+    SetSelection { anchor: Option<(usize, usize)>, head: Option<(usize, usize)> },
+    Insert(String),
+    Replace { start: Option<(usize, usize)>, end: Option<(usize, usize)>, text: String },
+}
+
+/// Bridge allowing `mare-binding` to read/mutate the live TUI `Editor` synchronously when attached.
+pub trait EditorBridge: Send + Sync {
+    fn snapshot(&self) -> EditorStateSnapshot;
+    fn apply(&self, op: EditorSyncOp) -> Result<EditorStateSnapshot, String>;
+    fn take_changed(&self) -> bool;
+}

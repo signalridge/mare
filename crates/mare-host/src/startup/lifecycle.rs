@@ -627,6 +627,7 @@ impl Host {
             ui_ready_emitted: std::cell::Cell::new(false),
         });
         let _ = host_slot.set(Arc::downgrade(&host));
+        (opts.mode == Mode::Tui).then(|| crate::install_tui_mirror(&host));
         if let Some(reason) = host.blocked_reason() {
             tracing::warn!("{reason}");
             host.kernel.add_problem(reason);
@@ -1067,10 +1068,9 @@ mod tests {
         let lua = mare_plugin::new_lua().unwrap();
         let read = |l: &mlua::Lua| -> i32 { l.load(r#"return collectgarbage("param", "minormajor")"#).eval().unwrap() };
         assert_eq!(read(&lua), DEFAULT_GC_MINOR_TO_MAJOR);
-        {
-            let _guard = StartupGcGuard::enter(&lua);
-            assert_eq!(read(&lua), STARTUP_GC_MINOR_TO_MAJOR);
-        }
+        let _guard = StartupGcGuard::enter(&lua);
+        assert_eq!(read(&lua), STARTUP_GC_MINOR_TO_MAJOR);
+        drop(_guard);
         assert_eq!(read(&lua), DEFAULT_GC_MINOR_TO_MAJOR);
     }
 }

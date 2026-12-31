@@ -92,16 +92,22 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
     })?;
     // print(node): write directly into scrollback (above the active area)
     let s = sh!();
-    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "print", move |_, v: Value| {
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "print", move |lua, v: Value| {
+        let mirror_v = s.has_shell_mirror().then(|| v.clone());
         let theme = s.theme.read().unwrap().clone();
         let node = node_from(&theme, v)?;
-        if !s.send(UiCmd::Print { node: node.clone() }) {
+        let sent = s.send(UiCmd::Print { node: node.clone() });
+        if !sent {
             // headless: plain text to stderr
             let _ = &theme;
             let lines = s.render(&node, 100);
             for l in lines {
                 eprintln!("{}", l.plain());
             }
+        } else if let Some(mv) = mirror_v {
+            let wire = crate::ui_wire::encode_node_or_string_json(lua, mv).ok().flatten();
+            let text = s.render(&node, 80).into_iter().map(|l| l.plain()).collect::<Vec<_>>().join("\n");
+            s.emit_shell_mirror(mare_shared::ui::ShellMirrorEvent::Print { text, node: wire });
         }
         Ok(())
     })?;
@@ -112,17 +118,28 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         ui,
         "ui",
         "set_widget",
-        move |_, (id, slot, v, order): (String, Option<String>, Value, Option<i64>)| {
+        move |lua, (id, slot, v, order): (String, Option<String>, Value, Option<i64>)| {
             let slot = match slot.as_deref() {
                 Some(name) => mare_shared::layout::validate_widget_slot(name).map_err(mlua::Error::RuntimeError)?,
                 None => "above-editor",
             };
+            let mirror_v = s.has_shell_mirror().then(|| v.clone());
             let theme = s.theme.read().unwrap().clone();
             let node = match v {
                 Value::Nil => None,
                 v => Some(node_from(&theme, v)?),
             };
-            s.send(UiCmd::Widget { id, slot: slot.into(), order: order.unwrap_or(0), node });
+            let order_val = order.unwrap_or(0);
+            s.send(UiCmd::Widget { id: id.clone(), slot: slot.into(), order: order_val, node });
+            if let Some(mv) = mirror_v {
+                let wire = crate::ui_wire::encode_node_or_string_json(lua, mv).ok().flatten();
+                s.emit_shell_mirror(mare_shared::ui::ShellMirrorEvent::Widget {
+                    id,
+                    slot: slot.into(),
+                    order: order_val,
+                    node: wire,
+                });
+            }
             Ok(())
         },
     )?;
@@ -133,23 +150,30 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         ui,
         "ui",
         "set_status",
-        move |_, (id, align, v, order, keep): (String, Option<String>, Value, Option<i64>, Option<bool>)| {
+        move |lua, (id, align, v, order, keep): (String, Option<String>, Value, Option<i64>, Option<bool>)| {
             let align = match align.as_deref() {
                 Some(name) => mare_shared::layout::validate_status_align(name).map_err(mlua::Error::RuntimeError)?,
                 None => "left",
             };
+            let mirror_v = s.has_shell_mirror().then(|| v.clone());
             let theme = s.theme.read().unwrap().clone();
             let node = match v {
                 Value::Nil => None,
                 v => Some(node_from(&theme, v)?),
             };
-            s.send(UiCmd::Status {
-                id,
-                align: align.into(),
-                order: order.unwrap_or(0),
-                node,
-                keep: keep.unwrap_or(false),
-            });
+            let order_val = order.unwrap_or(0);
+            let keep_val = keep.unwrap_or(false);
+            s.send(UiCmd::Status { id: id.clone(), align: align.into(), order: order_val, node, keep: keep_val });
+            if let Some(mv) = mirror_v {
+                let wire = crate::ui_wire::encode_node_or_string_json(lua, mv).ok().flatten();
+                s.emit_shell_mirror(mare_shared::ui::ShellMirrorEvent::Status {
+                    id,
+                    align: align.into(),
+                    order: order_val,
+                    keep: keep_val,
+                    node: wire,
+                });
+            }
             Ok(())
         },
     )?;
@@ -194,7 +218,10 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         "working",
         move |_, (label, detail, opts): (Option<String>, Option<String>, Option<Table>)| {
             let background = opts.and_then(|o| o.get::<Option<bool>>("background").ok().flatten()).unwrap_or(false);
-            s.send(UiCmd::Working { label, detail, background });
+            s.send(UiCmd::Working { label: label.clone(), detail: detail.clone(), background });
+            if s.has_shell_mirror() {
+                s.emit_shell_mirror(mare_shared::ui::ShellMirrorEvent::Working { label, detail, background });
+            }
             Ok(())
         },
     )?;
@@ -276,8 +303,10 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 },
                 _ => None,
             };
-            if !s.send(UiCmd::Notify { text: text.clone(), level: level.clone(), id }) {
+            if !s.send(UiCmd::Notify { text: text.clone(), level: level.clone(), id: id.clone() }) {
                 eprintln!("[{level}] {text}");
+            } else if s.has_shell_mirror() {
+                s.emit_shell_mirror(mare_shared::ui::ShellMirrorEvent::Notify { text, level, id });
             }
             Ok(())
         },
@@ -289,10 +318,20 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         ui,
         "ui",
         "overlay",
-        move |_, (title, v, opts): (String, Value, Option<Table>)| {
+        move |lua, (title, v, opts): (String, Value, Option<Table>)| {
             let OverlayOpts { context, cursor } = parse_overlay_opts(&s.keymap.read().unwrap(), opts)?;
+            let mirror_v = s.has_shell_mirror().then(|| v.clone());
             let theme = s.theme.read().unwrap().clone();
-            s.send(UiCmd::Overlay { title, node: node_from(&theme, v)?, context, cursor });
+            s.send(UiCmd::Overlay {
+                title: title.clone(),
+                node: node_from(&theme, v)?,
+                context: context.clone(),
+                cursor,
+            });
+            if let Some(mv) = mirror_v {
+                let wire = crate::ui_wire::encode_node_or_string_json(lua, mv).ok().flatten();
+                s.emit_shell_mirror(mare_shared::ui::ShellMirrorEvent::Overlay { title, node: wire, context });
+            }
             Ok(())
         },
     )?;
@@ -443,6 +482,43 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             return Ok((false, Some("not attached")));
         }
         Ok((true, None))
+    })?;
+    // web(action?) -> { running, viewers, url?, message?, error? }: control the TUI web viewer
+    let s = sh!();
+    mare_shared::lua::reg::set_async_fn(lua, ui, "ui", "web", move |lua, action: Option<String>| {
+        let s = s.clone();
+        async move {
+            let act = match action.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+                None | Some("status") => mare_shared::ui::WebControlAction::Status,
+                Some("on") => mare_shared::ui::WebControlAction::On,
+                Some("off") => mare_shared::ui::WebControlAction::Off,
+                Some(other) => {
+                    return Err(mlua::Error::runtime(format!(
+                        "mare.ui.web: expected \"on\", \"off\", or \"status\", got \"{other}\""
+                    )));
+                }
+            };
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            let sent = s.send(UiCmd::WebControl { action: act, reply });
+            let r = if sent {
+                answer.await.unwrap_or_else(|_| mare_shared::ui::WebControlReply::no_tui())
+            } else {
+                mare_shared::ui::WebControlReply::no_tui()
+            };
+            let t = lua.create_table()?;
+            t.set("running", r.running)?;
+            t.set("viewers", r.viewers)?;
+            if let Some(url) = r.url {
+                t.set("url", url)?;
+            }
+            if let Some(msg) = r.message {
+                t.set("message", msg)?;
+            }
+            if let Some(err) = r.error {
+                t.set("error", err)?;
+            }
+            Ok(t)
+        }
     })?;
     // render(node, width) -> plain text lines (handy for headless/export)
     let s = sh!();
