@@ -120,7 +120,8 @@ Inside a session:
 | `read`, `ls` | Run on the target through `Target.fs`. |
 | `bash` (foreground only) | Runs on the target through `Target.proc.run` without a remote sandbox. `run_in_background`, `stdin`, `tty`, timeout-to-background, and the persistent shell are refused with `ENV_UNSUPPORTED`. |
 | `!cmd` / `!!cmd` | Run on the target through `Target.proc.run`, without approval (because you typed them). |
-| Local-machine tools (`write`, `edit`, `apply_patch`, `job_*`, `powershell`, tools with `access`/`command_tool` or `target = "local"`) | Hidden from the model's tool list. Forced calls fail with `ENV_UNSUPPORTED` without touching this machine. |
+| `write`, `edit`, `apply_patch` | Run on the target without a remote sandbox. Files are read before they are changed, and a write replaces the file in one step on the target. `/rewind` restores remote files while the session is bound to the same environment; a file that cannot be restored is reported and nothing local is touched. |
+| Local-machine tools (`job_*`, `powershell`, tools with `access`/`command_tool` or `target = "local"`) | Hidden from the model's tool list. Forced calls fail with `ENV_UNSUPPORTED` without touching this machine. |
 | Web, MCP, hooks | Stay on your machine. |
 | `@path` attachments | Resolved and read on the target through `Target.fs` (files, directories, and `:line` / `:start-end` ranges). Paths that exist only on this machine are reported as not found on the target and never attached locally. Images and other binary files are skipped with a note pointing at `read`. Pasted images are unaffected. Attached blocks and skip notes carry the `<env>:<path>` label. |
 | `@` completion | Disabled while bound remote (shows a one-time notice). Restored after `/env local`. |
@@ -172,7 +173,6 @@ Note that a `path` rule with `decision = "allow"` does not let a remote tool cal
 
 The following are not available yet:
 
-- Remote file editing (`write`, `edit`, `apply_patch`) and remote `/rewind` snapshots.
 - Remote background jobs (`run_in_background`, `stdin`, timeout-to-background, `job_*`), remote PTY, and persistent remote shell sessions.
 - Remote OS sandbox enforcement (remote calls currently run unconfined and ask under `auto`).
 - Remote `@` completion.
