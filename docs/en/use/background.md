@@ -39,6 +39,14 @@ Every detachable session has a name: `peer.name` if set, otherwise `<directory>-
 
 `mare bg attach [TARGET]` shows the session in the current terminal, with its transcript and whatever it is waiting for. `TARGET` may be the session's pid, name, session id or a unique session id prefix. When `TARGET` is omitted, it attaches to the only detached session in the current directory, or prints the session list and exits with `2`.
 
+From a shell, `mare -c` and `mare -r <id|prefix|name>` also attach before `init.lua` loads (so nothing new runs even in an untrusted folder):
+
+- `mare -c` attaches when there is exactly one detached worker in the current directory (or `-C <dir>`) and it holds the latest saved TUI session there (or no saved session exists in the index yet). If several detached workers are in the directory, mare names them and does not attach.
+- `mare -r <id|prefix|name>` attaches when it matches a single live worker by session id, name or unique session id prefix (taking over if another terminal is attached).
+- Auto-attach is skipped when stdin/stdout is not a terminal, with `TERM=dumb`, `-p`/`--json`/`--mode`/`--rpc`/`--bg`/`--fork-session`/`-c --all`, `-r -N`, a file path, a prompt argument, or options a running session cannot take over (`--model`, `--set` other than `detachable`, `--effort`, `--agent`, `--tools`, `--exclude-tools`, `--add-dir`, `--append-system-prompt`, `--session-id`, `--name`, `--max-turns`, `--permission`, `--approval-policy`, `--yolo`, `--strict-config`, `--trust`, `--no-trust`, `--approve-mcps`, `--clean`, `--no-alt-screen`, `--startuptime`, `--profile-startup`, or `-C` pointing at another directory with `-r`). When a matching worker exists, mare says which options or prompt were not applied and continues with normal startup.
+
+Inside a TUI, `/resume` marks sessions held by a detachable worker as `background`. Choosing one shows the normal read-only/fork lock prompt with the exact `mare bg attach` command to run from a shell (nested attach is not offered). The peer registry (`mare.peers.list()`) includes `session_id` and `detachable = { attached = bool }` for these workers; the attach socket path is never published there.
+
 A new attach takes over from an already attached terminal: the previous relay restores its terminal, prints `Detached: attached from another terminal` with the reattach command, and exits `0`. A session still refuses to be attached inside itself.
 
 ## Listing and stopping sessions

@@ -39,6 +39,14 @@ Detached. Reattach: mare bg attach myproject-a1b2
 
 `mare bg attach [TARGET]` は、セッションを現在の端末に表示します。会話の記録も、応答を待っている内容もそのまま表示されます。`TARGET` には PID、名前、セッション ID、または一意なセッション ID の接頭辞を指定できます。`TARGET` を省略すると、カレントディレクトリにデタッチ済みのセッションが 1 つだけある場合はそれに接続し、そうでなければ一覧を表示して `2` で終了します。
 
+シェルからの `mare -c` と `mare -r <id|prefix|name>` も、`init.lua` を読み込む前に自動接続します（信頼されていないディレクトリでも新しいコードは実行されません）。
+
+- カレントディレクトリ（または `-C <dir>`）にデタッチ済みのワーカーが 1 つだけあり、かつそのディレクトリの最新 TUI セッションを保持している場合（またはインデックスに保存済みセッションがまだない場合）、`mare -c` はそのワーカーに接続します。複数のデタッチ済みワーカーがある場合は、それらの名前と PID を表示して自動接続しません。
+- `mare -r <id|prefix|name>` がセッション ID、名前、または一意な接頭辞で実行中のワーカー 1 つに一致する場合は、そのワーカーに接続します（別の端末が接続中なら引き継ぎます）。
+- stdin/stdout が端末でない場合、`TERM=dumb`、`-p`/`--json`/`--mode`/`--rpc`/`--bg`/`--fork-session`/`-c --all`、`-r -N`、ファイルパス、プロンプト引数、または実行中セッションに適用できないオプション（`--model`、`detachable` 以外の `--set`、`--effort`、`--agent`、`--tools`、`--exclude-tools`、`--add-dir`、`--append-system-prompt`、`--session-id`、`--name`、`--max-turns`、`--permission`、`--approval-policy`、`--yolo`、`--strict-config`、`--trust`、`--no-trust`、`--approve-mcps`、`--clean`、`--no-alt-screen`、`--startuptime`、`--profile-startup`、`-r` 時に別ディレクトリを指す `-C`）がある場合は自動接続しません。一致するワーカーがある場合は、適用されなかったオプションやプロンプトを明示して通常起動を続けます。
+
+TUI 内では、`/resume` がデタッチ可能なワーカーに保持されているセッションへ `バックグラウンド` の印を付けます。選ぶと通常の読み取り専用 / フォークのロックプロンプトに、シェルでそのまま実行できる `mare bg attach` コマンドが表示されます（入れ子の接続は提供しません）。peer レジストリ（`mare.peers.list()`）はこれらのワーカーに対して `session_id` と `detachable = { attached = bool }` を持ちますが、attach ソケットのパスは一切公開しません。
+
 新しい接続は既存の端末から引き継ぎます。前のリレーは端末を元に戻し、`Detached: attached from another terminal` と再接続コマンドを表示して `0` で終了します。セッションの中からそのセッション自身に接続することは引き続きできません。
 
 ## セッションの一覧と停止
