@@ -166,6 +166,8 @@ mare **绝不会**回退到本机执行远程调用：
 
 在远程审批中选择“允许并记住”保存的规则会记录 `env = "<id>"`。
 
+注意：由于远程调用目前无沙箱运行，带有 `decision = "allow"` 的 `path` 规则即使指定了 `env = "<id>"`，也不会让远程工具调用免询问放行（例如 `{ "path": "~/proj/**", "env": "dev-box", "decision": "allow" }` 仍会请求确认）；而带有 `env = "<id>"` 的 `tool` 规则或 `argv` 规则可以（例如 `{ "tool": "read", "env": "dev-box", "decision": "allow" }` 或 `{ "argv": ["git", "status"], "env": "dev-box", "decision": "allow" }`）。
+
 ## 当前限制
 
 以下能力暂不可用：

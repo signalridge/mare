@@ -166,6 +166,8 @@ Permission rules in `plugins.permissions.rules` and saved rules support an optio
 
 Rules saved with "Allow and remember" from a remote approval record `env = "<id>"`.
 
+Note that a `path` rule with `decision = "allow"` does not let a remote tool call run without asking, even when it sets `env = "<id>"`, because remote calls currently run without a sandbox (for example `{ "path": "~/proj/**", "env": "dev-box", "decision": "allow" }` still asks); a `tool` rule or an `argv` rule with `env = "<id>"` does (for example `{ "tool": "read", "env": "dev-box", "decision": "allow" }` or `{ "argv": ["git", "status"], "env": "dev-box", "decision": "allow" }`).
+
 ## Current limitations
 
 The following are not available yet:

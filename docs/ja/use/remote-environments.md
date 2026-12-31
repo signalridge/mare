@@ -166,6 +166,8 @@ mare はリモート呼び出しをローカルにフォールバックさせる
 
 リモート呼び出しの承認で「許可して記憶」を選ぶと、`env = "<id>"` 付きでルールが保存されます。
 
+なお、現在のリモート呼び出しはサンドボックスなしで実行されるため、`decision = "allow"` の `path` ルールは `env = "<id>"` を指定しても確認なしで実行させません（例：`{ "path": "~/proj/**", "env": "dev-box", "decision": "allow" }` は引き続き確認を求めます）。一方、`env = "<id>"` 付きの `tool` ルールや `argv` ルールは確認なしで実行できます（例：`{ "tool": "read", "env": "dev-box", "decision": "allow" }`、`{ "argv": ["git", "status"], "env": "dev-box", "decision": "allow" }`）。
+
 ## 現在の制限
 
 以下はまだ利用できません。
