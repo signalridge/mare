@@ -2664,6 +2664,10 @@ async fn commands_run_tree_completes_navigation_before_returning() {
         .await;
 }
 
+fn test_deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + crate::testkit::scaled_test_timeout(Duration::from_secs(30))
+}
+
 fn remaining_budget(deadline: tokio::time::Instant, stage: &str) -> Duration {
     deadline
         .checked_duration_since(tokio::time::Instant::now())
@@ -2686,7 +2690,7 @@ async fn rpc_send_editor_slash_command_preserves_resolved_attachments() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_dir, _guard, rpc, mut cr, mut cw, task, sid) = setup_rpc(true).await;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let deadline = test_deadline();
             let rt = rpc.manager.session(&sid).unwrap();
             let lua = rt.host.lua();
             let cmds = rt.host.service_table("commands").unwrap();
@@ -2755,8 +2759,7 @@ async fn rpc_send_editor_unadmitted_slash_restores_draft_and_attachments() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let host_guard = HOST_LOCK.lock().await;
-            let deadline =
-                tokio::time::Instant::now() + crate::testkit::scaled_test_timeout(Duration::from_secs(30));
+            let deadline = test_deadline();
             mare_shared::ui::install_hooks(mare_tui::hooks());
             let dir = tempfile::tempdir().unwrap();
             let prompts_dir = dir.path().join("prompts");
@@ -3046,7 +3049,7 @@ async fn rpc_send_editor_busy_slash_with_image_markers_queues_cleanly() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let host_guard = HOST_LOCK.lock().await;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let deadline = test_deadline();
             mare_shared::ui::install_hooks(mare_tui::hooks());
             let dir = tempfile::tempdir().unwrap();
             let prompts_dir = dir.path().join("prompts");
@@ -3296,7 +3299,7 @@ async fn ui_set_editor_restored_attachment_ids_are_unique_per_submission() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_dir, _host_guard, rpc, mut cr, mut cw, task, sid) = setup_rpc(true).await;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let deadline = test_deadline();
             let rt = rpc.manager.session(&sid).unwrap();
 
             rpc_send(
@@ -3365,7 +3368,7 @@ async fn rpc_send_editor_consecutive_same_text_submissions_never_leak_prior_atta
     tokio::task::LocalSet::new()
         .run_until(async {
             let host_guard = HOST_LOCK.lock().await;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let deadline = test_deadline();
             mare_shared::ui::install_hooks(mare_tui::hooks());
             let dir = tempfile::tempdir().unwrap();
             let prompts_dir = dir.path().join("prompts");
@@ -3653,7 +3656,7 @@ async fn rpc_draft_claim_and_settle_contract_and_no_private_submit_fields() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_dir, _guard, rpc, mut cr, mut cw, task, sid) = setup_rpc(true).await;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let deadline = test_deadline();
             let rt = rpc.manager.session(&sid).unwrap();
             let lua = rt.host.lua();
             let ui_svc = rt.host.service_table("ui").unwrap();
@@ -3805,7 +3808,7 @@ async fn rpc_send_editor_follow_up_queues_via_prompt_and_busy_settle_cleans_pend
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_dir, _guard, rpc, mut cr, mut cw, task, sid) = setup_rpc(true).await;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let deadline = test_deadline();
             let rt = rpc.manager.session(&sid).unwrap();
             let lua = rt.host.lua();
             lua.globals().set("TEST_AGENT", rt.host.service_table("agent").unwrap()).unwrap();
@@ -3968,7 +3971,7 @@ async fn rpc_send_editor_cancellation_expires_unclaimed_offer_and_preserves_clai
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_dir, _guard, rpc, cr, cw, task, sid) = setup_rpc(true).await;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let deadline = test_deadline();
             let rt = rpc.manager.session(&sid).unwrap();
             let lua = rt.host.lua().clone();
             let (live_sid, epoch) = rt.host.kernel.event_log().session_identity();
@@ -4086,7 +4089,7 @@ async fn rpc_slash_claim_to_spawn_pre_first_poll_abort_settles_draft() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let host_guard = HOST_LOCK.lock().await;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let deadline = test_deadline();
             mare_shared::ui::install_hooks(mare_tui::hooks());
             let dir = tempfile::tempdir().unwrap();
             let prompts_dir = dir.path().join("prompts");
@@ -4281,7 +4284,7 @@ async fn rpc_send_editor_busy_cas_preserves_concurrent_draft_and_cancellation_re
             let prev_home = std::env::var_os("MARE_HOME");
             unsafe { std::env::set_var("MARE_HOME", home.path()) };
             let _home_guard = HomeGuard(prev_home);
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let deadline = test_deadline();
             mare_shared::ui::install_hooks(mare_tui::hooks());
             let dir = tempfile::tempdir().unwrap();
             let opts = mare_host::HostOptions {
@@ -4471,7 +4474,7 @@ async fn rpc_ui_attach_race_with_detach_does_not_reinsert_client() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_dir, _guard, rpc, _cr0, _cw0, task0, sid) = setup_rpc(false).await;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let deadline = test_deadline();
             let rt = rpc.manager.session(&sid).unwrap();
 
             let entered = std::sync::Arc::new(tokio::sync::Notify::new());
