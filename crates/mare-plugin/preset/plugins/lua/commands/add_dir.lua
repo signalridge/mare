@@ -1,6 +1,18 @@
+local T = mare.i18n.bind("environments")
+
 -- /add-dir: implementation of the command registered by plugins/commands.lua (the entry
 -- layer); loaded on the first /add-dir. Runs in the commands plugin's env.
 return function(ctx, args)
+	local envs = ctx:get("environments")
+	local binding = envs and envs.child_binding and envs:child_binding() or nil
+	if
+		type(binding) == "table"
+		and type(binding.env_id) == "string"
+		and binding.env_id ~= ""
+		and binding.env_id ~= "local"
+	then
+		error(T("extra directories are local; not available on {env}", { env = binding.env_id }), 0)
+	end
 	if not mare.workspace then
 		error("workspace support is not available")
 	end

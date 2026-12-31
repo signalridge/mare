@@ -1,6 +1,7 @@
 -- environments.binding: session binding record, resume, /new, fork, origin rule, and
 -- subagent child inheritance.
 local ACP_REFUSAL = "--env cannot be used with mare acp: ACP sessions run in the editor's environment"
+local T = mare.i18n.bind("environments")
 
 return function(state, ensure_declare)
 	local ctx = state.ctx
@@ -687,6 +688,10 @@ return function(state, ensure_declare)
 		local decl = declare.get(id)
 		if not decl then
 			return nil, ("Unknown environment: %s"):format(tostring(id))
+		end
+		local ws_dirs = mare.workspace and mare.workspace.dirs and mare.workspace.dirs() or {}
+		if #ws_dirs > 1 then
+			return nil, T("extra directories are local; not available on {env}", { env = id })
 		end
 		if cwd ~= nil and not declare.is_abs_posix(cwd) then
 			return nil, ("cwd must be an absolute POSIX path: %s"):format(tostring(cwd))

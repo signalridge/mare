@@ -997,37 +997,6 @@ return function(D)
 		return applied_pol
 	end
 
-	local function build_extended_sandbox_spec(cur_pol, added_dirs)
-		local spec = {
-			level = cur_pol.level,
-			cwd = cur_pol.cwd,
-			exclude_tmpdir_env_var = cur_pol.exclude_tmpdir_env_var,
-			exclude_slash_tmp = cur_pol.exclude_slash_tmp,
-			readable = cur_pol.readable and table.copy(cur_pol.readable) or {},
-			deny_read = cur_pol.deny_read and table.copy(cur_pol.deny_read) or {},
-			restrict_read = cur_pol.restrict_read,
-			reads_pinned = cur_pol.reads_pinned,
-			profile = cur_pol.profile,
-			network = cur_pol.network,
-			unix_sockets = cur_pol.unix_sockets and table.copy(cur_pol.unix_sockets) or nil,
-			accept_partial = cur_pol.accept_partial and table.copy(cur_pol.accept_partial) or nil,
-		}
-		if cur_pol.write ~= nil then
-			local roots = table.copy(cur_pol.write)
-			for _, dir_path in ipairs(added_dirs) do
-				roots[#roots + 1] = dir_path
-			end
-			spec.write = roots
-		else
-			local roots = cur_pol.writable and table.copy(cur_pol.writable) or {}
-			for _, dir_path in ipairs(added_dirs) do
-				roots[#roots + 1] = dir_path
-			end
-			spec.writable = roots
-		end
-		return spec
-	end
-
 	local add_dirs_busy = false
 	local add_dirs_waiters = {}
 	local function run_add_dirs_serialized(fn)
@@ -1059,6 +1028,11 @@ return function(D)
 	function session.add_workspace_dirs(_, _, dirs)
 		return run_add_dirs_serialized(function()
 			local lib = require("mare_lib")
+			local ws_helpers = require("session.workspace_dirs")
+			local env_id = ws_helpers.remote_env_id(ctx)
+			if env_id then
+				lib.fail("invalid_arguments", ("extra directories are local; not available on %s"):format(env_id))
+			end
 			if type(dirs) ~= "table" then
 				lib.fail("invalid_arguments", "add_workspace_dirs requires an array of directory paths")
 			end
@@ -1100,7 +1074,7 @@ return function(D)
 			local candidate_spec
 			local candidate_pol
 			if cur_pol and cur_pol.level == "workspace-write" then
-				candidate_spec = build_extended_sandbox_spec(cur_pol, added)
+				candidate_spec = ws_helpers.build_extended_sandbox_spec(cur_pol, added)
 				local snap_pol = mare.proc.sandbox.snapshot_policy(candidate_spec)
 				if type(snap_pol) ~= "table" or snap_pol.level ~= "workspace-write" then
 					lib.fail("denied", "sandbox ceiling rejected additional workspace directory")
