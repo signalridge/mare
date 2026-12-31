@@ -627,7 +627,7 @@ pub fn notify(title: &str, body: &str, protocol: &str, bell: bool) {
 
 /// The bytes [`notify`] writes.
 pub fn notify_bytes(title: &str, body: &str, protocol: &str, bell: bool) -> Vec<u8> {
-    notify_bytes_in(title, body, protocol, bell, &|k| std::env::var(k).ok())
+    notify_bytes_in(title, body, protocol, bell, &mare_shared::term_env::var)
 }
 
 /// [`notify_bytes`] with `"auto"` resolved against `var` (an environment lookup).
@@ -688,7 +688,7 @@ pub fn notification_sequence(title: &str, body: &str, protocol: &str) -> String 
 }
 
 fn detect_notification_protocol() -> &'static str {
-    notification_protocol_for(&|k| std::env::var(k).ok())
+    notification_protocol_for(&mare_shared::term_env::var)
 }
 
 /// The `"auto"` protocol for the terminal `var` describes: kitty's OSC 99, OSC 777 for

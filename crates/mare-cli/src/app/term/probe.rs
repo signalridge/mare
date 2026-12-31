@@ -15,7 +15,7 @@ pub(in crate::app) struct TermInit {
 pub(in crate::app) fn init_terminal(ui: &UiShared, config: &serde_json::Value) -> Result<TermInit> {
     // links and images by environment until the startup probe answers
     {
-        let env = |k: &str| std::env::var(k).ok();
+        let env = mare_shared::term_env::var;
         ui.theme.write().unwrap().md.osc8 = hyperlinks_by_env(&env);
         mare_tui::image::set_protocol(image_protocol(config, &env, None));
     }
@@ -37,12 +37,12 @@ pub(in crate::app) fn init_terminal(ui: &UiShared, config: &serde_json::Value) -
         Err(_) => (100, 40),
     };
     // plugins lay out at the width the core draws at (the tmux / screen margin taken off)
-    let margin = mare_tui::termcaps::line_end_margin(&|k| std::env::var(k).ok());
+    let margin = mare_tui::termcaps::line_end_margin(&mare_shared::term_env::var);
     ui.width.store(width.saturating_sub(margin as u16).max(1), std::sync::atomic::Ordering::Relaxed);
     ui.height.store(height, std::sync::atomic::Ordering::Relaxed);
     // the width rule from the environment until the probe's mode 2027 answer refines it
-    mare_shared::style::set_width_method(mare_tui::termcaps::width_method(&|k| std::env::var(k).ok(), None));
-    mare_shared::style::set_bce(mare_tui::termcaps::supports_bce_ech(&|k| std::env::var(k).ok()));
+    mare_shared::style::set_width_method(mare_tui::termcaps::width_method(&mare_shared::term_env::var, None));
+    mare_shared::style::set_bce(mare_tui::termcaps::supports_bce_ech(&mare_shared::term_env::var));
 
     let guard = TermGuard::enter()?;
     // stdout/stderr writes from inside mare (plugin `print`, libraries, inherited child stdio)
@@ -53,12 +53,13 @@ pub(in crate::app) fn init_terminal(ui: &UiShared, config: &serde_json::Value) -
 
 fn probe_settings(host: &Host) -> (bool, bool) {
     let cfg = host.kernel.config();
-    let probe_enabled = std::env::var_os("MARE_NO_TERM_PROBE").is_none()
+    let probe_enabled = mare_shared::term_env::var("MARE_NO_TERM_PROBE").is_none()
         && cfg.pointer("/terminal/probe/enabled").and_then(|v| v.as_bool()).unwrap_or(true);
     let osc11_cfg = cfg.pointer("/terminal/probe/background").and_then(|v| v.as_bool()).unwrap_or(true);
     let flavor = cfg.get("flavor").and_then(|v| v.as_str()).map(str::to_string);
-    let osc11 =
-        osc11_cfg && std::env::var_os("MARE_NO_OSC11").is_none() && flavor.as_deref().unwrap_or("auto") == "auto";
+    let osc11 = osc11_cfg
+        && mare_shared::term_env::var("MARE_NO_OSC11").is_none()
+        && flavor.as_deref().unwrap_or("auto") == "auto";
     (probe_enabled, osc11)
 }
 
@@ -103,8 +104,8 @@ fn emit_background(host: &Arc<Host>, dark: bool, [r, g, b]: [u8; 3]) {
 
 fn arm_windows_appearance_poll(app: &mut App, now: Instant) {
     let (probe_enabled, osc11) = probe_settings(&app.host);
-    let term_kind = mare_tui::termdetect::detect(&|k| std::env::var(k).ok());
-    let has_wt = std::env::var_os("WT_SESSION").is_some();
+    let term_kind = mare_tui::termdetect::detect(&mare_shared::term_env::var);
+    let has_wt = mare_shared::term_env::var("WT_SESSION").is_some();
     if should_poll_windows_appearance(
         cfg!(windows),
         has_wt,
@@ -137,7 +138,7 @@ pub(in crate::app) fn start_probe(
         return None;
     }
     if probe_enabled {
-        let env = |k: &str| std::env::var(k).ok();
+        let env = mare_shared::term_env::var;
         let wl = mare_tui::term_input::query_whitelisted(&env);
         let scheme_owner = osc11 && mare_tui::term_input::multiplexer_owns_color_scheme(&env);
         let query = mare_tui::term_input::probe_query(osc11, wl, scheme_owner);
@@ -161,7 +162,7 @@ pub(in crate::app) fn start_probe(
     app.publish_caps(&app.probe_state.clone());
     if cfg!(unix)
         && app.probe_state.kitty.is_none()
-        && mare_shared::ansi::supports_tmux_modify_other_keys(|k| std::env::var(k).ok())
+        && mare_shared::ansi::supports_tmux_modify_other_keys(mare_shared::term_env::var)
     {
         mare_tui::modes::enable_modify_other_keys();
     }
@@ -218,11 +219,11 @@ pub(in crate::app) fn apply_probe_update(
         app.probed_cell_px = Some((w, h));
     }
     let cfg = host.kernel.config();
-    let is_iterm2 = super::caps::is_iterm2_terminal(&cfg, &|k| std::env::var(k).ok(), &app.probe_state);
+    let is_iterm2 = super::caps::is_iterm2_terminal(&cfg, &mare_shared::term_env::var, &app.probe_state);
     if let Some(resolved) = mare_tui::image::resolve_cell_px(is_iterm2, app.tty_cell_px, app.probed_cell_px) {
         app.probe_state.cell_px = Some(resolved);
     }
-    let scheme_owner = mare_tui::term_input::multiplexer_owns_color_scheme(&|k| std::env::var(k).ok());
+    let scheme_owner = mare_tui::term_input::multiplexer_owns_color_scheme(&mare_shared::term_env::var);
     if let Some(dark) = delta.theme_dark {
         if scheme_owner {
             app.probe_state.theme_dark = Some(dark);
@@ -244,7 +245,7 @@ pub(in crate::app) fn apply_probe_update(
     }
     let term_color = host.kernel.config().pointer("/terminal/color").and_then(|v| v.as_str()).map(str::to_string);
     app.renderer.color =
-        mare_shared::style::ColorMode::resolve(term_color.as_deref(), &|k| std::env::var(k).ok(), probe.truecolor);
+        mare_shared::style::ColorMode::resolve(term_color.as_deref(), &mare_shared::term_env::var, probe.truecolor);
     if probe.kitty.is_some()
         && let Some(guard) = guard
     {
@@ -252,7 +253,7 @@ pub(in crate::app) fn apply_probe_update(
     } else if cfg!(unix)
         && app.probe_complete
         && probe.kitty.is_none()
-        && mare_shared::ansi::supports_tmux_modify_other_keys(|k| std::env::var(k).ok())
+        && mare_shared::ansi::supports_tmux_modify_other_keys(mare_shared::term_env::var)
         && let Some(guard) = guard
     {
         guard.enable_modify_other_keys();
@@ -293,7 +294,7 @@ pub(in crate::app) fn apply_probe_reply(
     apply_probe_update(app, host, Some(guard), rgb, probe, saw_da1);
     if cfg!(unix)
         && app.probe_state.kitty.is_none()
-        && mare_shared::ansi::supports_tmux_modify_other_keys(|k| std::env::var(k).ok())
+        && mare_shared::ansi::supports_tmux_modify_other_keys(mare_shared::term_env::var)
     {
         guard.enable_modify_other_keys();
     }
@@ -362,7 +363,7 @@ pub(in crate::app) fn schedule_theme_osc11_refresh(app: &mut App, now: Instant) 
 /// Another terminal answers from now on: forget what the last one said and what was derived from
 /// it, back to what [`init_terminal`] knows before the startup probe.
 pub(in crate::app) fn forget_probe(app: &mut App) {
-    let env = |k: &str| std::env::var(k).ok();
+    let env = mare_shared::term_env::var;
     app.probe_state = Default::default();
     app.probe_state.cell_px = app.tty_cell_px;
     app.probed_cell_px = None;
@@ -393,7 +394,7 @@ pub(in crate::app) fn reprobe_inband_full(app: &mut App) -> bool {
         return false;
     }
     app.late_reprobed = true;
-    let env = |k: &str| std::env::var(k).ok();
+    let env = mare_shared::term_env::var;
     let wl = mare_tui::term_input::query_whitelisted(&env);
     let scheme_owner = osc11 && mare_tui::term_input::multiplexer_owns_color_scheme(&env);
     mare_tui::out::write_own(mare_tui::term_input::probe_query(osc11, wl, scheme_owner));
@@ -413,7 +414,7 @@ pub(in crate::app) fn refresh_background_inband(app: &mut App, include_scheme_qu
         return;
     }
     let mut query = mare_tui::term_input::OSC11_QUERY.to_vec();
-    if include_scheme_query && mare_tui::term_input::multiplexer_owns_color_scheme(&|k| std::env::var(k).ok()) {
+    if include_scheme_query && mare_tui::term_input::multiplexer_owns_color_scheme(&mare_shared::term_env::var) {
         query.extend_from_slice(mare_tui::term_input::COLOR_SCHEME_QUERY);
     }
     #[cfg(unix)]
@@ -422,7 +423,7 @@ pub(in crate::app) fn refresh_background_inband(app: &mut App, include_scheme_qu
     }
     #[cfg(windows)]
     {
-        if mare_tui::termdetect::detect(&|k| std::env::var(k).ok()) == mare_tui::termdetect::TermKind::LegacyConhost {
+        if mare_tui::termdetect::detect(&mare_shared::term_env::var) == mare_tui::termdetect::TermKind::LegacyConhost {
             if let Some(rgb) = mare_tui::winprobe::console_background()
                 && app.last_win_console_bg != Some(rgb)
             {

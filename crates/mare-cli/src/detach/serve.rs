@@ -20,6 +20,7 @@ use mare_host::Host;
 use serde_json::Value as J;
 
 use super::TerminalEvent;
+use super::agent_link::AgentLink;
 use super::connection::{Connection, is_retry, peer_uid};
 use super::frame::{
     self, BgStatus, Detached, Exit, Frame, Hello, Info, PURPOSE_ATTACH, PURPOSE_BG_STATUS, PURPOSE_QUERY, PURPOSE_STOP,
@@ -413,6 +414,23 @@ pub(super) fn start(spec: &WorkerSpec) -> anyhow::Result<()> {
     let listener = mare_binding::platform::bind_unix(&path, 0o600)?;
     let socket = SocketFile(path);
     listener.set_nonblocking(true)?;
+    let initial_ssh_auth_sock = std::env::var("SSH_AUTH_SOCK").ok();
+    let agent_link = match AgentLink::open(mare_shared::paths::agent_dir(), pid) {
+        Ok(mut link) => {
+            if spec.background
+                && let Err(e) = link.sync(initial_ssh_auth_sock.as_deref())
+            {
+                eprintln!("mare: warning: could not initialize SSH agent link: {e}");
+            }
+            // SAFETY: still single-threaded (called first thing in `main`)
+            unsafe { std::env::set_var("SSH_AUTH_SOCK", link.path()) };
+            Some(link)
+        }
+        Err(e) => {
+            eprintln!("mare: warning: SSH agent link disabled: {e}");
+            None
+        }
+    };
     let (wake, woken) = UnixStream::pair()?;
     wake.set_nonblocking(true)?;
     woken.set_nonblocking(true)?;
@@ -443,6 +461,7 @@ pub(super) fn start(spec: &WorkerSpec) -> anyhow::Result<()> {
     let server = Server {
         listener,
         socket,
+        agent_link,
         woken,
         requests: received,
         master,
@@ -499,6 +518,7 @@ fn set_nonblocking(file: &File) -> io::Result<()> {
 struct Server {
     listener: UnixListener,
     socket: SocketFile,
+    agent_link: Option<AgentLink>,
     woken: UnixStream,
     requests: Receiver<Request>,
     master: File,
@@ -567,8 +587,9 @@ impl Server {
             if woken.read
                 && let Some(done) = self.serve_requests()
             {
-                let Self { master, socket, .. } = self;
+                let Self { master, socket, agent_link, .. } = self;
                 drop(socket);
+                drop(agent_link);
                 // closing the master would hang up this session while it still exits
                 std::mem::forget(master);
                 let _ = done.send(());
@@ -654,6 +675,17 @@ impl Server {
         // a background worker exits before anyone ever attached.
         self.pre_attach = None;
         self.info.lock().unwrap_or_else(|e| e.into_inner()).ever_attached = true;
+        // Apply the attaching client's terminal-identity overlay and SSH agent symlink before
+        // sending `Welcome` or waking startup / the App. Older relays omit `term_env` (`None`)
+        // and leave both unchanged.
+        if let Some(env) = &hello.term_env {
+            mare_shared::term_env::set(env);
+            if let Some(agent_link) = self.agent_link.as_mut()
+                && let Err(e) = agent_link.sync(hello.ssh_auth_sock.as_deref())
+            {
+                tracing::warn!("could not update SSH agent link: {e}");
+            }
+        }
         // what the TUI drew for nobody is not for this terminal
         let mut dropped = 0;
         while dropped < LAST_OUTPUT_MAX

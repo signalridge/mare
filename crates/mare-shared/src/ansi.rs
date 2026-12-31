@@ -478,9 +478,9 @@ pub enum MultiplexerPassthrough {
 }
 
 impl MultiplexerPassthrough {
-    /// Detect the active multiplexer passthrough layer from the current process environment.
+    /// Detect the active multiplexer passthrough layer from the terminal-identity environment.
     pub fn detect() -> Self {
-        Self::detect_with(|k| std::env::var(k).ok())
+        Self::detect_with(crate::term_env::var)
     }
 
     /// Detect the active escape-sequence multiplexer passthrough target from an explicit env lookup.

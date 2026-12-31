@@ -1,5 +1,5 @@
 {
-  "crates/mare-binding/src/clipboard.rs": 2887,
+  "crates/mare-binding/src/clipboard.rs": 2703,
   "crates/mare-binding/src/danger/mod.rs": 1491,
   "crates/mare-binding/src/danger/wrappers.rs": 1314,
   "crates/mare-binding/src/fs/lua_api.rs": 1046,

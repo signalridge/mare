@@ -68,6 +68,7 @@ Runtime state written by mare. Rebuildable session indexes are marked below. Kee
 | `host/token`, `host/.token.lock` | Bearer token for the local HTTP/WS web listener (`mare --web`, rotated with `mare token rotate`), mode 0600, and its lock file. |
 | `web/<pid>-<id>.json` | Running host web listener endpoint metadata read by `mare web url` (host-protected alongside `host/`, removed on shutdown; stale entries are pruned), mode 0600. |
 | `attach/<pid>.sock` | The socket through which `mare bg attach` shows a [detachable session](../use/background.md) (host-protected alongside `host/`, removed on exit), mode 0600. |
+| `agent/<pid>.sock` | Stable `SSH_AUTH_SOCK` symlink for a [detachable session](../use/background.md) inside a `0700` directory; updated on attach, removed when attaching without an agent and on exit. |
 | `quarantine/` | Unsaved session JSONL records quarantined when normal session persistence fails. |
 | `mcp.log` | Output of MCP servers. |
 | `mcp-approvals.json` | Saved project and `$MARE_MCP_CONFIG` MCP server approvals (keyed by server name and config hash). |

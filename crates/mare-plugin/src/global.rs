@@ -215,7 +215,9 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     mare.set("project", project)?;
     // mare.env: callable (`mare.env("HOME")`) plus helpers (`mare.env.hostname()`, ...)
     let envt = lua.create_table()?;
-    mare_shared::lua::reg::set_sync_fn(lua, &envt, "mare.env", "get", |_, k: String| Ok(std::env::var(k).ok()))?;
+    mare_shared::lua::reg::set_sync_fn(lua, &envt, "mare.env", "get", |_, k: String| {
+        Ok(mare_shared::term_env::var(&k))
+    })?;
     mare_shared::lua::reg::set_sync_fn(lua, &envt, "mare.env", "hostname", |_, ()| {
         os_hostname().map_err(|e| mlua::Error::external(format!("mare.env.hostname failed: {e}")))
     })?;
@@ -229,7 +231,7 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     envmeta.set(
         "__call",
         mare_shared::lua::reg::sync_fn(lua, "mare.env.__call", |_, (_, k): (mlua::Value, String)| {
-            Ok(std::env::var(k).ok())
+            Ok(mare_shared::term_env::var(&k))
         })?,
     )?;
     envt.set_metatable(Some(envmeta))?;
