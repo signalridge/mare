@@ -329,7 +329,6 @@ export class StdioTransport implements Transport {
     const timer = setTimeout(() => {
       this.emitClose(overrides);
     }, EXIT_WAIT_ON_EOF_MS);
-    timer.unref();
     this.childClosePromise.then(() => {
       clearTimeout(timer);
       this.emitClose(overrides);
@@ -351,7 +350,6 @@ export class StdioTransport implements Transport {
       const timer = setTimeout(() => {
         resolve(this.exited);
       }, Math.max(0, timeoutMs));
-      timer.unref();
       this.exitPromise.then(() => {
         clearTimeout(timer);
         resolve(true);

@@ -140,7 +140,6 @@ async function sendBestEffortCancel(
           cancelAbort.abort();
           resolve();
         }, Math.max(0, deadline - Date.now()));
-        timer.unref();
       }),
     ]);
   } finally {
@@ -164,7 +163,6 @@ async function sendBestEffortCancel(
           waitAbort.abort();
           resolve();
         }, remaining);
-        timer.unref();
       }),
     ]);
   } finally {
@@ -187,7 +185,6 @@ async function sendBestEffortDeleteQueued(
       connection.request("agent.delete_queued", params).catch(() => undefined),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, CANCEL_WAIT_TIMEOUT_MS);
-        timer.unref();
       }),
     ]);
   } finally {
@@ -376,7 +373,6 @@ export class Session {
           abortTimedOut = true;
           resolveAbortTimeout?.();
         }, CANCEL_WAIT_TIMEOUT_MS);
-        abortTimer.unref();
       }
     };
     signal?.addEventListener("abort", onPromptAbort, { once: true });
@@ -614,7 +610,6 @@ export class Session {
           abortTimedOut = true;
           resolveAbortTimeout?.();
         }, CANCEL_WAIT_TIMEOUT_MS);
-        abortTimer.unref();
       }
     };
     signal?.addEventListener("abort", onPromptAbort, { once: true });

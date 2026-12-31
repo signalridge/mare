@@ -559,7 +559,6 @@ export class RegistrationRegistry {
           });
           controller.abort();
         }, timeoutMs);
-        timer.unref();
       }
 
       let outcome: unknown;

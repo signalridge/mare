@@ -243,7 +243,6 @@ export class Mare implements AsyncDisposable {
               ),
             );
           }, remainingMs);
-          timer.unref();
         }),
       ]);
     } catch (err) {
@@ -711,7 +710,6 @@ export class Mare implements AsyncDisposable {
           this.connection.request("shutdown", {}).catch(() => undefined),
           new Promise<void>((resolve) => {
             timer = setTimeout(resolve, this.shutdownTimeoutMs);
-            timer.unref();
           }),
         ]);
       } finally {
