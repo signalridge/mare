@@ -59,7 +59,20 @@ pub fn render_node_for_block(
     expand_key: Option<&str>,
     block_id: u64,
 ) -> Vec<Line> {
-    render_inner(node, width, theme, frame, expand_key, RenderCtx::root(Some(block_id)))
+    render_node_for_block_tr(node, width, theme, frame, expand_key, block_id, None)
+}
+
+/// Like [`render_node_for_block`], translating clip and omission hints via `tx` when present.
+pub fn render_node_for_block_tr(
+    node: &Node,
+    width: usize,
+    theme: &Theme,
+    frame: usize,
+    expand_key: Option<&str>,
+    block_id: u64,
+    tx: Option<mare_shared::i18n::Bound<'_>>,
+) -> Vec<Line> {
+    render_inner(node, width, theme, frame, expand_key, RenderCtx::root_tr(Some(block_id), tx))
 }
 
 const TAG_LINES: u8 = 1;
@@ -68,21 +81,26 @@ const TAG_SPLIT: u8 = 3;
 const TAG_DIFF_FOLD: u8 = 4;
 
 #[derive(Copy, Clone)]
-struct RenderCtx {
+struct RenderCtx<'a> {
     block_id: Option<u64>,
     path_hash: u64,
+    tx: Option<mare_shared::i18n::Bound<'a>>,
 }
 
-impl RenderCtx {
+impl<'a> RenderCtx<'a> {
     const fn root(block_id: Option<u64>) -> Self {
-        Self { block_id, path_hash: 0 }
+        Self { block_id, path_hash: 0, tx: None }
+    }
+
+    const fn root_tr(block_id: Option<u64>, tx: Option<mare_shared::i18n::Bound<'a>>) -> Self {
+        Self { block_id, path_hash: 0, tx }
     }
 
     fn child(self, tag: u8, index: usize) -> Self {
         use std::hash::{Hash, Hasher};
         let mut h = rustc_hash::FxHasher::default();
         (self.path_hash, tag, index).hash(&mut h);
-        Self { block_id: self.block_id, path_hash: h.finish() }
+        Self { block_id: self.block_id, path_hash: h.finish(), tx: self.tx }
     }
 
     fn doc_id(self, node_doc_id: u32) -> u32 {
@@ -111,24 +129,65 @@ fn is_diff_node(node: &Node) -> bool {
     matches!(unwrap_shared(node), Node::Diff { .. } | Node::Unified { .. })
 }
 
-fn clip_hints(clipped: usize, omitted: usize, expand_key: Option<&str>, theme: &Theme, width: usize) -> Vec<Line> {
+fn clip_hints(
+    clipped: usize,
+    omitted: usize,
+    expand_key: Option<&str>,
+    theme: &Theme,
+    width: usize,
+    tx: Option<mare_shared::i18n::Bound<'_>>,
+) -> Vec<Line> {
     let ellipsis = if theme.icons == "ascii" { "..." } else { "…" };
     let key = expand_key.filter(|k| !k.is_empty());
     let mut hints = Vec::with_capacity(2);
     if clipped > 0 {
-        let suffix = key.map(|k| format!(" ({k} to expand)")).unwrap_or_default();
-        let line = Line::styled(
-            format!("{ellipsis} {clipped} more line{}{suffix}", if clipped == 1 { "" } else { "s" }),
-            theme.fg("dim"),
-        );
+        let count_s = clipped.to_string();
+        let text = match (tx, clipped == 1, key) {
+            (Some(t), true, Some(k)) => t.trf(
+                "{ellipsis} {count} more line ({key} to expand)",
+                &[("ellipsis", ellipsis), ("count", &count_s), ("key", k)],
+            ),
+            (Some(t), false, Some(k)) => t.trf(
+                "{ellipsis} {count} more lines ({key} to expand)",
+                &[("ellipsis", ellipsis), ("count", &count_s), ("key", k)],
+            ),
+            (Some(t), true, None) => {
+                t.trf("{ellipsis} {count} more line", &[("ellipsis", ellipsis), ("count", &count_s)])
+            }
+            (Some(t), false, None) => {
+                t.trf("{ellipsis} {count} more lines", &[("ellipsis", ellipsis), ("count", &count_s)])
+            }
+            (None, singular, k) => {
+                let suffix = k.map(|k| format!(" ({k} to expand)")).unwrap_or_default();
+                format!("{ellipsis} {clipped} more line{}{suffix}", if singular { "" } else { "s" })
+            }
+        };
+        let line = Line::styled(text, theme.fg("dim"));
         hints.push(truncate_line(&line, width));
     }
     if omitted > 0 {
-        let suffix = key.map(|k| format!(" ({k} for details)")).unwrap_or_default();
-        let line = Line::styled(
-            format!("{ellipsis} {omitted} output line{} omitted{suffix}", if omitted == 1 { "" } else { "s" }),
-            theme.fg("dim"),
-        );
+        let count_s = omitted.to_string();
+        let text = match (tx, omitted == 1, key) {
+            (Some(t), true, Some(k)) => t.trf(
+                "{ellipsis} {count} output line omitted ({key} for details)",
+                &[("ellipsis", ellipsis), ("count", &count_s), ("key", k)],
+            ),
+            (Some(t), false, Some(k)) => t.trf(
+                "{ellipsis} {count} output lines omitted ({key} for details)",
+                &[("ellipsis", ellipsis), ("count", &count_s), ("key", k)],
+            ),
+            (Some(t), true, None) => {
+                t.trf("{ellipsis} {count} output line omitted", &[("ellipsis", ellipsis), ("count", &count_s)])
+            }
+            (Some(t), false, None) => {
+                t.trf("{ellipsis} {count} output lines omitted", &[("ellipsis", ellipsis), ("count", &count_s)])
+            }
+            (None, singular, k) => {
+                let suffix = k.map(|k| format!(" ({k} for details)")).unwrap_or_default();
+                format!("{ellipsis} {omitted} output line{} omitted{suffix}", if singular { "" } else { "s" })
+            }
+        };
+        let line = Line::styled(text, theme.fg("dim"));
         hints.push(truncate_line(&line, width));
     }
     hints
@@ -242,19 +301,19 @@ fn render_diff_fold_lines(
                 let clipped = lines.len().saturating_sub(allow);
                 out.extend(lines.iter().take(allow).cloned());
                 if clipped > 0 {
-                    out.extend(clip_hints(clipped, 0, expand_key, theme, width));
+                    out.extend(clip_hints(clipped, 0, expand_key, theme, width, ctx.tx));
                 }
             }
             continue;
         }
         if omitted_diff_lines > 0 {
-            out.extend(clip_hints(omitted_diff_lines, 0, expand_key, theme, width));
+            out.extend(clip_hints(omitted_diff_lines, 0, expand_key, theme, width, ctx.tx));
             omitted_diff_lines = 0;
         }
         out.extend(rendered[i].iter().cloned());
     }
     if omitted_diff_lines > 0 {
-        out.extend(clip_hints(omitted_diff_lines, 0, expand_key, theme, width));
+        out.extend(clip_hints(omitted_diff_lines, 0, expand_key, theme, width, ctx.tx));
     }
     out
 }
@@ -463,7 +522,9 @@ fn render_inner(
         Node::Clip { max, tail, omitted, child } => {
             // a tool-output preview: the few rows cut from a possibly long output, cached by
             // content and structural position (an animated spinner inside can't be cached)
-            let key = cache::node_preview_key(node, width, expand_key, theme, ctx.block_id, ctx.path_hash);
+            let locale = ctx.tx.and_then(|t| t.locale());
+            let key =
+                cache::node_preview_key(node, width, expand_key, theme, ctx.block_id, ctx.path_hash, locale.as_deref());
             let clip = || {
                 if *tail {
                     let groups = render_tail_groups(child, width, theme, frame, expand_key, ctx);
@@ -488,7 +549,7 @@ fn render_inner(
                         }
                     }
                     let clipped = total.saturating_sub(kept_rows);
-                    let mut hints = clip_hints(clipped, *omitted, expand_key, theme, width);
+                    let mut hints = clip_hints(clipped, *omitted, expand_key, theme, width, ctx.tx);
                     for g in kept_groups.into_iter().rev() {
                         hints.extend(g);
                     }
@@ -501,7 +562,7 @@ fn render_inner(
                 }
                 // These counts have different units: clipped screen rows are still available
                 // on expansion, whereas omitted original output lines are no longer inline.
-                let hints = clip_hints(clipped, *omitted, expand_key, theme, width);
+                let hints = clip_hints(clipped, *omitted, expand_key, theme, width, ctx.tx);
                 let mut out = lines;
                 out.truncate(*max);
                 out.extend(hints);
@@ -513,7 +574,9 @@ fn render_inner(
             }
         }
         Node::DiffFold { max, child } => {
-            let key = cache::node_preview_key(node, width, expand_key, theme, ctx.block_id, ctx.path_hash);
+            let locale = ctx.tx.and_then(|t| t.locale());
+            let key =
+                cache::node_preview_key(node, width, expand_key, theme, ctx.block_id, ctx.path_hash, locale.as_deref());
             let fold = || {
                 if let Node::Lines(items) = unwrap_shared(child)
                     && items.len() > 1
@@ -528,7 +591,7 @@ fn render_inner(
                 }
                 let mut out = lines;
                 out.truncate(*max);
-                out.extend(clip_hints(clipped, 0, expand_key, theme, width));
+                out.extend(clip_hints(clipped, 0, expand_key, theme, width, ctx.tx));
                 out
             };
             match key {
@@ -689,7 +752,7 @@ pub mod cache {
     }
 
     pub fn node_key_with_expand_key(node: &Node, width: usize, expand_key: Option<&str>) -> Option<u64> {
-        node_preview_key(node, width, expand_key, &Theme::default(), None, 0)
+        node_preview_key(node, width, expand_key, &Theme::default(), None, 0, None)
     }
 
     pub(super) fn node_preview_key(
@@ -699,6 +762,7 @@ pub mod cache {
         theme: &Theme,
         block_id: Option<u64>,
         path_hash: u64,
+        locale: Option<&str>,
     ) -> Option<u64> {
         let mut h = hasher();
         hash_node(node, &mut h)?;
@@ -708,6 +772,7 @@ pub mod cache {
         theme_gen().hash(&mut h);
         crate::image::generation().hash(&mut h);
         expand_key.hash(&mut h);
+        locale.hash(&mut h);
         (theme.icons == "ascii").hash(&mut h);
         theme.md.wrap_code.hash(&mut h);
         Some(h.finish())

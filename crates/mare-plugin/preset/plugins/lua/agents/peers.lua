@@ -3,6 +3,7 @@
 -- busy or idle (the unified status), messages held for that user's answer
 -- (`plugins.status.held`) and the session open there (`plugins.session`). Read-only here; Enter
 -- hands over to `/peers` (the peers plugin, mare-plugins) to message it.
+local T = mare.i18n.bind("agents")
 return function(svc)
 	local M = {}
 
@@ -11,6 +12,16 @@ return function(svc)
 		blocked = { "◐", "MareWarning" },
 		idle = { "○", "MareDim" },
 	}
+	local function state_word(state)
+		if state == "working" then
+			return T("working")
+		elseif state == "blocked" then
+			return T("blocked")
+		elseif state == "idle" then
+			return T("idle")
+		end
+		return tostring(state)
+	end
 
 	--- "42s", "3m", "2h", "5d" since `ms`
 	local function since(ms)
@@ -38,10 +49,10 @@ return function(svc)
 		for _, p in ipairs(list) do
 			local state = p.status.state or "idle"
 			local sym, hl = (STATE[state] or STATE.idle)[1], (STATE[state] or STATE.idle)[2]
-			local word = state
+			local word = state_word(state)
 			if (p.held or 0) > 0 then
 				sym, hl = "!", "MareError"
-				word = ("%d held"):format(p.held)
+				word = T("{count} held", { count = p.held })
 			end
 			local dir = p.cwd and ui.display_path(p.cwd, 30) or ""
 			local msg = type(p.status.message) == "string" and p.status.message ~= "" and p.status.message or nil
@@ -73,15 +84,16 @@ return function(svc)
 	--- the highlighted peer: where, what it does, the session open there, held messages
 	function M.preview(p)
 		local function meta(k, v)
-			return ui.Line({ ui.Span(("%-8s"):format(k)):hl("MareDim"), ui.Span(tostring(v)) })
+			local pad = string.rep(" ", math.max(0, 8 - mare.text.width(k)))
+			return ui.Line({ ui.Span(k .. pad):hl("MareDim"), ui.Span(tostring(v)) })
 		end
 		local out = { ui.Line({ ui.Span(p.name):hl("MareTitle") }) }
 		if p.cwd then
-			out[#out + 1] = meta("dir", ui.display_path(p.cwd, 60))
+			out[#out + 1] = meta(T("dir"), ui.display_path(p.cwd, 60))
 		end
 		if p.session.session_id then
 			out[#out + 1] = meta(
-				"session",
+				T("session"),
 				(p.session.name and (p.session.name .. " ") or "")
 					.. "("
 					.. (svc.session and svc.session:short_id(p.session.session_id) or string.sub(
@@ -93,11 +105,16 @@ return function(svc)
 			)
 		end
 		local msg = p.status.message ~= "" and p.status.message or nil
-		out[#out + 1] = meta("status", (p.status.state or "idle") .. (msg and (" · " .. msg) or ""))
-		out[#out + 1] = meta("held", (p.held or 0) > 0 and tostring(p.held) or "—")
+		out[#out + 1] = meta(T("status"), state_word(p.status.state or "idle") .. (msg and (" · " .. msg) or ""))
+		out[#out + 1] = meta(T("held"), (p.held or 0) > 0 and tostring(p.held) or "—")
 		out[#out + 1] = meta(
-			"pid",
-			tostring(p.pid) .. (p.started_at_ms and (" · since " .. mare.date("%H:%M", p.started_at_ms)) or "")
+			T("pid"),
+			tostring(p.pid)
+				.. (
+					p.started_at_ms
+						and (" · " .. T("since {time}", { time = mare.date("%H:%M", p.started_at_ms) }))
+					or ""
+				)
 		)
 		return ui.Lines(out)
 	end
@@ -105,7 +122,7 @@ return function(svc)
 	--- Enter: message it through /peers (not a sub-agent: peers are other sessions)
 	function M.message(p)
 		if not (svc.commands and pcall(svc.commands.run, svc.commands, "/peers " .. p.name)) then
-			ui.notify(("/peers (the peers plugin) messages %s"):format(p.name), "warning")
+			ui.notify(T("/peers (the peers plugin) messages {name}", { name = p.name }), "warning")
 		end
 	end
 

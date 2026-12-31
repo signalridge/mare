@@ -1,4 +1,5 @@
 -- statusline.tips: rotating usage tips for the statusline `tips` segment.
+local T = mare.i18n.bind("statusline")
 local M = {}
 
 M.DEFAULT_TIPS = {
@@ -12,6 +13,27 @@ M.DEFAULT_TIPS = {
 	"/model switches model or reasoning effort",
 }
 
+local function translate_tip(text)
+	if text == "Ctrl+T opens the full transcript" then
+		return T("Ctrl+T opens the full transcript")
+	elseif text == "/undo rewinds the conversation and file edits" then
+		return T("/undo rewinds the conversation and file edits")
+	elseif text == "? lists all key bindings" then
+		return T("? lists all key bindings")
+	elseif text == "@ attaches files to your prompt" then
+		return T("@ attaches files to your prompt")
+	elseif text == "! runs a shell command directly" then
+		return T("! runs a shell command directly")
+	elseif text == "Ctrl+B moves a running command to the background" then
+		return T("Ctrl+B moves a running command to the background")
+	elseif text == "/compact summarizes long conversations" then
+		return T("/compact summarizes long conversations")
+	elseif text == "/model switches model or reasoning effort" then
+		return T("/model switches model or reasoning effort")
+	end
+	return text
+end
+
 local function format_tip(text)
 	if type(text) ~= "string" or text == "" then
 		return nil
@@ -19,7 +41,7 @@ local function format_tip(text)
 	if string.sub(text, 1, 4) == "Tip:" then
 		return text
 	end
-	return "Tip: " .. text
+	return T("Tip: {text}", { text = translate_tip(text) })
 end
 
 local function resolve_list(opts)

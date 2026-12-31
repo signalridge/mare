@@ -125,11 +125,11 @@ return {
 			ui_ctx:on("agent/approval-queue", function(ev)
 				waiting = {}
 				pending_origins = {}
-				local line = get_line()
 				for _, o in ipairs(type(ev) == "table" and ev.pending or {}) do
 					if belongs(o) then
-						waiting[#waiting + 1] = line.label_of(o)
-						pending_origins[#pending_origins + 1] = lib.copy_deep(o)
+						local copy = lib.copy_deep(o)
+						waiting[#waiting + 1] = copy
+						pending_origins[#pending_origins + 1] = copy
 					end
 				end
 				ui_ctx.ui:invalidate("agent-approvals")
@@ -151,6 +151,11 @@ return {
 				end
 			end)
 			ui_ctx:on("theme/changed", function()
+				if waiting[1] and not has_tasks then
+					ui_ctx.ui:invalidate("agent-approvals")
+				end
+			end)
+			ui_ctx:on("locale/changed", function()
 				if waiting[1] and not has_tasks then
 					ui_ctx.ui:invalidate("agent-approvals")
 				end

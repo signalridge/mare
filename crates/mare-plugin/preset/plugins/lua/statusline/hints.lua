@@ -2,6 +2,7 @@
 -- priority order so the narrowest terminal keeps the most useful one. Key names come from the
 -- live keymap (`mare.keymap.hint`), so a rebind changes the text; a hint whose action isn't
 -- bound is left out (or shows the look's fallback key).
+local T = mare.i18n.bind("statusline")
 local M = {}
 
 --- the shortest key bound to `action` in the input ("ctrl+s"), as shown in a hint. When
@@ -43,21 +44,21 @@ function M.list(st, opts, labels)
 		end
 	end
 	if st.running then
-		add("interrupt", "to interrupt")
+		add("interrupt", T("to interrupt"))
 		if (st.queued or 0) > 0 then
-			add("steer", "to steer now")
+			add("steer", T("to steer now"))
 		end
 	end
 	-- sub-agents: the agents screen, only while a bound key actually reaches `agents`
 	-- (default ← is gated on `editor_empty` and suppressed while the tasks dock captures ←/→)
 	if (st.agents or 0) > 0 then
-		add("agents", "for agents", nil, st.editor_empty ~= false, st.tasks_focused == true)
+		add("agents", T("for agents"), nil, st.editor_empty ~= false, st.tasks_focused == true)
 	end
 	if not st.running then
 		if st.editor_empty ~= false then
-			add("keymap-help", "shortcuts", opts.shortcuts_key or "/hotkeys")
+			add("keymap-help", T("shortcuts"), opts.shortcuts_key or "/hotkeys")
 		end
-		add("permissions.cycle", "mode")
+		add("permissions.cycle", T("mode"))
 	end
 	return out
 end

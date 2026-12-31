@@ -59,6 +59,7 @@ pub struct Snapshot {
     pub reason: Option<String>,
     pub reason_details: Option<Vec<String>>,
     pub amendment_description: Option<String>,
+    pub amendment_rule: Option<J>,
 }
 
 struct SnapshotEntry {
@@ -175,6 +176,10 @@ impl Snapshot {
             J::Object(obj) if obj.is_empty() => Some(Vec::new()),
             _ => None,
         });
+        let amendment_rule = verdict
+            .and_then(|v| v.get("amendment"))
+            .filter(|a| a.is_object() && (origin.is_some() || a.get("description").and_then(J::as_str).is_none()))
+            .cloned();
         let amendment_description = verdict.and_then(|v| v.get("amendment")).and_then(|a| {
             if origin.is_some() {
                 a.is_object().then(|| describe_rule(a))
@@ -204,6 +209,7 @@ impl Snapshot {
             reason,
             reason_details,
             amendment_description,
+            amendment_rule,
         })
     }
 }
@@ -240,6 +246,14 @@ pub fn session_allowed(call: &J, info: &J, verdict: &J) -> bool {
 }
 
 pub fn describe_rule(rule: &J) -> String {
+    describe_rule_with(rule, None)
+}
+
+pub fn describe_rule_i18n(rule: &J, tx: mare_shared::i18n::Bound<'_>) -> String {
+    describe_rule_with(rule, Some(tx))
+}
+
+fn describe_rule_with(rule: &J, tx: Option<mare_shared::i18n::Bound<'_>>) -> String {
     let show = |v: &J| match v {
         J::String(s) => s.clone(),
         other => serde_json::to_string(other).unwrap_or_default(),
@@ -251,39 +265,80 @@ pub fn describe_rule(rule: &J) -> String {
     let argv = words("argv");
     let what = if !argv.is_empty() {
         let joined = format_argv(&argv).unwrap_or_else(|| argv.join(" "));
-        format!("commands that start with `{joined}`")
+        match tx {
+            Some(t) => t.trf("commands that start with `{cmd}`", &[("cmd", &joined)]),
+            None => format!("commands that start with `{joined}`"),
+        }
     } else if let Some(tool) = s("tool") {
-        format!("`{tool}` calls")
+        match tx {
+            Some(t) => t.trf("`{tool}` calls", &[("tool", &tool)]),
+            None => format!("`{tool}` calls"),
+        }
     } else {
-        return format!("this rule: {}", serde_json::to_string(rule).unwrap_or_default());
+        let encoded = serde_json::to_string(rule).unwrap_or_default();
+        return match tx {
+            Some(t) => t.trf("this rule: {rule}", &[("rule", &encoded)]),
+            None => format!("this rule: {encoded}"),
+        };
     };
     let d = s("decision");
-    let mut text = match d.as_deref() {
-        Some("allow") => format!("don't ask again for {what}"),
-        Some("prompt") => format!("always ask before {what}"),
-        Some("forbidden") => format!("always refuse {what}"),
-        _ => format!("{} {what}", d.as_deref().unwrap_or("(no decision)")),
+    let mut text = match (d.as_deref(), tx) {
+        (Some("allow"), Some(t)) => t.trf("don't ask again for {what}", &[("what", &what)]),
+        (Some("allow"), None) => format!("don't ask again for {what}"),
+        (Some("prompt"), Some(t)) => t.trf("always ask before {what}", &[("what", &what)]),
+        (Some("prompt"), None) => format!("always ask before {what}"),
+        (Some("forbidden"), Some(t)) => t.trf("always refuse {what}", &[("what", &what)]),
+        (Some("forbidden"), None) => format!("always refuse {what}"),
+        (decision, Some(t)) => {
+            let dec = match decision {
+                Some(v) => v.to_owned(),
+                None => t.tr("(no decision)").into_owned(),
+            };
+            t.trf("{decision} {what}", &[("decision", &dec), ("what", &what)])
+        }
+        (decision, None) => format!("{} {what}", decision.unwrap_or("(no decision)")),
     };
     if let Some(scope) = s("scope") {
-        let _ = write!(text, ", with `{scope}` access");
+        match tx {
+            Some(t) => text.push_str(&t.trf(", with `{scope}` access", &[("scope", &scope)])),
+            None => {
+                let _ = write!(text, ", with `{scope}` access");
+            }
+        }
     }
     if !argv.is_empty() {
-        match s("cwd") {
-            Some(cwd) => {
+        match (s("cwd"), tx) {
+            (Some(cwd), Some(t)) => text.push_str(&t.trf(", in {cwd}", &[("cwd", &cwd)])),
+            (Some(cwd), None) => {
                 let _ = write!(text, ", in {cwd}");
             }
-            None => text.push_str(", in any directory"),
+            (None, Some(t)) => text.push_str(&t.tr(", in any directory")),
+            (None, None) => text.push_str(", in any directory"),
         }
         let deny = words("deny_args");
         if !deny.is_empty() {
-            let _ = write!(text, " (not with {})", deny.join(" "));
+            let args = deny.join(" ");
+            match tx {
+                Some(t) => text.push_str(&t.trf(" (not with {args})", &[("args", &args)])),
+                None => {
+                    let _ = write!(text, " (not with {args})");
+                }
+            }
         }
     }
     if let Some(expires) = s("expires").filter(|e| e != "never") {
         if expires == "session" {
-            text.push_str(", for this sub-agent's session");
+            match tx {
+                Some(t) => text.push_str(&t.tr(", for this sub-agent's session")),
+                None => text.push_str(", for this sub-agent's session"),
+            }
         } else {
-            let _ = write!(text, ", expires {expires}");
+            match tx {
+                Some(t) => text.push_str(&t.trf(", expires {expires}", &[("expires", &expires)])),
+                None => {
+                    let _ = write!(text, ", expires {expires}");
+                }
+            }
         }
     }
     text

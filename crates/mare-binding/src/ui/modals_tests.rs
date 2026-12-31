@@ -367,6 +367,7 @@ fn repro_413_non_permissions_plugin_reason_is_preserved_verbatim() {
         reason: Some(raw_reason.into()),
         reason_details: None,
         amendment_description: None,
+        amendment_rule: None,
         ..Default::default()
     };
     let choices = vec!["allow".into(), "deny".into()];
@@ -403,6 +404,7 @@ fn approval_presentation_sanitizes_external_labels_without_truncating_or_strippi
         })),
         reason_details: Some(vec!["warn\u{202E}\x1b[31m\u{E007F}".into()]),
         amendment_description: Some("allow \x1b[31mrule\u{202E}\u{E0041}".into()),
+        amendment_rule: None,
         ..Default::default()
     };
     let choices = vec!["allow".into(), "allow_amend".into(), "deny".into()];

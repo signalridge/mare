@@ -1,0 +1,20 @@
+-- ja: the text of the `jobs` plugin. English source text = translation, one entry per line.
+return {
+	["  ⏵ {count} background job: "] = "  ⏵ バックグラウンドジョブ {count} 件: ",
+	["  ⏵ {count} background jobs: "] = "  ⏵ バックグラウンドジョブ {count} 件: ",
+	["(no output)"] = "（出力なし）",
+	["Background jobs"] = "バックグラウンドジョブ",
+	["Job {id}"] = "ジョブ {id}",
+	["No background jobs"] = "バックグラウンドジョブはありません",
+	["Stop"] = "停止",
+	["View output"] = "出力を表示",
+	["cancelled"] = "キャンセル済み",
+	["completed"] = "完了",
+	["failed"] = "失敗",
+	["running"] = "実行中",
+	["stopped"] = "停止済み",
+	["stopped: {reason}"] = "停止: {reason}",
+	["{status} (exit {code})"] = "{status}（終了コード {code}）",
+	["{status} (signal {signal})"] = "{status}（シグナル {signal}）",
+	["{status}, stop_unconfirmed"] = "{status}（停止未確認）",
+}

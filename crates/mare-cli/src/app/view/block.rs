@@ -184,10 +184,26 @@ impl Block {
         // /show-reasoning: finished reasoning shows its expanded form instead of "Thought for N s"
         let expanded = self.effective_expanded(expand, show_reasoning);
         if expanded && let Some(e) = &self.expanded {
-            return mare_tui::render::render_node_for_block(e, width, theme, frame, expand_key, self.id);
+            return mare_tui::render::render_node_for_block_tr(
+                e,
+                width,
+                theme,
+                frame,
+                expand_key,
+                self.id,
+                Some(i18n.bind(mare_shared::i18n::CORE_NS)),
+            );
         }
         if let Some(n) = &self.node {
-            return mare_tui::render::render_node_for_block(n, width, theme, frame, expand_key, self.id);
+            return mare_tui::render::render_node_for_block_tr(
+                n,
+                width,
+                theme,
+                frame,
+                expand_key,
+                self.id,
+                Some(i18n.bind(mare_shared::i18n::CORE_NS)),
+            );
         }
         let Some(md) = self.md.as_mut() else { return vec![] };
         match self.kind.as_str() {
