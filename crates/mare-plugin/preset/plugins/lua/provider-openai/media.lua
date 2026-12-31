@@ -1,14 +1,7 @@
--- provider-openai.media: Responses inline image and audio encoding and wire media metadata.
+-- provider-openai.media: Responses inline image and audio encoding.
 local M = {}
 
 local normalize_mime = require("mare_lib.media").normalize_mime
-
-M.WIRE_MEDIA = { audio = true }
-
-M.ESTIMATE_HINTS = {
-	image_types = { "input_image" },
-	capped_fields = { encrypted_content = 0 },
-}
 
 function M.encode_image(b)
 	return {

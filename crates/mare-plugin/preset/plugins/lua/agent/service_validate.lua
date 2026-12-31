@@ -1,8 +1,12 @@
 -- agent.service_validate: media input and output schema validation for agent prompts.
 return function(ctx, follow)
-	local media_lib = require("mare_lib.media")
-	local VIDEO_EXTS = media_lib.VIDEO_MIME
-	local AUDIO_EXTS = media_lib.AUDIO_MIME
+	local media_lib_cache
+	local function media_lib()
+		if not media_lib_cache then
+			media_lib_cache = require("mare_lib.media")
+		end
+		return media_lib_cache
+	end
 
 	local function list_has_media_kind(list, prefix)
 		if type(list) ~= "table" then
@@ -10,7 +14,6 @@ return function(ctx, follow)
 		end
 		local mime_prefix = prefix .. "/"
 		local data_prefix = "data:" .. prefix .. "/"
-		local exts = prefix == "video" and VIDEO_EXTS or (prefix == "audio" and AUDIO_EXTS or nil)
 		for _, item in ipairs(list) do
 			if type(item) == "table" then
 				local kind = item.kind or item.type
@@ -22,9 +25,15 @@ return function(ctx, follow)
 					kind == prefix
 					or mime:sub(1, #mime_prefix) == mime_prefix
 					or url:sub(1, #data_prefix) == data_prefix
-					or (exts and ext and exts[ext])
 				then
 					return true
+				end
+				if ext then
+					local ml = media_lib()
+					local exts = prefix == "video" and ml.VIDEO_MIME or (prefix == "audio" and ml.AUDIO_MIME or nil)
+					if exts and exts[ext] then
+						return true
+					end
 				end
 			end
 		end
@@ -109,7 +118,8 @@ return function(ctx, follow)
 		if not meta then
 			return nil, nil
 		end
-		local norm = media_lib.normalize_mime(meta)
+		local ml = media_lib()
+		local norm = ml.normalize_mime(meta)
 		if not norm or norm:sub(1, #kind + 1) ~= (kind .. "/") then
 			return nil, nil
 		end
@@ -118,6 +128,7 @@ return function(ctx, follow)
 
 	local function validate_and_decode_media(block)
 		local lib = require("mare_lib")
+		local ml = media_lib()
 		local kind = block.type
 		local label = block.path or block.name or kind
 		local raw_data = block.data
@@ -140,10 +151,10 @@ return function(ctx, follow)
 			if
 				type(block.spill_id) == "string"
 				and block.spill_id ~= ""
-				and media_lib.is_sha256_hex(block.sha256)
+				and ml.is_sha256_hex(block.sha256)
 				and type(block.size) == "number"
 				and block.size > 0
-				and block.size <= media_lib.MAX_BYTES
+				and block.size <= ml.MAX_BYTES
 			then
 				return nil -- valid data-less spill-backed reference (e.g. /retry or history resend)
 			end
@@ -158,19 +169,19 @@ return function(ctx, follow)
 		if trimmed == "" then
 			lib.fail("invalid_arguments", ("%s attachment is empty (0 bytes)"):format(label))
 		end
-		if #trimmed > media_lib.MAX_BASE64_BYTES then
+		if #trimmed > ml.MAX_BASE64_BYTES then
 			lib.fail(
 				"invalid_arguments",
 				("%s attachment exceeds the %s inline media limit; trim or compress the clip and try again"):format(
 					label,
-					media_lib.format_size(media_lib.MAX_BYTES)
+					ml.format_size(ml.MAX_BYTES)
 				)
 			)
 		end
-		local mime = media_lib.normalize_mime(raw_mime)
+		local mime = ml.normalize_mime(raw_mime)
 		local ext
 		if not mime then
-			local inferred_kind, inferred_mime, inferred_ext = media_lib.classify_ext(block.path or block.name)
+			local inferred_kind, inferred_mime, inferred_ext = ml.classify_ext(block.path or block.name)
 			if inferred_kind == kind then
 				mime, ext = inferred_mime, inferred_ext
 			end
@@ -178,7 +189,7 @@ return function(ctx, follow)
 		if not mime or mime:sub(1, #kind + 1) ~= (kind .. "/") then
 			lib.fail("invalid_arguments", ("%s attachment requires a %s/* `mime` type"):format(label, kind))
 		end
-		ext = ext or media_lib.ext_for_mime(mime)
+		ext = ext or ml.ext_for_mime(mime)
 		local bytes = mare.crypto.base64_decode(trimmed)
 		if type(bytes) ~= "string" then
 			lib.fail("invalid_arguments", ("%s attachment contains invalid base64 data"):format(label))
@@ -187,17 +198,17 @@ return function(ctx, follow)
 		if #bytes == 0 then
 			lib.fail("invalid_arguments", ("%s attachment is empty (0 bytes)"):format(label))
 		end
-		if #bytes > media_lib.MAX_BYTES then
+		if #bytes > ml.MAX_BYTES then
 			lib.fail(
 				"invalid_arguments",
 				("%s attachment (%s) exceeds the %s inline media limit; trim or compress the clip and try again"):format(
 					label,
-					media_lib.format_size(#bytes),
-					media_lib.format_size(media_lib.MAX_BYTES)
+					ml.format_size(#bytes),
+					ml.format_size(ml.MAX_BYTES)
 				)
 			)
 		end
-		local mismatch = media_lib.header_mismatch(bytes, ext)
+		local mismatch = ml.header_mismatch(bytes, ext)
 		if mismatch then
 			lib.fail(
 				"invalid_arguments",
