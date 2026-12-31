@@ -211,6 +211,30 @@ return {
 			return out
 		end
 
+		local function local_access_entry(target)
+			local ok_r, resolved = pcall(mare.fs.resolve_path, target)
+			if ok_r and type(resolved) == "table" and resolved.logical and resolved.physical then
+				return {
+					kind = "file",
+					op = "read",
+					path = resolved.logical,
+					logical = resolved.logical,
+					physical = resolved.physical,
+					identity = resolved.identity,
+					recursive = false,
+				}
+			end
+			local logical = mare.fs.resolve(target)
+			return {
+				kind = "file",
+				op = "read",
+				path = logical,
+				logical = logical,
+				physical = logical,
+				recursive = false,
+			}
+		end
+
 		local function check_read_policy(target)
 			---@param spec mare.SandboxSpec
 			local function sandbox_allows(spec)
@@ -231,7 +255,13 @@ return {
 						name = "read",
 						arguments = { path = target },
 						cwd = mare.cwd,
-					}, { side_effect = "read", read_only = true, unconfined = false }, nil)
+					}, {
+						side_effect = "read",
+						read_only = true,
+						unconfined = false,
+						access_state = "declared",
+						access = { local_access_entry(target) },
+					}, nil)
 				)
 			end)
 			if not okp or type(verdict) ~= "table" then
