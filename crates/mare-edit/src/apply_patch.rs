@@ -685,7 +685,7 @@ fn read_existing<F>(
     abs: &Path,
     abs_key: &Path,
     what: &str,
-    use_local_fs: bool,
+    default_ck: ContentKey,
     read_file: &mut F,
 ) -> Result<(String, ContentKey), PatchError>
 where
@@ -698,8 +698,7 @@ where
     let ck = match entries.get(abs_key) {
         Some(Some(ck)) => ck.clone(),
         Some(None) => return Err(not_found()),
-        None if use_local_fs => disk_content_key(abs, abs_key),
-        None => ContentKey::Path(abs_key.to_path_buf()),
+        None => default_ck,
     };
     let text = match contents.get(&ck) {
         Some(s) => s.clone(),
@@ -722,22 +721,29 @@ pub fn compute_changes_with_reader<F>(text: &str, cwd: &Path, read_file: F) -> R
 where
     F: FnMut(&Path, &str) -> Result<Option<String>, PatchError>,
 {
-    compute_changes_with_reader_inner(text, cwd, true, read_file)
+    compute_changes_with_reader_inner(text, cwd, true, None, read_file)
 }
 
 /// Pure dry-run that never inspects the local filesystem (for remote targets).
-/// `resolve_path` maps patch paths against `cwd` in the target's path class.
-pub fn compute_changes_virtual<F>(text: &str, cwd: &Path, read_file: F) -> Result<Vec<FileChange>, PatchError>
+/// `content_key` maps each resolved entry path to its canonical target path so symlinks
+/// reaching the same file share one buffered content slot instead of losing earlier edits.
+pub fn compute_changes_virtual<F>(
+    text: &str,
+    cwd: &Path,
+    content_key: &(dyn Fn(&Path) -> PathBuf + Sync),
+    read_file: F,
+) -> Result<Vec<FileChange>, PatchError>
 where
     F: FnMut(&Path, &str) -> Result<Option<String>, PatchError>,
 {
-    compute_changes_with_reader_inner(text, cwd, false, read_file)
+    compute_changes_with_reader_inner(text, cwd, false, Some(content_key), read_file)
 }
 
 fn compute_changes_with_reader_inner<F>(
     text: &str,
     cwd: &Path,
     use_local_fs: bool,
+    content_key: Option<&(dyn Fn(&Path) -> PathBuf + Sync)>,
     mut read_file: F,
 ) -> Result<Vec<FileChange>, PatchError>
 where
@@ -751,7 +757,13 @@ where
         if use_local_fs { view_key(p) } else { normalize_entry_path(p) }
     };
     let ck_of = |p: &Path, k: &Path| {
-        if use_local_fs { disk_content_key(p, k) } else { ContentKey::Path(k.to_path_buf()) }
+        if use_local_fs {
+            disk_content_key(p, k)
+        } else if let Some(f) = content_key {
+            ContentKey::Path(f(p))
+        } else {
+            ContentKey::Path(k.to_path_buf())
+        }
     };
     // normalized entry key -> content identity (None = deleted/moved away by an earlier hunk)
     let mut entries: std::collections::HashMap<PathBuf, Option<ContentKey>> = std::collections::HashMap::new();
@@ -782,16 +794,30 @@ where
             Hunk::Delete { path } => {
                 let abs = resolve(cwd, &path);
                 let key = key_of(&abs);
-                let (old, _) =
-                    read_existing(&mut entries, &mut contents, &abs, &key, "delete", use_local_fs, &mut read_file)?;
+                let (old, _) = read_existing(
+                    &mut entries,
+                    &mut contents,
+                    &abs,
+                    &key,
+                    "delete",
+                    ck_of(&abs, &key),
+                    &mut read_file,
+                )?;
                 entries.insert(key, None);
                 out.push(FileChange { path: abs, move_to: None, kind: ChangeKind::Delete, old: Some(old), new: None });
             }
             Hunk::Update { path, move_to, chunks } => {
                 let abs = resolve(cwd, &path);
                 let abs_key = key_of(&abs);
-                let (old, src_ck) =
-                    read_existing(&mut entries, &mut contents, &abs, &abs_key, "update", use_local_fs, &mut read_file)?;
+                let (old, src_ck) = read_existing(
+                    &mut entries,
+                    &mut contents,
+                    &abs,
+                    &abs_key,
+                    "update",
+                    ck_of(&abs, &abs_key),
+                    &mut read_file,
+                )?;
                 let new = derive_update(&old, &path, &chunks)?;
                 let dest = move_to.map(|m| resolve(cwd, &m));
                 match &dest {

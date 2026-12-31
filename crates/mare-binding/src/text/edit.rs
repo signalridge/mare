@@ -113,19 +113,56 @@ async fn apply_patch_remote(
         }
     };
     let mut cache: HashMap<String, Result<Option<String>, String>> = HashMap::new();
+    let mut real_map: HashMap<String, PathBuf> = HashMap::new();
     let cwd_path = PathBuf::from(&remote_cwd);
     for h in &hunks {
-        let p = match h {
-            apply_patch::Hunk::Add { path, .. }
-            | apply_patch::Hunk::Delete { path }
-            | apply_patch::Hunk::Update { path, .. } => path,
+        let (p, move_to) = match h {
+            apply_patch::Hunk::Add { path, .. } => (path, None),
+            apply_patch::Hunk::Delete { path } => (path, None),
+            apply_patch::Hunk::Update { path, move_to, .. } => (path, move_to.as_ref()),
         };
-        let abs = if p.is_absolute() { p.clone() } else { cwd_path.join(p) };
         let key = remote.resolve_path_with(conn.info(), &p.to_string_lossy(), Some(&remote_cwd));
-        if cache.contains_key(&key) {
+        let real_key = if let Some(rk) = real_map.get(&key) {
+            rk.to_string_lossy().into_owned()
+        } else {
+            let rk = match conn.realpath(&key).await {
+                Ok(r) => r,
+                Err(ExecError::Fs { kind, .. }) if kind == "not_found" => key.clone(),
+                Err(e @ ExecError::Env { .. }) => {
+                    return Ok(MultiValue::from_vec(vec![
+                        Value::Nil,
+                        Value::String(lua.create_string(e.to_string())?),
+                        Value::String(lua.create_string(e.code().unwrap_or("ENV_LOST"))?),
+                    ]));
+                }
+                Err(_) => key.clone(),
+            };
+            real_map.insert(key.clone(), PathBuf::from(&rk));
+            rk
+        };
+        if let Some(dst) = move_to {
+            let dkey = remote.resolve_path_with(conn.info(), &dst.to_string_lossy(), Some(&remote_cwd));
+            if let std::collections::hash_map::Entry::Vacant(e) = real_map.entry(dkey) {
+                let drk = match conn.realpath(e.key()).await {
+                    Ok(r) => r,
+                    Err(ExecError::Fs { kind, .. }) if kind == "not_found" => e.key().clone(),
+                    Err(err @ ExecError::Env { .. }) => {
+                        return Ok(MultiValue::from_vec(vec![
+                            Value::Nil,
+                            Value::String(lua.create_string(err.to_string())?),
+                            Value::String(lua.create_string(err.code().unwrap_or("ENV_LOST"))?),
+                        ]));
+                    }
+                    Err(_) => e.key().clone(),
+                };
+                e.insert(PathBuf::from(drk));
+            }
+        }
+        if cache.contains_key(&real_key) {
             continue;
         }
-        let read_res = match conn.read(&key, Some(max_bytes)).await {
+        let abs = if p.is_absolute() { p.clone() } else { cwd_path.join(p) };
+        let read_res = match conn.read(&real_key, Some(max_bytes)).await {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(text) => Ok(Some(text)),
                 Err(_) => Err(format!("cannot read {}: invalid UTF-8 text (not_text)", abs.display())),
@@ -140,16 +177,20 @@ async fn apply_patch_remote(
             }
             Err(e) => Err(e.to_string()),
         };
-        cache.insert(key, read_res);
+        cache.insert(real_key, read_res);
     }
     let remote_for_resolve = std::sync::Arc::clone(&remote);
     let info = conn.info().clone();
     let cwd_for_plan = cwd_path.clone();
     let cwd_str = remote_cwd.clone();
     let r = tokio::task::spawn_blocking(move || {
-        apply_patch::compute_changes_virtual(&patch, &cwd_for_plan, |path, _what| {
+        let key_fn = |path: &Path| {
             let key = remote_for_resolve.resolve_path_with(&info, &path.to_string_lossy(), Some(&cwd_str));
-            match cache.get(&key) {
+            real_map.get(&key).cloned().unwrap_or_else(|| PathBuf::from(key))
+        };
+        apply_patch::compute_changes_virtual(&patch, &cwd_for_plan, &key_fn, |path, _what| {
+            let rk = key_fn(path).to_string_lossy().into_owned();
+            match cache.get(&rk) {
                 Some(Ok(opt)) => Ok(opt.clone()),
                 Some(Err(msg)) => Err(apply_patch::PatchError::Io {
                     context: msg.clone(),
