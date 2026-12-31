@@ -138,37 +138,37 @@ mod tests {
 
         // Rejects invalid targets and never creates a link.
         for bad in ["", "relative/agent.sock", "/tmp/bad\n.sock", "/tmp/bad\0.sock"] {
-            assert_eq!(link.sync(Some(bad)).unwrap(), false, "{bad:?}");
+            assert!(!link.sync(Some(bad)).unwrap(), "{bad:?}");
             assert!(std::fs::symlink_metadata(link.path()).is_err());
         }
         let too_long = format!("/{}", "a".repeat(MAX_TARGET_LEN));
-        assert_eq!(link.sync(Some(&too_long)).unwrap(), false);
+        assert!(!link.sync(Some(&too_long)).unwrap());
 
         // Self-target and indirect symlink loop are refused.
         let own = link.path().to_string_lossy().into_owned();
-        assert_eq!(link.sync(Some(&own)).unwrap(), false);
+        assert!(!link.sync(Some(&own)).unwrap());
         let bounce = tmp.path().join("bounce.sock");
         std::os::unix::fs::symlink(link.path(), &bounce).unwrap();
-        assert_eq!(link.sync(Some(&bounce.to_string_lossy())).unwrap(), false);
+        assert!(!link.sync(Some(&bounce.to_string_lossy())).unwrap());
 
         // First agent creates the symlink.
-        assert_eq!(link.sync(Some("/tmp/ssh-1/agent.1")).unwrap(), true);
+        assert!(link.sync(Some("/tmp/ssh-1/agent.1")).unwrap());
         assert_eq!(std::fs::read_link(link.path()).unwrap(), Path::new("/tmp/ssh-1/agent.1"));
 
         // Second agent atomically replaces it.
-        assert_eq!(link.sync(Some("/tmp/ssh-2/agent.2")).unwrap(), true);
+        assert!(link.sync(Some("/tmp/ssh-2/agent.2")).unwrap());
         assert_eq!(std::fs::read_link(link.path()).unwrap(), Path::new("/tmp/ssh-2/agent.2"));
 
         // Self-target leaves the previous valid target intact (never points at itself).
-        assert_eq!(link.sync(Some(&own)).unwrap(), false);
+        assert!(!link.sync(Some(&own)).unwrap());
         assert_eq!(std::fs::read_link(link.path()).unwrap(), Path::new("/tmp/ssh-2/agent.2"));
 
         // Attach without an agent removes the symlink.
-        assert_eq!(link.sync(None).unwrap(), true);
+        assert!(link.sync(None).unwrap());
         assert!(std::fs::symlink_metadata(link.path()).is_err());
 
         // Drop removes a live symlink.
-        assert_eq!(link.sync(Some("/tmp/ssh-3/agent.3")).unwrap(), true);
+        assert!(link.sync(Some("/tmp/ssh-3/agent.3")).unwrap());
         let path = link.path().to_path_buf();
         drop(link);
         assert!(std::fs::symlink_metadata(&path).is_err());
