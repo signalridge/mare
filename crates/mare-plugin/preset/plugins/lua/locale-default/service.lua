@@ -7,6 +7,10 @@ local function getenv(name)
 	return mare.env(name)
 end
 
+local function os_languages()
+	return mare.env.languages()
+end
+
 --- Provides the service; returns what the /language picker needs besides it.
 return function(ctx)
 	-- labels are the languages' own names
@@ -20,7 +24,7 @@ return function(ctx)
 	local service = {}
 
 	local function current()
-		return match.resolve(preview or mare.o.locale, getenv, languages)
+		return match.resolve(preview or mare.o.locale, getenv, languages, os_languages)
 	end
 
 	local function apply()
@@ -126,7 +130,7 @@ return function(ctx)
 		end,
 		--- The language "auto" stands for.
 		system = function()
-			return (match.resolve("auto", getenv, languages))
+			return (match.resolve("auto", getenv, languages, os_languages))
 		end,
 	}
 end
