@@ -158,20 +158,11 @@ return function(D)
 		return table.unpack(result, 1, result.n)
 	end
 
-	local writer_state, active_writes, drain_waiters, retire_snap = "open", 0, {}, nil
+	local writer_state, retire_snap = "open", nil
 	local commit_mutex = lib.mutex()
 	local ensuring_file = false
 	local deleting = false
-	local function leave_write()
-		active_writes = active_writes - 1
-		if active_writes == 0 and next(drain_waiters) then
-			local waiters = drain_waiters
-			drain_waiters = {}
-			for _, ch in ipairs(waiters) do
-				ch:send(true)
-			end
-		end
-	end
+	local writer
 	local function is_retired()
 		return writer_state ~= "open" or deleting or S.close_failed == true
 	end
@@ -244,9 +235,7 @@ return function(D)
 		end
 		return true, nil, "none"
 	end
-	local writer_tx, writer_rx = mare.task.channel()
-	local pending, writer_closed = {}, false
-	local active_worker, draining, retire_waiters = false, false, {}
+	local draining, retire_waiters = false, {}
 	local function wake_retire_waiters()
 		local rw = retire_waiters
 		retire_waiters = {}
@@ -255,27 +244,14 @@ return function(D)
 		end
 	end
 	local function drain_accepted_writes()
-		if not coroutine.isyieldable() or writer_closed then
-			return
-		end
-		if next(pending) ~= nil and not writer_closed then
-			local btx, brx = mare.task.channel()
-			if writer_tx:send({ barrier = btx }) then
-				brx:recv()
-			end
-		end
-		while active_writes > 0 and not writer_closed do
-			local tx, rx = mare.task.channel()
-			drain_waiters[#drain_waiters + 1] = tx
-			rx:recv()
-		end
+		writer.drain_accepted_writes()
 	end
 	local function retire_on_shutdown(reason)
 		if writer_state == "retired" then
 			return
 		end
 		if draining then
-			if coroutine.isyieldable() and not writer_closed then
+			if coroutine.isyieldable() and not writer.is_closed() then
 				local tx, rx = mare.task.channel()
 				retire_waiters[#retire_waiters + 1] = tx
 				rx:recv()
@@ -307,7 +283,7 @@ return function(D)
 					}
 				or nil
 			drain_accepted_writes()
-		elseif reason == "shutdown" and not writer_closed then
+		elseif reason == "shutdown" and not writer.is_closed() then
 			drain_accepted_writes()
 		end
 		if writer_state == "retired" then
@@ -341,8 +317,22 @@ return function(D)
 		is_retired = is_retired,
 		rotate_owner_secret = rotate_owner_secret,
 		has_active_writes = function()
-			return active_writes > 0
+			return writer.has_active_writes()
 		end,
+	})
+	writer = require("session.store_writer")({
+		ctx = ctx,
+		S = S,
+		sw = sw,
+		poison_reason = poison_reason,
+		stale_msg = STALE_OWNER_MSG,
+		is_deleting = function()
+			return deleting
+		end,
+		get_writer_state = function()
+			return writer_state
+		end,
+		wake_retire_waiters = wake_retire_waiters,
 	})
 
 	local function reset()
@@ -412,7 +402,7 @@ return function(D)
 			end
 			if
 				writer_state == "retired"
-				or (writer_state == "draining" and active_writes == 0 and not active_worker)
+				or (writer_state == "draining" and not writer.has_active_writes() and not writer.is_worker_active())
 				or S.close_failed
 			then
 				error("session writer is retired", 0)
@@ -422,8 +412,8 @@ return function(D)
 		if not ensure_ready() then
 			return
 		end
-		active_writes = active_writes + 1
-		local _write_guard <close> = setmetatable({}, { __close = leave_write })
+		writer.enter_write()
+		local _write_guard <close> = setmetatable({}, { __close = writer.leave_write })
 		local yieldable = coroutine.isyieldable()
 		local _commit_guard <close> = yieldable and commit_mutex:acquire() or nil
 		if not yieldable and ensuring_file then
@@ -749,11 +739,15 @@ return function(D)
 		if deleting then
 			return nil, "session is being deleted", nil, nil, "writer_retired"
 		end
-		if writer_state == "retired" or (writer_state == "draining" and not active_worker) or S.close_failed then
+		if
+			writer_state == "retired"
+			or (writer_state == "draining" and not writer.is_worker_active())
+			or S.close_failed
+		then
 			return nil, "session writer is retired", nil, nil, "writer_retired"
 		end
-		active_writes = active_writes + 1
-		local _write_guard <close> = setmetatable({}, { __close = leave_write })
+		writer.enter_write()
+		local _write_guard <close> = setmetatable({}, { __close = writer.leave_write })
 		local owner, generation = S.id, S.generation
 		local function current()
 			return S.id == owner
@@ -814,11 +808,19 @@ return function(D)
 			end
 		end
 		local ok, err, needs_quarantine, err_code, commit_phase
-		do
+		local on_writer = not disabled
+			and not S.readonly
+			and S.file ~= nil
+			and (persisting or options.persist_if_open)
+			and writer.should_dispatch_commit()
+		local function commit_in_lock(is_cancelled)
 			-- Serialize yieldable commits through the abort-safe channel mutex while offloading
 			-- disk write + fsync to the blocking pool so the UI animation thread never stalls.
 			-- `active_writes > 0` fences session switches, deletes, and shutdown.
 			local _commit_guard <close> = coroutine.isyieldable() and commit_mutex:acquire() or nil
+			if is_cancelled and is_cancelled() then
+				return nil, "session transaction became stale", false, "stale_session"
+			end
 			local dup_err
 			for _, entry in ipairs(entries) do
 				if entry.entry_id ~= nil and known_id(entry.entry_id) then
@@ -828,130 +830,131 @@ return function(D)
 			end
 			local blocked = poison_reason()
 			if dup_err then
-				ok, err = nil, dup_err
+				return nil, dup_err
 			elseif blocked then
-				ok, err = nil, blocked
+				return nil, blocked
 			elseif deleting then
-				ok, err, needs_quarantine, err_code = nil, "session is being deleted", false, "writer_retired"
+				return nil, "session is being deleted", false, "writer_retired"
 			elseif writer_state == "retired" or S.close_failed then
-				ok, err, needs_quarantine, err_code = nil, "session writer is retired", false, "writer_retired"
+				return nil, "session writer is retired", false, "writer_retired"
 			elseif mare.exec.current() then
-				ok, err = nil, "session publication is unavailable inside a tool call"
+				return nil, "session publication is unavailable inside a tool call"
 			elseif not coroutine.isyieldable() and ensuring_file then
-				ok, err = nil, "session file creation is already in progress"
-			else
-				local lock_ok, lock_err, lock_code = true, nil, nil
-				if type(options.check_in_lock) == "function" then
-					lock_ok, lock_err, lock_code = options.check_in_lock()
-				end
-				if not lock_ok then
-					ok, err, needs_quarantine, err_code = nil, lock_err, false, lock_code
-				else
-					local sync_write = options.sync
-					local prepare_ok, prepare_err = true, nil
-					if options.persist_if_open and S.file and not S.readonly and not disabled then
-						if not persisting then
-							persisting = true
-							prepare_ok, prepare_err = pcall(function()
-								for i, entry in ipairs(entries) do
-									local converted = stored_form(entry, nil, nil, current)
-									if not converted then
-										error("session transaction became stale", 0)
-									end
-									stored[i] = converted
-								end
-							end)
-						end
-						if options.sync_if_open then
-							sync_write = true
-						end
-						if not file then
-							file = S.file
-						end
-					elseif persisting and not file and S.file then
-						file = S.file
-					end
-					if not prepare_ok then
-						ok, err, needs_quarantine = nil, prepare_err, persisting
-					else
-						local bind_check = type(options.bind_leaf) == "function" and options.bind_leaf(entries, stored)
-							or nil
-						local function current_in_lock()
-							return current() and (not bind_check or bind_check())
-						end
-						local async_append = file and file.append_batch_async
-						local use_async_io = persisting
-							and file
-							and require("session.load_helpers").is_userdata(file)
-							and type(async_append) == "function"
-							and coroutine.isyieldable()
-						if use_async_io then
-							if S.file ~= file or not current_in_lock() then
-								ok, err = nil, "session transaction became stale"
-							else
-								if ctx and ctx.kernel and ctx.kernel.mark_call_committed then
-									pcall(ctx.kernel.mark_call_committed, ctx.kernel)
-								end
-								local ok_append, append_err, lossy = pcall(
-									checked_call,
-									async_append,
-									file,
-									stored,
-									{ sync = sync_write, ack = options.ack }
-								)
-								if not ok_append then
-									ok, err, needs_quarantine = nil, append_err, true
-								else
-									ok, err, needs_quarantine, err_code, commit_phase = call_sync(function()
-										warn_lossy_utf8(lossy)
-										local published, publish_error = pcall(session_guard, publish_entries)
-										if not published then
-											return nil,
-												"session committed but publication failed; recovery required: "
-													.. tostring(publish_error),
-												false,
-												"post_commit_failed",
-												"committed"
-										end
-										return true
-									end)
-								end
+				return nil, "session file creation is already in progress"
+			end
+			local lock_ok, lock_err, lock_code = true, nil, nil
+			if type(options.check_in_lock) == "function" then
+				lock_ok, lock_err, lock_code = options.check_in_lock()
+			end
+			if not lock_ok then
+				return nil, lock_err, false, lock_code
+			end
+			local sync_write = options.sync
+			local prepare_ok, prepare_err = true, nil
+			if options.persist_if_open and S.file and not S.readonly and not disabled then
+				if not persisting then
+					persisting = true
+					prepare_ok, prepare_err = pcall(function()
+						for i, entry in ipairs(entries) do
+							local converted = stored_form(entry, nil, nil, current)
+							if not converted then
+								error("session transaction became stale", 0)
 							end
-						else
-							ok, err, needs_quarantine, err_code, commit_phase = call_sync(function()
-								if S.file ~= file or not current_in_lock() then
-									return nil, "session transaction became stale"
-								end
-								if persisting and file then
-									local ok_append, append_err, lossy = pcall(
-										checked_call,
-										file.append_batch,
-										file,
-										stored,
-										{ sync = sync_write, ack = options.ack }
-									)
-									if not ok_append then
-										return nil, append_err, true
-									end
-									warn_lossy_utf8(lossy)
-								end
-								-- A committed batch cannot be rolled back by a failed or yielding replacement
-								-- service. The canonical native guard poisons before exposing that failure.
-								local published, publish_error = pcall(session_guard, publish_entries)
-								if not published then
-									return nil,
-										"session committed but publication failed; recovery required: " .. tostring(
-											publish_error
-										),
-										false,
-										"post_commit_failed",
-										"committed"
-								end
-								return true
-							end)
+							stored[i] = converted
 						end
-					end
+					end)
 				end
+				if options.sync_if_open then
+					sync_write = true
+				end
+				if not file then
+					file = S.file
+				end
+			elseif persisting and not file and S.file then
+				file = S.file
+			end
+			if not prepare_ok then
+				return nil, prepare_err, persisting
+			end
+			if is_cancelled and is_cancelled() then
+				return nil, "session transaction became stale", false, "stale_session"
+			end
+			local bind_check = type(options.bind_leaf) == "function" and options.bind_leaf(entries, stored) or nil
+			local function current_in_lock()
+				return current() and (not bind_check or bind_check())
+			end
+			local async_append = file and file.append_batch_async
+			local use_async_io = persisting
+				and file
+				and require("session.load_helpers").is_userdata(file)
+				and type(async_append) == "function"
+				and coroutine.isyieldable()
+			if use_async_io then
+				if S.file ~= file or not current_in_lock() or (is_cancelled and is_cancelled()) then
+					return nil, "session transaction became stale", false, "stale_session"
+				end
+				if not on_writer and writer.should_dispatch_commit() then
+					return nil, nil, false, "retry_on_writer"
+				end
+				if not on_writer and ctx and ctx.kernel and ctx.kernel.mark_call_committed then
+					pcall(ctx.kernel.mark_call_committed, ctx.kernel)
+				end
+				local ok_append, append_err, lossy =
+					pcall(checked_call, async_append, file, stored, { sync = sync_write, ack = options.ack })
+				if not ok_append then
+					return nil, append_err, true
+				end
+				return call_sync(function()
+					warn_lossy_utf8(lossy)
+					local published, publish_error = pcall(session_guard, publish_entries)
+					if not published then
+						return nil,
+							"session committed but publication failed; recovery required: " .. tostring(publish_error),
+							false,
+							"post_commit_failed",
+							"committed"
+					end
+					return true
+				end)
+			end
+			return call_sync(function()
+				if S.file ~= file or not current_in_lock() or (is_cancelled and is_cancelled()) then
+					return nil, "session transaction became stale", false, "stale_session"
+				end
+				if persisting and file then
+					local ok_append, append_err, lossy =
+						pcall(checked_call, file.append_batch, file, stored, { sync = sync_write, ack = options.ack })
+					if not ok_append then
+						return nil, append_err, true
+					end
+					warn_lossy_utf8(lossy)
+				end
+				-- A committed batch cannot be rolled back by a failed or yielding replacement
+				-- service. The canonical native guard poisons before exposing that failure.
+				local published, publish_error = pcall(session_guard, publish_entries)
+				if not published then
+					return nil,
+						"session committed but publication failed; recovery required: " .. tostring(publish_error),
+						false,
+						"post_commit_failed",
+						"committed"
+				end
+				return true
+			end)
+		end
+		if on_writer then
+			if ctx and ctx.kernel and ctx.kernel.mark_call_committed then
+				pcall(ctx.kernel.mark_call_committed, ctx.kernel)
+			end
+			ok, err, needs_quarantine, err_code, commit_phase = writer.run_commit(commit_in_lock)
+		else
+			ok, err, needs_quarantine, err_code, commit_phase = commit_in_lock()
+			if not ok and err_code == "retry_on_writer" then
+				on_writer = true
+				if ctx and ctx.kernel and ctx.kernel.mark_call_committed then
+					pcall(ctx.kernel.mark_call_committed, ctx.kernel)
+				end
+				ok, err, needs_quarantine, err_code, commit_phase = writer.run_commit(commit_in_lock)
 			end
 		end
 		if not ok and needs_quarantine and persisting and not options.skip_quarantine then
@@ -1004,147 +1007,8 @@ return function(D)
 		return write_batch(entries, options or { persist = true, sync = true }, validate, publication)
 	end
 
-	-- Session-owned file operations sometimes originate in a sandboxed tool (for example a
-	-- shell cwd change). This private worker starts with the plugin, outside tool context; it
-	-- accepts only closures constructed by session's own modules, never a public escape API.
-	if mare.exec.current() then
-		error("session writer cannot initialize inside a tool context", 0)
-	end
-	ctx:effect(function()
-		return function()
-			writer_closed = true
-			for req in pairs(pending) do
-				req.reply:send(table.pack(false, "session writer was disposed"))
-			end
-			local waiters = drain_waiters
-			drain_waiters = {}
-			for _, ch in ipairs(waiters) do
-				ch:send(true)
-			end
-			wake_retire_waiters()
-		end
-	end, "session writer queue")
-	local function host_valid(owner, completion_token)
-		return (writer_state == "open" or writer_state == "draining")
-			and not deleting
-			and not writer_closed
-			and not poison_reason()
-			-- During finish_switch (sw.is_transferred()), allow only writes originating from
-			-- the active completion coroutine's lease token; all other writes remain blocked.
-			and (not sw.is_transferred() or sw.matches_completion(completion_token))
-			and (not owner or (owner.id == S.id and owner.generation == S.generation))
-	end
-	local function valid(req)
-		return not req.cancelled and host_valid(req.owner, req.completion_token)
-	end
-	local function abandon(req)
-		if req.abandon and req.result and req.result[1] and req.result[2] then
-			pcall(req.abandon, req.result[2])
-			req.result = nil
-		end
-	end
-	ctx:spawn(function()
-		while true do
-			local req = writer_rx:recv()
-			if not req then
-				return
-			end
-			if req.barrier then
-				req.barrier:send(true)
-			elseif req.cleanup then
-				if type(req.cleanup) == "function" then
-					pcall(req.cleanup)
-				else
-					abandon(req.cleanup)
-				end
-			elseif not writer_closed and pending[req] then
-				local result
-				if not valid(req) then
-					result = table.pack(true, nil, STALE_OWNER_MSG, nil, nil, "stale_session")
-				else
-					active_worker = true
-					local _wk_guard <close> = setmetatable({}, {
-						__close = function()
-							active_worker = false
-						end,
-					})
-					result = table.pack(pcall(req.run, function()
-						return valid(req)
-					end))
-				end
-				pending[req] = nil
-				req.result = result
-				if req.cancelled then
-					abandon(req)
-				else
-					req.reply:send(result)
-				end
-			end
-		end
-	end)
-	local function run_host(fn, owner, on_abandon)
-		local completion_token = sw.completion_token()
-		if not mare.exec.current() then
-			if writer_state ~= "open" or deleting or S.close_failed then
-				return nil, "session writer is retired", nil, nil, "writer_retired"
-			end
-			if not host_valid(owner, completion_token) then
-				return nil, STALE_OWNER_MSG, nil, nil, "stale_session"
-			end
-			return fn(function()
-				return host_valid(owner, completion_token)
-			end)
-		end
-		if writer_closed or writer_state ~= "open" or deleting or not coroutine.isyieldable() then
-			return nil, "session writer is unavailable in this tool context"
-		end
-		local tx, rx = mare.task.channel()
-		local req = {
-			run = fn,
-			owner = owner,
-			completion_token = completion_token,
-			reply = tx,
-			abandon = on_abandon,
-		}
-		-- Keep active_writes > 0 from acceptance until the caller receives the reply (or cancels)
-		-- so drain_accepted_writes() cannot close/emit session/closed while the reply is still
-		-- queued for the tool coroutine to resume.
-		active_writes = active_writes + 1
-		local guard <close> = setmetatable({}, {
-			__close = function()
-				if not req.delivered then
-					req.cancelled = true
-					pending[req] = nil
-					-- A completed result may contain a resource. Dispose it on the host worker,
-					-- never by invoking host operations inside the cancelled tool context.
-					if req.result then
-						writer_tx:send({ cleanup = req })
-					end
-				end
-				leave_write()
-			end,
-		})
-		pending[req] = true
-		if not writer_tx:send(req) then
-			pending[req] = nil
-			return nil, "session writer is unavailable"
-		end
-		local result = rx:recv()
-		pending[req] = nil
-		req.delivered = true
-		req.result = nil
-		if not result then
-			return nil, "session writer stopped before responding"
-		end
-		if not result[1] then
-			error(result[2], 0)
-		end
-		return table.unpack(result, 2, result.n)
-	end
-
-	local function defer_host(fn)
-		writer_tx:send({ cleanup = fn })
-	end
+	writer.start()
+	local run_host, run_commit, defer_host = writer.run_host, writer.run_commit, writer.defer_host
 
 	-- Do not let a caller-supplied metatable run later in the host worker.
 	local function copy_from_tool(value)
@@ -1216,7 +1080,7 @@ return function(D)
 		drain_subagents = sw.drain_subagents,
 		require_idle = sw.require_idle,
 		has_active_writes = function()
-			return active_writes > 0
+			return writer.has_active_writes()
 		end,
 		drain_accepted_writes = drain_accepted_writes,
 		is_retired = is_retired,
@@ -1251,6 +1115,7 @@ return function(D)
 		hydrate = hydrate,
 		add = add,
 		add_batch = add_batch,
+		run_commit = run_commit,
 		run_host = run_host,
 		defer_host = defer_host,
 		copy_from_tool = copy_from_tool,

@@ -196,37 +196,52 @@ return function(D)
 				entry = D.store.copy_from_tool(entry)
 				local sync = (opts and opts.sync) or entry.type == "message"
 				return D.store.run_host(function()
-					if entry.entry_id ~= nil then
-						assert(
-							type(entry.entry_id) == "string" and entry.entry_id ~= "",
-							"child entry id must be a nonempty string"
-						)
-						assert(not seen[entry.entry_id], "duplicate child entry id: " .. entry.entry_id)
-						if needs_hash(entry.entry_id) then
-							error("PROJECTION_INVALID: sensitive or reserved child transcript entry_id", 0)
+					local ok, err = D.store.run_commit(function(is_cancelled)
+						if is_cancelled and is_cancelled() then
+							return nil, "child transcript write was cancelled"
 						end
-					else
-						local eid
-						repeat
-							eid = mare.crypto.random_hex(8)
-						until not seen[eid]
-						entry.entry_id = eid
+						if not file then
+							error("child transcript is closed", 0)
+						end
+						if entry.entry_id ~= nil then
+							assert(
+								type(entry.entry_id) == "string" and entry.entry_id ~= "",
+								"child entry id must be a nonempty string"
+							)
+							assert(not seen[entry.entry_id], "duplicate child entry id: " .. entry.entry_id)
+							if needs_hash(entry.entry_id) then
+								error("PROJECTION_INVALID: sensitive or reserved child transcript entry_id", 0)
+							end
+						else
+							local eid
+							repeat
+								eid = mare.crypto.random_hex(8)
+							until not seen[eid]
+							entry.entry_id = eid
+						end
+						entry.parent_entry_id = entry.parent_entry_id == nil and last or entry.parent_entry_id
+						entry.created_at_ms = entry.created_at_ms or lib.to_epoch_ms(mare.task.now())
+						if is_cancelled and is_cancelled() then
+							return nil, "child transcript write was cancelled"
+						end
+						local _, lossy
+						if
+							require("session.load_helpers").is_userdata(file)
+							and type(file.append_batch_async) == "function"
+							and coroutine.isyieldable()
+						then
+							_, lossy = file:append_batch_async({ entry }, { sync = sync })
+						else
+							_, lossy = file:append(entry, { sync = sync })
+						end
+						D.store.warn_lossy_utf8(lossy)
+						seen[entry.entry_id] = true
+						last = entry.entry_id
+						return true
+					end)
+					if not ok then
+						error(err, 0)
 					end
-					entry.parent_entry_id = entry.parent_entry_id == nil and last or entry.parent_entry_id
-					entry.created_at_ms = entry.created_at_ms or lib.to_epoch_ms(mare.task.now())
-					local _, lossy
-					if
-						require("session.load_helpers").is_userdata(file)
-						and type(file.append_batch_async) == "function"
-						and coroutine.isyieldable()
-					then
-						_, lossy = file:append_batch_async({ entry }, { sync = sync })
-					else
-						_, lossy = file:append(entry, { sync = sync })
-					end
-					D.store.warn_lossy_utf8(lossy)
-					seen[entry.entry_id] = true
-					last = entry.entry_id
 				end)
 			end
 			local closed = false
@@ -248,27 +263,29 @@ return function(D)
 					pcall(dc)
 				end
 				return D.store.run_host(function()
-					local f = file
-					file = nil
-					if f then
-						local entry = {
-							type = "state",
-							state = "closed",
-							created_at_ms = lib.to_epoch_ms(mare.task.now()),
-						}
-						if require("session.load_helpers").is_userdata(f) and coroutine.isyieldable() then
-							if type(f.append_batch_async) == "function" then
-								pcall(f.append_batch_async, f, { entry }, { sync = true })
+					return D.store.run_commit(function()
+						local f = file
+						file = nil
+						if f then
+							local entry = {
+								type = "state",
+								state = "closed",
+								created_at_ms = lib.to_epoch_ms(mare.task.now()),
+							}
+							if require("session.load_helpers").is_userdata(f) and coroutine.isyieldable() then
+								if type(f.append_batch_async) == "function" then
+									pcall(f.append_batch_async, f, { entry }, { sync = true })
+								else
+									pcall(f.append, f, entry, { sync = true })
+								end
+								local close_fn = type(f.close_async) == "function" and f.close_async or f.close
+								pcall(close_fn, f)
 							else
 								pcall(f.append, f, entry, { sync = true })
+								pcall(f.close, f)
 							end
-							local close_fn = type(f.close_async) == "function" and f.close_async or f.close
-							pcall(close_fn, f)
-						else
-							pcall(f.append, f, entry, { sync = true })
-							pcall(f.close, f)
 						end
-					end
+					end, { must_run = true })
 				end)
 			end
 			dispose_writer = ctx:effect(function()

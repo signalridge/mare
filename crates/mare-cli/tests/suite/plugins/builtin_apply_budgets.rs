@@ -55,7 +55,7 @@ const BUILTIN_APPLY_REQUIRE_CAPS: &[(&str, u32)] = &[
     ("query-disk", 0),
     ("repeat-guard", 0),
     ("review", 0),
-    ("session", 6),
+    ("session", 7),
     ("shell-mode", 0),
     ("spill", 0),
     ("status", 0),

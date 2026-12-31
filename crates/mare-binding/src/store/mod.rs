@@ -20,6 +20,21 @@ pub use session::LuaSessionFile;
 #[cfg(debug_assertions)]
 pub use session::{before_await_pending_closes, before_close_marker, before_discard_close, before_open_async};
 
+#[cfg(debug_assertions)]
+static BEFORE_APPEND_BATCH_ASYNC: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> = std::sync::Mutex::new(None);
+
+#[cfg(debug_assertions)]
+pub fn before_append_batch_async(hook: impl FnOnce() + Send + 'static) {
+    *BEFORE_APPEND_BATCH_ASYNC.lock().unwrap() = Some(Box::new(hook));
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn run_before_append_batch_async() {
+    if let Some(hook) = BEFORE_APPEND_BATCH_ASYNC.lock().unwrap().take() {
+        hook();
+    }
+}
+
 fn closed() -> mlua::Error {
     mlua::Error::runtime("session file is closed")
 }

@@ -438,6 +438,8 @@ impl UserData for LuaSessionFile {
                 async move {
                     let (file, entries, sync, ack, lossy) = prep?;
                     crate::blocking::spawn(&lua, move || {
+                        #[cfg(debug_assertions)]
+                        super::run_before_append_batch_async();
                         let mut guard = file.lock()?;
                         // Count attempts too: a failed write can be rolled back to the same length.
                         file.generation.fetch_add(1, Ordering::AcqRel);
