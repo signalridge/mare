@@ -3814,6 +3814,7 @@ async fn external_statusline_keeps_last_output_and_deduplicates_warnings() {
     .await
 }
 
+#[cfg(unix)]
 fn lua_json_expr(v: &serde_json::Value) -> String {
     match v {
         serde_json::Value::Array(items) => {
