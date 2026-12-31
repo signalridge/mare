@@ -39,7 +39,7 @@
   "crates/mare-plugin/preset/plugins/lua/llm/models.lua": 1414,
   "crates/mare-plugin/preset/plugins/lua/llm/params.lua": 946,
   "crates/mare-plugin/preset/plugins/lua/mcp/connection.lua": 893,
-  "crates/mare-plugin/preset/plugins/lua/permissions/rules.lua": 1208,
+  "crates/mare-plugin/preset/plugins/lua/permissions/rules.lua": 1221,
   "crates/mare-plugin/preset/plugins/lua/provider-anthropic/wire.lua": 953,
   "crates/mare-plugin/preset/plugins/lua/provider-google/wire.lua": 1050,
   "crates/mare-plugin/preset/plugins/lua/provider-openai-compat/markup_healing.lua": 1261,
