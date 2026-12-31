@@ -1364,9 +1364,11 @@ async fn remote_ctrl_b_hint_tip_preset_suggestion_and_user_facing_bang_errors() 
         )
         .await;
 
+        let bg_marker = remote_dir.path().join("bg-started");
         let res = eval_json(
             &h,
-            r#"
+            &format!(
+                r#"
             -- 1. Tips exclude Ctrl+B tip when remote=true, keep it when remote=false.
             local tips = require("ui.tips")
             local saw_bg_local, saw_bg_remote = false, false
@@ -1378,7 +1380,7 @@ async fn remote_ctrl_b_hint_tip_preset_suggestion_and_user_facing_bang_errors() 
             end
 
             -- 2. Pressing Ctrl+B while a remote command is running notifies instead of doing nothing.
-            local bg_notes = {}
+            local bg_notes = {{}}
             local orig_conn, orig_notify, orig_select = mare.ui.connected, mare.ui.notify, mare.ui.select
             mare.ui.connected = function() return true end
             mare.ui.notify = function(msg) bg_notes[#bg_notes + 1] = tostring(msg) end
@@ -1389,22 +1391,27 @@ async fn remote_ctrl_b_hint_tip_preset_suggestion_and_user_facing_bang_errors() 
             end
             local tok = mare.task.token()
             local tx, rx = mare.task.channel()
+            local marker = {bg_marker:?}
             mare.task.spawn(function()
-                tx:send(T:execute({ id = "bg1", name = "bash", arguments = { command = "sleep 5" } }, {
+                tx:send(T:execute({{ id = "bg1", name = "bash", arguments = {{ command = "echo ok > '" .. marker .. "' && sleep 5" }} }}, {{
                     cancel = tok,
-                    approve = function() return { decision = "allow" } end,
-                }))
+                    approve = function() return {{ decision = "allow" }} end,
+                }}))
             end)
-            mare.task.sleep(250)
+            local deadline = mare.task.clock() + 10000
+            while not mare.fs.exists(marker) and mare.task.clock() < deadline do
+                mare.task.sleep(20)
+            end
+            assert(mare.fs.exists(marker), "remote bash command did not start on target in time")
             local handled_bg = mare.keymap.invoke("background")
             tok:cancel()
             rx:recv()
 
             -- 3. Three remote approvals (suggest_after=2) must NOT trigger preset-widening dialog.
             for i = 1, 3 do
-                T:execute({ id = "sg" .. i, name = "bash", arguments = { command = "echo ok" } }, {
-                    approve = function() return { decision = "allow" } end,
-                })
+                T:execute({{ id = "sg" .. i, name = "bash", arguments = {{ command = "echo ok" }} }}, {{
+                    approve = function() return {{ decision = "allow" }} end,
+                }})
             end
             mare.task.sleep(100)
 
@@ -1416,29 +1423,29 @@ async fn remote_ctrl_b_hint_tip_preset_suggestion_and_user_facing_bang_errors() 
             end
             mare.ui.push = function() return 1 end
             mare.ui.finish = function() end
-            local d_ui = { ctx = C.cordis, cfg = {}, U = mare.ui, lazy_dispatch = true, service = { service = {} }, classify = require("ui.classify") }
+            local d_ui = {{ ctx = C.cordis, cfg = {{}}, U = mare.ui, lazy_dispatch = true, service = {{ service = {{}} }}, classify = require("ui.classify") }}
             d_ui.tool_nodes = require("ui.tool_nodes")(d_ui)
             local tr = require("ui.transcript")(d_ui)
-            tr.dispatch("pipeline/tool-dispatching", {
-                call = { id = "w1", name = "bash", arguments = { command = "echo hi" }, target = { id = "dev-box", generation = "g", cwd = "/" } },
-                info = {},
-            })
+            tr.dispatch("pipeline/tool-dispatching", {{
+                call = {{ id = "w1", name = "bash", arguments = {{ command = "echo hi" }}, target = {{ id = "dev-box", generation = "g", cwd = "/" }} }},
+                info = {{}},
+            }})
             local remote_ui_bg = ui_bg
-            tr.dispatch("pipeline/tool-dispatching", {
-                call = { id = "w2", name = "bash", arguments = { command = "echo hi" } },
-                info = {},
-            })
+            tr.dispatch("pipeline/tool-dispatching", {{
+                call = {{ id = "w2", name = "bash", arguments = {{ command = "echo hi" }} }},
+                info = {{}},
+            }})
             local local_ui_bg = ui_bg
             mare.ui.working, mare.ui.push, mare.ui.finish = orig_working, orig_push, orig_finish
 
             -- 5. ENV_* error formatter separates model vs user wording.
             local fmt = require("mare_lib.env_error")
-            local user_missing = fmt("dev-box", nil, "ENV_NOT_DECLARED", { audience = "user" })
-            local model_missing = fmt("dev-box", nil, "ENV_NOT_DECLARED", { audience = "model" })
-            local user_offline = fmt("dev-box", fmt("dev-box", "boom", "ENV_OFFLINE", { audience = "model" }), "ENV_OFFLINE", { audience = "user" })
+            local user_missing = fmt("dev-box", nil, "ENV_NOT_DECLARED", {{ audience = "user" }})
+            local model_missing = fmt("dev-box", nil, "ENV_NOT_DECLARED", {{ audience = "model" }})
+            local user_offline = fmt("dev-box", fmt("dev-box", "boom", "ENV_OFFLINE", {{ audience = "model" }}), "ENV_OFFLINE", {{ audience = "user" }})
 
             mare.ui.connected, mare.ui.notify, mare.ui.select = orig_conn, orig_notify, orig_select
-            return {
+            return {{
                 saw_bg_local = saw_bg_local,
                 saw_bg_remote = saw_bg_remote,
                 handled_bg = handled_bg,
@@ -1449,8 +1456,10 @@ async fn remote_ctrl_b_hint_tip_preset_suggestion_and_user_facing_bang_errors() 
                 user_missing = user_missing,
                 model_missing = model_missing,
                 user_offline = user_offline,
-            }
+            }}
             "#,
+                bg_marker = bg_marker.to_string_lossy(),
+            ),
         )
         .await;
 

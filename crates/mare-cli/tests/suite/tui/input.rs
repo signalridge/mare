@@ -1368,10 +1368,11 @@ async fn shell_at_argument_does_not_steal_enter_for_completion() {
         t.until_vt("startup", |t| !t.vt.starting()).await;
         t.vt.dismiss_notices();
         exec(&t.vt.host, r#"mare.ui.completion.register({name='at-test', triggers={'@'}, min_prefix=0, enabled=function(ev) return not ev.shell_mode or ev.force end, complete=function() return {{label='@data.json', insert='@wrong'}} end})"#).await;
-        t.vt.type_str("!curl -d @data.json");
+        t.vt.type_str("!echo DONE_ARG @data.json");
         for _ in 0..20 { t.step().await; }
         t.key(KeyCode::Enter, Modifiers::NONE);
         assert_eq!(t.vt.editor_text(), "", "Enter must submit the shell command");
+        t.until("shell command output", |s| s.contains("DONE_ARG @data.json") && !s.contains("Running ")).await;
     }).await
 }
 
