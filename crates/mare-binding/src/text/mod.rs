@@ -218,7 +218,7 @@ fn media_payload_adjustments(v: &serde_json::Value, hints: &TokenEstimateHints) 
         J::Object(o) => {
             let ty_kind = o.get("type").and_then(|t| t.as_str()).and_then(|ty| match ty {
                 "image" => Some(MediaKind::Image),
-                "audio" => Some(MediaKind::Audio),
+                "audio" | "input_audio" => Some(MediaKind::Audio),
                 "video" => Some(MediaKind::Video),
                 _ if hints.image_types.contains(ty) => Some(MediaKind::Image),
                 _ => None,
@@ -234,6 +234,14 @@ fn media_payload_adjustments(v: &serde_json::Value, hints: &TokenEstimateHints) 
                     (J::String(s), Some(MediaKind::Audio | MediaKind::Video)) if k == "data" => {
                         data_len = s.len();
                         (s.len(), 0)
+                    }
+                    // OpenAI Chat Completions `{ type = "input_audio", input_audio = { data, format } }`.
+                    (J::Object(inner), Some(MediaKind::Audio)) if k == "input_audio" => {
+                        if let Some(s) = inner.get("data").and_then(J::as_str) {
+                            (s.len(), media_estimate_bytes(MediaKind::Audio, s.len()))
+                        } else {
+                            (0, 0)
+                        }
                     }
                     (other, _) => media_payload_adjustments(other, hints),
                 };

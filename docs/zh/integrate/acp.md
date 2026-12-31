@@ -53,7 +53,7 @@ ACP 客户端把智能体作为子进程启动，并通过它的标准输入和�
 
 | 消息 | 类型 | 行为 |
 |---|---|---|
-| `initialize` | 请求 | 返回客户端请求版本与服务端 `ProtocolVersion::LATEST` 中的较低值；声明 HTTP MCP、图片和嵌入上下文提示词、`loadSession`，以及会话列表、恢复、关闭、删除和分叉能力。 |
+| `initialize` | 请求 | 返回客户端请求版本与服务端 `ProtocolVersion::LATEST` 中的较低值；声明 HTTP MCP、图片、音频和嵌入上下文提示词、`loadSession`，以及会话列表、恢复、关闭、删除和分叉能力。 |
 | `authenticate` | 请求 | 客户端声明终端认证能力时，`initialize` 会返回终端登录方式（`mare-login`）；`authenticate` 本身始终返回空成功响应。 |
 | `session/new` | 请求 | 在客户端发送的 `cwd` 中启动一个新的 mare 会话并返回其 id。 |
 | `session/load` | 请求 | 在原来的 `cwd` 中重新打开已保存且未活动的会话，并在返回前通过 `session/update` 回放历史：回放当前分支，包括压缩之前的对话。 |
@@ -97,7 +97,7 @@ printenv <VAR> | mare login <provider> --with-api-key
 
 ### 提示词
 
-提示词按原有顺序接受文本块、嵌入的文本资源（保留非空 URI）、资源链接和图片。MIME 类型为 `image/png`、`image/jpeg`、`image/gif` 或 `image/webp` 的嵌入二进制 blob 会作为图片处理；音频和其他嵌入二进制资源会被拒绝。资源链接以文本表示，相邻文本用空行连接。
+提示词按原有顺序接受文本块、嵌入的文本资源（保留非空 URI）、资源链接、图片和音频块。音频和视频块（不超过 8 MiB）在 ACP 中仅检查声明类型和编码长度上限，随后在共享的 agent 准入逻辑中校验并规范化（base64、非空、MIME 别名和容器签名）并存入会话 spill（不在 JSONL 中保存原始 base64）；不支持的类型或无效负载会在回合开始前返回 Invalid params。MIME 类型为 `image/png`、`image/jpeg`、`image/gif` 或 `image/webp` 的嵌入二进制 blob 会作为图片处理，`audio/*` 或 `video/*` blob 按相同的媒体规则校验；其他嵌入二进制资源会被拒绝。资源链接以文本表示，相邻文本用空行连接。
 
 如果会话当前模型未声明支持图片输入，包含图片块的提示词会以参数无效错误被拒绝。模型按会话选择且可以更改，且 mare 在初始化时尚无会话宿主，无法按单个模型决定该标志，因此 `initialize` 为连接声明图片支持，并在每次包含图片的提示中检查当前模型。
 
@@ -133,7 +133,7 @@ provider 错误和持久化失败会作为 JSON-RPC 内部错误返回，绝不�
 ## 局限
 
 - **额外目录校验。** `session/new` 支持 `additionalDirectories`（`cwd` 之外实际存在的物理目录，在恢复会话时重新校验）；`session/load` 和 `session/resume` 接受已记录且通过重新校验的 `additionalDirectories`，对未记录或失效的目录返回 `Invalid params`。
-- **不支持音频和任意二进制提示词。** 音频块与非图片类嵌入二进制资源会被拒绝（`image/png`、`image/jpeg`、`image/gif`、`image/webp` 的 blob 会作为图片接受）。
+- **不支持任意二进制提示词。** 非媒体类嵌入二进制资源会被拒绝（`image/png`、`image/jpeg`、`image/gif`、`image/webp` 的 blob 会作为图片接受；不超过 8 MiB 的 `audio/*` 和 `video/*` 块/blob 在当前模型与 wire 支持时接受）。
 - **没有客户端的文件或终端方法。** mare 自己读写文件并运行命令。它不会调用编辑器的 `fs/*` 或 `terminal/*` 方法。
 
 如果需要带审批、宿主工具和完整会话 API 的程序化控制，请使用 [RPC](rpc.md) 接口。

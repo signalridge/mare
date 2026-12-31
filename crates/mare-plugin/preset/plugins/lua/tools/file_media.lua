@@ -1,84 +1,9 @@
 -- tools.file_media: audio and video intake for the `read` tool, stored in session-owned spill.
-local MAX_MEDIA_BYTES = 8 * 1024 * 1024
-
--- Matches crates/mare-protocol/src/content.rs VIDEO_EXTENSIONS / AUDIO_EXTENSIONS.
-local VIDEO_MIME = {
-	mp4 = "video/mp4",
-	mov = "video/quicktime",
-	webm = "video/webm",
-	mkv = "video/x-matroska",
-	avi = "video/x-msvideo",
-	m4v = "video/mp4",
-	mpeg = "video/mpeg",
-	mpg = "video/mpeg",
-}
-
-local AUDIO_MIME = {
-	wav = "audio/wav",
-	mp3 = "audio/mpeg",
-	ogg = "audio/ogg",
-	opus = "audio/opus",
-	flac = "audio/flac",
-	m4a = "audio/mp4",
-	aac = "audio/aac",
-	pcm = "audio/pcm",
-}
-
-local function format_size(bytes)
-	local n = tonumber(bytes) or 0
-	if n >= 1024 * 1024 then
-		return ("%.1f MiB"):format(n / (1024 * 1024))
-	elseif n >= 1024 then
-		return ("%.1f KiB"):format(n / 1024)
-	end
-	return ("%d B"):format(math.floor(math.max(0, n)))
-end
-
-local function classify_ext(path)
-	local ext = string.lower(string.match(path, "%.(%w+)$") or "")
-	if VIDEO_MIME[ext] then
-		return "video", VIDEO_MIME[ext], ext
-	elseif AUDIO_MIME[ext] then
-		return "audio", AUDIO_MIME[ext], ext
-	end
-	return nil
-end
-
--- Catch obvious container mismatches (e.g. a WAV renamed to .mp4 or an MP4 renamed to .wav).
-local function header_mismatch(bytes, ext)
-	if #bytes < 12 then
-		return nil
-	end
-	local head4 = bytes:sub(1, 4)
-	local mid4 = bytes:sub(5, 8)
-	local tail4 = bytes:sub(9, 12)
-	if mid4 == "ftyp" then
-		if ext ~= "mp4" and ext ~= "mov" and ext ~= "m4v" and ext ~= "m4a" then
-			return "MP4/MOV media"
-		end
-	elseif head4 == "RIFF" and tail4 == "WAVE" then
-		if ext ~= "wav" then
-			return "audio/wav"
-		end
-	elseif head4 == "RIFF" and tail4 == "AVI " then
-		if ext ~= "avi" then
-			return "video/x-msvideo"
-		end
-	elseif head4 == "\x1a\x45\xdf\xa3" then
-		if ext ~= "webm" and ext ~= "mkv" then
-			return "WebM/Matroska media"
-		end
-	elseif head4 == "fLaC" then
-		if ext ~= "flac" then
-			return "audio/flac"
-		end
-	elseif head4 == "OggS" then
-		if ext ~= "ogg" and ext ~= "opus" then
-			return "Ogg media"
-		end
-	end
-	return nil
-end
+local media_lib = require("mare_lib.media")
+local MAX_MEDIA_BYTES = media_lib.MAX_BYTES
+local format_size = media_lib.format_size
+local classify_ext = media_lib.classify_ext
+local header_mismatch = media_lib.header_mismatch
 
 local function rejected_reason(session, provider, kind, sha256)
 	if not session or not session.list_records or type(provider) ~= "string" or provider == "" then

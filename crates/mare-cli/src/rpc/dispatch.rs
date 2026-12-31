@@ -37,6 +37,59 @@ pub(super) async fn read_policy_image(
     })
 }
 
+pub(super) async fn read_policy_media(
+    conn: &Conn,
+    host: &Host,
+    raw_path: &str,
+    kind: proto::MediaKind,
+) -> Result<Option<String>, proto::RpcError> {
+    check_image_path_access(conn, host)?;
+    if !host.media_accepted(kind).await {
+        return Ok(None);
+    }
+    let bytes = host.read_policy_media(raw_path, kind).await.map_err(|e| match e {
+        mare_host::PolicyImageError::InvalidArguments(msg) => rpc_err(proto::ErrorCode::InvalidArguments, msg),
+        mare_host::PolicyImageError::Internal(msg) => rpc_err(proto::ErrorCode::Internal, msg),
+    })?;
+    use base64::Engine as _;
+    Ok(Some(base64::engine::general_purpose::STANDARD.encode(&bytes)))
+}
+
+pub(super) async fn resolve_input_media_parts(
+    conn: &Conn,
+    host: &Host,
+    object: &mut serde_json::Map<String, J>,
+) -> Result<(), proto::RpcError> {
+    let Some(J::Array(parts)) = object.get_mut("input") else { return Ok(()) };
+    for part in parts.iter_mut() {
+        let Some(part_obj) = part.as_object_mut() else { continue };
+        let ptype = part_obj.get("type").and_then(J::as_str);
+        let has_data = part_obj.get("data").and_then(J::as_str).is_some_and(|s| !s.is_empty());
+        let has_url = part_obj.get("url").and_then(J::as_str).is_some_and(|s| !s.is_empty());
+        let has_spill = part_obj.get("spill_id").and_then(J::as_str).is_some_and(|s| !s.is_empty());
+        if ptype == Some("image")
+            && !has_data
+            && let Some(path) = part_obj.get("path").and_then(J::as_str).map(str::to_owned)
+        {
+            let encoded = read_policy_image(conn, host, &path).await?;
+            part_obj.insert("mime".into(), J::String(encoded.mime.to_string()));
+            part_obj.insert("data".into(), J::String(encoded.data));
+            part_obj.remove("path");
+        } else if matches!(ptype, Some("audio" | "video"))
+            && !has_data
+            && !has_url
+            && !has_spill
+            && let Some(path) = part_obj.get("path").and_then(J::as_str).map(str::to_owned)
+        {
+            let mk = if ptype == Some("audio") { proto::MediaKind::Audio } else { proto::MediaKind::Video };
+            if let Some(data) = read_policy_media(conn, host, &path, mk).await? {
+                part_obj.insert("data".into(), J::String(data));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn safe_param_id<'a>(params: &'a Option<J>, key: &str) -> &'a str {
     params
         .as_ref()

@@ -5,6 +5,7 @@
 local M = {}
 local WIRE = "openai-responses"
 local lib = require("mare_lib")
+local media = require("provider-openai.media")
 local native_of = require("mare_lib.native_of")
 
 M.usage = require("provider-openai.usage")
@@ -237,11 +238,9 @@ function M.convert_messages(messages, model_id, provider, opts)
 					local label = b.name and ("@" .. b.path .. " (" .. b.name .. ")") or ("@" .. b.path)
 					content[#content + 1] = { type = "input_text", text = label }
 				elseif b.type == "image" then
-					content[#content + 1] = {
-						type = "input_image",
-						image_url = ("data:%s;base64,%s"):format(b.mime or "image/png", b.data),
-						detail = b.detail or "auto",
-					}
+					content[#content + 1] = media.encode_image(b)
+				elseif b.type == "audio" then
+					content[#content + 1] = media.encode_audio(b)
 				end
 			end
 			input[#input + 1] = { role = "user", content = content }
@@ -379,22 +378,21 @@ function M.convert_messages(messages, model_id, provider, opts)
 				input[#input + 1] = it
 			end
 		elseif m.role == "tool_result" then
-			local parts, items, has_image = {}, {}, false
+			local parts, items, has_media = {}, {}, false
 			for _, b in ipairs(m.content) do
 				if b.type == "text" then
 					parts[#parts + 1] = b.text
 					items[#items + 1] = { type = "input_text", text = b.text }
 				elseif b.type == "image" then
-					has_image = true
-					items[#items + 1] = {
-						type = "input_image",
-						image_url = ("data:%s;base64,%s"):format(b.mime or "image/png", b.data),
-						detail = b.detail or "auto",
-					}
+					has_media = true
+					items[#items + 1] = media.encode_image(b)
+				elseif b.type == "audio" then
+					has_media = true
+					items[#items + 1] = media.encode_audio(b)
 				end
 			end
 			local text_output = table.concat(parts, "\n")
-			if not has_image and not text_output:match("%S") then
+			if not has_media and not text_output:match("%S") then
 				text_output = "(no tool output)"
 			end
 			local search_tools
@@ -414,8 +412,8 @@ function M.convert_messages(messages, model_id, provider, opts)
 			input[#input + 1] = {
 				type = "function_call_output", -- retyped below for custom / tool_search calls
 				call_id = m.tool_call_id,
-				-- images go back as content items; text-only outputs stay a plain string
-				output = has_image and items or text_output,
+				-- media go back as content items; text-only outputs stay a plain string
+				output = has_media and items or text_output,
 				text_output = text_output,
 				_search_tools = search_tools,
 			}

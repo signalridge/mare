@@ -246,32 +246,26 @@ return function(D)
 				return
 			end
 			local copy_deep = require("mare_lib").copy_deep
-			---@type ({data?: string, duration_secs?: number, mime?: string, name?: string, path?: string, text?: string, transcription?: string, type: "text"|"image"|"file"|"audio"|"video"})[]
+			---@type ({data?: string, duration_secs?: number, mime?: string, name?: string, path?: string, sha256?: string, size?: integer, spill_id?: string, text?: string, transcription?: string, type: "text"|"image"|"file"|"audio"|"video"})[]
 			local parts = {}
 			for _, b in ipairs(last.message.content or {}) do
 				if b.type == "text" then
 					parts[#parts + 1] = { type = "text", text = b.text }
 				elseif b.type == "mention" then
-					parts[#parts + 1] = {
-						type = "file",
-						path = b.path,
-						mime = b.mime,
-						name = b.name,
-					}
-				elseif b.type == "image" then
-					parts[#parts + 1] = {
-						type = "image",
-						mime = b.mime,
-						data = b.data,
-						path = b.path,
-					}
-				elseif b.type == "audio" or b.type == "video" then
+					parts[#parts + 1] = { type = "file", path = b.path, mime = b.mime, name = b.name }
+				elseif b.type == "image" or b.type == "audio" or b.type == "video" then
+					local tr = b.type == "audio" and b.transcription or nil
 					parts[#parts + 1] = {
 						type = b.type,
 						mime = b.mime,
 						data = b.data,
+						path = b.path,
+						name = b.name,
 						duration_secs = b.duration_secs,
-						transcription = b.type == "audio" and b.transcription or nil,
+						transcription = tr,
+						spill_id = b.spill_id,
+						sha256 = b.sha256,
+						size = b.size,
 					}
 				end
 			end

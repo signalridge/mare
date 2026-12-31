@@ -105,6 +105,7 @@ return {
 			provider = endpoint_factory,
 			provider_fields = PROVIDER_FIELDS,
 			model_fields = MODEL_FIELDS,
+			media = { audio = true },
 			enrich_model = function(m, entry, mark)
 				if type(entry) ~= "table" then
 					return
@@ -147,6 +148,7 @@ return {
 					llm:model_sources(model.ref)
 				)
 				local healing_pattern = wire.resolve_markup_healing(ep, model, compat_base)
+				local allow_audio = type(ep.media) == "table" and ep.media.audio == true
 				local body = {
 					model = model.id,
 					messages = wire.convert_messages(req.system, req.messages, prov_name, {
@@ -156,6 +158,7 @@ return {
 						placeholder_reasoning = placeholder_reasoning,
 						deferred_tools = deferred_tools,
 						markup_healing = healing_pattern,
+						media = allow_audio and { audio = true } or nil,
 					}),
 					stream = true,
 					stream_options = { include_usage = true },

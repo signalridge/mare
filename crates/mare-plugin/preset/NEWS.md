@@ -40,6 +40,7 @@ version, `## <version>`.
 - A `COMPACT.md` in the config directory, or `plugins.compact.summary_prompt`, replaces the format of the compaction summary. RPC clients and plugins can queue a compaction with `when_busy = "queue"`.
 - ACP: editors that support it can open a terminal to log in (`mare acp --login`).
 - The agent can watch and listen: `read` gives audio and video files up to 8 MiB to models that accept them (Gemini). Other models get a short placeholder, and a file that the provider refuses is named and left out of later requests.
+- Prompts can carry audio and video: RPC and ACP clients attach clips up to 8 MiB, which are kept with the session and survive `/retry` and a resume. OpenAI models that listen get wav, mp3, m4a, webm and ogg; a chat provider that takes audio is declared with `media = { audio = true }`.
 - A provider declared with `mare.provider` can sign in with a device code: give it an `oauth` table with the addresses and the client id, then run `mare login <provider>`. mare refreshes the token and `mare logout` revokes it.
 - Plugins can generate and edit images with `ctx.llm:generate_image`. The OpenAI provider supports it with an API key and with a ChatGPT login.
 - The agent can reload plugins after you confirm it, and then sees the result or the error. When a new version of a plugin fails to load, the previous one keeps running with its own settings, and `/reload <name>` says so.

@@ -414,6 +414,17 @@ fn estimate_bytes_prices_audio_and_video_from_size_without_double_counting_data(
     let est_url = estimate_bytes(&data_audio);
     assert!((8_000..=8_200).contains(&est_url), "data:audio/ URL must be estimated from b64 (~8000B), got {est_url}");
 
+    // 5b. OpenAI Chat Completions `{ type = "input_audio", input_audio = { data, format } }`.
+    let chat_audio = serde_json::json!({
+        "type": "input_audio",
+        "input_audio": { "data": "D".repeat(1_300_000), "format": "wav" },
+    });
+    let est_chat = estimate_bytes(&chat_audio);
+    assert!(
+        (8_000..=8_200).contains(&est_chat),
+        "chat input_audio payload must be estimated from b64 (~8000B), got {est_chat}"
+    );
+
     // 6. Without the wire hint, Gemini mimeType is not hardcoded in core.
     assert!(estimate_bytes(&gemini_video) > 900_000);
 

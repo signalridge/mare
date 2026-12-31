@@ -114,6 +114,7 @@ return {
 			compact = lib.follow(ctx, "compact"),
 			context = lib.follow(ctx, "context"),
 			subagent = lib.follow(ctx, "subagent"),
+			spill = lib.follow(ctx, "spill"),
 		}
 		-- cold structural submodules (plugins/lua/agent/): none registers anything when loaded, so
 		-- each loads the first time its field on D is read (the first prompt, queue edit or step

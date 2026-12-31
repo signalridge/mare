@@ -88,6 +88,12 @@ _AgentPromptParamsInputItem = TypedDict(
         "name": NotRequired["str"],
         # Workspace path for `file` or local `image` parts.
         "path": NotRequired["str"],
+        # SHA-256 hex digest for spill-backed `audio`/`video` parts.
+        "sha256": NotRequired["str"],
+        # Raw byte length for spill-backed `audio`/`video` parts.
+        "size": NotRequired["int"],
+        # Session spill reference for stored `audio`/`video` parts.
+        "spill_id": NotRequired["str"],
         # Text body for `text` parts.
         "text": NotRequired["str"],
         # Optional transcript for `audio` parts.
@@ -111,6 +117,12 @@ _AgentSteerParamsInputItem = TypedDict(
         "name": NotRequired["str"],
         # Workspace path for `file` or local `image` parts.
         "path": NotRequired["str"],
+        # SHA-256 hex digest for spill-backed `audio`/`video` parts.
+        "sha256": NotRequired["str"],
+        # Raw byte length for spill-backed `audio`/`video` parts.
+        "size": NotRequired["int"],
+        # Session spill reference for stored `audio`/`video` parts.
+        "spill_id": NotRequired["str"],
         # Text body for `text` parts.
         "text": NotRequired["str"],
         # Optional transcript for `audio` parts.
@@ -134,6 +146,12 @@ _AgentUpdateQueuedParamsInputItem = TypedDict(
         "name": NotRequired["str"],
         # Workspace path for `file` or local `image` parts.
         "path": NotRequired["str"],
+        # SHA-256 hex digest for spill-backed `audio`/`video` parts.
+        "sha256": NotRequired["str"],
+        # Raw byte length for spill-backed `audio`/`video` parts.
+        "size": NotRequired["int"],
+        # Session spill reference for stored `audio`/`video` parts.
+        "spill_id": NotRequired["str"],
         # Text body for `text` parts.
         "text": NotRequired["str"],
         # Optional transcript for `audio` parts.

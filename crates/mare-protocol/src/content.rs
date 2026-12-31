@@ -36,7 +36,7 @@ pub enum AttachmentKind {
 }
 
 /// A file (text is inlined into the prompt), an image (path, URL, or base64 data), or a
-/// video/audio attachment (recognised and explicitly rejected with `unsupported`).
+/// video/audio attachment (accepted when the active model and wire declare support).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Attachment {
     #[serde(default, skip_serializing_if = "Option::is_none")]

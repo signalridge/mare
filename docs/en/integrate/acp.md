@@ -53,7 +53,7 @@ The server implements these messages:
 
 | Message | Kind | Behavior |
 |---|---|---|
-| `initialize` | request | Returns the lower of the client's requested protocol version and the server's `ProtocolVersion::LATEST`; advertises HTTP MCP, image and embedded-context prompts, `loadSession`, and session list, resume, close, delete and fork. |
+| `initialize` | request | Returns the lower of the client's requested protocol version and the server's `ProtocolVersion::LATEST`; advertises HTTP MCP, image, audio and embedded-context prompts, `loadSession`, and session list, resume, close, delete and fork. |
 | `authenticate` | request | `initialize` advertises a terminal login method (`mare-login`) when the client declares terminal auth; `authenticate` itself always returns an empty success response. |
 | `session/new` | request | Starts a new mare session in the `cwd` the client sends and returns its id. |
 | `session/load` | request | Reopens a saved, inactive session in its original `cwd` and replays its history via `session/update` before responding: the current branch, including the conversation from before any compaction. |
@@ -97,7 +97,7 @@ Running that command in a shell saves the key to `auth.json`, which the running 
 
 ### Prompts
 
-Prompts accept text blocks, embedded text resources (preserving non-empty URIs), resource links and images in their original order. Embedded blob resources with `image/png`, `image/jpeg`, `image/gif`, or `image/webp` MIME types are treated as images; audio and other embedded binary resources are refused. Resource links are represented as text, and adjacent text is joined with a blank line.
+Prompts accept text blocks, embedded text resources (preserving non-empty URIs), resource links, images, and audio blocks in their original order. Audio and video blocks (up to 8 MiB) are checked against the declared kind and encoded size limit in ACP, then validated and canonicalized in shared agent admission (base64, emptiness, MIME aliases, and container signatures) and stored in session spill rather than raw JSONL; unsupported kinds and invalid payloads return Invalid params before the turn starts. Embedded blob resources with `image/png`, `image/jpeg`, `image/gif`, or `image/webp` MIME types are treated as images, and `audio/*` or `video/*` blobs follow the same media checks; other embedded binary resources are refused. Resource links are represented as text, and adjacent text is joined with a blank line.
 
 Image blocks are refused with an invalid-params error when the session's current model does not declare image input. `initialize` advertises image support for the connection because the model is selected per session and can change; image support is checked for each prompt containing images, since mare cannot decide this flag from a model at initialization before a session host exists.
 
@@ -133,7 +133,7 @@ The `kind` of a tool call is derived from kernel tool metadata (`execute` when `
 ## Limitations
 
 - **Additional directories validation.** `session/new` accepts `additionalDirectories` (existing physical directories outside `cwd`, revalidated on resume). `session/load` and `session/resume` accept recorded `additionalDirectories` that pass revalidation and refuse unrecorded or invalid directories with `Invalid params`.
-- **No audio or arbitrary binary prompts.** Audio blocks and non-image embedded binary resources are refused (`image/png`, `image/jpeg`, `image/gif`, and `image/webp` blobs are accepted as images).
+- **No arbitrary binary prompts.** Non-media embedded binary resources are refused (`image/png`, `image/jpeg`, `image/gif`, and `image/webp` blobs are accepted as images; `audio/*` and `video/*` blocks/blobs up to 8 MiB are accepted when the active model and wire support them).
 - **No client file or terminal methods.** mare reads and writes files and runs commands itself. It does not call the editor's `fs/*` or `terminal/*` methods.
 
 For programmatic control with approvals, host tools and the full session API, use the [RPC](rpc.md) interface.

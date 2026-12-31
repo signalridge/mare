@@ -184,8 +184,7 @@ return function(D)
 				copy.session_id = info and info.session_id or nil
 			end
 			local wire_name = (resolved and resolved.config and resolved.config.wire) or p.wire or wire_route
-			local wire_media = (resolved and resolved.describe and resolved.describe.media)
-				or D.routes.wire_media_of(model)
+			local wire_media = D.routes.wire_media_of(model)
 			copy.messages = transform_messages(
 				req.messages or {},
 				model,

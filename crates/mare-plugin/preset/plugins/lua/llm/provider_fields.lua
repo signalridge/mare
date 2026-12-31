@@ -89,6 +89,15 @@ local ESTIMATE_HINTS_SCHEMA = {
 	},
 }
 
+local MEDIA_SCHEMA = {
+	type = "object",
+	additionalProperties = false,
+	properties = {
+		audio = BOOLEAN,
+		video = BOOLEAN,
+	},
+}
+
 local SHARED_PROVIDER_PROPS = {
 	provider = NONEMPTY_STRING,
 	label = STRING,
@@ -113,6 +122,7 @@ local SHARED_PROVIDER_PROPS = {
 	max_request_body_bytes = POS_INTEGER,
 	replace = BOOLEAN,
 	login_label = STRING,
+	media = MEDIA_SCHEMA,
 }
 
 local PROVIDER_ONLY_STATIC_PROPS = {
@@ -185,15 +195,6 @@ local DATA_ONLY_STATIC_PROPS = {
 	oauth = OAUTH_SCHEMA,
 	drop_fields = TABLE,
 	transport = STRING,
-}
-
-local MEDIA_SCHEMA = {
-	type = "object",
-	additionalProperties = false,
-	properties = {
-		audio = BOOLEAN,
-		video = BOOLEAN,
-	},
 }
 
 local WIRE_STATIC_PROPS = {

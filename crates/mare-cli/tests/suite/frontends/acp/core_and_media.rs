@@ -63,6 +63,7 @@ fn acp_capabilities_authenticate_and_config_options() {
     let caps = &init["result"]["agentCapabilities"];
     assert_eq!(caps["mcpCapabilities"]["http"], true, "{init}");
     assert_eq!(caps["promptCapabilities"]["image"], true, "{init}");
+    assert_eq!(caps["promptCapabilities"]["audio"], true, "{init}");
     assert_eq!(caps["promptCapabilities"]["embeddedContext"], true, "{init}");
     assert!(caps["sessionCapabilities"]["list"].is_object(), "{init}");
     assert!(caps["sessionCapabilities"]["resume"].is_object(), "{init}");
@@ -392,19 +393,24 @@ return {
 }
 
 #[test]
-fn acp_audio_prompt_content_is_refused() {
+fn acp_audio_prompt_content_is_refused_on_text_only_and_names_kind_and_model() {
     let (mut rpc, home) = acp(json!([{ "text": "ok" }]));
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let cwd = dunce::canonicalize(home.path()).unwrap();
     let session = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
     let sid = session["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{session}"));
+    let wav_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"RIFF\x24\x00\x00\x00WAVEfmt ");
     let rejected = rpc.call_raw(
         "session/prompt",
-        json!({ "sessionId": sid, "prompt": [{ "type": "audio", "data": "AQID", "mimeType": "audio/wav" }] }),
+        json!({ "sessionId": sid, "prompt": [{ "type": "audio", "data": wav_b64, "mimeType": "audio/wav" }] }),
         |_| json!(null),
     );
     assert_eq!(rejected["error"]["code"], -32602, "{rejected}");
-    assert_eq!(rejected["error"]["data"], "audio prompt content is not supported", "{rejected}");
+    let detail = rejected["error"]["data"].as_str().unwrap_or("");
+    assert!(
+        detail.contains("audio") && detail.contains("faux/echo"),
+        "expected refusal naming audio and model, got: {rejected}"
+    );
 
     rpc.kill_and_wait();
 }

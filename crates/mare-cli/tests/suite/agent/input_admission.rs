@@ -1394,7 +1394,7 @@ fn agent_enqueue_abrupt_exit_crash_recovery_replays_receipt() {
 async fn agent_prompt_validates_attachment_shapes_and_supports_file_audio_video() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "ack" }])).build().await;
+        let h = env.host().builtins(&["spill"]).faux(json!([{ "text": "ack" }])).build().await;
         expose(&h);
         let ok: bool = eval(
             &h,
@@ -1426,7 +1426,8 @@ async fn agent_prompt_validates_attachment_shapes_and_supports_file_audio_video(
             local res = A:wait(started.turn_id)
             assert(not res.error, tostring(res.error))
 
-            -- Valid audio and video attachments parse cleanly then fail with capability `unsupported`.
+            -- Valid audio and video attachments fail with capability `unsupported` naming the kind and model
+            -- on a text-only model (`faux/echo`).
             for _, att in ipairs({
                 { kind = "audio", mime = "audio/wav", data = "AAAA", duration_secs = 1.5, transcription = "hi" },
                 { kind = "video", mime = "video/mp4", data = "BBBB", duration_secs = 2.0 },
@@ -1434,8 +1435,62 @@ async fn agent_prompt_validates_attachment_shapes_and_supports_file_audio_video(
                 local ok_m, err_m = pcall(function()
                     return A:enqueue("media check", owner, { attachments = { att } })
                 end)
-                assert(not ok_m and tostring(err_m):find("unsupported", 1, true), tostring(err_m))
+                local es = tostring(err_m)
+                assert(not ok_m, "expected refusal on text-only model")
+                assert(es:find("unsupported", 1, true), "expected unsupported in " .. es)
+                assert(es:find(att.kind, 1, true), "expected kind " .. att.kind .. " in " .. es)
+                assert(es:find("faux/echo", 1, true), "expected model ref in " .. es)
             end
+
+            -- On an audio+video-capable wire/model, valid audio and video attachments are accepted and spill-ized
+            -- (no raw base64 stored in session/queue), while invalid payloads are rejected before spilling.
+            local llm = C.cordis:get("llm")
+            local orig_accepts = llm.accepts
+            llm.accepts = function(self, kind)
+                if kind == "audio" or kind == "video" then return true end
+                return orig_accepts(self, kind)
+            end
+            local wav_b64 = mare.crypto.base64_encode("RIFF\x24\x00\x00\x00WAVEfmt ")
+            local mp4_b64 = mare.crypto.base64_encode("\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom")
+            local media_enq = A:enqueue("media ok", owner, {
+                attachments = {
+                    { kind = "audio", mime = "audio/wav", data = wav_b64, name = "clip.wav", duration_secs = 1.5, transcription = "hi" },
+                    { kind = "video", mime = "video/mp4", data = mp4_b64, name = "repro.mp4", duration_secs = 2.0 },
+                },
+            })
+            assert(media_enq.status == "queued", tostring(media_enq.status))
+            local q = A:list_queue()
+            local found_media
+            for _, item in ipairs(q.data or q) do
+                if item.input_id == media_enq.input_id then found_media = item end
+            end
+            assert(found_media and found_media.content, "queued media item missing")
+            local saw_a, saw_v = false, false
+            for _, b in ipairs(found_media.content) do
+                if b.type == "audio" or b.type == "video" then
+                    assert(b.data == nil, "raw base64 must not remain on queued block")
+                    assert(type(b.spill_id) == "string" and b.spill_id ~= "", "missing spill_id")
+                    assert(type(b.sha256) == "string" and #b.sha256 == 64, "missing sha256")
+                    assert(type(b.size) == "number" and b.size > 0, "missing size")
+                    if b.type == "audio" then saw_a = true end
+                    if b.type == "video" then saw_v = true end
+                end
+            end
+            assert(saw_a and saw_v, "expected both audio and video spill-backed blocks")
+            -- Bad base64, empty clip, wrong MIME, and header mismatch must fail with invalid_arguments.
+            local function must_fail_media(atts)
+                local ok_bad, err_bad = pcall(function()
+                    return A:enqueue("bad media", owner, { attachments = atts })
+                end)
+                assert(not ok_bad, "expected invalid media failure")
+                assert(tostring(err_bad):find("invalid_arguments", 1, true), "expected invalid_arguments in " .. tostring(err_bad))
+            end
+            must_fail_media({ { kind = "audio", mime = "audio/wav", data = "!!!not-base64!!!" } })
+            must_fail_media({ { kind = "audio", mime = "audio/wav", data = "" } })
+            must_fail_media({ { kind = "audio", mime = "video/mp4", data = wav_b64 } })
+            must_fail_media({ { kind = "audio", mime = "audio/mpeg", data = wav_b64 } })
+            must_fail_media({ { kind = "audio", mime = "audio/wav" } })
+            llm.accepts = orig_accepts
             return true
             "#,
         )

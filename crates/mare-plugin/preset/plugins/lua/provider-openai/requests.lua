@@ -929,10 +929,8 @@ return function(D)
 		path = "/responses",
 		auth = { "bearer" },
 		errors = M.ERRORS,
-		estimate_hints = {
-			image_types = { "input_image" },
-			capped_fields = { encrypted_content = 0 },
-		},
+		estimate_hints = { image_types = { "input_image" }, capped_fields = { encrypted_content = 0 } },
+		media = { audio = true },
 		encode = encode,
 		finalize = finalize,
 		decoder = decoder,

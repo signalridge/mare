@@ -135,7 +135,7 @@ function M.entry(m)
 	if type(m.input_modalities) == "table" then
 		input = {}
 		for _, mod in ipairs(m.input_modalities) do
-			if mod == "text" or mod == "image" then
+			if mod == "text" or mod == "image" or mod == "audio" then
 				input[#input + 1] = mod
 			end
 		end

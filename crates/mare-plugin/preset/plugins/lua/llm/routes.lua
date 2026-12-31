@@ -208,8 +208,8 @@ return function(D)
 		return wires[name]
 	end
 
-	--- Resolve the active wire's declared `media` table for `model` (single-route or multi-route).
-	function R.wire_media_of(model)
+	--- Resolve the active wire's own declared `media` table (ignoring provider restrictions).
+	function R.raw_wire_media_of(model)
 		local p = model and providers[model.provider]
 		if not p then
 			return nil
@@ -237,6 +237,23 @@ return function(D)
 			end
 		end
 		return w and w.describe and w.describe.media or nil
+	end
+
+	--- Resolve the active wire's declared `media` table for `model` (single-route or multi-route),
+	--- intersected with any provider-level `media` restriction/opt-in.
+	function R.wire_media_of(model)
+		local p = model and providers[model.provider]
+		local wire_media = R.raw_wire_media_of(model)
+		if type(wire_media) ~= "table" then
+			return nil
+		end
+		if not p or type(p.media) ~= "table" then
+			return wire_media
+		end
+		return {
+			audio = (wire_media.audio == true and p.media.audio == true) or nil,
+			video = (wire_media.video == true and p.media.video == true) or nil,
+		}
 	end
 
 	--- Collect all registered wire specs referenced by a provider declaration (`wire`, `routes`, or `route`).
