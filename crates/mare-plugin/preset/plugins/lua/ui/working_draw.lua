@@ -230,11 +230,11 @@ local function stopping_glyph(L, data, info)
 	return M.glyph(L, data, info)
 end
 
-function M.tip(L, info)
+function M.tip(L, info, remote)
 	if info.stopping or L.tips == false then
 		return nil
 	end
-	local text = (type(info.tip) == "string" and info.tip ~= "" and info.tip) or tips.pick(info.secs, L.tips)
+	local text = (type(info.tip) == "string" and info.tip ~= "" and info.tip) or tips.pick(info.secs, L.tips, remote)
 	if not text then
 		return nil
 	end
@@ -243,7 +243,7 @@ function M.tip(L, info)
 end
 
 --- the whole line for `info` (handles both active working state and `info.stopping`)
-function M.row(L, data, info)
+function M.row(L, data, info, remote)
 	if info.stopping then
 		local g = stopping_glyph(L, data, info)
 		local hint = ui.Line({ ui.Span(info.stop_hint or T("stopping… (Ctrl+C again to force)")):hl("MareDim") })
@@ -253,7 +253,7 @@ function M.row(L, data, info)
 		return hint
 	end
 	-- any part may be nil (no glyph, no tail, no tip): keep the others in order
-	local parts = { M.glyph(L, data, info), M.label(L, data, info), M.tail(L, info), M.tip(L, info) }
+	local parts = { M.glyph(L, data, info), M.label(L, data, info), M.tail(L, info), M.tip(L, info, remote) }
 	local items = {}
 	for i = 1, 4 do
 		if parts[i] then

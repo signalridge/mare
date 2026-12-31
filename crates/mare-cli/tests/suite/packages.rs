@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::Command;
 
 mod agent_tool;
+mod agent_tool_reload;
 mod blocking;
 mod console;
 mod extras;

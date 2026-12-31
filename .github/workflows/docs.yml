@@ -24,6 +24,9 @@ permissions:
 concurrency:
   group: docs-${{ github.ref }}
   cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
 jobs:
   build:
     name: Build docs
@@ -39,6 +42,8 @@ jobs:
         if: format('{0}', inputs.run_gen_docs) != 'false'
         with:
           shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
+          # Read-only: builds mare-cli without tests and finishes before test builds.
+          save-if: false
       - name: Build mare (the generated pages read its --help and command registry)
         if: format('{0}', inputs.run_gen_docs) != 'false'
         run: cargo build -p mare-cli
@@ -57,6 +62,11 @@ jobs:
       - name: Generated reference pages are up to date
         if: format('{0}', inputs.run_gen_docs) != 'false'
         run: python3 scripts/gen_docs.py --mare "$GITHUB_WORKSPACE/target/debug/mare" --check
+      - name: Doc generator self-tests
+        if: format('{0}', inputs.run_gen_docs) != 'false'
+        env:
+          MARE_BIN: ${{ github.workspace }}/target/debug/mare
+        run: python3 -m unittest scripts/test_gen_docs.py scripts/test_docs_keymaps.py
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc

@@ -122,7 +122,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: needs.plan.outputs.rust_lint == 'true'
         with:
-          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-lint
       - if: needs.plan.outputs.rust_lint == 'true'
         run: cargo metadata --locked --format-version 1 >/dev/null
       - name: Verify NEWS.md section on release PR
@@ -171,7 +171,11 @@ jobs:
           python3 scripts/check_release_policy.py
           python3 scripts/verify_release_archive.py --self-test
           python3 -m unittest discover -s evals -p 'test_*.py'
-          python3 -m unittest scripts/test_prerelease_explore.py scripts/test_bench_protocol.py
+          python3 -m unittest \
+            scripts/test_prerelease_explore.py \
+            scripts/test_bench_protocol.py \
+            scripts/test_bench_compare.py \
+            scripts/test_gen_sdk.py
 
   deny:
     name: cargo-deny
@@ -326,7 +330,9 @@ jobs:
     needs: [start, plan]
     if: needs.plan.outputs.run_macos == 'true'
     runs-on: macos-latest
-    timeout-minutes: 35
+    timeout-minutes: 50
+    env:
+      RUST_MIN_STACK: '8388608'
     strategy:
       fail-fast: false
       matrix:

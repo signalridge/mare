@@ -39,6 +39,13 @@ return function(D)
 	local function tool_summary(label, raw_path)
 		local b = env_binding()
 		if b then
+			if label == "Read" then
+				local sess = D.svc and D.svc.session
+				local sid = sess and sess.info and sess:info().session_id or nil
+				if require("mare_lib.local_spill").is_local_spill_path(raw_path, sid) then
+					return ("Read(local:%s)"):format(tostring(raw_path or ""))
+				end
+			end
 			return ("%s(%s:%s)"):format(label, b.env_id, tostring(raw_path or ""))
 		end
 		return ("%s(%s)"):format(label, short(raw_path))
@@ -167,6 +174,33 @@ return function(D)
 
 	local IMAGE_EXT =
 		{ png = "image/png", jpg = "image/jpeg", jpeg = "image/jpeg", gif = "image/gif", webp = "image/webp" }
+	-- Keep in sync with tools/file_media.lua (and crates/mare-protocol/src/content.rs).
+	-- Checked before lazy-loading `tools.file_media` so non-media reads never require a module
+	-- inside a `restrict_read` sandbox.
+	local MEDIA_EXT = {
+		mp4 = true,
+		mov = true,
+		webm = true,
+		mkv = true,
+		avi = true,
+		m4v = true,
+		mpeg = true,
+		mpg = true,
+		wav = true,
+		mp3 = true,
+		ogg = true,
+		opus = true,
+		flac = true,
+		m4a = true,
+		aac = true,
+		pcm = true,
+	}
+	local ensure_file_media = lib.lazy(function()
+		return require("tools.file_media")(D, tools, rel)
+	end)
+	ctx:on("app/ready", function()
+		ensure_file_media()
+	end)
 
 	tools.register(tools, ctx, "read", {
 		access = function(a)
@@ -177,12 +211,13 @@ return function(D)
 		idempotent = true,
 		snippet = "Read file contents",
 		guidelines = { "Use read to examine files instead of cat or sed." },
-		description = function(_, mode)
+		description = function(model, mode)
 			return "Read a file. Text comes back as `<line number><TAB><content>` per line; the line number and"
 				.. " tab are not part of the file. Output is truncated to "
 				.. MAX_LINES
 				.. " lines or 50KB; use offset/limit for large files. "
 				.. (mare.image and "PNG, JPEG, GIF and WebP files come back as an image. " or "")
+				.. ensure_file_media().description_note(model)
 				.. "Read a file before editing it. "
 				.. "After a successful edit or write, do not re-read the file solely to confirm the change landed."
 		end,
@@ -287,6 +322,12 @@ return function(D)
 					},
 					details = { image = true, lines = 0 },
 				}
+			end
+			if MEDIA_EXT[string.lower(string.match(path, "%.(%w+)$") or "")] then
+				local media_result = ensure_file_media().try_read(a, t, path, st)
+				if media_result then
+					return media_result
+				end
 			end
 			-- binary files are refused with their type and size, before loading them
 			local sn, snerr, snkind = fs.sniff(path)

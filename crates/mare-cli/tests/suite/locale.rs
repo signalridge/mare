@@ -157,6 +157,116 @@ async fn the_language_comes_from_the_option_then_the_first_locale_variable() {
     .await
 }
 
+async fn assert_os_language_cases(
+    h: &mare_host::Host,
+    extra: Value,
+    cases: &[(&str, Value, Value, &str, &str, usize)],
+) {
+    global(h, "EXTRA", h.kernel.lua().to_value(&extra).unwrap());
+    for (option, vars, os_langs, expected_chain, expected_source, expected_calls) in cases {
+        global(h, "VARS", h.kernel.lua().to_value(vars).unwrap());
+        global(h, "OS_LANGS", h.kernel.lua().to_value(os_langs).unwrap());
+        let got: String = eval(
+            h,
+            &format!(
+                r#"
+                local match = require("locale-default.match")
+                local languages = {{ {{ code = "en" }}, {{ code = "zh-CN", fallback = "en" }}, {{ code = "ja", fallback = "en" }} }}
+                for _, language in ipairs(EXTRA) do languages[#languages + 1] = language end
+                local calls = 0
+                local language, source = match.resolve(
+                    "{option}",
+                    function(name) return VARS[name] end,
+                    languages,
+                    function() calls = calls + 1; return OS_LANGS end
+                )
+                return table.concat(match.chain(language, languages), " ") .. "|" .. source .. "|" .. calls
+                "#
+            ),
+        )
+        .await;
+        assert_eq!(
+            got,
+            format!("{expected_chain}|{expected_source}|{expected_calls}"),
+            "locale={option}, vars={vars}, os_langs={os_langs}"
+        );
+    }
+}
+
+/// The OS UI language list is read only when no installed `locale` option and none of `LC_ALL`,
+/// `LC_MESSAGES`, `LANG` decides; entries are tried in order through the same matching rules.
+/// On platforms other than Windows and macOS, `mare.env.languages()` returns an empty table.
+#[tokio::test]
+async fn the_os_languages_decide_only_when_the_option_and_locale_variables_are_empty() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["locale-default"]).no_session().build().await;
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let raw: String = eval(&h, "local t = mare.env.languages(); return type(t) .. ':' .. #t").await;
+            assert_eq!(raw, "table:0");
+        }
+        let empty = json!({});
+        let all_empty = json!({ "LC_ALL": "", "LC_MESSAGES": "", "LANG": "" });
+        assert_os_language_cases(
+            &h,
+            json!([]),
+            &[
+                // Explicit installed options never read the OS list.
+                ("ja", empty.clone(), json!(["zh-CN"]), "ja", "option", 0),
+                ("en", empty.clone(), json!(["ja-JP"]), "", "option", 0),
+                // Non-empty environment variables always win (even C / POSIX / en_US.UTF-8).
+                ("auto", json!({ "LC_ALL": "C", "LANG": "zh_CN.UTF-8" }), json!(["ja-JP"]), "", "default", 0),
+                ("auto", json!({ "LC_ALL": "POSIX" }), json!(["ja-JP"]), "", "default", 0),
+                (
+                    "auto",
+                    json!({ "LC_ALL": "", "LC_MESSAGES": "", "LANG": "en_US.UTF-8" }),
+                    json!(["ja-JP"]),
+                    "",
+                    "system",
+                    0,
+                ),
+                // All three unset or all three empty strings read the OS list once.
+                ("auto", empty.clone(), json!(["ja-JP", "en-US"]), "ja", "system", 1),
+                ("auto", all_empty.clone(), json!(["ja-JP", "en-US"]), "ja", "system", 1),
+                ("auto", empty.clone(), json!([]), "", "default", 1),
+                // Ordered list: unsupported first falls through to the second entry; en-US stops.
+                ("auto", empty.clone(), json!(["pt-BR", "ja-JP", "en-US"]), "ja", "system", 1),
+                ("auto", empty.clone(), json!(["en-US", "ja-JP"]), "", "system", 1),
+                // Uninstalled explicit tag falls back to auto and consults the OS list.
+                ("ko", empty.clone(), json!(["ja-JP"]), "ja", "system", 1),
+                // Real OS tag forms with built-in languages only (design 1.3.4 step 3:
+                // zh-Hant-TW falls back to zh-CN when zh-Hant is not installed).
+                ("auto", empty.clone(), json!(["zh-Hans-CN"]), "zh-CN", "system", 1),
+                ("auto", empty.clone(), json!(["zh-Hant-TW"]), "zh-CN", "system", 1),
+                ("auto", empty.clone(), json!(["ja"]), "ja", "system", 1),
+                ("auto", empty.clone(), json!(["en-US"]), "", "system", 1),
+                ("auto", empty.clone(), json!(["pt-BR"]), "", "default", 1),
+                ("auto", empty.clone(), json!(["ja-JP-u-ca-japanese"]), "ja", "system", 1),
+                ("auto", empty.clone(), json!(["zh-Hans-CN-u-co-pinyin"]), "zh-CN", "system", 1),
+            ],
+        )
+        .await;
+        let extra = json!([
+            { "code": "zh-Hant", "fallback": "zh-CN" },
+            { "code": "pt-BR", "fallback": "en" },
+        ]);
+        assert_os_language_cases(
+            &h,
+            extra,
+            &[
+                ("auto", empty.clone(), json!(["zh-Hans-CN"]), "zh-CN", "system", 1),
+                ("auto", empty.clone(), json!(["zh-Hant-TW"]), "zh-Hant zh-CN", "system", 1),
+                ("auto", empty.clone(), json!(["zh-Hant-TW-u-ca-roc"]), "zh-Hant zh-CN", "system", 1),
+                ("auto", empty.clone(), json!(["pt-BR", "ja-JP"]), "pt-BR", "system", 1),
+            ],
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// A language pack: Korean, over Japanese for what it lacks.
 const KOREAN_PACK: &str = r#"return {
     name = "lang-ko",

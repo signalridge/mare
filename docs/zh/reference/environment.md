@@ -95,7 +95,7 @@ provider 按以下顺序读取密钥：`init.lua` 中的 `api_key` 选项、`mar
 | `COLUMNS` | 纯文本（`TERM=dumb`）模式下的宽度后备值。 |
 | `MARE_NERD_FONT`、`NERD_FONT` | `1` 选择 Nerd Font 图标集。 |
 | `LC_ALL`、`LC_CTYPE`、`LANG` | 设置了的第一个决定区域设置是否为 UTF-8。 |
-| `LC_ALL`、`LC_MESSAGES`、`LANG` | `locale` 选项为 `auto` 时，设置了的第一个决定界面语言（见[语言](../configure/ui.md#语言)）。 |
+| `LC_ALL`、`LC_MESSAGES`、`LANG` | `locale` 选项为 `auto` 时，非空的第一个决定界面语言；三者都为空时，Windows 和 macOS 使用操作系统的界面语言（见[语言](../configure/ui.md#语言)）。 |
 | `MARE_WIDTH_METHOD` | 强制字符宽度的测量方式：`unicode` 或 `wcwidth`。 |
 | `MARE_NO_TERM_PROBE` | 设置后跳过所有启动时终端查询，包括背景色和能力探测。 |
 | `MARE_NO_OSC11` | 设置后只跳过 OSC 11 背景色查询；其他能力探测仍会执行。 |

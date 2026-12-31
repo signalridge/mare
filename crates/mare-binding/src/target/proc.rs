@@ -20,6 +20,7 @@ use crate::task::opt_token;
 
 const DEFAULT_MAX_OUTPUT: usize = 4 * 1024 * 1024;
 const CLOSE_DRAIN_WAIT: Duration = Duration::from_secs(5);
+const SIGNAL_WAIT: Duration = Duration::from_secs(5);
 
 struct RemoteRunOpts {
     argv: Vec<String>,
@@ -222,6 +223,14 @@ async fn drain_until(
     Ok(())
 }
 
+async fn send_signal_bounded(process: &mare_exec::client::RemoteProcess, sig: Signal, state: &mut StopState) {
+    match tokio::time::timeout(SIGNAL_WAIT, process.signal(sig)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) if e.code() == Some("ENV_LOST") => state.lost = Some(e),
+        Ok(Err(_)) | Err(_) => {}
+    }
+}
+
 async fn stop_remote(
     process: &mare_exec::client::RemoteProcess,
     rx: &mut mpsc::UnboundedReceiver<ProcessEvent>,
@@ -235,17 +244,23 @@ async fn stop_remote(
 
     let first_sig = if cancelled { Signal::Interrupt } else { Signal::Terminate };
     let first_wait = if cancelled { INTERRUPT_WAIT } else { grace };
-    let _ = process.signal(first_sig).await;
-    drain_until(rx, lua, ectx, on_output, bufs, &mut state, first_wait).await?;
+    send_signal_bounded(process, first_sig, &mut state).await;
+    if state.lost.is_none() {
+        drain_until(rx, lua, ectx, on_output, bufs, &mut state, first_wait).await?;
+    }
 
     if !state.closed && state.lost.is_none() && cancelled {
-        let _ = process.signal(Signal::Terminate).await;
-        drain_until(rx, lua, ectx, on_output, bufs, &mut state, grace).await?;
+        send_signal_bounded(process, Signal::Terminate, &mut state).await;
+        if state.lost.is_none() {
+            drain_until(rx, lua, ectx, on_output, bufs, &mut state, grace).await?;
+        }
     }
 
     if !state.closed && state.lost.is_none() {
-        let _ = process.signal(Signal::Kill).await;
-        drain_until(rx, lua, ectx, on_output, bufs, &mut state, CLOSE_DRAIN_WAIT).await?;
+        send_signal_bounded(process, Signal::Kill, &mut state).await;
+        if state.lost.is_none() {
+            drain_until(rx, lua, ectx, on_output, bufs, &mut state, CLOSE_DRAIN_WAIT).await?;
+        }
     }
 
     Ok(state)

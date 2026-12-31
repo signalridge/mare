@@ -783,6 +783,14 @@ async fn long_history_can_be_matched_rebuilt_and_measured_without_stack_expansio
             &h,
             r#"
             local lib = require("mare_lib")
+            -- Edge cases: empty array vs object, object with integer key vs array, key-count mismatch, cycles.
+            assert(not lib.equal_values(mare.json.array(), {}), "[] must not equal {}")
+            assert(not lib.equal_values(mare.json.array({ "a" }), { [1] = "a" }), "array must not equal object")
+            assert(not lib.equal_values({ x = 1 }, { x = 1, y = 2 }), "different key counts must not equal")
+            assert(not lib.equal_values({ x = 1 }, { y = 1 }), "different keys must not equal")
+            local ca, cb = {}, {}
+            ca.self, cb.self = ca, cb
+            assert(lib.equal_values(ca, cb), "matching cyclic tables must compare equal")
             local history = mare.json.array()
             for i = 1, 120001 do
                 history[i] = { role = "user", content = { { type = "text", text = tostring(i) } } }

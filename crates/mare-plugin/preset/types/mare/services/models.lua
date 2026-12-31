@@ -38,7 +38,7 @@
 ---@field raw_stop_reason? string
 ---@field error_kind? string
 ---@field error_code? string
----@field error_data? {kind?: string, error_code?: string, original_error_kind?: string, raw_code?: string, raw_type?: string, status?: integer, provider?: string, request_id?: string, source?: string, image_unsupported?: boolean}
+---@field error_data? {kind?: string, error_code?: string, original_error_kind?: string, raw_code?: string, raw_type?: string, status?: integer, provider?: string, request_id?: string, source?: string, image_unsupported?: boolean, media_unsupported?: "audio"|"video"}
 ---@field error? string
 ---@field tool_call_id? string
 ---@field tool_name? string
@@ -102,6 +102,7 @@
 ---@field step_id? string
 ---@field no_fallback? boolean
 ---@field no_images? boolean
+---@field media_omit? table<string, boolean|string>
 ---@field purpose? string
 ---@field subagent? string
 ---@field attempt? integer
@@ -134,6 +135,15 @@
 ---@field result? table
 ---@field native? mare.NativeMap
 
+---@class (exact) mare.OAuthDeviceConfig
+---@field device_url string RFC 8628 device authorization endpoint (https, or loopback http)
+---@field token_url string RFC 8628 token endpoint (https, or loopback http)
+---@field client_id string OAuth client id
+---@field scope? string optional space-separated scope
+---@field params? table<string, string> optional extra form fields sent to `device_url`
+---@field revoke_url? string optional RFC 7009 revocation endpoint used by logout
+---@field label? string display label for login prompts and status
+
 ---@class (exact) mare.Provider
 ---@field provider string
 ---@field label? string
@@ -155,6 +165,7 @@
 ---@field errors? {codes?: table<string, string|{kind?: string, retryable?: boolean, hint?: string, generic?: boolean}>, map?: (fun(raw: table): table|nil), overflow?: (fun(msg: string, code?: any): boolean), image_limit?: (fun(msg: string, code?: any): boolean), image_unsupported?: (fun(msg: string, code?: any): boolean|nil)}
 ---@field login? {methods: ("oauth"|"device"|"api_key")[], run: async fun(lio?: table)}|(async fun(lio?: table))
 ---@field login_label? string
+---@field oauth? mare.OAuthDeviceConfig|false RFC 8628 device-code OAuth config for data-tier providers (`false` disables it in overlays)
 ---@field auth_keys? string[]
 ---@field is_configured? fun(): boolean
 ---@field prepare? async fun(model: mare.Model, opts: {cancel?: any})
@@ -207,6 +218,7 @@
 ---@field errors? mare.WireErrors
 ---@field retry? fun(wire: table, err: table): boolean
 ---@field estimate_hints? mare.TokenEstimateHint Wire-specific image shapes and capped opaque fields for `mare.text.tokens`.
+---@field media? {audio?: boolean, video?: boolean} Inline audio/video encoding support declared by this wire.
 
 ---@class (exact) mare.WireErrors
 ---@field codes? table<string, string|{kind?: string, retryable?: boolean, hint?: string, generic?: boolean}>

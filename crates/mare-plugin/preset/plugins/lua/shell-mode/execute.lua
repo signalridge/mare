@@ -46,14 +46,14 @@ return function(ctx, cfg, running, mark_end, retained)
 		return ok and type(ref) == "table" and ref or nil
 	end
 
-	local function output_footer(ref, total_lines, total_bytes)
+	local function output_footer(ref, total_lines, total_bytes, env_id)
 		local locator = type(ref) == "table" and (ref.path or ref.retrieval_hint)
 		if type(locator) == "string" and locator ~= "" then
-			return T("[full output ({lines} lines, {bytes} bytes): {path}]", {
-				lines = total_lines,
-				bytes = total_bytes,
-				path = locator,
-			})
+			local values = { lines = total_lines, bytes = total_bytes, path = locator }
+			if env_id then
+				return T("[full output ({lines} lines, {bytes} bytes, saved locally): {path}]", values)
+			end
+			return T("[full output ({lines} lines, {bytes} bytes): {path}]", values)
 		end
 		return T("[output truncated ({lines} lines, {bytes} bytes)]", { lines = total_lines, bytes = total_bytes })
 	end
@@ -69,17 +69,18 @@ return function(ctx, cfg, running, mark_end, retained)
 			local body = shared_body(old.preview, old.code)
 			pcall(U.update, old.id, {
 				node = node(old.head, body, false, nil, old.omitted),
-				expanded = node(old.head, body, true, output_footer(ref, old.total_lines, old.total_bytes)),
+				expanded = node(old.head, body, true, output_footer(ref, old.total_lines, old.total_bytes, old.env_id)),
 			})
 		end
 	end
 
-	local function show(cmd, out, code, private, owner, is_current)
+	local function show(cmd, out, code, private, owner, is_current, env_id)
 		if not U.connected() then
 			io.stderr:write(out, "\n")
 			return true
 		end
-		-- Shell mode: the command shows as "! cmd", output hangs below it
+		-- Shell mode: the command shows as "! cmd" (or "! [env] cmd" remotely), output hangs below it
+		local prefix = env_id and ((private and "!! [%s] " or "! [%s] "):format(env_id)) or (private and "!! " or "! ")
 		local text = string.gsub(out, "%s+$", "")
 		local empty_fail = text == "" and code ~= nil and code ~= 0
 		if text == "" then
@@ -97,7 +98,7 @@ return function(ctx, cfg, running, mark_end, retained)
 		end
 		local head = ui.Paragraph(
 			ui.Line({
-				ui.Span(private and "!! " or "! "):hl(code == 0 and "MareAccent" or "MareError"),
+				ui.Span(prefix):hl(code == 0 and "MareAccent" or "MareError"),
 				ui.Span(cmd):hl("MareToolName"),
 				ui.Span((not empty_fail and code ~= nil and code > 0) and T(" (exit {code})", { code = code }) or "")
 					:hl("MareError"),
@@ -128,8 +129,12 @@ return function(ctx, cfg, running, mark_end, retained)
 			omitted = math.max(0, preview_info.total_lines - shown)
 		end
 		local collapsed = node(head, body, false, nil, omitted)
-		local expanded =
-			node(head, body, true, not inline and output_footer(spill_ref, preview_info.total_lines, #text) or nil)
+		local expanded = node(
+			head,
+			body,
+			true,
+			not inline and output_footer(spill_ref, preview_info.total_lines, #text, env_id) or nil
+		)
 		if is_current and not is_current() then
 			return false
 		end
@@ -147,17 +152,97 @@ return function(ctx, cfg, running, mark_end, retained)
 				total_bytes = #text,
 				text = inline and text or nil,
 				spill = spill_ref,
+				env_id = env_id,
 			}
 			evict_retained(max_blocks)
 		end
 		return true
 	end
 
+	local format_env_error = require("mare_lib.env_error")
+	local function format_remote_err(id, err, code)
+		return format_env_error(id, err, code, { audience = "user" })
+	end
+
 	-- `tok` is registered by the caller before "Running …" is shown: an Esc as soon as that
 	-- line appears must find the command abortable (and be consumed, not half a double-Esc)
 	---@param cmd string
 	---@param tok mare.Token
-	local function run(cmd, tok)
+	local function run(cmd, tok, env_svc, env_binding)
+		if env_binding then
+			local id = env_binding.env_id
+			local function finish(msg, code)
+				running[tok] = nil
+				mark_end()
+				return msg, code
+			end
+			if tok:is_cancelled() then
+				return finish("[command aborted]", -1)
+			end
+			if not (env_svc and env_svc.resolve) then
+				return finish(format_remote_err(id, nil, "ENV_NOT_DECLARED"), -1)
+			end
+			local target, rerr, rcode = env_svc:resolve(nil, tok)
+			if not target then
+				if rcode == "CANCELLED" or tok:is_cancelled() then
+					return finish("[command aborted]", -1)
+				end
+				return finish(format_remote_err(id, rerr, rcode), -1)
+			end
+			local sh, serr, scode = target.proc.shell({ login = true })
+			if not sh then
+				if type(scode) == "string" and scode:sub(1, 4) == "ENV_" then
+					return finish(format_remote_err(id, serr, scode), -1)
+				end
+				return finish(("No shell available on %s: %s"):format(id, tostring(serr or "unknown error")), -1)
+			end
+			local args = {}
+			for i, v in ipairs(sh.args or {}) do
+				args[i] = v
+			end
+			args[#args + 1] = "--"
+			args[#args + 1] = cmd
+			local remote_env = {
+				TERM = "dumb",
+				PAGER = "cat",
+				GIT_PAGER = "cat",
+				GH_PAGER = "cat",
+				NO_COLOR = "1",
+				MARE_CWD = env_binding.cwd,
+			}
+			local okr, r, err, code = pcall(target.proc.run, {
+				cmd = sh.path,
+				args = args,
+				cwd = env_binding.cwd,
+				stderr = "merge",
+				timeout_ms = cfg.timeout_ms,
+				env = remote_env,
+				cancel = tok,
+			})
+			running[tok] = nil
+			mark_end()
+			if not okr then
+				return tostring(r), -1
+			end
+			if not r then
+				if type(code) == "string" and code:sub(1, 4) == "ENV_" then
+					return format_remote_err(id, err, code), -1
+				end
+				return ("Could not run command on %s: %s"):format(id, tostring(err or "unknown error")), -1
+			end
+			local out = mare.text.sanitize(r.stdout or "")
+			if r.timed_out then
+				out = out .. "\n[command timed out]"
+			elseif r.cancelled then
+				out = out .. "\n[command aborted]"
+			elseif r.code == nil and r.signal ~= nil then
+				out = out .. ("\n[command killed by signal %d]"):format(r.signal)
+			end
+			if r.stop_unconfirmed then
+				out = out .. "\n[stop_unconfirmed: the remote process tree could not be confirmed stopped]"
+			end
+			return out, r.code or -1
+		end
 		local ok, prog, args, input, senv = pcall(ctx.tools.shell_command, ctx.tools, cmd)
 		if not ok then
 			running[tok] = nil

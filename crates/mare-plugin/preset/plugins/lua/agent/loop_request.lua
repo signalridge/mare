@@ -5,6 +5,7 @@ return function(D)
 	local ctx, cfg, A = D.ctx, D.cfg, D.A
 	local model_snapshot = require("agent.model_snapshot")
 	local outcome = require("agent.outcome")
+	local media_request = require("agent.media_request")(D)
 	local orphans, append, persist = D.persist.orphans, D.persist.append, D.persist.persist
 
 	---@param fallback_model? mare.Model
@@ -87,7 +88,7 @@ return function(D)
 		end
 	end
 
-	---@param S { usage: table, last_text: string, final_text: string, run_error: any, structured: any, termination_reason: any, stop_reason: any, truncated: boolean, error_kind: any, turns: integer, requested: boolean, initial_admitted: boolean, skip_turn_aborted: boolean, overflow_rounds: integer, image_rounds: integer, token: mare.Token, compiled_output_schema: any, input_ready_voters_seen: boolean, no_images: any, unadmitted: any, interrupt: fun() }
+	---@param S { usage: table, last_text: string, final_text: string, run_error: any, structured: any, termination_reason: any, stop_reason: any, truncated: boolean, error_kind: any, turns: integer, requested: boolean, initial_admitted: boolean, skip_turn_aborted: boolean, overflow_rounds: integer, image_rounds: integer, media_refusal_rounds: integer, token: mare.Token, compiled_output_schema: any, input_ready_voters_seen: boolean, no_images: any, unadmitted: any, interrupt: fun() }
 	---@return mare.LlmRequest|nil, { base?: table, tools?: table, narrow?: function, prepare_fallback?: function }|nil
 	local function build_request(S, opts, tool_cache, reservation, effective_tools, explicit_declarations)
 		local active_tools = effective_tools ~= nil and effective_tools or opts.tools
@@ -231,86 +232,8 @@ return function(D)
 			end
 			return false
 		end
-		-- Count each occurrence in the prepared message tree. Image data is already base64;
-		-- derive its binary length and round back up to the encoded wire size.
-		local function image_bytes(value, stack)
-			if type(value) ~= "table" or stack[value] then
-				return 0
-			end
-			stack[value] = true
-			local total = 0
-			if value.type == "image" and type(value.data) == "string" then
-				local padding = value.data:match("(=*)$") or ""
-				local bytes = math.max(0, math.floor(#value.data * 3 / 4) - #padding)
-				total = math.max(#value.data, 4 * math.ceil(bytes / 3))
-			else
-				for _, child in pairs(value) do
-					total = total + image_bytes(child, stack)
-				end
-			end
-			stack[value] = nil
-			return total
-		end
-		local function replace_images(value, replacements, stack)
-			if type(value) ~= "table" or stack[value] or value.role == "assistant" then
-				return
-			end
-			stack[value] = true
-			for key, child in pairs(value) do
-				if
-					type(child) == "table"
-					and child.type == "image"
-					and type(child.data) == "string"
-					and replacements[child.data]
-				then
-					value[key] = lib.copy_deep(replacements[child.data])
-				else
-					replace_images(child, replacements, stack)
-				end
-			end
-			stack[value] = nil
-		end
-		local function preflight_images(prepared)
-			local limit = tonumber(prepared.model.max_image_wire_bytes) or cfg.max_image_wire_bytes or 20 * 1024 * 1024
-			local compact = D.follow.compact()
-			if
-				limit <= 0
-				or image_bytes(prepared.messages, {}) <= limit
-				or not compact
-				or not lib.callable(compact.offload_images)
-			then
-				return nil
-			end
-			local before = lib.copy_deep(A.messages)
-			local n, err = compact:offload_images({ keep = 0 })
-			if not n or n <= 0 then
-				ctx.bus:emit("host/notice", {
-					level = "warning",
-					text = "Image preflight could not offload images: " .. tostring(err or "nothing to offload"),
-				})
-				return nil
-			end
-			local replacements = {}
-			for i, old in ipairs(before) do
-				local new = A.messages[i]
-				for j, block in ipairs(old.content or {}) do
-					local replacement = new and new.content and new.content[j]
-					if
-						type(block) == "table"
-						and block.type == "image"
-						and type(block.data) == "string"
-						and type(replacement) == "table"
-						and replacement.type == "text"
-					then
-						replacements[block.data] = replacement
-					end
-				end
-			end
-			replace_images(prepared.messages, replacements, {})
-			return replacements
-		end
 		prepare(req, baseline_history)
-		preflight_images(req)
+		media_request.preflight(req)
 		if A.halt then
 			S.run_error = A.halt
 			return nil, nil
@@ -345,6 +268,7 @@ return function(D)
 				turn = source.turn,
 				no_fallback = source.no_fallback,
 				no_images = source.no_images,
+				media_omit = source.media_omit ~= nil and lib.copy_deep(source.media_omit) or nil,
 				purpose = source.purpose,
 				subagent = source.subagent,
 				attempt = source.attempt,
@@ -404,9 +328,9 @@ return function(D)
 						lib.replace_history(request_base.messages, start, #fallback_history, A.messages)
 				end
 			end
-			local replacements = preflight_images(fallback_req)
+			local replacements = media_request.preflight(fallback_req)
 			if replacements then
-				replace_images(request_base.messages, replacements, {})
+				media_request.replace_images(request_base.messages, replacements, {})
 			end
 			if A.halt then
 				error(A.halt, 0)
@@ -545,7 +469,7 @@ return function(D)
 		return sink, flush, is_message_started, get_id, reset_id
 	end
 
-	---@param S { usage: table, last_text: string, final_text: string, run_error: any, structured: any, termination_reason: any, stop_reason: any, truncated: boolean, error_kind: any, turns: integer, requested: boolean, initial_admitted: boolean, skip_turn_aborted: boolean, overflow_rounds: integer, image_rounds: integer, token: mare.Token, compiled_output_schema: any, input_ready_voters_seen: boolean, no_images: any, unadmitted: any, interrupt: fun() }
+	---@param S { usage: table, last_text: string, final_text: string, run_error: any, structured: any, termination_reason: any, stop_reason: any, truncated: boolean, error_kind: any, turns: integer, requested: boolean, initial_admitted: boolean, skip_turn_aborted: boolean, overflow_rounds: integer, image_rounds: integer, media_refusal_rounds: integer, token: mare.Token, compiled_output_schema: any, input_ready_voters_seen: boolean, no_images: any, unadmitted: any, interrupt: fun() }
 	---@param req mare.LlmRequest
 	---@return mare.Message, string
 	local function execute_request(S, req, sink, flush, reset_id, decl_holder)
@@ -600,72 +524,12 @@ return function(D)
 		return msg, rid
 	end
 
-	local function try_recover_response(S, msg)
-		-- too many / too large / unsupported images: drop the failed reply, offload images to
-		-- files (or text references if compact is unavailable) and send again; for payload_too_large,
-		-- fall back to context compaction if no inline images could be offloaded.
-		local is_image_err = msg.stop_reason == "error"
-			and (msg.error_kind == "image_limit" or msg.error_kind == "payload_too_large")
-			and S.image_rounds < 2
-		local image_unsupported = is_image_err
-			and msg.error_kind == "image_limit"
-			and type(msg.error_data) == "table"
-			and msg.error_data.image_unsupported == true
-		local KI = is_image_err and D.follow.compact() or nil
-		if KI and KI.offload_images ~= nil and not require("mare_lib").callable(KI.offload_images) then
-			ctx.bus:emit(
-				"host/notice",
-				{ level = "warning", text = "compact.offload_images must be a function when provided" }
-			)
-		elseif KI and KI.offload_images then
-			local n = 0
-			while S.image_rounds < 2 and n == 0 do
-				S.image_rounds = S.image_rounds + 1
-				local keep = (image_unsupported or S.image_rounds > 1) and 0 or nil
-				n = KI:offload_images({ keep = keep }) or 0
-				if image_unsupported then
-					break
-				end
-			end
-			if n > 0 then
-				ctx.bus:emit("host/notice", {
-					level = "info",
-					text = ("the provider refused the images (%s); %d moved to files, sending again"):format(
-						tostring(msg.error),
-						n
-					),
-				})
-				S.turns = S.turns - 1
-				return "retry"
-			end
+	local function try_recover_response(S, msg, req)
+		if media_request.try_image_recovery(S, msg) == "retry" then
+			return "retry"
 		end
-		if image_unsupported and not S.no_images then
-			local has_images = false
-			for _, m in ipairs(A.messages or {}) do
-				if m.role ~= "assistant" then
-					for _, b in ipairs(m.content or {}) do
-						if type(b) == "table" and b.type == "image" then
-							has_images = true
-							break
-						end
-					end
-				end
-				if has_images then
-					break
-				end
-			end
-			if has_images then
-				S.no_images = true
-				S.image_rounds = S.image_rounds + 1
-				ctx.bus:emit("host/notice", {
-					level = "info",
-					text = ("the provider refused the images (%s); replacing inline images with text references and sending again"):format(
-						tostring(msg.error)
-					),
-				})
-				S.turns = S.turns - 1
-				return "retry"
-			end
+		if media_request.try_media_recovery(S, msg, req) == "retry" then
+			return "retry"
 		end
 		-- context overflow or oversized payload: drop the failed reply, run the staged
 		-- compaction and retry — at most `max_overflow_compactions` rounds in a row
@@ -694,9 +558,10 @@ return function(D)
 					tostring(msg.error)
 				)
 			end
-		elseif msg.stop_reason ~= "error" then
+		elseif msg.stop_reason ~= "error" and msg.stop_reason ~= "aborted" then
 			S.overflow_rounds = 0
 			S.image_rounds = 0
+			S.media_refusal_rounds = 0
 		end
 		return "proceed"
 	end

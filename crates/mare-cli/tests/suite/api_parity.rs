@@ -3318,6 +3318,7 @@ fn service_manifest_parity_errors(
         "plugin_row",
         "provides",
         "reload",
+        "reload_report",
         "reload_barrier",
         "reload_generation",
         "session_epoch",

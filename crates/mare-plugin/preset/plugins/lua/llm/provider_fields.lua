@@ -42,6 +42,40 @@ local LOGIN_SCHEMA = {
 	},
 }
 
+local OAUTH_URL_PATTERN =
+	"^(?i)(https://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:]+\\])(:[0-9]+)?|http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[0-9]+)?)(/[!\"$%&'()*+,\\-./0-9:;<=>?@A-Z\\[\\\\\\]^_`a-z{|}~]*|\\?[!\"$%&'()*+,\\-./0-9:;<=>?@A-Z\\[\\\\\\]^_`a-z{|}~]*)?$"
+
+local OAUTH_URL_SCHEMA = {
+	type = "string",
+	minLength = 1,
+	pattern = OAUTH_URL_PATTERN,
+}
+
+local OAUTH_OBJECT_SCHEMA = {
+	type = "object",
+	additionalProperties = false,
+	required = { "device_url", "token_url", "client_id" },
+	properties = {
+		device_url = OAUTH_URL_SCHEMA,
+		token_url = OAUTH_URL_SCHEMA,
+		client_id = NONEMPTY_STRING,
+		scope = NONEMPTY_STRING,
+		params = {
+			type = "object",
+			additionalProperties = STRING,
+		},
+		revoke_url = OAUTH_URL_SCHEMA,
+		label = NONEMPTY_STRING,
+	},
+}
+
+local OAUTH_SCHEMA = {
+	oneOf = {
+		{ type = "boolean", enum = { false } },
+		OAUTH_OBJECT_SCHEMA,
+	},
+}
+
 local ESTIMATE_HINTS_SCHEMA = {
 	type = "object",
 	additionalProperties = false,
@@ -148,8 +182,18 @@ local DATA_ONLY_STATIC_PROPS = {
 	login_hint = STRING,
 	list_models = BOOLEAN,
 	plan = BOOLEAN,
+	oauth = OAUTH_SCHEMA,
 	drop_fields = TABLE,
 	transport = STRING,
+}
+
+local MEDIA_SCHEMA = {
+	type = "object",
+	additionalProperties = false,
+	properties = {
+		audio = BOOLEAN,
+		video = BOOLEAN,
+	},
 }
 
 local WIRE_STATIC_PROPS = {
@@ -161,6 +205,7 @@ local WIRE_STATIC_PROPS = {
 	errors = TABLE,
 	hosted_tools = NONEMPTY_STR_ARRAY,
 	estimate_hints = ESTIMATE_HINTS_SCHEMA,
+	media = MEDIA_SCHEMA,
 }
 
 local WIRE_FUNC_FIELDS = {
@@ -231,6 +276,8 @@ return {
 	TABLE = TABLE,
 	ANY = ANY,
 	LOGIN_SCHEMA = LOGIN_SCHEMA,
+	OAUTH_OBJECT_SCHEMA = OAUTH_OBJECT_SCHEMA,
+	OAUTH_SCHEMA = OAUTH_SCHEMA,
 	MODEL_PROPS = MODEL_PROPS,
 	PROVIDER_FUNC_FIELDS = PROVIDER_FUNC_FIELDS,
 	WIRE_STATIC_PROPS = WIRE_STATIC_PROPS,

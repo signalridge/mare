@@ -653,6 +653,24 @@ class AcceptanceCounterProofTests(FixtureTestCase):
         (scripts / "cordis-suite.sh").write_text("exit 0\n")
         (scripts / "plugins-suite.sh").write_text("exit 0\n")
         subprocess.run(["git", "init", "-q", str(root)], check=True)
+        subprocess.run(["git", "-C", str(root), "add", "scripts"], check=True)
+        subprocess.run(
+            [
+                "git", "-C", str(root),
+                "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                "commit", "-q", "-m", "base",
+            ],
+            check=True,
+        )
+        subprocess.run(["git", "-C", str(root), "tag", "v1.0.0"], check=True)
+        subprocess.run(
+            [
+                "git", "-C", str(root),
+                "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                "commit", "-q", "--allow-empty", "-m", "candidate",
+            ],
+            check=True,
+        )
 
         (root / "crates" / "a" / "src").mkdir(parents=True)
         (root / "crates" / "a" / "src" / "ok.rs").write_text(
@@ -687,6 +705,7 @@ class AcceptanceCounterProofTests(FixtureTestCase):
             'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
             'case "$*" in\n'
             '  scripts/nextest_test_home.py*) echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured"; exit 0 ;;\n'
+            '  scripts/bench.py*) exit "${MARE_FAKE_BENCH_RC:-0}" ;;\n'
             '  scripts/test_accept.py*|scripts/test_nextest_test_home.py*|"-m unittest scripts/test_gen_docs.py"*|"-m unittest scripts/test_gen_sdk.py"*|"-m unittest scripts/test_prerelease_explore.py"*|scripts/test_gen_docs.py*|scripts/check_notices.py*|scripts/check_file_size.py*|scripts/check_i18n.py*|scripts/gen_options.py*|scripts/gen_docs.py*|scripts/gen_sdk.py*|scripts/check_lua_public_api.py*) exit 0 ;;\n'
             f'  *) exec "{sys.executable}" "$@" ;;\n'
             "esac\n"
@@ -829,6 +848,10 @@ if "--rpc" in sys.argv:
                 self.assertIn("| plugins suite | n/a (mare-plugins CI is Linux-only) |", result.stdout)
             else:
                 self.assertIn("| plugins suite | pass |", result.stdout)
+            if sys.platform.startswith("linux"):
+                self.assertIn("| bench compare | pass |", result.stdout)
+            else:
+                self.assertIn("| bench compare | n/a (Linux-only (network isolation)) |", result.stdout)
             invocations = (root / "commands").read_text(encoding="utf-8").splitlines()
             self.assertIn("check --release --workspace --all-targets", invocations)
             self.assertIn("build --release --locked -p mare-cli --bin mare", invocations)
@@ -895,6 +918,40 @@ if "--rpc" in sys.argv:
             no_bin = run(["sh", "scripts/accept.sh", "--steps", "plugins suite", "--selftest-legacy-tmp-dir", shell_path(root / "legacy-tmp")])
             self.assertNotEqual(no_bin.returncode, 0, no_bin.stdout + no_bin.stderr)
             self.assertIn("| plugins suite | FAIL (cargo reported no mare executable) |", no_bin.stdout)
+
+    def test_bench_compare_step_distinguishes_pass_slowdown_and_cannot_compare(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            _, env = self._prepare_release_mode_repo(root)
+            tail = ["--steps", "bench compare", "--selftest-legacy-tmp-dir", shell_path(root / "legacy-tmp")]
+            run = lambda args, extra_env=None: subprocess.run(
+                args, cwd=root, check=False, env=dict(env, **(extra_env or {})),
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=(120 if WINDOWS else 30),
+            )
+            std = run(["sh", "scripts/accept.sh"] + tail)
+            self.assertEqual(std.returncode, 2, std.stdout + std.stderr)
+            self.assertIn("matched no known steps", std.stderr)
+            self.assertNotIn("| bench compare |", std.stdout)
+            if not sys.platform.startswith("linux"):
+                na = run(["sh", "scripts/accept.sh", "--release"] + tail)
+                self.assertIn("(release): PARTIAL", na.stdout)
+                self.assertIn("| bench compare | n/a (Linux-only (network isolation)) |", na.stdout)
+                return
+            for rc, expected_verdict, expected_cell in (
+                (0, "PARTIAL", "pass"),
+                (1, "FAIL", "FAIL"),
+                (2, "FAIL", "FAIL (cannot compare)"),
+            ):
+                with self.subTest(rc=rc):
+                    res = run(["sh", "scripts/accept.sh", "--release"] + tail, {"MARE_FAKE_BENCH_RC": str(rc)})
+                    self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+                    self.assertIn(f"(release): {expected_verdict}", res.stdout)
+                    self.assertIn(f"| bench compare | {expected_cell} |", res.stdout)
+            subprocess.run(["git", "-C", str(root), "tag", "-d", "v1.0.0"], check=True, capture_output=True)
+            no_tag = run(["sh", "scripts/accept.sh", "--release"] + tail)
+            self.assertNotEqual(no_tag.returncode, 0, no_tag.stdout + no_tag.stderr)
+            self.assertIn("(release): FAIL", no_tag.stdout)
+            self.assertIn("| bench compare | FAIL (cannot compare) |", no_tag.stdout)
 
     def test_release_mode_fails_when_offline_seam_misbehaves(self):
         for bug, failed_step in (

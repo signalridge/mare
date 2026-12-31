@@ -74,7 +74,7 @@ return {
 				result = boolean,
 			},
 			reload = {
-				doc = "reload plugin `name`, or all plugins",
+				doc = "reload plugin `name`, or all plugins (returns applied names; use `reload_report` to inspect failures, restored, kept, and pending)",
 				expose = "lua",
 				provider = "host",
 				async = true,
@@ -82,6 +82,17 @@ return {
 				order = { "name" },
 				result = array(string),
 				lua_unchecked = true,
+			},
+			reload_report = {
+				doc = "reload plugin `name`, or all plugins, returning `{applied, started, failures, failed_plugins, restored, kept, pending}` without throwing on per-plugin apply/dependent failures",
+				expose = "lua",
+				provider = "host",
+				async = true,
+				params = object({ name = string }),
+				order = { "name" },
+				result = open_obj,
+				lua_unchecked = true,
+				lua_result = "{applied: string[], started: string[], failures: string[], failed_plugins: string[], restored: string[], kept: string[], pending: string[]}",
 			},
 			reload_barrier = {
 				doc = "wait until no reload is running",

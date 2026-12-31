@@ -221,6 +221,9 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     mare_shared::lua::reg::set_sync_fn(lua, &envt, "mare.env", "hostname", |_, ()| {
         os_hostname().map_err(|e| mlua::Error::external(format!("mare.env.hostname failed: {e}")))
     })?;
+    mare_shared::lua::reg::set_sync_fn(lua, &envt, "mare.env", "languages", |lua, ()| {
+        lua.create_sequence_from(os_languages::os_languages().iter().map(String::as_str))
+    })?;
     envt.set("os", std::env::consts::OS)?;
     envt.set("arch", std::env::consts::ARCH)?;
     envt.set("home", dirs::home_dir().map(|p| p.to_string_lossy().into_owned()))?;

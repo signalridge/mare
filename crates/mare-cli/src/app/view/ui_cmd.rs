@@ -241,6 +241,13 @@ impl App {
                         block.partial = 0;
                         block.sc = Default::default();
                     }
+                    if !block.expandable()
+                        && let Some(fs) = self.fullscreen.as_mut()
+                        && fs.focused_block == Some(id)
+                    {
+                        fs.focused_block = None;
+                        fs.pending_reveal = false;
+                    }
                     if adds_visible_output
                         && let Some(fs) = self.fullscreen.as_mut()
                         && fs.is_scrolled_up()
@@ -267,6 +274,12 @@ impl App {
             }
             UiCmd::BlockRemove { id } => {
                 self.image_hold.clear_if(id);
+                if let Some(fs) = self.fullscreen.as_mut()
+                    && fs.focused_block == Some(id)
+                {
+                    fs.focused_block = None;
+                    fs.pending_reveal = false;
+                }
                 if let Some(pos) = self.blocks.iter().position(|b| b.id == id)
                     && pos >= self.committed
                 {
