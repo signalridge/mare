@@ -413,6 +413,13 @@ async fn remote_drops_local_project_instructions_and_skills_and_restores_on_loca
                 }
             end
 
+            -- Wait briefly for the spawned `environments/bound` command sync after startup.
+            for _ = 1, 50 do
+                if commands:get("skill:user-skill") == nil and commands:get("skill:proj-skill") == nil then
+                    break
+                end
+                mare.task.sleep(10)
+            end
             local remote_before = snap()
             assert(E:use("local"))
             mare.task.sleep(100)
@@ -1229,6 +1236,342 @@ async fn remote_home_rules_read_symlinks_bash_and_sensitive_use_target_home() {
         assert!(res_pat["remote_hit"].as_str().unwrap().contains("credential path reminder"), "bash ~ must expand to target home: {res_pat}");
         assert!(!res_pat["local_miss"].as_str().unwrap().contains("credential path reminder"), "bash ~ must NOT expand to local home: {res_pat}");
         h_pat.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn remote_fix3_unknown_home_bash_rule_cwd_env_exempt_and_symlinked_roots() {
+    local(async {
+        let env = TestEnv::new().await;
+        let real_home = tempfile::tempdir().unwrap();
+        let real_cwd = tempfile::tempdir().unwrap();
+        let link_parent = tempfile::tempdir().unwrap();
+        let link_home = link_parent.path().join("home-link");
+        let link_cwd = link_parent.path().join("cwd-link");
+        std::os::unix::fs::symlink(real_home.path(), &link_home).unwrap();
+        std::os::unix::fs::symlink(real_cwd.path(), &link_cwd).unwrap();
+
+        std::fs::create_dir_all(real_home.path().join(".ssh")).unwrap();
+        std::fs::create_dir_all(real_home.path().join("proj")).unwrap();
+        std::fs::create_dir_all(real_cwd.path().join("local_proj")).unwrap();
+        std::fs::write(real_home.path().join(".ssh/config"), "SSH_CONFIG_OK\n").unwrap();
+        std::fs::write(real_home.path().join(".ssh/id_test"), "SSH_KEY_SECRET\n").unwrap();
+        std::fs::write(real_home.path().join("proj/hello.txt"), "SYMLINK_HOME_OK\n").unwrap();
+        std::fs::write(real_cwd.path().join("local_proj/hi.txt"), "SYMLINK_CWD_OK\n").unwrap();
+        std::os::unix::fs::symlink(real_home.path().join(".ssh"), real_cwd.path().join("link_ssh_dir")).unwrap();
+
+        let bin = mare_bin();
+        let launcher =
+            json!(["sh", "-c", "HOME=\"$1\" exec \"$2\" exec-server --stdio", "launcher", &link_home, bin]);
+        let rh = link_home.to_string_lossy().into_owned();
+        let lh = env.home.path().to_string_lossy().into_owned();
+        let rc = link_cwd.to_string_lossy().into_owned();
+        let local_only_pat = env.home.path().join("only_local_secret.txt");
+
+        // 1) Unknown remote home + bash (no path rules so sensitive.lua runs).
+        let h_unknown = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "plugins": {
+                    "permissions": {
+                        "enabled": true,
+                        "preset": "auto",
+                        "rules": [],
+                        "sensitive": { "enabled": true, "patterns": [local_only_pat] }
+                    },
+                    "environments": {
+                        "default": "dev-box",
+                        "list": { "dev-box": { "command": launcher.clone(), "cwd": &link_cwd } }
+                    }
+                }
+            }),
+            json!({ "no_session": true }),
+            true,
+        )
+        .await;
+        let res_unknown = eval_json(
+            &h_unknown,
+            &format!(
+                r#"
+                local P = C.cordis:get("policy")
+                local function bash_unknown(cmd)
+                    local v = P:decide("tool/before", {{
+                        {{ id = "bu", name = "bash", arguments = {{ command = cmd }}, cwd = {rc:?} }},
+                        {{
+                            side_effect = "write",
+                            command_tool = true,
+                            command = {{ shell = "bash", arg = "command" }},
+                            unconfined = true,
+                            environment = "dev-box",
+                            environment_cwd = {rc:?},
+                            access_state = "unknown",
+                        }},
+                    }})
+                    return tostring(v.reason or "")
+                end
+                return {{
+                    ssh = bash_unknown("cat ~/.ssh/id_test"),
+                    local_pat = bash_unknown("cat ~/only_local_secret.txt"),
+                }}
+                "#,
+                rc = rc,
+            ),
+        )
+        .await;
+        assert!(
+            res_unknown["ssh"].as_str().unwrap().contains("credential path reminder"),
+            "unknown remote home bash must still trigger ~/.ssh reminder: {res_unknown}"
+        );
+        assert!(
+            !res_unknown["local_pat"].as_str().unwrap().contains("credential path reminder"),
+            "unknown remote home bash must NOT fall back to local home: {res_unknown}"
+        );
+        h_unknown.shutdown().await;
+
+        // 2) Rule cwd checks (argv_match, tool_rule, unanalyzable command, relative session cwd).
+        let h_cwd = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "plugins": {
+                    "permissions": {
+                        "enabled": true,
+                        "preset": "auto",
+                        "rules": [
+                            { "argv": ["rm"], "cwd": "~/prod/**", "decision": "forbidden" },
+                            { "tool": "read", "cwd": "~/secret_tool/**", "decision": "forbidden" },
+                            { "argv": ["curl"], "cwd": "~/net_block/**", "decision": "forbidden" },
+                            { "argv": ["echo"], "cwd": "sub/**", "decision": "forbidden" }
+                        ]
+                    },
+                    "environments": {
+                        "default": "dev-box",
+                        "list": { "dev-box": { "command": launcher.clone(), "cwd": &link_cwd } }
+                    }
+                }
+            }),
+            json!({ "no_session": true }),
+            true,
+        )
+        .await;
+        let res_cwd = eval_json(
+            &h_cwd,
+            &format!(
+                r#"
+                local P = C.cordis:get("policy")
+                local function bash_at(cmd, dir)
+                    return P:decide("tool/before", {{
+                        {{ id = "ba", name = "bash", arguments = {{ command = cmd }}, cwd = dir }},
+                        {{
+                            side_effect = "write",
+                            command_tool = true,
+                            command = {{ shell = "bash", arg = "command" }},
+                            unconfined = true,
+                            environment = "dev-box",
+                            environment_home = {rh:?},
+                            environment_cwd = {rc:?},
+                            access_state = "unknown",
+                        }},
+                    }}).decision
+                end
+                local v_tool_cwd = P:decide("tool/before", {{
+                    {{ id = "tc", name = "read", arguments = {{ path = "x" }}, cwd = {rh:?} .. "/secret_tool" }},
+                    {{
+                        side_effect = "read",
+                        read_only = true,
+                        unconfined = true,
+                        environment = "dev-box",
+                        environment_home = {rh:?},
+                        environment_cwd = {rc:?},
+                        access_state = "unknown",
+                    }},
+                }}).decision
+                return {{
+                    rm_remote_prod = bash_at("rm foo", {rh:?} .. "/prod"),
+                    rm_local_prod = bash_at("rm foo", {lh:?} .. "/prod"),
+                    curl_unanalyzable = bash_at("curl $(echo hi)", {rh:?} .. "/net_block"),
+                    echo_rel_sub = bash_at("echo hi", {rc:?} .. "/sub"),
+                    tool_cwd = v_tool_cwd,
+                }}
+                "#,
+                rc = rc,
+                rh = rh,
+                lh = lh,
+            ),
+        )
+        .await;
+        assert_eq!(res_cwd["rm_remote_prod"], "deny", "rm in target ~/prod must be denied: {res_cwd}");
+        assert_ne!(res_cwd["rm_local_prod"], "deny", "rm in local ~/prod must NOT match target ~/prod rule: {res_cwd}");
+        assert_eq!(res_cwd["curl_unanalyzable"], "deny", "unanalyzable curl in target ~/net_block must be denied: {res_cwd}");
+        assert_eq!(res_cwd["echo_rel_sub"], "deny", "echo in remote session sub/ must match relative cwd rule: {res_cwd}");
+        assert_eq!(res_cwd["tool_cwd"], "deny", "read in target ~/secret_tool must be denied by tool_rule cwd: {res_cwd}");
+        h_cwd.shutdown().await;
+
+        // 4) Nonexistent file under symlink -> ~/.ssh via tools/access.lua + policy,
+        // 5) symlinked home and symlinked cwd allow rules.
+        let h = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "plugins": {
+                    "permissions": {
+                        "enabled": true,
+                        "preset": "auto",
+                        "rules": [
+                            { "path": "~/.ssh/**", "decision": "forbidden" },
+                            { "path": "~/proj/**", "env": "dev-box", "decision": "allow" },
+                            { "path": "local_proj/**", "env": "dev-box", "decision": "allow" }
+                        ]
+                    },
+                    "environments": {
+                        "default": "dev-box",
+                        "list": { "dev-box": { "command": launcher.clone(), "cwd": &link_cwd } }
+                    }
+                }
+            }),
+            json!({ "no_session": true }),
+            true,
+        )
+        .await;
+        let expected_home = dunce::canonicalize(real_home.path()).unwrap();
+        let expected_ssh = expected_home.join(".ssh/new_key");
+        let res = eval_json(
+            &h,
+            &format!(
+                r#"
+                local E = C.cordis:get("environments")
+                local P = C.cordis:get("policy")
+                local target = assert(E:resolve())
+
+                -- (4) evaluate remote write access for missing file inside symlink -> ~/.ssh.
+                local access = require("tools.access")({{
+                    results = {{ clone = function(v) return mare.json.decode(mare.json.encode(v)) end }},
+                }})
+                local ev = access.evaluate(
+                    {{ access = function(args) return {{ {{ kind = "file", op = "write", path = args.path, recursive = false }} }} end }},
+                    {{ path = "link_ssh_dir/new_key" }},
+                    {rc:?},
+                    target
+                )
+                local w_verdict = P:decide("tool/before", {{
+                    {{ id = "w1", name = "write", arguments = {{ path = "link_ssh_dir/new_key" }}, cwd = {rc:?} }},
+                    {{
+                        side_effect = "write",
+                        unconfined = true,
+                        environment = "dev-box",
+                        environment_home = {rh:?},
+                        environment_real_home = {real_rh:?},
+                        environment_cwd = {rc:?},
+                        access_state = ev.state,
+                        access = ev.entries,
+                    }},
+                }})
+
+                -- (5) @path with symlinked home and symlinked cwd allow rules.
+                local msg = {{
+                    role = "user",
+                    content = {{ {{ type = "text", text = "see @~/proj/hello.txt @local_proj/hi.txt" }} }},
+                }}
+                local out = C.cordis:get("bus"):waterfall("input/transform", msg) or msg
+                local at_allow = ""
+                for _, b in ipairs(out.content or {{}}) do
+                    if b.type == "text" then at_allow = at_allow .. "\n" .. b.text end
+                end
+
+                return {{
+                    physical = ev.entries[1] and ev.entries[1].physical or "",
+                    write_decision = w_verdict.decision,
+                    write_reason = tostring(w_verdict.reason or ""),
+                    at_allow = at_allow,
+                }}
+                "#,
+                rc = rc,
+                rh = rh,
+                real_rh = expected_home.to_string_lossy(),
+            ),
+        )
+        .await;
+        assert_eq!(
+            res["physical"].as_str().unwrap(),
+            expected_ssh.to_string_lossy().as_ref(),
+            "access.evaluate must resolve nearest existing symlink parent for missing file: {res}"
+        );
+        assert_eq!(res["write_decision"], "deny", "write to link_ssh_dir/new_key must be denied: {res}");
+        assert!(
+            res["write_reason"].as_str().unwrap().contains("forbidden by a permission rule"),
+            "write denial must come from permission rule: {res}"
+        );
+        assert!(!real_home.path().join(".ssh/new_key").exists(), "forbidden write must not create new_key");
+        assert!(res["at_allow"].as_str().unwrap().contains("SYMLINK_HOME_OK"), "symlinked home allow rule must attach: {res}");
+        assert!(res["at_allow"].as_str().unwrap().contains("SYMLINK_CWD_OK"), "symlinked cwd allow rule must attach: {res}");
+        h.shutdown().await;
+
+        // (3) sensitive_exempt: env-matching allow rule exempts literal ~/.ssh/config;
+        // omitted env and other env must NOT exempt it.
+        for (rule_json, expect_attached, label) in [
+            (
+                json!({ "tool": "read", "path": "~/.ssh/config", "env": "dev-box", "decision": "allow" }),
+                true,
+                "matching env",
+            ),
+            (
+                json!({ "tool": "read", "path": "~/.ssh/config", "decision": "allow" }),
+                false,
+                "omitted env",
+            ),
+            (
+                json!({ "tool": "read", "path": "~/.ssh/config", "env": "other-box", "decision": "allow" }),
+                false,
+                "other env",
+            ),
+        ] {
+            let hx = new_host(
+                &env,
+                Mode::Print,
+                json!({
+                    "plugins": {
+                        "permissions": {
+                            "enabled": true,
+                            "preset": "auto",
+                            "rules": [rule_json]
+                        },
+                        "environments": {
+                            "default": "dev-box",
+                            "list": {
+                                "dev-box": { "command": launcher.clone(), "cwd": &link_cwd }
+                            }
+                        }
+                    }
+                }),
+                json!({ "no_session": true }),
+                true,
+            )
+            .await;
+            let ex = eval_json(
+                &hx,
+                r#"
+                assert(C.cordis:get("environments"):resolve())
+                local msg = { role = "user", content = { { type = "text", text = "check @~/.ssh/config @~/.ssh/id_test" } } }
+                local out = C.cordis:get("bus"):waterfall("input/transform", msg) or msg
+                local txt = ""
+                for _, b in ipairs(out.content or {}) do
+                    if b.type == "text" then txt = txt .. "\n" .. b.text end
+                end
+                return { text = txt }
+                "#,
+            )
+            .await;
+            let txt = ex["text"].as_str().unwrap();
+            assert_eq!(
+                txt.contains("SSH_CONFIG_OK"),
+                expect_attached,
+                "sensitive_exempt ({label}): {txt}"
+            );
+            assert!(!txt.contains("SSH_KEY_SECRET"), "id_test must stay blocked ({label}): {txt}");
+            hx.shutdown().await;
+        }
     })
     .await;
 }
