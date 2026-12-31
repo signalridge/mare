@@ -475,7 +475,9 @@ return function(D)
 				local ticket = generation
 				local skills, problems, cacheable, scanned
 				if not force_scan and observation.cacheable and snapshot and snapshot.key == observation.key then
-					skills, problems, cacheable = snapshot.skills, snapshot.problems, true
+					-- An in-memory snapshot hit performs no further I/O; return directly without
+					-- re-observing the directory trees two more times.
+					return lib.copy_deep(snapshot.skills), lib.copy_deep(snapshot.problems)
 				elseif not force_scan and observation.cacheable then
 					local ok, cached, cached_problems = pcall(cached_skills, observation)
 					if ok then

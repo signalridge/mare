@@ -302,3 +302,277 @@ async fn dollar_completion_sanitizes_handles_200_skills_narrow_and_a11y() {
     })
     .await
 }
+
+/// Reproduces the Windows/slow-disk timeout defect: when the initial skill directory read takes
+/// longer than `DEFAULT_TIMEOUT_MS` (1000 ms), `complete` times out, yet the plugin-owned read
+/// task must finish instead of being cancelled so the next key gets the list without restarting.
+#[tokio::test]
+async fn dollar_completion_read_exceeding_timeout_is_not_lost() {
+    local(async {
+        let mut t = start_with_skills(json!([]), 100, 24, &[], json!({}), |dir| {
+            write_skill(dir, "alpha", "name: alpha\ndescription: Alpha skill");
+        })
+        .await;
+        let dir = t.owned._env.home.path().join("tui-skills").display().to_string();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            &format!(
+                r#"
+                TARGET_DIR = {dir:?}
+                CALLS = 0
+                STARTED = false
+                CALL1_DONE = false
+                local tx, rx = mare.task.channel(1)
+                RELEASE_TX = tx
+                ORIG_LIST = mare.fs.list
+                mare.fs.list = function(p, opts)
+                    if type(p) == "string" and p == TARGET_DIR then
+                        CALLS = CALLS + 1
+                        local n = CALLS
+                        if n == 1 then
+                            STARTED = true
+                            rx:recv()
+                            local a, b, c = ORIG_LIST(p, opts)
+                            CALL1_DONE = true
+                            return a, b, c
+                        end
+                    end
+                    return ORIG_LIST(p, opts)
+                end
+                "#,
+            ),
+        )
+        .await;
+
+        t.vt.type_str("$");
+        t.until_vt("first read started", |t| {
+            eval::<bool>(&t.vt.host, "return STARTED == true").now_or_never().unwrap_or(false)
+        })
+        .await;
+        // Wait past DEFAULT_TIMEOUT_MS (1000 ms) so `complete` times out while Call 1 is blocked.
+        tokio::time::sleep(Duration::from_millis(1250)).await;
+        t.step().await;
+        assert_eq!(t.vt.completion_popup_state(), (false, false), "no popup before slow read finishes");
+
+        // Release the blocked first read: it must still finish and fill the cache.
+        exec(&t.vt.host, r#"RELEASE_TX:try_send(true)"#).await;
+        t.until_vt("first read finishes after timeout", |t| {
+            eval::<bool>(&t.vt.host, "return CALL1_DONE == true").now_or_never().unwrap_or(false)
+        })
+        .await;
+
+        // Next key reuses the completed first read without starting a second scan.
+        t.vt.type_str("a");
+        t.until("popup opens from completed cache", |s| s.contains("Completions") && s.contains("$alpha")).await;
+        let calls: usize = eval(&t.vt.host, "return CALLS").await;
+        assert_eq!(calls, 1, "first read must finish and be reused without restarting");
+    })
+    .await
+}
+
+/// While a refresh is slow, a warm cache serves the last known list immediately and runs at most
+/// one refresh task behind; once that task completes, the next `$` shows the updated list.
+#[tokio::test]
+async fn dollar_completion_warm_cache_serves_stale_during_slow_refresh() {
+    local(async {
+        let mut t = start_with_skills(json!([]), 100, 24, &[], json!({}), |dir| {
+            write_skill(dir, "alpha", "name: alpha\ndescription: Alpha skill");
+        })
+        .await;
+        let dir = t.owned._env.home.path().join("tui-skills");
+        let dir_str = dir.display().to_string();
+
+        t.vt.type_str("$");
+        t.until("warm cache loads alpha", |s| s.contains("Completions") && s.contains("$alpha")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("popup closed", |s| !s.contains("Completions")).await;
+
+        write_skill(&dir, "gamma", "name: gamma\ndescription: Gamma skill");
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            &format!(
+                r#"
+                TARGET_DIR = {dir_str:?}
+                REFRESH_CALLS = 0
+                REFRESH_STARTED = false
+                REFRESH_DONE = false
+                local tx, rx = mare.task.channel(1)
+                REFRESH_TX = tx
+                ORIG_LIST = mare.fs.list
+                mare.fs.list = function(p, opts)
+                    if type(p) == "string" and p == TARGET_DIR then
+                        REFRESH_CALLS = REFRESH_CALLS + 1
+                        if REFRESH_CALLS == 1 then
+                            REFRESH_STARTED = true
+                            rx:recv()
+                            local a, b, c = ORIG_LIST(p, opts)
+                            REFRESH_DONE = true
+                            return a, b, c
+                        end
+                    end
+                    return ORIG_LIST(p, opts)
+                end
+                "#,
+            ),
+        )
+        .await;
+
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.vt.type_str("$");
+        t.until_vt("refresh started", |t| {
+            eval::<bool>(&t.vt.host, "return REFRESH_STARTED == true").now_or_never().unwrap_or(false)
+        })
+        .await;
+        // Must serve stale `$alpha` well before the 1000 ms timeout while refresh stays blocked.
+        t.until("serves stale alpha during slow refresh", |s| s.contains("Completions") && s.contains("$alpha")).await;
+
+        // Re-triggering `$` while refresh is still in flight must NOT spawn a second read.
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.vt.type_str("$");
+        t.until("serves stale alpha again", |s| s.contains("Completions") && s.contains("$alpha")).await;
+        let calls: usize = eval(&t.vt.host, "return REFRESH_CALLS").await;
+        assert_eq!(calls, 1, "at most one refresh task may run at a time");
+
+        exec(&t.vt.host, r#"REFRESH_TX:try_send(true)"#).await;
+        t.until_vt("refresh completes", |t| {
+            eval::<bool>(&t.vt.host, "return REFRESH_DONE == true").now_or_never().unwrap_or(false)
+        })
+        .await;
+
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.vt.type_str("$");
+        t.until("next $ shows updated gamma", |s| s.contains("Completions") && s.contains("$gamma")).await;
+    })
+    .await
+}
+
+/// A failed read is never cached, and workspace/session changes or reload during an in-flight
+/// read discard the stale result so it can never repopulate the cache.
+#[tokio::test]
+async fn dollar_completion_failed_read_not_cached_and_invalidation_drops_inflight() {
+    local(async {
+        let mut t = start_with_skills(json!([]), 100, 24, &[], json!({}), |dir| {
+            write_skill(dir, "alpha", "name: alpha\ndescription: Alpha skill");
+        })
+        .await;
+        let dir = t.owned._env.home.path().join("tui-skills");
+        let dir_str = dir.display().to_string();
+        expose(&t.vt.host);
+
+        // 1) Initial read error must not be cached as empty.
+        exec(
+            &t.vt.host,
+            &format!(
+                r#"
+                TARGET_DIR = {dir_str:?}
+                ORIG_LIST = mare.fs.list
+                FAIL_NEXT = true
+                mare.fs.list = function(p, opts)
+                    if FAIL_NEXT and type(p) == "string" and p == TARGET_DIR then
+                        error("simulated disk failure")
+                    end
+                    return ORIG_LIST(p, opts)
+                end
+                "#,
+            ),
+        )
+        .await;
+        t.vt.type_str("$");
+        t.step().await;
+        assert_eq!(t.vt.completion_popup_state(), (false, false), "failed read opens no popup");
+
+        exec(&t.vt.host, "FAIL_NEXT = false").await;
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.vt.type_str("$");
+        t.until("retry after failed read loads alpha", |s| s.contains("Completions") && s.contains("$alpha")).await;
+
+        // 2) `workspace/changed` and `session/changed` during an in-flight read drop the old list.
+        for event in ["workspace/changed", "session/changed"] {
+            t.key(KeyCode::Escape, Modifiers::NONE);
+            t.key(KeyCode::Backspace, Modifiers::NONE);
+            let new_name = if event == "workspace/changed" { "after-ws" } else { "after-sess" };
+            exec(
+                &t.vt.host,
+                r#"
+                BLOCK_STARTED = false
+                BLOCK_RELEASED = false
+                local tx, rx = mare.task.channel(1)
+                BLOCK_TX = tx
+                BLOCK_ARMED = true
+                mare.fs.list = function(p, opts)
+                    if BLOCK_ARMED and type(p) == "string" and p == TARGET_DIR then
+                        BLOCK_ARMED = false
+                        BLOCK_STARTED = true
+                        rx:recv()
+                        BLOCK_RELEASED = true
+                        return { { name = "stale-ghost", kind = "dir" } }
+                    end
+                    return ORIG_LIST(p, opts)
+                end
+                "#,
+            )
+            .await;
+
+            t.vt.type_str("$");
+            t.until_vt(&format!("blocked read started before {event}"), |t| {
+                eval::<bool>(&t.vt.host, "return BLOCK_STARTED == true").now_or_never().unwrap_or(false)
+            })
+            .await;
+
+            write_skill(&dir, new_name, &format!("name: {new_name}\ndescription: Fresh after {event}"));
+            exec(&t.vt.host, &format!(r#"C.cordis.bus:emit({event:?}, {{}})"#)).await;
+            exec(&t.vt.host, r#"BLOCK_TX:try_send(true)"#).await;
+            t.step().await;
+
+            t.key(KeyCode::Escape, Modifiers::NONE);
+            t.key(KeyCode::Backspace, Modifiers::NONE);
+            t.vt.type_str("$");
+            t.until(&format!("fresh skill after {event}"), |s| {
+                s.contains("Completions") && s.contains(&format!("${new_name}"))
+            })
+            .await;
+            assert!(!t.screen().contains("stale-ghost"), "stale read leaked past {event}:\n{}", t.screen());
+        }
+
+        // 3) Reload during an in-flight read leaves the reloaded plugin clean.
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        exec(
+            &t.vt.host,
+            r#"
+            RELOAD_STARTED = false
+            local tx, rx = mare.task.channel(1)
+            RELOAD_TX = tx
+            RELOAD_ARMED = true
+            mare.fs.list = function(p, opts)
+                if RELOAD_ARMED and type(p) == "string" and p == TARGET_DIR then
+                    RELOAD_ARMED = false
+                    RELOAD_STARTED = true
+                    rx:recv()
+                    return { { name = "stale-reload", kind = "dir" } }
+                end
+                return ORIG_LIST(p, opts)
+            end
+            "#,
+        )
+        .await;
+        t.vt.type_str("$");
+        t.until_vt("blocked read started before reload", |t| {
+            eval::<bool>(&t.vt.host, "return RELOAD_STARTED == true").now_or_never().unwrap_or(false)
+        })
+        .await;
+        exec(&t.vt.host, r#"mare.reload()"#).await;
+        exec(&t.vt.host, r#"RELOAD_TX:try_send(true)"#).await;
+        t.step().await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.vt.type_str("$");
+        t.until("fresh skill after reload", |s| s.contains("Completions") && s.contains("$after-sess")).await;
+        assert!(!t.screen().contains("stale-reload"), "stale read leaked past reload:\n{}", t.screen());
+    })
+    .await
+}

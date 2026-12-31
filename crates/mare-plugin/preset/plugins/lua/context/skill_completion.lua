@@ -3,8 +3,12 @@
 -- Offers the exact set of skills `$name` mentions can expand (context/skill_mentions.lua):
 -- enabled skills (including `disable-model-invocation`, excluding `disabled_skills`) whose
 -- name fits `[%w_%-]+`, triggered only on `$` at a word start outside shell mode.
+-- Skill reads run in a single plugin-owned background task so a completion timeout never loses
+-- an in-flight read; a warm cache serves immediately while refreshing behind (within a brief
+-- grace wait on a new `$` token so fast local edits show up right away).
 local LIMIT = 50
 local MAX_DETAIL_WIDTH = 60
+local REFRESH_WAIT_MS = 150
 
 return function(D)
 	local one_line = D.one_line
@@ -21,15 +25,45 @@ return function(D)
 	end
 
 	local function register(sub)
-		-- Cached per active `$` token `(line_index, start)` so typing inside a mention does not
-		-- re-stat every skill directory on each keystroke. Refreshed on every new `$` token, on
-		-- explicit Tab (`ev.force`), on workspace/session changes, and on plugin reload.
-		local cached = nil
-		local function clear_cache()
-			cached = nil
+		local cached = nil -- nil | { names = string[], items_by_name = table<string, table> }
+		local last_line, last_start = nil, nil
+		local epoch = 0
+		local inflight = nil -- nil | { task = mare.Task?, epoch = integer, waiters = mare.BoundedSender[] }
+		local disposed = false
+
+		local function finish_run(run)
+			if inflight == run then
+				inflight = nil
+			end
+			local waiters = run.waiters
+			run.waiters = {}
+			for _, tx in ipairs(waiters) do
+				tx:try_send(true)
+			end
 		end
+
+		local function clear_cache()
+			epoch = epoch + 1
+			cached = nil
+			last_line, last_start = nil, nil
+			local old = inflight
+			inflight = nil
+			if old then
+				if old.task then
+					pcall(old.task.abort, old.task)
+				end
+				finish_run(old)
+			end
+		end
+
 		sub:on("workspace/changed", clear_cache)
 		sub:on("session/changed", clear_cache)
+		sub:effect(function()
+			return function()
+				disposed = true
+				clear_cache()
+			end
+		end, "context skill completion cache")
 
 		local function load_entries()
 			local ok, skills = pcall(D.skills.enabled_skills)
@@ -55,6 +89,60 @@ return function(D)
 			return names, items_by_name
 		end
 
+		local function ensure_refresh()
+			if disposed then
+				return nil
+			end
+			if inflight and inflight.epoch == epoch then
+				return inflight
+			end
+			if inflight then
+				local old = inflight
+				inflight = nil
+				if old.task then
+					pcall(old.task.abort, old.task)
+				end
+				finish_run(old)
+			end
+			local my_epoch = epoch
+			local run = { epoch = my_epoch, waiters = {}, task = nil }
+			inflight = run
+			run.task = sub:spawn(function()
+				local _guard <close> = setmetatable({}, {
+					__close = function()
+						finish_run(run)
+					end,
+				})
+				local names, items_by_name = load_entries()
+				if not disposed and epoch == my_epoch and names ~= nil then
+					cached = { names = names, items_by_name = items_by_name }
+				end
+			end)
+			return run
+		end
+
+		local function wait_for_run(run, max_ms)
+			local tx, rx = mare.task.channel(1)
+			run.waiters[#run.waiters + 1] = tx
+			local _rm <close> = setmetatable({}, {
+				__close = function()
+					for i = #run.waiters, 1, -1 do
+						if run.waiters[i] == tx then
+							table.remove(run.waiters, i)
+							break
+						end
+					end
+				end,
+			})
+			if max_ms then
+				mare.task.timeout(max_ms, function()
+					rx:recv()
+				end)
+			else
+				rx:recv()
+			end
+		end
+
 		sub.ui:completion_register({
 			name = "skills",
 			triggers = { "$" },
@@ -73,16 +161,20 @@ return function(D)
 					return {}
 				end
 				local line, start = ev.line_index, ev.start
-				local entry = cached
-				if not entry or ev.force or query == "" or entry.line ~= line or entry.start ~= start then
-					local names, items_by_name = load_entries()
-					if not names then
-						return {}
+				local needs_refresh = not cached or ev.force or query == "" or last_line ~= line or last_start ~= start
+				if needs_refresh then
+					last_line, last_start = line, start
+					local run = ensure_refresh()
+					if run then
+						if not cached then
+							wait_for_run(run)
+						else
+							wait_for_run(run, REFRESH_WAIT_MS)
+						end
 					end
-					entry = { line = line, start = start, names = names, items_by_name = items_by_name }
-					cached = entry
 				end
-				if #entry.names == 0 then
+				local entry = cached
+				if not entry or #entry.names == 0 then
 					return {}
 				end
 				local matched = mare.text.fuzzy(query, entry.names, LIMIT)
