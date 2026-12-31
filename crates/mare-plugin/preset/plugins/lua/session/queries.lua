@@ -258,7 +258,9 @@ return function(D)
 	end
 
 	local plain_path = mare.store.plain_path
-	D.same_path = require("session.load_helpers").same_path
+	function D.same_path(a, b)
+		return require("session.load_helpers").same_path(a, b)
+	end
 	function D.normalize_cwd(p)
 		local r = mare.fs.resolve(p)
 		return (#r > 1 and r:gsub("[/\\]+$", "")) or r
