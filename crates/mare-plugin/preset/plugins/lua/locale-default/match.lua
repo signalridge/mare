@@ -74,14 +74,26 @@ end
 --- The language to use, and what chose it: "option", "system" or "default" (English, because neither
 --- says anything). A preference no installed language fits counts as "auto", so it is adopted when
 --- resolved again after its language is installed. `languages` always holds English.
-function M.resolve(preference, getenv, languages)
+--- When LC_ALL, LC_MESSAGES and LANG are all empty, `os_languages()` (if given) supplies the
+--- ordered OS UI languages to try.
+function M.resolve(preference, getenv, languages, os_languages)
 	local language = preference ~= "auto" and M.match(preference, languages)
 	if language then
 		return language, "option"
 	end
-	language = M.match(M.system(getenv), languages)
-	if language then
-		return language, "system"
+	local env_value = M.system(getenv)
+	if env_value ~= "" then
+		language = M.match(env_value, languages)
+		if language then
+			return language, "system"
+		end
+	elseif os_languages then
+		for _, tag in ipairs(os_languages()) do
+			language = M.match(tag, languages)
+			if language then
+				return language, "system"
+			end
+		end
 	end
 	return M.by_code("en", languages), "default"
 end
