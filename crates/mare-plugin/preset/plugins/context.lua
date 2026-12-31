@@ -148,6 +148,14 @@ return {
 		-- service while it is up, nil otherwise
 		D.svc =
 			require("mare_lib").followers(ctx, { "tools", "agent", "compact", "llm", "permissions", "environments" })
+		function D.is_remote_bound()
+			local envs = D.svc.environments
+			if not (envs and envs.child_binding) then
+				return false
+			end
+			local b = envs:child_binding()
+			return type(b) == "table" and type(b.env_id) == "string" and b.env_id ~= "" and b.env_id ~= "local"
+		end
 		D.tools = function()
 			return D.svc.tools
 		end
@@ -512,6 +520,14 @@ return {
 		end)
 		ctx:on("session/changed", function()
 			cache = nil
+		end)
+		-- binding or unbinding a remote environment switches project AGENTS.md and local skills
+		-- immediately for the next request (and updates /skill:* commands)
+		ctx:on("environments/bound", function()
+			cache = nil
+			if D.sync_commands then
+				ctx:spawn(D.sync_commands)
+			end
 		end)
 		-- the sandbox section lists what the preset allows: a preset switch rebuilds the prompt
 		-- (once; the model must not keep asking for what it now has, or think it still has it)

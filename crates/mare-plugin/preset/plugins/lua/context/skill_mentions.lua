@@ -32,6 +32,10 @@ return function(D)
 		if msg.source == "peer" or msg.source == "untrusted" or (msg.source ~= nil and not D.svc.permissions) then
 			return msg
 		end
+		-- local skills are dropped in remote-bound sessions
+		if D.is_remote_bound and D.is_remote_bound() then
+			return msg
+		end
 		local first = type(msg.content) == "table" and msg.content[1] or nil
 		local text = type(first) == "table" and type(first.text) == "string" and first.text or ""
 		-- no `$` token: the skill list is not read
