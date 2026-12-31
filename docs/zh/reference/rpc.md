@@ -2540,6 +2540,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `replace` | `boolean` |  |  |
 | `side_effect` | `"read" \| "write" \| "external"` |  |  |
 | `snippet` | `string` |  |  |
+| `target` | `"local" \| "fs" \| "proc" \| "pty"[]` |  |  |
 | `timeout_ms` | `integer` |  |  |
 | `callbacks` | `"execute"[]` | 是 |  |
 | `scope` | `"all" \| "session"` |  |  |

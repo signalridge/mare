@@ -213,6 +213,8 @@ class AcceptanceTempTests(FixtureTestCase):
                         "check_i18n.py",
                     ):
                         (scripts / py_stub).write_text("import sys; sys.exit(0)\n")
+                    (root / "sdk" / "typescript").mkdir(parents=True)
+                    (root / "sdk" / "typescript" / "package.json").write_text("{}\n", encoding="utf-8")
                     commands = root / "bin"
                     commands.mkdir()
                     for name in (
@@ -224,8 +226,18 @@ class AcceptanceTempTests(FixtureTestCase):
                         "ast-grep",
                         "lua",
                         "python3",
+                        "node",
+                        "npm",
                     ):
                         command = commands / name
+                        if name == "node":
+                            command.write_text(
+                                "#!/bin/sh\n"
+                                'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
+                                'case "$1" in -p) echo 22;; --version) echo v22.0.0;; esac\n'
+                            )
+                            command.chmod(0o755)
+                            continue
                         command.write_text(
                             "#!/bin/sh\n"
                             'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
@@ -479,6 +491,8 @@ class AcceptanceCounterProofTests(FixtureTestCase):
                 "ast-grep",
                 "lua",
                 "python3",
+                "node",
+                "npm",
             ):
                 cmd = shims / name
                 cmd.write_text("#!/bin/sh\necho '1.0.0'\n")
@@ -521,6 +535,8 @@ class AcceptanceCounterProofTests(FixtureTestCase):
                 "ast-grep",
                 "lua",
                 "python3",
+                "node",
+                "npm",
             ):
                 cmd = shims / name
                 cmd.write_text("#!/bin/sh\necho '1.0.0'\n")
@@ -643,15 +659,24 @@ class AcceptanceCounterProofTests(FixtureTestCase):
             "fn f() {}\n",
             encoding="utf-8",
         )
+        (root / "sdk" / "typescript").mkdir(parents=True)
+        (root / "sdk" / "typescript" / "package.json").write_text("{}\n", encoding="utf-8")
 
         commands = root / "bin"
         commands.mkdir()
-        for name in ("cargo-nextest", "cargo-deny", "stylua", "lua-language-server", "ast-grep", "lua"):
+        for name in ("cargo-nextest", "cargo-deny", "stylua", "lua-language-server", "ast-grep", "lua", "node", "npm"):
             command = commands / name
-            command.write_text(
-                "#!/bin/sh\n"
-                'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
-            )
+            if name == "node":
+                command.write_text(
+                    "#!/bin/sh\n"
+                    'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
+                    'case "$1" in -p) echo 22;; --version) echo v22.0.0;; esac\n'
+                )
+            else:
+                command.write_text(
+                    "#!/bin/sh\n"
+                    'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
+                )
             command.chmod(0o755)
 
         # Real python3 wrapper: skip recursive selftests / docs scripts,
@@ -662,7 +687,7 @@ class AcceptanceCounterProofTests(FixtureTestCase):
             'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
             'case "$*" in\n'
             '  scripts/nextest_test_home.py*) echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured"; exit 0 ;;\n'
-            '  scripts/test_accept.py*|scripts/test_nextest_test_home.py*|"-m unittest scripts/test_gen_docs.py"*|"-m unittest scripts/test_prerelease_explore.py"*|scripts/test_gen_docs.py*|scripts/check_notices.py*|scripts/check_file_size.py*|scripts/check_i18n.py*|scripts/gen_options.py*|scripts/gen_docs.py*|scripts/check_lua_public_api.py*) exit 0 ;;\n'
+            '  scripts/test_accept.py*|scripts/test_nextest_test_home.py*|"-m unittest scripts/test_gen_docs.py"*|"-m unittest scripts/test_gen_sdk.py"*|"-m unittest scripts/test_prerelease_explore.py"*|scripts/test_gen_docs.py*|scripts/check_notices.py*|scripts/check_file_size.py*|scripts/check_i18n.py*|scripts/gen_options.py*|scripts/gen_docs.py*|scripts/gen_sdk.py*|scripts/check_lua_public_api.py*) exit 0 ;;\n'
             f'  *) exec "{sys.executable}" "$@" ;;\n'
             "esac\n"
         )
@@ -1157,6 +1182,8 @@ if "--rpc" in sys.argv:
                 "ast-grep",
                 "lua",
                 "python3",
+                "node",
+                "npm",
             ):
                 cmd = commands / name
                 cmd.write_text("#!/bin/sh\nexit 0\n")
@@ -1464,7 +1491,7 @@ class SnapshotGateTests(FixtureTestCase):
         shutil.copyfile(Path(__file__).with_name("accept.sh"), scripts / "accept.sh")
         commands = root / "bin"
         commands.mkdir()
-        for name in ("cargo-nextest", "cargo-deny", "stylua", "lua-language-server", "ast-grep", "lua"):
+        for name in ("cargo-nextest", "cargo-deny", "stylua", "lua-language-server", "ast-grep", "lua", "node", "npm"):
             cmd = commands / name
             cmd.write_text("#!/bin/sh\nexit 0\n")
             cmd.chmod(0o755)

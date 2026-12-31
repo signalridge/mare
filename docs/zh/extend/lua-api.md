@@ -193,6 +193,20 @@
 | `ctx.copy:text(text, target)` | Copy text to the clipboard, reporting the path used, and emit `copy/completed`. |
 | `ctx.copy:write(text, lang)` | Write text to `mare-copy-<time>.<ext>` in the working directory and return the path, or nil on error. |
 
+## ctx.environments
+
+定义于 `types/mare/services/environments.gen.lua`.
+
+| | |
+|---|---|
+| `ctx.environments:child_binding()` | Return the binding a subagent inherits from this session, or nil when running locally. |
+| `ctx.environments:current()` | Return the session's current environment binding and target handle (`local` when unbound). |
+| `ctx.environments:declare(env_id, decl)` | Declare a remote execution environment for this VM; returns an owner-scoped disposer. |
+| `ctx.environments:list()` | List declared environments with their cwd, status, fingerprint, and current flag. |
+| `ctx.environments:resolve(env_id, cancel)` | Open (if needed, bounded by connect_timeout_ms and optional cancel token) and return the target handle for `env_id` or the current binding. |
+| `ctx.environments:snapshot()` | Return the prefetched facts (`info`, `instructions`, `skills`, `status`) for the bound environment. |
+| `ctx.environments:use(env_id, cwd)` | Bind the current session to `env_id` (with optional `cwd`) before the first turn. |
+
 ## ctx.file_ref
 
 定义于 `types/mare/services/file_ref.gen.lua`.
@@ -721,6 +735,7 @@
 |---|---|
 | `ctx.ui:action(name, fn, opts)` | Register a named key action with optional default keys; removed when the caller is disposed. |
 | `ctx.ui:artifact_image(artifact, opts)` | Bind a saved output image artifact to the current session epoch and return a renderable `mare.Node`. |
+| `ctx.ui:attach_command()` | Return the shell-quoted `mare bg attach` command for this session in a detachable worker, or nil. |
 | `ctx.ui:call_keymap(context, key, action)` | Dispatch a key sequence or named keymap action in the session runtime. |
 | `ctx.ui:cancel_markdown(document_id)` | Cancel outstanding presenter work for a Markdown document and fall back to source. |
 | `ctx.ui:card(opts)` | Emit a durable, reflowable titled Markdown card in the transcript; returns block id/status or `nil, err`. |
@@ -731,6 +746,7 @@
 | `ctx.ui:context(name, opts)` | Register a plugin-scoped keymap subcontext; removed when the caller is disposed. |
 | `ctx.ui:delete_keymap(context, key)` | Delete the topmost runtime keymap binding of a key sequence in a context. |
 | `ctx.ui:delete_markdown(document_id)` | Remove a caller-owned Markdown document and cancel its pending work. |
+| `ctx.ui:detach_terminal()` | Release the terminal of a detachable session while keeping the session running. Returns `true`, or `false` and a reason (`"not detachable"` or `"not attached"`). |
 | `ctx.ui:detachable()` | Return the name `mare bg attach` uses for this session in a detachable worker, or nil. |
 | `ctx.ui:editor(opts)` | Open an interactive multi-line editor dialog and return the edited text or `nil, err`. |
 | `ctx.ui:editor_config(opts)` | Configure editor appearance options (`prompt`, `placeholder`, `busy_placeholder`, `border`, `shell`, `suggestion`). `suggestion` is a transient placeholder shown while the editor is empty and the agent idle; `false` removes it and the `placeholder` shows again. |
@@ -1717,8 +1733,10 @@
 | `ui.theme(colors)` |  |
 | `ui.clear()` |  |
 | `ui.exit(opts)` | Leave mare. Without `force`, an exit guard (`ui.exit_guard`) gets to ask first. |
-| `ui.exit_guard(on)` | While on, a user's exit (quit keys, /exit) emits `app/exit-requested` instead of quitting; the guard's owner calls `ui.exit{ force = true }` once confirmed (the jobs plugin does this while background jobs, subagents or workflow runs are running). |
+| `ui.exit_guard(on)` | While on, a user's exit (quit keys, /exit) emits `app/exit-requested` instead of quitting; the guard's owner calls `ui.exit{ force = true }` once confirmed (the exit plugin does this for the whole process). |
 | `ui.detachable()` | The name `mare bg attach` uses for this session in a detachable worker, or nil otherwise. |
+| `ui.attach_command()` | The exact shell-quoted `mare bg attach` command for this session in a detachable worker, or nil otherwise. |
+| `ui.detach_terminal()` | Release the terminal of a detachable session; the session keeps running. Returns `true`, or `false` and `"not detachable"` / `"not attached"`. |
 | `ui.render_text(node, width)` |  |
 | `ui.style(name, spec)` | Set (or with one argument, read) a named style. |
 | `ui.styles()` |  |

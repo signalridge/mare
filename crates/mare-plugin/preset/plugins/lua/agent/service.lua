@@ -112,6 +112,7 @@ return function(D)
 		register_turn_live = register_turn_live,
 		claim_prompt = claim_prompt,
 		finish_prompt = finish_prompt,
+		spawn_turn = D.spawn_turn,
 		normalize_input = validate.normalize_input,
 		check_media_support = validate.check_media_support,
 		validate_output_schema = validate.validate_output_schema,
@@ -527,9 +528,12 @@ return function(D)
 				if s.ctx and s.ctx.kernel and s.ctx.kernel.mark_call_committed then
 					s.ctx.kernel:mark_call_committed()
 				end
-				s.ctx:spawn(function()
+				if not s.spawn_turn(function()
 					finish_prompt(s, nil, run_opts, turn_id)
-				end)
+				end) then
+					s.A.busy = false
+					s.A.turn_id = nil
+				end
 				return { status = "started", turn_id = turn_id, input_id = target_id }
 			end
 		end
@@ -700,6 +704,7 @@ return function(D)
 		persist = s.persist,
 		D = s.D,
 		agent = agent,
+		spawn_turn = s.spawn_turn,
 		on_restore = function()
 			wakeup.park_existing_inputs(s)
 		end,
@@ -717,6 +722,7 @@ return function(D)
 		agent = agent,
 		on_dispose = function()
 			s.disposed = true
+			D.disposed = true
 		end,
 	})
 end

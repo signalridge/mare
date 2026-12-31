@@ -11,9 +11,25 @@ MARE_DETACHABLE=1 mare
 
 The session is started before `init.lua` is read, so the option cannot be set there. To make every interactive session detachable, export `MARE_DETACHABLE=1` in your shell profile. Runs without a TUI (`mare -p`, `--rpc`, `--acp`, `TERM=dumb`, piped input or output) ignore the option.
 
+## Starting in the background
+
+```sh
+mare --bg
+mare --bg "refactor the parser"
+mare --bg -- -prompt-starting-with-a-dash
+```
+
+`mare --bg [PROMPT]` implies `detachable`, starts the session without attaching to it, prints the session name on the first line and `mare bg attach <name>` on the second, and exits `0`. It works even when stdin or stdout is a pipe (stdin is not read as a prompt).
+
+Because nobody watches the terminal while a background session starts, `mare --bg` resolves folder trust before spawning (without loading `init.lua`). If trust for the directory is still undecided, it exits `2` without starting a worker or modifying `trust.json`, and points you at `mare trust`, running `mare` there once, or passing `--trust` or `--no-trust`. A directory already saved as not trusted starts untrusted, just like in the TUI.
+
+If the worker fails before opening its own terminal, its stderr is printed and `mare --bg` exits `1`. If it exits after that without anyone ever attaching, up to 1 MiB of its screen output is written to `<state>/log/bg-<pid>.out` (mode `0600`; the 10 newest files are kept), and `mare --bg` names that file and exits `1`. Pressing `Ctrl+C` while `mare --bg` waits exits the launcher and leaves the worker starting in the background; find it with `mare bg list` or stop it with `mare bg stop`.
+
+`--bg` cannot be combined with `-p`/`--print`, `--json`, `--mode`, `--rpc`, `--stream-deltas`, `--output-schema`, `--timeout`, `--web`, `--web-listen`, `--no-web-ui`, `--profile-startup`, subcommands, or the `--resume` picker without a value. If the launching shell has `TERM=dumb`, the worker starts with `TERM=xterm-256color` on its own terminal so it is ready for a later attach. On Windows it exits `2` with the same "not available on Windows yet" message as `mare bg`.
+
 ## Leaving and coming back
 
-Close the terminal, lose the connection, or press `Ctrl+Z` (in a detachable session the default binding runs the `detach` action; any key bound to `suspend` also releases the terminal here instead of stopping the process). The session prints how to come back when it still can:
+Close the terminal, lose the connection, press `Ctrl+Z`, or type `/detach` (in a detachable session the default binding of `Ctrl+Z` runs the `detach` action; any key bound to `suspend` also releases the terminal here instead of stopping the process). The session prints how to come back when it still can:
 
 ```text
 Detached. Reattach: mare bg attach myproject-a1b2
@@ -37,6 +53,9 @@ Queries are answered from a snapshot maintained outside the Lua thread, so `mare
 
 | Command | Exit code | Meaning |
 |---|---|---|
+| `mare --bg` | `0` | Started in the background; stdout prints the name and `mare bg attach <name>`. |
+| `mare --bg` | `1` | Failed to start (stderr gives the reason, or names `<state>/log/bg-<pid>.out`). |
+| `mare --bg` | `2` | Invalid arguments, undecided folder trust, or Windows. |
 | `mare bg attach` | the session's own | The session ended while you were attached. |
 | `mare bg attach` | `0` | You left or another terminal took over; the session keeps running. |
 | `mare bg attach` | `1` | The connection was lost, the session ended unexpectedly, or the session refused it. |
@@ -48,7 +67,7 @@ Queries are answered from a snapshot maintained outside the Lua thread, so `mare
 
 ## What keeps running
 
-Everything the process does: the current turn, tool commands, background jobs and subagents. A question such as a permission prompt stays open until you come back and answer it. Quitting the session (`Ctrl+D`, `/quit`) ends it as usual, whether it is detachable or not.
+Everything the process does: the current turn, tool commands, background jobs and subagents. A question such as a permission prompt stays open until you come back and answer it. Quitting a detachable session (`Ctrl+D`, `/quit`) while work is still running asks whether to keep it running in the background, to stop the work and quit, or to stay. With nothing running, the session ends as usual.
 
 `$EDITOR` started from the input box keeps running too, and has the terminal again after an attach.
 

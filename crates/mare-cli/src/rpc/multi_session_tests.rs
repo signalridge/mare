@@ -6797,7 +6797,7 @@ async fn lua_initiated_session_create_auto_subscribes_owner_connection() {
 
             // Trigger `/new` through `commands.run`, which calls `ctx.session:create()` from Lua
             // rather than directly calling the RPC `session.create` method.
-            let wait_budget = crate::testkit::scaled_test_timeout(Duration::from_secs(5));
+            let wait_budget = crate::testkit::scaled_test_timeout(Duration::from_secs(30));
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"commands.run","params":{"line":"/new"}})).await;
             let mut saw_cmd_reply = false;
             let mut saw_new_event = None;

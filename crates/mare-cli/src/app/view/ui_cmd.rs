@@ -154,6 +154,11 @@ impl App {
             UiCmd::Exit => self.request_quit(),
             UiCmd::ExitForce => self.quit = true,
             UiCmd::ExitGuard { on } => self.exit_guard = on,
+            UiCmd::DetachTerminal => {
+                if crate::detach::is_worker() && !self.detached {
+                    self.detach_terminal();
+                }
+            }
             UiCmd::Layout(cfg) => {
                 self.layout = cfg;
                 self.tasks_dock_clip = None;
@@ -613,11 +618,13 @@ impl App {
                 } else if keep_draft && !empty {
                     // the draft wins; say where the message text would have gone
                     if !text.is_empty() || has_images {
-                        self.push_notice((
-                            "Kept your draft (the message text was not put in the input)".into(),
-                            "info".into(),
-                            Instant::now(),
-                        ));
+                        let msg = self
+                            .ui
+                            .i18n
+                            .bind(mare_shared::i18n::CORE_NS)
+                            .tr("Kept your draft (the message text was not put in the input)")
+                            .into_owned();
+                        self.push_notice((msg, "info".into(), Instant::now()));
                     }
                 } else {
                     if self.queue_edit_loading {

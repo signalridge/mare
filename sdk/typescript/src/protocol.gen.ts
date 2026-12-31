@@ -486,6 +486,8 @@ export interface BuiltinHookModes {
   "copy/completed": "emit";
   "copy/request": "emit";
   "editor/changed": "emit";
+  "environments/bound": "emit";
+  "environments/changed": "emit";
   "fs/changes-inexact": "emit";
   "fs/watch-event": "emit";
   "host/notice": "emit";
@@ -4539,6 +4541,7 @@ export type ToolsRegisterParams = {
   replace?: boolean;
   side_effect?: "read" | "write" | "external";
   snippet?: string;
+  target?: "local" | Array<"fs" | "proc" | "pty">;
   timeout_ms?: number;
   callbacks: Array<"execute">;
   scope?: "all" | "session";

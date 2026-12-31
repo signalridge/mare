@@ -1139,6 +1139,21 @@ return {
 				order = {},
 				result = { type = { "string", "null" } },
 			},
+			attach_command = {
+				doc = "Return the shell-quoted `mare bg attach` command for this session in a detachable worker, or nil.",
+				optional = true,
+				params = object({}),
+				order = {},
+				result = { type = { "string", "null" } },
+			},
+			detach_terminal = {
+				doc = 'Release the terminal of a detachable session while keeping the session running. Returns `true`, or `false` and a reason (`"not detachable"` or `"not attached"`).',
+				optional = true,
+				lua_unchecked = true,
+				params = object({}),
+				order = {},
+				result = boolean,
+			},
 			render_text = {
 				doc = "Render a `mare.Node` into plain text wrapped to optional column `width`.",
 				optional = true,

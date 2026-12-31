@@ -166,6 +166,17 @@
 |---|---|---|---|
 | `always_full` | boolean | `false` | Always copy the full text. |
 
+### `environments`
+
+| 选项 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `bound.cwd` | string |  |  |
+| `bound.generation` | string |  |  |
+| `bound.id` | string |  |  |
+| `connect_timeout_ms` | integer | `30000` | Handshake deadline in milliseconds for opening remote environments. |
+| `default` | string |  | Environment id used for new TUI and headless sessions without --env. |
+| `list` | map | `{}` | Declared remote environments by id (ssh, docker or command). |
+
 ### `file-ref`
 
 | 选项 | 类型 | 默认值 | 说明 |

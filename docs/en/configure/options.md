@@ -166,6 +166,17 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 |---|---|---|---|
 | `always_full` | boolean | `false` | Always copy the full text. |
 
+### `environments`
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `bound.cwd` | string |  |  |
+| `bound.generation` | string |  |  |
+| `bound.id` | string |  |  |
+| `connect_timeout_ms` | integer | `30000` | Handshake deadline in milliseconds for opening remote environments. |
+| `default` | string |  | Environment id used for new TUI and headless sessions without --env. |
+| `list` | map | `{}` | Declared remote environments by id (ssh, docker or command). |
+
 ### `file-ref`
 
 | Option | Type | Default | Description |

@@ -50,6 +50,9 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
+		if mare.exec.current() then
+			error("agent cannot initialize inside a tool context", 0)
+		end
 		local A = {
 			messages = {},
 			steer = mare.json.array(),
@@ -75,7 +78,36 @@ return {
 		}
 
 		local lib = require("mare_lib")
-		local D = { ctx = ctx, cfg = cfg, A = A }
+		local D = { ctx = ctx, cfg = cfg, A = A, disposed = false }
+		-- Private turn dispatcher started at apply() time (outside any tool exec_ctx): every
+		-- turn started by agent runs with no caller exec_ctx and under the agent plugin's own
+		-- owner, while remaining attached to the agent fiber so reload/dispose aborts it.
+		local turn_tx, turn_rx = mare.task.channel()
+		local dispatcher_closed = false
+		ctx:effect(function()
+			return function()
+				dispatcher_closed = true
+				turn_rx:close()
+			end
+		end, "agent turn dispatcher")
+		ctx:spawn(function()
+			while not dispatcher_closed do
+				local fn = turn_rx:recv()
+				if not fn or dispatcher_closed then
+					break
+				end
+				local ok, err = pcall(ctx.spawn, ctx, fn)
+				if not ok then
+					mare.log("warn", "agent turn could not start: " .. tostring(err))
+				end
+			end
+		end)
+		D.spawn_turn = function(fn)
+			if dispatcher_closed or D.disposed then
+				return false
+			end
+			return turn_tx:send(fn)
+		end
 		-- optional services read on each call
 		D.follow = {
 			session = lib.follow(ctx, "session"),

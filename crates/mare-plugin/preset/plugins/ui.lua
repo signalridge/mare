@@ -98,6 +98,7 @@ return {
 			D.classify = require("ui.classify")
 			D.tool_nodes = require("ui.tool_nodes")(D)
 			D.transcript = require("ui.transcript")(D)
+			D.transcript_loaded = true
 			return D.transcript
 		end)
 		for _, field in ipairs({ "classify", "tool_nodes", "transcript" }) do
@@ -134,6 +135,11 @@ return {
 				return ensure_transcript().dispatch(ev_name, ev)
 			end)
 		end
+		ctx:on("locale/changed", function(ev)
+			if D.transcript_loaded then
+				return ensure_transcript().dispatch("locale/changed", ev)
+			end
+		end)
 		require("ui.input")(D)
 		require("ui.disclosure")(D)
 		-- /earlier: a resumed transcript replays its last messages; this draws one page more

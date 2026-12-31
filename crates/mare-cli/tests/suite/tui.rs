@@ -309,7 +309,7 @@ impl Term {
         t
     }
 
-    fn from_vt(owned: OwnedVt, parser: vt100::Parser) -> Self {
+    pub(in crate::suite) fn from_vt(owned: OwnedVt, parser: vt100::Parser) -> Self {
         Self { owned, parser, ended: 0, saw_welcome_banner: false }
     }
 
@@ -440,6 +440,58 @@ impl Term {
 
     pub(in crate::suite) fn ctrl(&mut self, c: char) {
         self.key(KeyCode::Char(c), Modifiers::CONTROL);
+    }
+}
+
+/// Wait on the real clock (safe under `tokio::time::pause()`) for `delayed_modal_count() == expected`
+/// without drawing a frame.
+async fn wait_delayed_modal(t: &mut Term, expected: usize) {
+    let deadline = Instant::now() + WAIT;
+    let mut yields = 0usize;
+    while t.vt.delayed_modal_count() != expected {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for delayed_modal_count == {expected}, got {}",
+            t.vt.delayed_modal_count()
+        );
+        tokio::task::yield_now().await;
+        t.vt.drain_pending();
+        yields += 1;
+        if yields > 64 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// Wait on the real clock (safe under `tokio::time::pause()`) for an active modal without drawing
+/// a frame (preserves `drawn == false` checks).
+async fn wait_has_modal(t: &mut Term) {
+    let deadline = Instant::now() + WAIT;
+    let mut yields = 0usize;
+    while !t.vt.has_modal() {
+        assert!(Instant::now() < deadline, "timed out waiting for active modal");
+        tokio::task::yield_now().await;
+        t.vt.drain_pending();
+        yields += 1;
+        if yields > 64 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// Wait on the real clock (safe under `tokio::time::pause()`) for Lua `APPROVAL_DONE == true`
+/// without drawing a frame.
+async fn wait_approval_done(t: &mut Term) {
+    let deadline = Instant::now() + WAIT;
+    let mut yields = 0usize;
+    while !eval::<bool>(&t.vt.host, "return APPROVAL_DONE == true").await {
+        assert!(Instant::now() < deadline, "timed out waiting for APPROVAL_DONE == true");
+        tokio::task::yield_now().await;
+        t.vt.drain_pending();
+        yields += 1;
+        if yields > 64 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 

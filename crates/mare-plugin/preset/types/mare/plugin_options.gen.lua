@@ -98,6 +98,14 @@
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field always_full? boolean Always copy the full text.
 
+--- Options for built-in plugin `environments` (`mare.plugin("environments", { ... })`).
+---@class (exact) mare.PluginOpts.Environments
+---@field enabled? boolean Enable or disable this plugin.
+---@field bound? { cwd?: string, generation?: string, id?: string } Internal: binding inherited by a subagent from its parent session.
+---@field connect_timeout_ms? integer Handshake deadline in milliseconds for opening remote environments.
+---@field default? string Environment id used for new TUI and headless sessions without --env.
+---@field list? table<string, any> Declared remote environments by id (ssh, docker or command).
+
 --- Options for built-in plugin `file-ref` (`mare.plugin("file-ref", { ... })`).
 ---@class (exact) mare.PluginOpts.FileRef
 ---@field enabled? boolean Enable or disable this plugin.
@@ -438,6 +446,7 @@
 ---@field compact? mare.PluginOpts.Compact
 ---@field context? mare.PluginOpts.Context
 ---@field copy? mare.PluginOpts.Copy
+---@field environments? mare.PluginOpts.Environments
 ---@field ["file-ref"]? mare.PluginOpts.FileRef
 ---@field images? mare.PluginOpts.Images
 ---@field jobs? mare.PluginOpts.Jobs

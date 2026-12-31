@@ -11,9 +11,25 @@ MARE_DETACHABLE=1 mare
 
 会话在读取 `init.lua` 之前就已启动，所以不能在那里设置这个选项。要让每个交互式会话都可分离，请在 shell 配置文件中导出 `MARE_DETACHABLE=1`。没有 TUI 的运行方式（`mare -p`、`--rpc`、`--acp`、`TERM=dumb`、输入或输出经过管道）会忽略这个选项。
 
+## 在后台启动
+
+```sh
+mare --bg
+mare --bg "重构解析器"
+mare --bg -- -prompt-starting-with-a-dash
+```
+
+`mare --bg [PROMPT]` 隐含 `detachable`，会在不接入终端的情况下启动会话，在 stdout 第一行打印会话名称，第二行打印 `mare bg attach <name>`，并以 `0` 退出。即使 stdin 或 stdout 是管道也能使用（stdin 不会被当作提示词读取）。
+
+因为后台会话启动时没有人看着终端，`mare --bg` 会在启动子进程之前解析目录信任（不加载 `init.lua`）。如果该目录的信任尚未决定，它会以 `2` 退出，不启动 worker，也不写入 `trust.json`，并提示使用 `mare trust`、在该目录运行一次 `mare`，或传入 `--trust` / `--no-trust`。已保存为“不信任”的目录会像 TUI 中一样以不信任状态启动。
+
+如果 worker 在接管自己的终端前失败，会打印其 stderr 并以 `1` 退出。如果它在此之后、首次接入前退出，最多 1 MiB 的屏幕输出会写入 `<state>/log/bg-<pid>.out`（权限 `0600`；最多保留最新的 10 个文件），`mare --bg` 会打印该文件路径并以 `1` 退出。在 `mare --bg` 等待期间按 `Ctrl+C` 只会退出启动器，worker 仍会在后台继续启动；可用 `mare bg list` 查看或用 `mare bg stop` 停止。
+
+`--bg` 不能与 `-p`/`--print`、`--json`、`--mode`、`--rpc`、`--stream-deltas`、`--output-schema`、`--timeout`、`--web`、`--web-listen`、`--no-web-ui`、`--profile-startup`、子命令或不带值的 `--resume` 选择器同时使用。如果启动 shell 的 `TERM=dumb`，worker 会在自己的终端上使用 `TERM=xterm-256color` 启动，以便之后正常接入。在 Windows 上会以 `2` 退出，并输出与 `mare bg` 相同的未支持提示。
+
 ## 离开与返回
 
-关闭终端、连接断开，或按 `Ctrl+Z`（在可分离会话中，默认键位绑定到 `detach` 动作；任何绑定到 `suspend` 的键在这里也会释放终端，而不是停止进程）。只要终端还在，就会显示返回的方法：
+关闭终端、连接断开，按 `Ctrl+Z`，或输入 `/detach`（在可分离会话中，`Ctrl+Z` 默认绑定到 `detach` 动作；任何绑定到 `suspend` 的键在这里也会释放终端，而不是停止进程）。只要终端还在，就会显示返回的方法：
 
 ```text
 Detached. Reattach: mare bg attach myproject-a1b2
@@ -37,6 +53,9 @@ mare bg stop <TARGET>   # 通过套接字请求会话优雅退出
 
 | 命令 | 退出码 | 含义 |
 |---|---|---|
+| `mare --bg` | `0` | 已在后台启动；stdout 打印名称和 `mare bg attach <name>`。 |
+| `mare --bg` | `1` | 启动失败（stderr 给出原因，或打印 `<state>/log/bg-<pid>.out` 路径）。 |
+| `mare --bg` | `2` | 参数无效、目录信任未决，或运行在 Windows 上。 |
 | `mare bg attach` | 会话自己的退出码 | 接入期间会话结束了。 |
 | `mare bg attach` | `0` | 你离开了，或被另一个终端接管；会话继续运行。 |
 | `mare bg attach` | `1` | 连接丢失、会话意外结束，或会话拒绝了接入。 |
@@ -48,7 +67,7 @@ mare bg stop <TARGET>   # 通过套接字请求会话优雅退出
 
 ## 哪些内容会继续运行
 
-进程所做的一切：当前回合、工具命令、后台任务和子代理。权限确认之类的提问会一直保留，直到你回来作答。退出会话（`Ctrl+D`、`/quit`）的效果与普通会话相同，会话会结束。
+进程所做的一切：当前回合、工具命令、后台任务和子代理。权限确认之类的提问会一直保留，直到你回来作答。还有工作在运行时退出可分离会话（`Ctrl+D`、`/quit`），会询问是留在后台继续运行、停止工作并退出，还是留在会话中。没有工作在运行时，会话照常结束。
 
 从输入框启动的 `$EDITOR` 也会继续运行，重新接入后终端仍归它使用。
 

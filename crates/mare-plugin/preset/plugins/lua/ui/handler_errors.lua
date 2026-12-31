@@ -5,6 +5,8 @@
 -- failing again within one turn (a stream listener, once per chunk) adds no second line. Outside
 -- a turn (startup, a background task or timer) it is the one-line notice. No traceback on screen:
 -- that stays in /plugins, `mare doctor` and the log. Constructed once by the ui plugin.
+local T = mare.i18n.bind("ui")
+
 return function(deps)
 	local U, push_done = deps.U, deps.push_done
 	local M = {}
@@ -26,10 +28,10 @@ return function(deps)
 		-- belongs to the turn that just ended
 		local turn = in_turn or event:find("^agent/") ~= nil
 		local plugin = ev.plugin and tostring(ev.plugin) or "?"
-		local what = ev.what and tostring(ev.what) or ("hook `" .. event .. "`")
+		local what = ev.what and tostring(ev.what) or T("hook `{event}`", { event = event })
 		local err = ev.error and tostring(ev.error) or deps.clean_error(ev.message)
 		if not turn then
-			U.notify("Run mare doctor — " .. deps.clean_error(ev.message) .. " — see /plugins", "error")
+			U.notify(T("Run mare doctor — {err} — see /plugins", { err = deps.clean_error(ev.message) }), "error")
 			return
 		end
 		local key = plugin .. "\0" .. what
@@ -41,7 +43,8 @@ return function(deps)
 			node = ui.Paragraph(
 				ui.Line({
 					ui.Span("  ⎿  "):hl("MareToolGutter"),
-					ui.Span(("plugin `%s` %s failed: %s"):format(plugin, what, err)):hl("MareError"),
+					ui.Span(T("plugin `{plugin}` {what} failed: {err}", { plugin = plugin, what = what, err = err }))
+						:hl("MareError"),
 				}),
 				{ ui.Span("     ") }
 			),

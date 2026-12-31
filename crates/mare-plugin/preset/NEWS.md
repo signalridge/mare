@@ -6,17 +6,20 @@ version, `## <version>`.
 ## 1.4.0
 
 - Messages sent while `/compact` or another compaction between turns is running are queued and run when it ends, instead of being refused. For RPC, ACP and peer clients `agent.prompt` now returns `queued` there; `when_busy = "reject"` still returns `busy`.
+- A session can work on another machine or in a container: declare it under `plugins.environments.list` (SSH, Docker or a command) and start with `mare --env <id>`, or choose it with `/env` before the first message. mare must be installed there. So far the agent reads and lists files there; tools that only work on this machine are not offered in such a session.
 - Fast on the ChatGPT plan: `/fast` switches a model that offers it between Fast and the standard speed, remembered per model, shown in the status line and followed by subagents. ChatGPT models whose list defaults to Fast now use it, which draws on the plan's usage faster; `/fast off` goes back to the standard speed and is remembered.
 - Fullscreen: click the first row of a tool call or thinking block to open or close just that block; `Ctrl+O` still switches all of them and clears those choices.
 - ACP: editors can switch the permission preset from their mode picker during a session. In an untrusted folder only presets up to `untrusted_preset` are offered.
 - The session cost now includes what subagents, `/review` and other child runs spent: in `/usage`, `/status`, the status line, ACP and `mare -p`. `/usage` and `/status` show that part in a `subagents` row, and resuming or forking a session keeps it.
+- In read-only mode, mare can again answer when a background subagent finishes: the turn that it starts no longer runs in the sandbox of the old tool call.
 - Subagent types (`agents/*.md`) take a `skills` list: the agent is offered only those skills, also when its body replaces the system prompt; `skills: []` offers none.
 - `/permission rules` lists the permission rules you saved and what you allowed for this session or turn, and revokes them one at a time.
 - Math in answers (`$…$` and `$$…$$`) is drawn as Unicode, for example α² + a/b; unsupported TeX still shows its source. `markdown = { math = false }` turns it off.
 - The agent can suggest an optional plugin when you ask for something mare has no tool for. It is installed only after you choose Enable, and mare reloads when the turn ends.
 - `/tui fullscreen` and `/tui inline` switch the screen mode of the running TUI for this session; `/tui` alone goes to the other mode.
-- The trust prompt, approval prompts and desktop notifications are available in Simplified Chinese and Japanese. mare follows the system language; `locale` (for example `"en"` or `"ja"`) sets it. Plugins can translate their own text with `mare.i18n`.
-- An interactive session can outlive its terminal on Linux and macOS: start it with `--set detachable=true` or `MARE_DETACHABLE=1`, and when the terminal closes or the connection drops it keeps running. `Ctrl+Z` leaves it, `mare bg` lists such sessions, `mare bg attach` shows one in the current terminal, also when another terminal still shows it, and `mare bg stop` ends one. Off by default.
+- Most of the interface is available in Simplified Chinese and Japanese: trust and approval prompts, the input area, tool rows, dialogs, notices and desktop notifications. mare follows the system language; `locale` (for example `"en"` or `"ja"`) sets it. Plugins can translate their own text with `mare.i18n`.
+- An interactive session can outlive its terminal on Linux and macOS: start it with `--set detachable=true` or `MARE_DETACHABLE=1`, and when the terminal closes or the connection drops it keeps running. `Ctrl+Z` or `/detach` leaves it, quitting while work is still running asks whether to keep it in the background, `mare bg` lists such sessions, `mare bg attach` shows one in the current terminal, also when another terminal still shows it, and `mare bg stop` ends one. Off by default.
+- `mare --bg [PROMPT]` starts such a session in the background (Linux and macOS): it prints the session's name and the command that attaches to it, and returns.
 - Automatic compaction no longer has to stop the turn for its summary: close to the threshold mare writes it in the background, holds it, and swaps it in when compaction is due. `/usage` counts these requests. `mare.plugin("compact", { background = false })` turns it off.
 - `/language` lists the installed interface languages, previews the one under the cursor and saves the choice; `/language ja` sets one directly. Plugins can add languages through the `locale` service.
 - `\(…\)` and `\[…\]` are drawn as math, like `$…$` and `$$…$$`, and a `$$` inside a sentence stays as written.
@@ -27,7 +30,9 @@ version, `## <version>`.
 - When `reduce_motion` is not set, mare draws no moving spinners if the system reports a screen reader or asks for reduced motion.
 - A `COMPACT.md` in the config directory, or `plugins.compact.summary_prompt`, replaces the format of the compaction summary. RPC clients and plugins can queue a compaction with `when_busy = "queue"`.
 - ACP: editors that support it can open a terminal to log in (`mare acp --login`).
-- For integrators: `sdk/typescript/src/protocol.gen.ts` holds TypeScript types for the RPC protocol, generated from `mare rpc schema`.
+- The agent can watch and listen: `read` gives audio and video files up to 8 MiB to models that accept them (Gemini). Other models get a short placeholder, and a file that the provider refuses is named and left out of later requests.
+- Plugins can generate and edit images with `ctx.llm:generate_image`. The OpenAI provider supports it with an API key and with a ChatGPT login.
+- For integrators: `sdk/typescript` holds a TypeScript client with types generated from `mare rpc schema`. It can stream, steer and cancel turns, manage sessions and answer approvals; it is not on npm yet.
 
 ## 1.3.0
 

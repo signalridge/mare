@@ -7,6 +7,7 @@ use crate::app::*;
 impl App {
     pub(in crate::app::view) fn render_transcript(&mut self) {
         self.keymap.sync_from(&self.ui.keymap.read().unwrap());
+        self.sync_component_locale();
         let structured = self.transcript.has_structured_chrome();
         let lines = self.transcript_lines();
         self.refresh_transcript_search(&lines);
@@ -22,17 +23,21 @@ impl App {
         let body_rows = self.height.saturating_sub(hdr_len + btm_len + search_rows).max(1);
         let top = self.transcript.top.unwrap_or(0).min(lines.len().saturating_sub(body_rows));
         // a search reserves a row for its prompt / match count
+        let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
         let status = self.transcript.search.as_ref().map(|se| {
             let text = if se.typing {
                 format!("/{}", se.query)
             } else if se.matches.is_empty() {
-                format!("/{}  no matches", se.query)
+                tx.trf("/{query}  no matches", &[("query", &se.query)])
             } else {
                 // with none active, the match `n` lands on
                 let i = se.active.unwrap_or_else(|| {
                     step_active(&se.matches, None, search_anchor(top, body_rows), false).unwrap_or(0)
                 });
-                format!("/{}  {} of {}  n/N next/previous, Esc clears", se.query, i + 1, se.matches.len())
+                tx.trf(
+                    "/{query}  {index} of {total}  n/N next/previous, Esc clears",
+                    &[("query", &se.query), ("index", &(i + 1).to_string()), ("total", &se.matches.len().to_string())],
+                )
             };
             Line::styled(text, theme.style("MareAccent"))
         });
@@ -84,8 +89,15 @@ impl App {
                 if self.blocks[block].has_images(Expand::All, self.show_reasoning) || (block < committed && anim) {
                     let _window =
                         mare_tui::image::window(top.saturating_sub(start), (top + body_rows).saturating_sub(start));
-                    let actual =
-                        self.blocks[block].render(width, &theme, frame, Expand::All, self.show_reasoning, None);
+                    let actual = self.blocks[block].render(
+                        width,
+                        &theme,
+                        frame,
+                        Expand::All,
+                        self.show_reasoning,
+                        None,
+                        &self.ui.i18n,
+                    );
                     for (index, line) in actual.into_iter().enumerate() {
                         let at = start + index;
                         if at >= top && at < top + body_rows && body_start + (at - top) < screen.len() {

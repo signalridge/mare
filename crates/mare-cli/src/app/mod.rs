@@ -62,8 +62,6 @@ use view::transcript::TranscriptView;
 
 /// Two Ctrl+C presses within this window exit.
 const QUIT_WINDOW: Duration = Duration::from_secs(2);
-const QUIT_HINT: &str = "Press Ctrl+C again to exit";
-const STOP_HINT: &str = "stopping… (Ctrl+C again to force)";
 /// Wait this long after the last editor typing activity before popping an incoming approval modal
 /// Typing idle threshold before resetting burst state.
 const PROMPT_TYPING_IDLE_DELAY: Duration = Duration::from_secs(1);
@@ -569,12 +567,16 @@ impl App {
 
     /// Unified post-handoff terminal reacquisition (`SIGCONT` and external editor return).
     pub(in crate::app) fn reacquire_terminal(&mut self, now: Instant) {
+        self.reacquire_terminal_with_size(tty::window_size().ok(), now);
+    }
+
+    pub(in crate::app) fn reacquire_terminal_with_size(&mut self, ws: Option<tty::WindowSize>, now: Instant) {
         self.ui.focus_known.store(false, std::sync::atomic::Ordering::Relaxed);
         self.invalidate_live_area(now);
         self.cpr_pending = false;
         self.cpr_stale_replies = 0;
         self.sync_position_known();
-        if let Ok(ws) = tty::window_size() {
+        if let Some(ws) = ws {
             let (w, h) = (ws.cols, ws.rows);
             let lw = self.layout_width(w);
             if lw as usize != self.width

@@ -28,6 +28,7 @@ return function(D)
 	end
 
 	ctx.tools:register("job_output", {
+		target = "local",
 		snippet = "Read new output of a background job",
 		description = "Return the output a background job produced since the last call, ending with a "
 			.. "[status: ...] line. Non-blocking by default; wait = true blocks until the job ends, "
@@ -187,6 +188,7 @@ return function(D)
 	})
 
 	ctx.tools:register("job_list", {
+		target = "local",
 		snippet = "List background jobs",
 		description = "List your background jobs, one per line: <id> [<kind>] <status> — <description>.",
 		parameters = { type = "object", additionalProperties = false, properties = {} },
@@ -204,6 +206,7 @@ return function(D)
 	})
 
 	ctx.tools:register("job_write", {
+		target = "local",
 		side_effect = "external",
 		idempotent = false,
 		snippet = "Write to a running job's stdin",
@@ -288,6 +291,7 @@ return function(D)
 	})
 
 	ctx.tools:register("job_kill", {
+		target = "local",
 		side_effect = "external",
 		idempotent = true,
 		snippet = "Stop a background job",

@@ -90,6 +90,7 @@ return function(D)
 			inputs = snap.input_policy,
 			access = snap.access,
 			command = snap.command,
+			target = snap.target,
 		}, {})))
 	end
 
@@ -362,7 +363,7 @@ return function(D)
 		local raw_preview = nil
 		local preview_blocks = {}
 		local preview_shows_cwd = false
-		if def and def.preview then
+		if def and def.preview and not (type(info) == "table" and info.environment) then
 			local pok, pv = pcall(def.preview, copy(args), call.cwd)
 			if pok and pv ~= nil then
 				if type(pv) == "table" and pv.includes_cwd == true then

@@ -454,7 +454,13 @@ fn rpc_pkg_corrupt_lock_and_no_plugins_boundaries() {
     let dirs_np = rpc_np.call("plugins.list", json!({ "kind": "skills" }));
     assert_eq!(dirs_np["dirs"], json!([]), "{dirs_np}");
     let fl_np = rpc_np.call("flags.list", json!({}));
-    assert_eq!(fl_np["data"], json!([]), "{fl_np}");
+    let non_builtin_flags: Vec<&serde_json::Value> = fl_np["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["source"].as_str() != Some("plugin:environments"))
+        .collect();
+    assert_eq!(non_builtin_flags, Vec::<&serde_json::Value>::new(), "{fl_np}");
     let fg_np = rpc_np.call("flags.get", json!({ "name": "pkg-probe" }));
     assert_eq!(fg_np["registered"], false, "{fg_np}");
     rpc_np.shutdown_and_wait();

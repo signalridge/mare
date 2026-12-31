@@ -1656,16 +1656,21 @@ async fn notify_suppressed_while_focused_does_not_poison_dedupe_window() {
         let _ = t.vt.output();
         exec(&t.vt.host, r#"C.cordis:emit("status/changed", { state = "blocked", message = "Approve tool call" })"#)
             .await;
-        for _ in 0..4 {
+        let deadline = Instant::now() + WAIT;
+        loop {
             t.vt.frame().await;
             let out = String::from_utf8_lossy(&t.vt.output()).into_owned();
             if out.contains("\x1b]9;") {
                 assert!(out.contains("Approve tool call"), "unexpected notification payload: {out:?}");
                 return;
             }
+            assert!(
+                Instant::now() < deadline,
+                "expected unfocused blocked event with same text not to be swallowed by dedupe_ms"
+            );
             tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!("expected unfocused blocked event with same text not to be swallowed by dedupe_ms");
     })
     .await
 }
@@ -2340,30 +2345,14 @@ async fn repro_247_inline_bracketed_paste_refreshes_completion() {
 
         // Inline bracketed paste of `/he` (e.g. short IME commit).
         t.vt.paste("/he");
-        for _ in 0..8 {
-            t.step().await;
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(
-            t.screen().contains("/help"),
-            "inline bracketed paste '/he' did not open /help completion popup:\n{}",
-            t.screen()
-        );
+        t.until("inline bracketed paste '/he' opened /help completion popup", |s| s.contains("/help")).await;
 
         // Large folded pastes (>10 lines) stay folded and do not trigger completion.
         t.ctrl('c');
         t.step().await;
         let big = format!("/he\n{}", "line\n".repeat(12));
         t.vt.paste(&big);
-        for _ in 0..5 {
-            t.step().await;
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(
-            t.screen().contains("[Pasted text #"),
-            "large paste must still fold into a placeholder token:\n{}",
-            t.screen()
-        );
+        t.until("large paste folded into a placeholder token", |s| s.contains("[Pasted text #")).await;
         assert!(!t.screen().contains("/help"), "folded large paste must not open command completion:\n{}", t.screen());
     })
     .await
@@ -3591,14 +3580,12 @@ async fn completion_replacement_reply_clears_rendered_visible_before_next_render
 
         // Typing `b` sends a replacement reply `@beta-unrendered`; drain app messages WITHOUT rendering.
         t.vt.type_str("b");
-        for _ in 0..200 {
-            t.vt.drain_pending();
-            if t.vt.completion_reply_seen("@beta-unrendered") {
-                break;
-            }
+        let deadline = Instant::now() + WAIT;
+        while !t.vt.completion_reply_seen("@beta-unrendered") {
+            assert!(Instant::now() < deadline, "replacement reply should arrive");
             tokio::task::yield_now().await;
+            t.vt.drain_pending();
         }
-        assert!(t.vt.completion_reply_seen("@beta-unrendered"), "replacement reply should arrive");
         assert_eq!(
             t.vt.completion_popup_state(),
             (true, false),

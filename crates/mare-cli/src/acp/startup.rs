@@ -18,6 +18,12 @@ pub(super) async fn check_started_host(
     strict_config: bool,
     resumed: Option<&str>,
 ) -> Result<(), AcpErr> {
+    if host.flags().get("env").is_some() || host.flags().get("env-cwd").is_some() {
+        return Err(AcpErr::InvalidParams(
+            "--env cannot be used with mare acp: ACP sessions run in the editor's environment".to_string(),
+        )
+        .with_projector(host));
+    }
     if strict_config {
         if let Some(msg) = crate::strict_startup_error(host).await {
             return Err(AcpErr::InvalidParams(msg).with_projector(host));

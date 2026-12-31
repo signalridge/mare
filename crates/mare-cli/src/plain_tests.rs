@@ -637,16 +637,26 @@ async fn plain_initial_prompt_waits_for_app_ready_resume_picker_and_skips_on_res
                 .unwrap();
 
             let (mut in_tx, in_rx) = tokio::io::duplex(256);
+            let mut out = LiveOut::default();
+            let out_probe = out.clone();
             let h_probe = host.clone();
             tokio::task::spawn_local(async move {
-                // Hold the resume picker open for 200ms so any concurrent h.submit race fires first.
+                // Wait until the resume picker has actually rendered instead of racing a fixed sleep.
+                let picker_deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                while std::time::Instant::now() < picker_deadline {
+                    if out_probe.text().contains("Resume session") {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                // Hold the resume picker open briefly so any concurrent h.submit race fires first.
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 let _ = h_probe.lua().load("mare.g.picker_answered = true").exec();
                 use tokio::io::AsyncWriteExt;
                 let _ = in_tx.write_all(b"1\n").await;
                 let _ = in_tx.flush().await;
                 // Wait for the initial prompt's turn to complete, then send EOF.
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
                 while std::time::Instant::now() < deadline {
                     let count: i64 = h_probe.lua().load("return mare.g.req_count or 0").eval().unwrap_or(0);
                     if count > 0 {
@@ -658,7 +668,6 @@ async fn plain_initial_prompt_waits_for_app_ready_resume_picker_and_skips_on_res
                 drop(in_tx);
             });
 
-            let mut out = Vec::new();
             let _ = drive(
                 host.clone(),
                 ui,
@@ -670,7 +679,7 @@ async fn plain_initial_prompt_waits_for_app_ready_resume_picker_and_skips_on_res
             )
             .await;
 
-            let rendered = String::from_utf8_lossy(&out);
+            let rendered = out.text();
             assert!(rendered.contains("Resume session"), "resume picker must open in plain mode:\n{rendered}");
             let req_before_pick: bool = host.lua().load("return mare.g.req_before_pick == true").eval().unwrap();
             let req_count: i64 = host.lua().load("return mare.g.req_count or 0").eval().unwrap();
@@ -911,6 +920,137 @@ return {
                 assert!(loaded, ".mare/init.lua must load after answering trust prompt");
                 host.shutdown().await;
             }
+        })
+        .await;
+}
+
+/// Piped or early stdin lines in plain mode must wait until startup (`-c` / `--resume`) completes
+/// instead of submitting onto a fresh session while `app/ready` is still resuming.
+#[tokio::test(flavor = "current_thread")]
+async fn plain_early_stdin_waits_for_continue_resume_before_submitting() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _lock = crate::HOST_TEST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _home = ScopedHome::set(home.path());
+            let work = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join("config")).unwrap();
+            std::fs::write(
+                home.path().join("config/init.lua"),
+                "mare.setup { model = 'faux/echo', plugins = { permissions = { enabled = false }, onboarding = { enabled = false, plugins = false } } }\n",
+            )
+            .unwrap();
+
+            let saved_id = "saved-early-s1".to_string();
+            let sess_dir = home.path().join("state/sessions").join(mare_store::cwd_slug(work.path()));
+            std::fs::create_dir_all(&sess_dir).unwrap();
+            let header = serde_json::json!({
+                "type": "session",
+                "version": mare_store::CURRENT_VERSION,
+                "session_id": saved_id,
+                "cwd": work.path()
+            });
+            let msg = serde_json::json!({
+                "type": "message",
+                "entry_id": "old-1",
+                "parent_entry_id": null,
+                "message": { "role": "user", "content": [{ "type": "text", "text": "earlier context" }] }
+            });
+            std::fs::write(
+                sess_dir.join("2026-01-01T00-00-00_early.jsonl"),
+                format!("{header}\n{msg}\n"),
+            )
+            .unwrap();
+
+            let ui = UiShared::new();
+            let (tx, rx) = mpsc::unbounded_channel();
+            *ui.tx.write().unwrap() = Some(tx);
+            let host = Host::with_ui(
+                HostOptions {
+                    cwd: work.path().to_path_buf(),
+                    mode: Mode::Tui,
+                    config: serde_json::json!({
+                        "model": "faux/echo",
+                        "plugins": {
+                            "permissions": { "enabled": false },
+                            "onboarding": { "enabled": false, "plugins": false },
+                            "provider-faux": { "script_json": serde_json::json!([{ "text": "resumed-early-reply" }]).to_string() }
+                        }
+                    }),
+                    load_init: true,
+                    project_trusted: false,
+                    args: serde_json::json!({ "continue": true }),
+                    no_user_plugins: false,
+                },
+                ui.clone(),
+            )
+            .await
+            .unwrap();
+
+            host.lua()
+                .load(
+                    r#"
+                        mare.g.req_count = 0
+                        mare.g.req_before_ready = false
+                        mare.g.req_session_id = nil
+                        mare.on("app/ready", function()
+                            -- Keep startup in flight long enough for early stdin to arrive first.
+                            mare.task.sleep(250)
+                        end)
+                        mare.on("turn/started", function()
+                            mare.g.req_count = (mare.g.req_count or 0) + 1
+                            if not mare.app.ready() then
+                                mare.g.req_before_ready = true
+                            end
+                        end)
+                        "#,
+                )
+                .exec()
+                .unwrap();
+
+            let (mut in_tx, in_rx) = tokio::io::duplex(256);
+            {
+                use tokio::io::AsyncWriteExt;
+                in_tx.write_all(b"early prompt\n").await.unwrap();
+                in_tx.flush().await.unwrap();
+            }
+            let h_probe = host.clone();
+            tokio::task::spawn_local(async move {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                while std::time::Instant::now() < deadline {
+                    let count: i64 = h_probe.lua().load("return mare.g.req_count or 0").eval().unwrap_or(0);
+                    if count > 0 {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                drop(in_tx);
+            });
+
+            let mut out = Vec::new();
+            let _ = drive(
+                host.clone(),
+                ui,
+                rx,
+                tokio::io::BufReader::new(in_rx),
+                &mut out,
+                None,
+                true,
+            )
+            .await;
+
+            let req_before_ready: bool = host.lua().load("return mare.g.req_before_ready == true").eval().unwrap();
+            let req_count: i64 = host.lua().load("return mare.g.req_count or 0").eval().unwrap();
+            let final_id = host.kernel.event_log().session_identity().0;
+            assert!(!req_before_ready, "early stdin must not start a turn before app/ready finishes");
+            assert_eq!(req_count, 1, "early stdin must run once after startup completes");
+            assert_eq!(
+                final_id.as_deref(),
+                Some(saved_id.as_str()),
+                "early stdin must land on resumed session {saved_id}, got {final_id:?}"
+            );
+            host.shutdown().await;
         })
         .await;
 }

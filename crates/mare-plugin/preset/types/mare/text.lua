@@ -77,6 +77,8 @@ function mare.crypto.random_hex(n) end
 function mare.crypto.uuid() end
 ---@return {verifier: string, challenge: string}
 function mare.crypto.pkce() end
+---@param s string
+---@return string
 function mare.crypto.base64_encode(s) end
 function mare.crypto.base64_decode(s) end
 function mare.crypto.base64url_encode(s) end

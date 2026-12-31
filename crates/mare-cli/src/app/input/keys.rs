@@ -100,9 +100,11 @@ impl App {
                 // Ctrl+O: toggle compact/expanded tool output and thinking across both committed
                 // scrollback (via debounced reflow) and live blocks.
                 self.set_expand_all(!self.expand_all);
-                let mode = if self.expand_all { "expanded" } else { "compact" };
+                let ui = self.ui.clone();
+                let tx = ui.i18n.bind(mare_shared::i18n::CORE_NS);
+                let mode = if self.expand_all { tx.tr("expanded") } else { tx.tr("compact") };
                 self.push_notice_with_id(
-                    (format!("Tool output: {mode}"), "info".into(), app_now()),
+                    (tx.trf("Tool output: {mode}", &[("mode", &mode)]), "info".into(), app_now()),
                     Some("toggle-expand".into()),
                 );
             }
@@ -117,28 +119,37 @@ impl App {
                     return false;
                 }
                 if self.working.is_some() {
-                    self.push_notice(("Ctrl+C to stop".into(), "info".into(), Instant::now()));
+                    let msg = self.ui.i18n.bind(mare_shared::i18n::CORE_NS).tr("Ctrl+C to stop").into_owned();
+                    self.push_notice((msg, "info".into(), Instant::now()));
                 } else {
                     self.request_quit();
                 }
             }
             "quit" => self.request_quit(),
             "suspend" if cfg!(windows) => {
+                let ui = self.ui.clone();
+                let tx = ui.i18n.bind(mare_shared::i18n::CORE_NS);
                 let label = key
-                    .map(|(k, _)| format!("{} (suspend)", mare_shared::bindings::key_label(k)))
-                    .unwrap_or_else(|| "Suspend".to_string());
-                self.push_notice((format!("{label} is not supported on Windows"), "info".into(), Instant::now()))
+                    .map(|(k, _)| format!("{} ({})", mare_shared::bindings::key_label(k), tx.tr("suspend")))
+                    .unwrap_or_else(|| tx.tr("Suspend").into_owned());
+                self.push_notice((
+                    tx.trf("{label} is not supported on Windows", &[("label", &label)]),
+                    "info".into(),
+                    Instant::now(),
+                ))
             }
             "suspend" => self.suspend_requested = true,
             "detach" => {
                 if crate::detach::is_worker() {
                     self.detach_terminal();
                 } else {
-                    self.push_notice((
-                        "This session is not detachable (start with MARE_DETACHABLE=1 or --set detachable=true)".into(),
-                        "info".into(),
-                        Instant::now(),
-                    ));
+                    let msg = self
+                        .ui
+                        .i18n
+                        .bind(mare_shared::i18n::CORE_NS)
+                        .tr("This session is not detachable (start with MARE_DETACHABLE=1 or --set detachable=true)")
+                        .into_owned();
+                    self.push_notice((msg, "info".into(), Instant::now()));
                 }
             }
             // select mode: the mouse selects text in the live area, release copies
@@ -237,11 +248,13 @@ impl App {
                         if let Some(c) = self.completion.popup.take() {
                             self.completion.invalidate();
                             if self.ed().raw_text().trim() == "/" && c.selected == 0 {
-                                self.push_notice((
-                                    "Type a command name after / (or /help)".into(),
-                                    "info".into(),
-                                    app_now(),
-                                ));
+                                let msg = self
+                                    .ui
+                                    .i18n
+                                    .bind(mare_shared::i18n::CORE_NS)
+                                    .tr("Type a command name after / (or /help)")
+                                    .into_owned();
+                                self.push_notice((msg, "info".into(), app_now()));
                                 return true;
                             }
                             let auto =
@@ -643,17 +656,19 @@ impl App {
             }
             return;
         }
+        let ui = self.ui.clone();
+        let tx = ui.i18n.bind(mare_shared::i18n::CORE_NS);
         if self.stopping() {
             let killed = mare_binding::stopping::force();
             if killed > 0 || mare_binding::stopping::active() {
                 self.disarm_quit();
-                self.push_notice(("Force-stopping (SIGKILL)".into(), "warning".into(), now));
+                self.push_notice((tx.tr("Force-stopping (SIGKILL)").into_owned(), "warning".into(), now));
             } else if self.quit_armed.is_some_and(|t| now.saturating_duration_since(t) < QUIT_WINDOW) {
                 self.disarm_quit();
                 self.request_quit();
             } else {
                 self.quit_armed = Some(now);
-                self.push_notice_for_id(QUIT_HINT, "info", QUIT_WINDOW, QUIT_NOTICE_ID);
+                self.push_notice_for_id(&tx.tr("Press Ctrl+C again to exit"), "info", QUIT_WINDOW, QUIT_NOTICE_ID);
             }
         } else if !self.ed().is_empty() {
             self.disarm_quit();
@@ -666,7 +681,7 @@ impl App {
             self.request_quit();
         } else {
             self.quit_armed = Some(now);
-            self.push_notice_for_id(QUIT_HINT, "info", QUIT_WINDOW, QUIT_NOTICE_ID);
+            self.push_notice_for_id(&tx.tr("Press Ctrl+C again to exit"), "info", QUIT_WINDOW, QUIT_NOTICE_ID);
         }
     }
 

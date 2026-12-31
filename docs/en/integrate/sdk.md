@@ -1,0 +1,153 @@
+# TypeScript SDK
+
+The official TypeScript SDK lives in [`sdk/typescript`](../../../sdk/typescript/README.md) inside the mare repository and wraps [mare RPC 3.3](rpc.md) with wire types generated directly from `mare rpc schema` (`scripts/gen_sdk.py`). It has **zero runtime dependencies** and requires **Node.js >= 22**.
+
+> **Status (v2):** The package is currently private (`"private": true`) in this repository and is not yet published to npm. It covers spawning mare over stdio, custom transports, typed and untyped `call()`, SDK-owned event subscription, `startSession`/`resumeSession`/`forkSession`, session lifecycle ops (`list`/`archive`/`unarchive`/`delete`/`close`/`setOptions`/`setPermission`), `Session.run`, streaming `TurnHandle` (`stream`/`turn`/`events`/`steer`/`cancel`/`wait`), and dynamic `approval`/`elicitation`/`ui.*` callbacks. Host tools, hooks, WebSocket attach, and the Python SDK are planned follow-up steps.
+
+## Build and run locally
+
+From the repository root:
+
+```sh
+just sdk
+```
+
+Or inside `sdk/typescript`:
+
+```sh
+npm ci --prefer-offline --ignore-scripts --no-audit --no-fund
+npm run build
+npm test
+```
+
+Compiled JavaScript and `.d.ts` declarations are written to `sdk/typescript/dist/`. Tests run against the compiled output in `dist-test/` and use this repository's debug binary (`MARE_BIN` or `target/debug/mare`) with the scripted `faux` provider.
+
+## Spawning mare vs custom transports
+
+Use `Mare.spawn()` to launch `mare --rpc` over stdio pipes:
+
+```ts
+import { Mare } from "@signalridge/mare-sdk";
+
+await using mare = await Mare.spawn({
+  model: "faux/echo",
+  persist: false,
+  onApproval: async (req) => ({ decision: "deny", reason: "interactive approval disabled" }),
+});
+
+const session = await mare.startSession();
+const result = await session.run("Summarize this repository.");
+console.log(result.text ?? "");
+```
+
+Binary lookup order is `mareBin`, then `$MARE_BIN`, then `mare` on `PATH`. Launch options map directly onto existing CLI flags (`cwd` → `-C`, `model` → `--model`, `permission` → `--permission`, `approvalPolicy` → `--approval-policy`, `trust` → `--trust` / `--no-trust`, `persist: false` → `--no-session`, `set` → `--set k=v`, plus extra `args`). `home` sets `MARE_HOME`. When `env` is supplied, it **replaces** the child environment instead of inheriting it.
+
+Use `Mare.fromTransport(transport, options)` to run the same handshake and RPC peer over any custom transport implementing `{ send, onMessage, onClose, close }`.
+
+## Sessions and `run()`
+
+- `mare.startSession({ cwd?, name?, requestId?, onApproval? })` calls `session.create` with a `request_id` (UUID by default) and registers the `Session` synchronously when the reply arrives.
+- `mare.resumeSession(sessionId, { onApproval? })` calls `session.load`. A missing session ID fails with an error and never falls back to creating a new session.
+- `mare.forkSession(sessionId, { beforeItemId?, name?, requestId?, onApproval? })` calls `session.fork` with a `request_id` (UUID by default) and registers the forked `Session` synchronously when the reply arrives. Resending with the same `requestId` on the same host returns the original fork instead of creating a duplicate.
+- `mare.listSessions(params?)`, `mare.archiveSession(id)`, `mare.unarchiveSession(id)`, and `mare.deleteSession(id)` are one-line wrappers over the corresponding RPC methods. **Delete is irreversible** and adds no client-side confirmation guard.
+- `session.setOptions(values)`, `session.setPermission(name, { confirm? })`, and `session.close({ ifUnused? })` wrap `options.set`, `permissions.set`, and `session.close`. When `session.close()` actually closes the session (`result.closed !== false`), active `events()` iterators finish, pending turn handles fail with `TransportClosedError`, and client capabilities are updated if that session held the last approval handler.
+- `session.run(input, { outputSchema?, parse?, signal?, requestId?, effort? })` sends `agent.prompt` with `when_busy: "reject"` and a `request_id`, then waits with `agent.wait`:
+  - **Structured output:** When `outputSchema` is passed, mare validates the final output server-side. `run()` returns `wait`'s result unchanged (`structured` included). When `parse` is given, it runs only on completed turns with `structured !== undefined` and stores its return value in `result.parsed`. The SDK does not repair invalid output; failed turns pass through with `parse` uncalled.
+  - **Busy turns:** `when_busy: "reject"` surfaces busy sessions as `BusyError` (safe to retry after the turn finishes). To queue a prompt instead, use `session.stream(input, { whenBusy: "queue" })` or `mare.call("agent.prompt", { session_id, input, when_busy: "queue" })`.
+  - **Cancellation:** Aborting `signal` before start throws `AbortError` without sending `agent.prompt`. Aborting during a turn sends `agent.cancel` for that `turn_id` and rejects with `AbortError`.
+
+## Streaming turns, steering, and `events()`
+
+Use `session.stream(input, { whenBusy?, outputSchema?, effort?, requestId?, signal?, maxBuffer? })` to obtain a `TurnHandle`:
+
+```ts
+import { isEvent, isLaggedEvent } from "@signalridge/mare-sdk";
+
+const turn = await session.stream("Refactor the parser.");
+for await (const ev of turn) {
+  if (isEvent(ev, "item/delta") && typeof ev.data.delta === "string") {
+    process.stdout.write(ev.data.delta);
+  } else if (isLaggedEvent(ev)) {
+    console.error(`missed events ${ev.from_seq}..${ev.to_seq}`);
+  }
+}
+const result = await turn.wait();
+```
+
+- **Pre-reply buffering:** Per [RPC limits](rpc.md#limits), mare can deliver `turn/started` and early events before the `agent.prompt` reply arrives. While a `stream()` prompt is in flight on a session, the router buffers unclaimed events and hands only the new `turn_id`'s events (in order) to the new `TurnHandle`. Events from other or earlier turns are excluded.
+- **Queued prompts:** When `when_busy` is `"queue"` (the default for `stream()`) or a compaction is running, `agent.prompt` returns `{ status: "queued", input_id }`. The returned `TurnHandle` tracks `queue/changed` and `item/started`/`item/completed` carrying that `input_id`, binds to its real `turn_id` once started, replays buffered `turn/started` events, and resolves `wait()` against that real turn. Calling `turn.cancel()` while still queued calls `agent.delete_queued`. If the queued input is removed before starting, the iterator and `wait()` reject with `AbortError`. When the turn before it fails or is halted, mare keeps the prompt in the queue without starting it: resume with `mare.call("agent.continue", { session_id })` or cancel the handle.
+- **Late join:** `session.turn(turnId, { maxBuffer? })` attaches to future events only and starts with `complete === false`. Iterating probes `agent.wait` with `timeout_ms: 0` so an already-ended turn finishes cleanly without hanging and a non-existent turn throws `MareRpcError`.
+- **Bounded buffers and `lagged`:** Every `TurnHandle` and `session.events()` queue is capped at `maxBuffer` (default `1024`). When a slow reader falls behind, older events are merged into a `{ type: "lagged", from_seq, to_seq }` marker and `handle.complete` becomes `false`; `turn/completed` is reserved separately so the iterator still ends. When a server `lagged` notification arrives on a bound turn, the handle uses `agent.wait` (no polling) so the iterator still ends even if `turn/completed` fell in the gap. For an unbound queued prompt, the router checks `agent.list_messages` (for `input_id` + `turn_id`) and `agent.list_queue`: if found in messages it binds and finishes via `agent.wait`; if still queued it keeps waiting; if absent from both it ends with `MareError` rather than hanging.
+- **Events filter:** If `events` (`include`/`exclude`) omits `turn/completed`, `TurnHandle` ends cleanly via `agent.wait` (no polling) after all matching admitted events arrive. If `events` omits both `item/started` and `item/completed`, a queued response cannot be observed on the stream and `stream()` fails immediately with `UsageError` — include one of them or pass `whenBusy: "reject"`.
+- **Single reader:** Each `TurnHandle` supports one `for await` reader. Starting a second iteration throws `UsageError`; use `session.events()` or `session.turn(id)` for another reader.
+- **Early break:** Breaking out of `for await` detaches the listener immediately and releases its buffer **without cancelling the turn**. Call `turn.cancel({ halt?, clearQueue? })` to cancel it.
+- **Controls:** `turn.steer(input, { requestId?, clientId?, source? })` sends `agent.steer` with `expected_turn_id` and `request_id` (throws `UsageError` if the prompt is still queued). `session.steer(...)` and `session.cancel(...)` expose the session-level calls.
+- **`session.events({ maxBuffer? })`** streams every event of the session (`PublicEvent`, `UnknownEvent`, `{ type: "lagged", ... }`, and `{ type: "snapshot", snapshot }`). `TurnHandle` ignores `snapshot` markers and delivers unknown plugin/future events unchanged.
+- **Termination:** Every turn outcome ends the iterator and settles `wait()` — normal completion, error, interrupt, cancel by another client, refused prompt, `session.close()`, `mare.close()`, lost connection, or process exit (`TransportClosedError`). On disconnect or close, any already-buffered unread events drain first before the error is thrown.
+
+See [`examples/stream-steer.ts`](../../../sdk/typescript/examples/stream-steer.ts) for a complete streaming and steering example.
+
+## Approvals, elicitation, and UI callbacks
+
+Install client-level handlers via `Mare.spawn` / `Mare.fromTransport` (`onApproval`, `onElicitation`, `ui`) or update them dynamically with `mare.onApproval(handler)`, `mare.onElicitation(handler)`, and `mare.ui({ select?, input?, confirm?, editor?, questions? })`. Per-session approval overrides are set via `startSession` / `resumeSession` / `forkSession` or `session.onApproval(handler)`.
+
+- `approval.request` routes to the matching `Session`'s handler, else the client handler.
+- `mare.ui(...)` merges the supplied keys; passing `undefined` removes that handler.
+- Capabilities (`approvals`, `ui`, `elicitation`) are announced **only** while at least one handler for that category is installed. Adding or removing handlers updates mare dynamically via `connection.set_capabilities` (with all four booleans, serialized in order). Without a handler, mare does not send the callback and does not wait for an answer.
+- If any callback handler throws or rejects, the SDK answers with a bounded JSON-RPC error without stack traces or environment data; mare treats that error, timeouts, and disconnects as denial/cancellation rather than hanging.
+- If mare sends `$/cancel_request` for a pending callback, the handler's `ctx.signal` aborts and any late return value is dropped.
+
+## Event subscription
+
+In mare, `events.subscribe` is connection-wide state: one explicit per-session `events.subscribe` narrows the whole connection and drops every other session's scope-all subscription.
+
+To prevent callers from silently cutting other sessions' streams, the SDK owns `events.subscribe`:
+
+1. Immediately after `initialize`, the SDK sends **one** live-only `events.subscribe { scope: "all", include?, exclude? }`. Pass `events: { include, exclude }` on `Mare.spawn` / `Mare.fromTransport` to set the filter.
+2. `session.create`, `session.load`, and `session.fork` rely on mare's default auto-subscribe (the SDK never passes `subscribe: false` and never sends per-session subscribes).
+3. `event`, `lagged`, and `snapshot` notifications are routed by `session_id` to their `Session`. Raw `mare.on("event", ...)` still observes every event on the connection, including events for sessions not registered through `startSession`/`resumeSession`/`forkSession`.
+4. Calling `mare.call("events.subscribe", ...)` is reserved and fails locally with `UsageError`. If you need direct control over `events.subscribe`, use a custom transport directly; doing so replaces the SDK's routing.
+
+## Calling methods and plugin services
+
+`mare.call()` has two overloads:
+
+- **Typed overload** over built-in catalog methods (`Methods`), generated from `mare rpc schema`.
+- **Untyped overload** `call(method: string, params?: unknown)` for plugin services registered at runtime (including services added after `initialize`, such as after `/reload`).
+
+Because plugin services can appear after `initialize`, the untyped overload is not gated locally by `supports()`; mare's `-32601` (`method_not_found`) response is authoritative and surfaces as `MareRpcError`. Use `mare.supports(method)` or `mare.call("services.list")` when you want to check availability first.
+
+## Errors and safe resends
+
+All errors inherit from `MareError`:
+
+- `MareRpcError`: carries `code`, `dataCode` (`error.data.code`), `data`, `retryableBeforeCommit`, and optional `requestId`.
+- `BusyError`: subclass of `MareRpcError` when `dataCode === "busy"`.
+- `TransportClosedError`: includes bounded `stderrTail` (up to 64 KiB), `exitCode`, `signal`, and optional `requestId`.
+- `IncompatibleServerError`: thrown when the server reports a different RPC protocol major version (child process is reaped).
+- `UnsupportedError`: thrown locally by typed wrappers when `supports(method)` is `false`.
+- `UsageError`: invalid SDK usage, such as calling the reserved `events.subscribe` method or steering a queued prompt before its turn starts.
+- `AbortError`: caller aborted via `AbortSignal` or queued prompt was cancelled/removed before starting.
+
+The SDK never retries requests automatically. For `agent.prompt`, `agent.steer`, `session.create`, and `session.fork`, a `request_id` is always sent (caller's `requestId` or a generated UUID). Errors outside mare's rejected-before-commit list (`isRejectedBeforeCommit(code)`) and `TransportClosedError` carry `requestId`. When retrying against the same host, resend with the same `requestId` so mare can deduplicate. After spawning a new stdio process (receipts are process-local), check `agent.list_messages` or `session.list` before resending.
+
+## Version compatibility
+
+The SDK speaks protocol `3.3` (`PROTOCOL_VERSION`). A server with a different major version fails handshake with `IncompatibleServerError`. A server with an older minor version is accepted; `mare.supports(method)` checks `initialize.result.capabilities.methods`, and typed wrappers throw `UnsupportedError` before sending if a method is absent.
+
+## Closing
+
+`mare.close()` is idempotent (concurrent calls share the same shutdown promise) and implements `[Symbol.asyncDispose]`:
+
+1. Send `shutdown` (bounded by `shutdownTimeoutMs`, default 1000 ms).
+2. Close stdin so mare exits cleanly.
+3. On Unix, send `SIGTERM` (bounded by `killTimeoutMs`, default 1000 ms).
+4. Send `SIGKILL` if the process is still alive (bounded wait).
+
+`close()` resolves once the child has exited, fails any active turn handles and `events()` iterators with `TransportClosedError`, and rejects subsequent requests with `TransportClosedError`.
+
+## See also
+
+- [RPC guide](rpc.md) — full protocol specification and minimal stdlib Python client
+- [RPC reference](../reference/rpc.md) — generated catalog of methods, callbacks, notifications, and error codes
+- [`sdk/typescript/README.md`](../../../sdk/typescript/README.md) — package quickstart

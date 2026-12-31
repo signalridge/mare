@@ -556,7 +556,7 @@ fn finalize_shutdown_scrollback(app: &mut App) -> Vec<Line> {
         if partial == 0 && (app.committed > 0 || !commit.is_empty()) {
             commit.push(Line::empty());
         }
-        let rows = app.blocks[idx].render(w, &theme, 0, Expand::View(false), app.show_reasoning, None);
+        let rows = app.blocks[idx].render(w, &theme, 0, Expand::View(false), app.show_reasoning, None, &app.ui.i18n);
         commit.extend(rows.into_iter().skip(partial));
         app.committed += 1;
     }
@@ -1049,7 +1049,7 @@ pub(crate) async fn resume_hint(host: &Host) -> Option<String> {
         return None;
     }
     let id = t.get::<Option<String>>("session_id").ok().flatten()?;
-    Some(format!("Resume this session with: mare -r {id}"))
+    Some(host.ui.i18n.bind(mare_shared::i18n::CORE_NS).trf("Resume this session with: mare -r {id}", &[("id", &id)]))
 }
 
 #[cfg(test)]
@@ -1297,13 +1297,13 @@ mod tests {
                 // Before shutdown, streaming blocks hold unclosed inline backticks and incomplete table rows.
                 let theme = app.theme();
                 let live_1: String = app.blocks[0]
-                    .render(80, &theme, 0, Expand::View(false), false, None)
+                    .render(80, &theme, 0, Expand::View(false), false, None, &app.ui.i18n)
                     .iter()
                     .map(Line::plain)
                     .collect::<Vec<_>>()
                     .join("\n");
                 let live_2: String = app.blocks[1]
-                    .render(80, &theme, 0, Expand::View(false), false, None)
+                    .render(80, &theme, 0, Expand::View(false), false, None, &app.ui.i18n)
                     .iter()
                     .map(Line::plain)
                     .collect::<Vec<_>>()
