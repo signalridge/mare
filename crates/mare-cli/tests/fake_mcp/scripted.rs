@@ -70,6 +70,14 @@ fn tool(cfg: &Value, n: &str, changed: bool) -> Value {
 }
 
 pub fn run(cfg_text: &str) {
+    let owned;
+    let cfg_text = match cfg_text.strip_prefix('@') {
+        Some(path) => {
+            owned = std::fs::read_to_string(path).unwrap_or_else(|e| die(&format!("config file {path}: {e}")));
+            owned.as_str()
+        }
+        None => cfg_text,
+    };
     let cfg: Value = serde_json::from_str(cfg_text).unwrap_or_else(|e| die(&format!("config: {e}")));
     let log = cfg["log"].as_str().unwrap_or_else(|| die("config without a log")).to_string();
     append(&log, "start");

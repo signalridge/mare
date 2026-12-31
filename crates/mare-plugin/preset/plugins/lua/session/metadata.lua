@@ -22,11 +22,19 @@ return function(D)
 				local plain = mare.store.plain_path(resolved)
 				local rows = mare.store.index_read({ scope = "all", archived = "any", path = resolved })
 				for _, row in ipairs(rows) do
-					if row.path == resolved or row.path == arg or mare.store.plain_path(row.path) == plain then
+					if
+						D.same_path(row.path, resolved)
+						or D.same_path(row.path, arg)
+						or D.same_path(mare.store.plain_path(row.path), plain)
+					then
 						return { id = row.session_id, path = resolved }
 					end
 				end
-				local id = (S.path == resolved or S.path == arg or (S.path and mare.store.plain_path(S.path) == plain))
+				local id = (
+					D.same_path(S.path, resolved)
+					or D.same_path(S.path, arg)
+					or (S.path and D.same_path(mare.store.plain_path(S.path), plain))
+				)
 						and S.id
 					or nil
 				if not id then
@@ -84,9 +92,11 @@ return function(D)
 			target.path
 			and S.path
 			and (
-				target.path == S.path
-				or mare.store.plain_path(mare.fs.resolve(target.path))
-					== mare.store.plain_path(mare.fs.resolve(S.path))
+				D.same_path(target.path, S.path)
+				or D.same_path(
+					mare.store.plain_path(mare.fs.resolve(target.path)),
+					mare.store.plain_path(mare.fs.resolve(S.path))
+				)
 			)
 		then
 			return true

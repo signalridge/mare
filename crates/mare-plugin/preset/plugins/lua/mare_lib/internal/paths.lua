@@ -10,7 +10,13 @@ return function(M)
 
 	--- Planned JSONL file path for a session `id` inside `dir`.
 	function M.session_file_path(dir, id)
-		return ("%s/%s_%s.jsonl"):format(dir, mare.date("%Y-%m-%dT%H-%M-%S"), string.sub(id, -8))
+		local sep = mare.fs and mare.fs.sep or "/"
+		local base = dir:sub(-1)
+		local file = ("%s_%s.jsonl"):format(mare.date("%Y-%m-%dT%H-%M-%S"), string.sub(id, -8))
+		if base == "/" or (mare.os == "windows" and base == "\\") then
+			return dir .. file
+		end
+		return dir .. sep .. file
 	end
 
 	--- Sibling `.attachments` directory for a session JSONL `path`.

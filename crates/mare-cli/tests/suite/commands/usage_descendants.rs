@@ -305,3 +305,50 @@ async fn fork_keeps_descendant_spend_on_the_kept_path() {
     })
     .await
 }
+
+#[tokio::test]
+async fn session_paths_use_native_separator() {
+    local(async {
+        let tree = Tree::new().await;
+        let h = tree.host(false).await;
+        h.prompt("root-task", json!({})).await.unwrap();
+        let (planned, listed_dirs): (String, Vec<String>) = eval(
+            &h,
+            r#"
+            local orig_sep = mare.fs.sep
+            local orig_list = mare.fs.list
+            local orig_store_list = mare.store.list
+            local captured = {}
+            mare.fs.sep = "\\"
+            local planned = require("mare_lib").session_file_path([[C:\state\sessions\--proj--]], "12345678-aaaa")
+            mare.fs.list = function(p)
+                if p == mare.store.root then
+                    return { { name = "--proj--", kind = "dir" } }
+                end
+                return orig_list(p)
+            end
+            mare.store.list = function(p)
+                captured[#captured + 1] = p
+                return {}, {}
+            end
+            S:list({ all = true })
+            mare.store.list = orig_store_list
+            mare.fs.list = orig_list
+            mare.fs.sep = orig_sep
+            return planned, captured
+            "#,
+        )
+        .await;
+        assert!(
+            planned.starts_with(r"C:\state\sessions\--proj--\"),
+            "session_file_path must join with mare.fs.sep: {planned}"
+        );
+        assert!(
+            listed_dirs.iter().any(|d| d.ends_with(r"\--proj--"))
+                && !listed_dirs.iter().any(|d| d.ends_with("/--proj--")),
+            "session.list({{ all = true }}) must join with mare.fs.sep: {listed_dirs:?}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

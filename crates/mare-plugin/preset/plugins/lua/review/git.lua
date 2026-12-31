@@ -10,6 +10,20 @@ local DIFF_OPTS = { "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-pre
 -- C-style quoting git keeps for names with quotes, backslashes or control bytes.
 local DIFF_CONFIG = { "-c", "core.quotePath=false" }
 
+local function stderr_warnings_only(stderr)
+	local saw = false
+	for line in (stderr .. "\n"):gmatch("([^\n]*)\n") do
+		local trimmed = line:match("^%s*(.-)%s*$")
+		if trimmed ~= "" then
+			if trimmed:sub(1, 8):lower() ~= "warning:" then
+				return false
+			end
+			saw = true
+		end
+	end
+	return saw
+end
+
 function M.run(args, ok_codes, opts)
 	if args[1] == "diff" or args[1] == "show" then
 		local a2 = {}
@@ -31,6 +45,7 @@ function M.run(args, ok_codes, opts)
 		cmd = "git",
 		args = args,
 		cwd = opts and opts.cwd or nil,
+		env = { LC_ALL = "C", LANGUAGE = "" },
 		sandbox = "current",
 		max_output = 8 * 1024 * 1024,
 		timeout_ms = 10000,
@@ -56,7 +71,9 @@ function M.run(args, ok_codes, opts)
 		return nil, err
 	end
 	if r.code ~= 0 and r.stderr ~= "" then
-		return nil, r.stderr
+		if not (r.stdout ~= "" and stderr_warnings_only(r.stderr)) then
+			return nil, r.stderr
+		end
 	end
 	local dropped = (type(r.dropped) == "number" and r.dropped > 0) and r.dropped or nil
 	return r.stdout, nil, { code = r.code, dropped = dropped }

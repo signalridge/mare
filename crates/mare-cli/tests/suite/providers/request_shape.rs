@@ -813,6 +813,10 @@ async fn repro_199_declared_request_body_limit_preflight_and_recovery() {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         server.route(
+            "/measure",
+            vec![Resp::sse(compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})]))],
+        );
+        server.route(
             "/gw",
             vec![
                 // 1. Under-limit request reaches server and preserves HTTP 400 diagnostics.
@@ -823,6 +827,39 @@ async fn repro_199_declared_request_body_limit_preflight_and_recovery() {
                 Resp::sse(compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"recovered-after-compact"},"finish_reason":"stop"}]})])),
             ],
         );
+
+        // Measure the baseline encoded request size on this platform (paths and tool descriptions
+        // vary by OS) before picking the endpoint limit.
+        let h0 = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "model": "gw/small-body",
+                "plugins": {
+                    "llm": { "retries": 0, "overloaded_retries": 0 },
+                    "compact": { "enabled": false }
+                },
+                "providers": {
+                    "gw": {
+                        "wire": "openai-chat",
+                        "base_url": format!("{}/measure", server.base),
+                        "api_key": "test-key",
+                        "models": [{ "model_id": "small-body", "context_window": 128000, "max_output": 4096 }]
+                    }
+                }
+            }),
+        )
+        .await;
+        h0.prompt("hello", json!({})).await.unwrap();
+        let baseline_len = server
+            .requests()
+            .iter()
+            .find(|r| r.path.starts_with("/measure"))
+            .expect("baseline request")
+            .body
+            .len();
+        h0.shutdown().await;
+        let limit = baseline_len + 1024;
 
         // Host 1 (compact disabled): verify preflight rejection sends 0 HTTP requests and keeps HTTP 400 intact.
         let h1 = provider_host(
@@ -839,7 +876,7 @@ async fn repro_199_declared_request_body_limit_preflight_and_recovery() {
                         "wire": "openai-chat",
                         "base_url": format!("{}/gw", server.base),
                         "api_key": "test-key",
-                        "max_request_body_bytes": 16384,
+                        "max_request_body_bytes": limit,
                         "models": [{ "model_id": "small-body", "context_window": 128000, "max_output": 4096 }]
                     }
                 }
@@ -853,7 +890,7 @@ async fn repro_199_declared_request_body_limit_preflight_and_recovery() {
         assert_eq!(ordinary_400["error_kind"], "invalid", "{ordinary_400}");
 
         let _: bool = eval(&h1, "A:set_messages({}); return true").await;
-        let big_prompt = "x".repeat(6000);
+        let big_prompt = "x".repeat(limit);
         let rejected = h1.prompt(&big_prompt, json!({})).await.unwrap();
         assert_eq!(server.count("/gw"), 1, "oversized body must be rejected in preflight before HTTP send: {rejected}");
         assert_eq!(rejected["error_kind"], "payload_too_large", "expected payload_too_large preflight diagnostic: {rejected}");
@@ -874,7 +911,7 @@ async fn repro_199_declared_request_body_limit_preflight_and_recovery() {
                         "wire": "openai-chat",
                         "base_url": format!("{}/gw", server.base),
                         "api_key": "test-key",
-                        "max_request_body_bytes": 16384,
+                        "max_request_body_bytes": limit,
                         "models": [{ "model_id": "small-body", "context_window": 128000, "max_output": 4096 }]
                     }
                 }
@@ -894,8 +931,8 @@ async fn repro_199_declared_request_body_limit_preflight_and_recovery() {
                 }})
                 return true
                 "#,
-                "a".repeat(3500),
-                "b".repeat(3500),
+                "a".repeat(limit / 2),
+                "b".repeat(limit / 2),
             ),
         )
         .await;

@@ -233,10 +233,33 @@ fn mare_log_debug_records_dispatch_tool_and_lifecycle_metadata_while_default_sta
         .stdin(Stdio::null())
         .run_output();
     assert!(out_default.status.success(), "default headless run failed: {out_default:?}");
-    assert!(
-        !home_default.path().join("state/log").exists(),
-        "default MARE_LOG=info must preserve lazy writer zero-I/O behavior without creating log dir"
-    );
+    let default_log = home_default.path().join("state/log/mare.log");
+    if default_log.exists() {
+        let text = std::fs::read_to_string(&default_log).unwrap();
+        assert!(
+            !text.contains("DEFAULT_SECRET_FILE_BODY"),
+            "default MARE_LOG=info log must never contain file contents:\n{text}"
+        );
+        let non_empty_lines = text.lines().filter(|l| !l.trim().is_empty()).count();
+        let records = parse_log_records(&text);
+        assert_eq!(records.len(), non_empty_lines, "default MARE_LOG=info log contained unparsed lines:\n{text}");
+        for r in &records {
+            let is_slow_callback = r.target == "mare_kernel::dispatch::timing" && r.raw.contains("slow callback:");
+            // On Windows, neither WinAcl nor WinUser declares `fs_protect`, so
+            // `permissions/lifecycle.lua:notice_partial` logs a WARN on startup.
+            let is_win_partial =
+                cfg!(windows) && r.target == "plugin" && r.raw.contains("Sandbox file protection is PARTIAL");
+            assert!(
+                r.level == "WARN" && (is_slow_callback || is_win_partial),
+                "default MARE_LOG=info logged unexpected record:\n{text}"
+            );
+        }
+    } else {
+        assert!(
+            !home_default.path().join("state/log").exists(),
+            "default MARE_LOG=info must not create log dir without logging a line"
+        );
+    }
 
     let home_debug = tempfile::tempdir().unwrap();
     let work_debug = tempfile::tempdir().unwrap();
