@@ -853,6 +853,18 @@ impl Tree {
     }
 }
 
+fn unregister_tree(id: &TreeIdentity, owner: Option<&Owner>) {
+    track_identity(id, false);
+    if let Some(o) = owner {
+        o.register(id, false);
+    }
+    // macOS: a group still dying stays in the crash registry; the next mare ends it if this
+    // one is killed first
+    if !id.tree_alive() {
+        super::pgroups::set_identity(id, false);
+    }
+}
+
 impl Drop for Tree {
     fn drop(&mut self) {
         let Some(id) = self.identity.take() else { return };
@@ -860,22 +872,25 @@ impl Drop for Tree {
         // process identity) a pid may already name another process
         if id.tree_alive() {
             id.signal_tree(Signal::Kill);
-            // Only unregister once exit is confirmed: `TerminateJobObject` and `SIGKILL` are
-            // asynchronous, so keeping a still-live owned tree registered lets `end_all_graceful`
-            // wait until the OS finishes ending it instead of returning while its cwd is held open.
-            if self.owner.is_some() {
+            // `TerminateJobObject` and `SIGKILL` are asynchronous: hand the identity (not a
+            // `Tree`, so cancelling this task on runtime shutdown cannot recurse into drop)
+            // to a background poll that unregisters as soon as exit is confirmed.
+            if let Some(owner) = self.owner.take()
+                && let Ok(rt) = tokio::runtime::Handle::try_current()
+            {
+                rt.spawn(async move {
+                    // Short polls first: a killed tree is usually gone within milliseconds.
+                    let mut delay = Duration::from_millis(5);
+                    while id.tree_alive() {
+                        tokio::time::sleep(delay).await;
+                        delay = (delay * 2).min(Duration::from_secs(1));
+                    }
+                    unregister_tree(&id, Some(&owner));
+                });
                 return;
             }
         }
-        track_identity(&id, false);
-        if let Some(o) = &self.owner {
-            o.register(&id, false);
-        }
-        // macOS: a group still dying stays in the crash registry; the next mare ends it if this
-        // one is killed first
-        if !id.tree_alive() {
-            super::pgroups::set_identity(&id, false);
-        }
+        unregister_tree(&id, self.owner.as_ref());
     }
 }
 
