@@ -78,8 +78,9 @@ mare bg stop <TARGET>   # 通过套接字请求会话优雅退出
 - `TERM`、`COLORTERM`、`TERM_PROGRAM`、`TERM_PROGRAM_VERSION`、`KITTY_WINDOW_ID`、`WEZTERM_PANE`、`ALACRITTY_WINDOW_ID`、`VTE_VERSION`、`MARE_COLOR`、`NO_COLOR`、`MARE_NERD_FONT`、`MARE_WIDTH_METHOD`、`MARE_NO_TERM_PROBE`、`MARE_NO_OSC11`
 - 复用器标记：`TMUX`、`TMUX_PANE`、`STY`、`ZELLIJ`
 - 其他终端标记：`GHOSTTY_RESOURCES_DIR`、`WEZTERM_EXECUTABLE`、`ALACRITTY_SOCKET`、`WT_SESSION`、`ITERM_SESSION_ID`、`WARP_SESSION_ID`、`KONSOLE_VERSION`、`VSCODE_INJECTION`、`LC_TERMINAL`、`TERMINAL_EMULATOR`、`NERD_FONT`
+- SSH 会话标记：`SSH_TTY`、`SSH_CONNECTION`
 
-变量值限制在 1024 字节以内，含控制字符的值会被忽略。只要新客户端发送了这组变量，未出现在其中的白名单变量都会视为未设置，而不会沿用旧终端的值。mare 会据此重新检测颜色深度、`NO_COLOR`、图片协议、OSC 8 超链接、通知与响铃、OSC 52 透传、tmux/screen 行尾余量、宽度规则、`bce`、粘贴保护和重排上限，并重新执行带内能力探测。省略 `term_env` 的旧版 relay 仍可接入，并保持当前终端设置不变。
+变量值限制在 1024 字节以内，含控制字符的值会被忽略。只要新客户端发送了这组变量，未出现在其中的白名单变量都会视为未设置，而不会沿用旧终端的值。mare 会据此重新检测颜色深度、`NO_COLOR`、图片协议、OSC 8 超链接、通知与响铃、OSC 52 透传、剪贴板复制（包括使用当前接入客户端 `TMUX` 与 `TMUX_PANE` 的 `tmux` 子进程）、浏览器登录（`/login` 和 MCP 登录通过 `mare.env` 读取）、tmux/screen 行尾余量、宽度规则、`bce`、粘贴保护和重排上限，并重新执行带内能力探测。省略 `term_env` 的旧版 relay 仍可接入，并保持当前终端设置不变。
 
 这层覆盖只用于 mare 自身的终端识别。`bash` 工具运行的命令保留的是 worker 启动时的环境（加上 `bash` 工具自身的非交互默认值，如 `TERM=dumb` 和 `NO_COLOR=1`），不会看到新接入终端的变量，唯一例外是 `SSH_AUTH_SOCK`。
 
