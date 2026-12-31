@@ -2099,3 +2099,799 @@ async fn rpc_connected_ui_suggests_slash_login_in_status_lines() {
     })
     .await
 }
+
+const CHAT_OK_SSE: &str = concat!(
+    "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"}}]}\n\n",
+    "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+    "data: {\"id\":\"c1\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n",
+    "data: [DONE]\n\n",
+);
+
+async fn gw_host(env: &TestEnv, server: &MockServer, extra_oauth: Value, extra_cfg: Value) -> Arc<Host> {
+    let base = &server.base;
+    let mut oauth = json!({
+        "device_url": format!("{base}/oauth/device"),
+        "token_url": format!("{base}/oauth/token"),
+        "revoke_url": format!("{base}/oauth/revoke"),
+        "client_id": "test-client",
+        "scope": "openid offline_access",
+        "params": { "audience": "gw" },
+        "label": "Gateway plan",
+    });
+    if let (Some(dst), Some(src)) = (oauth.as_object_mut(), extra_oauth.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    let h = env
+        .host()
+        .config(json!({
+            "providers": {
+                "gw": {
+                    "wire_api": "chat",
+                    "base_url": format!("{base}/gw/v1"),
+                    "api_key_env": "GW_API_KEY",
+                    "default_model": "gw-1",
+                    "models": [{ "model_id": "gw-1" }],
+                    "oauth": oauth,
+                },
+            },
+            "plugins": { "llm": { "retry_base_ms": 1 } },
+        }))
+        .config(extra_cfg)
+        .no_session()
+        .build()
+        .await;
+    expose(&h);
+    global(&h, "LLM", h.service_table("llm").unwrap());
+    h
+}
+
+/// Generic data-tier RFC 8628 device login: form fields, sanitized prompt with anti-phishing
+/// warning, pending -> approved, auth.json mode 0600 keeping other entries, Bearer header +
+/// subscription marking on chat requests, auth_mode, and logout RFC 7009 revoke.
+/// Ports pi `test/kimi-coding-oauth.test.ts:52` and Kimi `test/oauth.test.ts:331`.
+#[tokio::test]
+async fn data_oauth_device_login_polls_stores_and_uses_bearer_then_logout_revokes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/oauth/device",
+            vec![Resp::status(
+                200,
+                json!({
+                    "device_code": "dev-secret-1",
+                    "user_code": "\x1b[31mABCD-EFGH\x1b[0m",
+                    "verification_uri": format!("{}/verify", server.base),
+                    "verification_uri_complete": format!("{}/verify?user_code=ABCD-EFGH", server.base),
+                    "expires_in": 600,
+                    "interval": 1,
+                })
+                .to_string(),
+            )],
+        );
+        server.route(
+            "/oauth/token",
+            vec![
+                Resp::status(400, r#"{"error":"authorization_pending"}"#),
+                Resp::status(
+                    200,
+                    r#"{"access_token":"gw-tok-secret-1","refresh_token":"gw-ref-secret-1","expires_in":3600}"#,
+                ),
+            ],
+        );
+        server.route("/gw/v1/chat/completions", vec![Resp::sse(CHAT_OK_SSE)]);
+        server.route("/oauth/revoke", vec![Resp::status(200, "{}")]);
+
+        let h = gw_host(&env, &server, json!({}), json!({ "model": "gw/gw-1" })).await;
+        exec(
+            &h,
+            r#"mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1,
+                 other = { type = "api_key", key = "sk-other-keep-0000" },
+               }), { mode = 384 })"#,
+        )
+        .await;
+
+        let (said, mode, status, sub_flag, auth_json, file_mode): (String, String, String, bool, String, i64) = eval(
+            &h,
+            r#"local said = {}
+               local sub = false
+               C.cordis:on("llm/usage", function(ev)
+                 if ev.provider_id == "gw" and ev.subscription == true then sub = true end
+               end)
+               LLM:login("gw", { method = "device", say = function(t) said[#said + 1] = t end, ask = function() end })
+               local p = LLM:provider("gw")
+               local mode = p.auth_mode and p.auth_mode() or ""
+               local lines = {}
+               for _, l in ipairs(LLM:status_lines()) do
+                 if l.provider == "gw" then lines[#lines + 1] = l.text end
+               end
+               local m = LLM:resolve("gw/gw-1")
+               LLM:stream({ model = m, messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
+               local st = mare.fs.stat(mare.paths.auth)
+               return table.concat(said, "\n"), mode, table.concat(lines, "\n"), sub, mare.fs.read(mare.paths.auth), st.mode"#,
+        )
+        .await;
+
+        assert!(said.contains("Gateway plan"), "{said}");
+        assert!(said.contains("ABCD-EFGH") && !said.contains('\x1b'), "control chars stripped: {said}");
+        assert!(said.contains("expires in 10 minutes"), "expiry from expires_in: {said}");
+        assert!(said.contains("If a website or another person gave you this code, cancel."), "{said}");
+        assert_eq!(mode, "oauth");
+        assert!(status.contains("gw: Gateway plan"), "{status}");
+        assert!(
+            !status.contains("gw-tok-secret-1") && !status.contains("gw-ref-secret-1"),
+            "tokens never appear in status: {status}"
+        );
+        assert!(sub_flag, "OAuth request must emit subscription = true");
+        #[cfg(unix)]
+        assert_eq!(file_mode & 0o777, 0o600, "auth.json must keep mode 0600");
+        assert!(auth_json.contains("sk-other-keep-0000"), "other entries preserved: {auth_json}");
+
+        let dev_req = server.requests().into_iter().find(|r| r.path == "/oauth/device").unwrap();
+        assert!(dev_req.body.contains("client_id=test-client"), "{}", dev_req.body);
+        assert!(
+            dev_req.body.contains("scope=openid+offline_access")
+                || dev_req.body.contains("scope=openid%20offline_access"),
+            "{}",
+            dev_req.body
+        );
+        assert!(dev_req.body.contains("audience=gw"), "{}", dev_req.body);
+
+        let chat_req = server.requests().into_iter().find(|r| r.path == "/gw/v1/chat/completions").unwrap();
+        assert_eq!(chat_req.header("authorization"), Some("Bearer gw-tok-secret-1"));
+
+        let (removed, left): (String, String) = eval(
+            &h,
+            r#"LLM:auth_set("gw", { type = "api_key", key = "sk-gw-stored-000" })
+               local r = LLM:logout("gw")
+               table.sort(r.removed)
+               local t = mare.json.decode(mare.fs.read(mare.paths.auth))
+               local keys = {}
+               for k in pairs(t) do keys[#keys + 1] = k end
+               table.sort(keys)
+               return table.concat(r.removed, ","), table.concat(keys, ",")"#,
+        )
+        .await;
+        assert_eq!(removed, "gw,gw-oauth");
+        assert_eq!(left, "other,version");
+
+        let rev_req = server.requests().into_iter().find(|r| r.path == "/oauth/revoke").unwrap();
+        assert!(rev_req.body.contains("token=gw-ref-secret-1"), "{}", rev_req.body);
+        assert!(rev_req.body.contains("token_type_hint=refresh_token"), "{}", rev_req.body);
+        assert!(rev_req.body.contains("client_id=test-client"), "{}", rev_req.body);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Polling waits `interval` before the first poll, honours a server-supplied `slow_down` interval,
+/// adds 5 s on `slow_down` without one, and cancels immediately both while waiting and during an
+/// in-flight token request.
+/// Ports pi `test/oauth-device-code.test.ts:68,98,131` and mare `login.rs:907`.
+#[tokio::test]
+async fn data_oauth_poll_waits_interval_handles_slow_down_and_cancel() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let hold_req = Arc::new(tokio::sync::Notify::new());
+        server.route(
+            "/oauth/device",
+            vec![
+                Resp::status(
+                    200,
+                    json!({
+                        "device_code": "dc-1",
+                        "user_code": "CODE-1",
+                        "verification_uri": format!("{}/verify", server.base),
+                        "expires_in": 60,
+                        "interval": 1,
+                    })
+                    .to_string(),
+                ),
+                Resp::status(
+                    200,
+                    json!({
+                        "device_code": "dc-2",
+                        "user_code": "CODE-2",
+                        "verification_uri": format!("{}/verify", server.base),
+                        "expires_in": 60,
+                        "interval": 30,
+                    })
+                    .to_string(),
+                ),
+                Resp::status(
+                    200,
+                    json!({
+                        "device_code": "dc-3",
+                        "user_code": "CODE-3",
+                        "verification_uri": format!("{}/verify", server.base),
+                        "expires_in": 60,
+                        "interval": 1,
+                    })
+                    .to_string(),
+                ),
+            ],
+        );
+        server.route(
+            "/oauth/token",
+            vec![
+                Resp::status(400, r#"{"error":"slow_down","interval":2}"#),
+                Resp::status(400, r#"{"error":"slow_down"}"#),
+                Resp::status(200, r#"{"access_token":"tok-slow","expires_in":3600}"#),
+                Resp::status(200, r#"{"access_token":"tok-cancelled","expires_in":3600}"#).hold(hold_req.clone()),
+            ],
+        );
+        let h = gw_host(&env, &server, json!({}), json!({})).await;
+        let (elapsed_ms, logged_after_wait_cancel, logged_after_req_cancel, wait_ok, req_ok, has_auth): (
+            i64,
+            i64,
+            i64,
+            bool,
+            bool,
+            bool,
+        ) = eval(
+            &h,
+            r#"local logged = 0
+               C.cordis:on("llm/login", function() logged = logged + 1 end)
+               local t0 = mare.task.clock()
+               LLM:login("gw", { method = "device", say = function() end, ask = function() end })
+               local elapsed = math.floor(mare.task.clock() - t0)
+               LLM:auth_set("gw-oauth", nil)
+
+               local c1 = mare.task.token()
+               local say1 = false
+               mare.task.spawn(function()
+                 while not say1 do mare.task.sleep(20) end
+                 c1:cancel()
+               end)
+               local ok1 = pcall(LLM.login, LLM, "gw", {
+                 method = "device",
+                 cancel = c1,
+                 say = function() say1 = true end,
+                 ask = function() end,
+               })
+               local l1 = logged
+
+               local c2 = mare.task.token()
+               local say2 = false
+               mare.task.spawn(function()
+                 while not say2 do mare.task.sleep(20) end
+                 mare.task.sleep(1150)
+                 c2:cancel()
+               end)
+               local ok2 = pcall(LLM.login, LLM, "gw", {
+                 method = "device",
+                 cancel = c2,
+                 say = function() say2 = true end,
+                 ask = function() end,
+               })
+               local l2 = logged
+               return elapsed, l1, l2, ok1, ok2, LLM:auth_get("gw-oauth") ~= nil"#,
+        )
+        .await;
+        hold_req.notify_waiters();
+
+        // 1 s before first poll + 2 s server slow_down + (2 + 5) s default slow_down = ~10 s
+        assert!(elapsed_ms >= 9000, "expected >= 9000 ms for 1+2+7 s polling schedule, got {elapsed_ms} ms");
+        assert!(!wait_ok, "cancel during wait must fail");
+        assert!(!req_ok, "cancel during in-flight request must fail");
+        assert_eq!((logged_after_wait_cancel, logged_after_req_cancel), (1, 1), "cancelled login emits no llm/login");
+        assert!(!has_auth, "cancelled login must not persist tokens");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Terminal outcomes (`expired_token`, `access_denied`, unknown error, non-JSON bodies) fail with
+/// `llm.login_failed` and store nothing; missing `refresh_token`, missing/negative/huge
+/// `expires_in` are handled safely.
+/// Ports pi `test/kimi-coding-oauth.test.ts:121,143` and Kimi `test/oauth.test.ts:270-288`.
+#[tokio::test]
+async fn data_oauth_terminal_outcomes_non_json_and_expires_bounds() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let dev = |code: &str| {
+            Resp::status(
+                200,
+                json!({
+                    "device_code": code,
+                    "user_code": "U-1",
+                    "verification_uri": format!("{}/verify", server.base),
+                    "expires_in": 60,
+                    "interval": 1,
+                })
+                .to_string(),
+            )
+        };
+        server.route(
+            "/oauth/device",
+            vec![
+                dev("d1"),
+                dev("d2"),
+                dev("d3"),
+                Resp::status(200, "<html>raw-device-secret</html>"),
+                dev("d4"),
+                dev("d5"),
+                dev("d6"),
+                dev("d7"),
+            ],
+        );
+        server.route(
+            "/oauth/token",
+            vec![
+                Resp::status(400, r#"{"error":"expired_token"}"#),
+                Resp::status(400, r#"{"error":"access_denied"}"#),
+                Resp::status(500, r#"{"error":"server_error"}"#),
+                Resp::status(200, "not-json-body-secret"),
+                Resp::status(200, r#"{"access_token":"no-ref-tok"}"#),
+                Resp::status(200, r#"{"access_token":"neg-exp-tok","expires_in":-50}"#),
+                Resp::status(200, r#"{"access_token":"huge-exp-tok","expires_in":1e30}"#),
+            ],
+        );
+        let h = gw_host(&env, &server, json!({}), json!({})).await;
+        let out: String = eval(
+            &h,
+            r#"local results = {}
+               local function attempt()
+                 local ok, err = pcall(LLM.login, LLM, "gw", { method = "device", say = function() end, ask = function() end })
+                 if ok then
+                   local a = LLM:auth_get("gw-oauth")
+                   local left_s = (a.expires - mare.task.now()) / 1000
+                   LLM:auth_set("gw-oauth", nil)
+                   return ("ok:ref=%s:left=%.0f"):format(tostring(a.refresh), left_s)
+                 end
+                 return "err:" .. tostring(type(err) == "table" and (err.code .. ":" .. err.message) or err)
+               end
+               for i = 1, 8 do
+                 results[i] = attempt()
+               end
+               return table.concat(results, "\n")"#,
+        )
+        .await;
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 8, "{out}");
+        assert!(lines[0].contains("expired"), "{}", lines[0]);
+        assert!(lines[1].contains("denied"), "{}", lines[1]);
+        assert!(lines[2].contains("server_error"), "{}", lines[2]);
+        assert!(lines[3].contains("non-JSON") && !lines[3].contains("raw-device-secret"), "{}", lines[3]);
+        assert!(lines[4].contains("non-JSON") && !lines[4].contains("not-json-body-secret"), "{}", lines[4]);
+        // missing expires_in -> ~3600s, missing refresh_token -> nil
+        assert!(lines[5].starts_with("ok:ref=nil:left="), "{}", lines[5]);
+        let left5: f64 = lines[5].split("left=").nth(1).unwrap().parse().unwrap();
+        assert!((3500.0..=3610.0).contains(&left5), "default expires_in 1h: {}", lines[5]);
+        // negative expires_in -> ~3600s
+        let left6: f64 = lines[6].split("left=").nth(1).unwrap().parse().unwrap();
+        assert!((3500.0..=3610.0).contains(&left6), "negative expires_in defaults to 1h: {}", lines[6]);
+        // huge expires_in -> clamped to <= 1 year
+        let left7: f64 = lines[7].split("left=").nth(1).unwrap().parse().unwrap();
+        assert!(left7 <= 366.0 * 86400.0 && left7 > 300.0 * 86400.0, "huge expires_in clamped: {}", lines[7]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Non-https (non-loopback) verification URLs and URLs with control characters are refused before
+/// anything is shown; invalid oauth config fields name the offending field; `oauth = false` turns
+/// OAuth off in an overlay.
+/// Ports pi `test/xai-oauth.test.ts:211` and Codex `gateway_oauth_tests.rs:86`.
+#[tokio::test]
+async fn data_oauth_refuses_non_https_urls_bad_fields_and_overlay_disable() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/oauth/device",
+            vec![
+                Resp::status(
+                    200,
+                    r#"{"device_code":"d1","user_code":"U-1","verification_uri":"http://evil.example/device","expires_in":60}"#,
+                ),
+                Resp::status(
+                    200,
+                    format!(
+                        r#"{{"device_code":"d2","user_code":"U-2","verification_uri":"{}/verify\u0007","expires_in":60}}"#,
+                        server.base
+                    ),
+                ),
+            ],
+        );
+        let h = gw_host(&env, &server, json!({}), json!({})).await;
+        let (ok1, err1, said1, ok2, err2, said2): (bool, String, i64, bool, String, i64) = eval(
+            &h,
+            r#"local n1, n2 = 0, 0
+               local ok1, e1 = pcall(LLM.login, LLM, "gw", { method = "device", say = function() n1 = n1 + 1 end, ask = function() end })
+               local ok2, e2 = pcall(LLM.login, LLM, "gw", { method = "device", say = function() n2 = n2 + 1 end, ask = function() end })
+               return ok1, tostring(type(e1) == "table" and e1.message or e1), n1,
+                      ok2, tostring(type(e2) == "table" and e2.message or e2), n2"#,
+        )
+        .await;
+        assert!(!ok1 && err1.contains("https"), "{err1}");
+        assert_eq!(said1, 0, "must refuse non-https URI before showing anything");
+        assert!(!ok2 && err2.contains("control"), "{err2}");
+        assert_eq!(said2, 0, "must refuse control chars in URI before showing anything");
+        h.shutdown().await;
+
+        let bad_cases = [
+            (
+                json!({
+                    "device_url": "http://remote.example.com/device",
+                    "token_url": "https://auth.example.com/token",
+                    "client_id": "c",
+                }),
+                "oauth.device_url",
+            ),
+            (
+                json!({
+                    "device_url": "https://auth.example.com/device",
+                    "token_url": "http://remote.example.com/token",
+                    "client_id": "c",
+                }),
+                "oauth.token_url",
+            ),
+            (
+                json!({
+                    "device_url": "https://auth.example.com/device",
+                    "token_url": "https://auth.example.com/token",
+                    "revoke_url": "http://remote.example.com/revoke",
+                    "client_id": "c",
+                }),
+                "oauth.revoke_url",
+            ),
+            (
+                json!({
+                    "device_url": "https://auth.example.com/device",
+                    "token_url": "https://auth.example.com/token",
+                    "client_id": "c",
+                    "bogus": true,
+                }),
+                "oauth.bogus",
+            ),
+        ];
+        for (oauth_cfg, expected_field) in bad_cases {
+            let h = env
+                .host()
+                .config(json!({
+                    "providers": {
+                        "badgw": {
+                            "wire_api": "chat",
+                            "base_url": "https://gw.example.com/v1",
+                            "oauth": oauth_cfg,
+                        }
+                    }
+                }))
+                .no_session()
+                .build()
+                .await;
+            expose(&h);
+            let diag: String = eval(
+                &h,
+                r#"local out = {}
+                   for _, l in ipairs(C.cordis:get("llm"):status_lines()) do
+                     if l.provider == "badgw" then out[#out + 1] = l.text end
+                   end
+                   return table.concat(out, "\n")"#,
+            )
+            .await;
+            assert!(diag.contains(expected_field), "expected {expected_field} in: {diag}");
+            h.shutdown().await;
+        }
+
+        // Overlay `oauth = false` disables OAuth cleanly.
+        let h_off = env
+            .host()
+            .config(json!({
+                "providers": {
+                    "gw": {
+                        "wire_api": "chat",
+                        "base_url": format!("{}/gw/v1", server.base),
+                        "oauth": false,
+                    }
+                }
+            }))
+            .no_session()
+            .build()
+            .await;
+        global(&h_off, "LLM", h_off.service_table("llm").unwrap());
+        let (has_oauth_key, methods): (bool, String) = eval(
+            &h_off,
+            r#"local p = LLM:provider("gw")
+               return p.oauth_key ~= nil, table.concat(p.login.methods, ",")"#,
+        )
+        .await;
+        assert!(!has_oauth_key);
+        assert_eq!(methods, "api_key");
+        h_off.shutdown().await;
+    })
+    .await
+}
+
+/// Refresh keeps an unrotated refresh token, rotates when given a new one, retries 429 in
+/// `prepare`, refuses on `invalid_grant` without silently falling back to an API key env var, and
+/// refuses expired records without a refresh token.
+/// Ports pi `test/kimi-coding-oauth.test.ts:194,231` and Kimi `test/oauth.test.ts:368,408`.
+#[tokio::test]
+async fn data_oauth_refresh_rotation_errors_and_no_api_key_fallback() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("GW_API_KEY", "sk-env-must-not-be-used");
+        let server = MockServer::start().await;
+        server.route(
+            "/oauth/token",
+            vec![
+                // 1. unrotated refresh (no refresh_token in response)
+                Resp::status(200, r#"{"access_token":"acc-unrot","expires_in":3600}"#),
+                // 2. rotated refresh
+                Resp::status(200, r#"{"access_token":"acc-rot","refresh_token":"r-new","expires_in":3600}"#),
+                // 3. 429 then success in prepare
+                Resp::status(429, r#"{"error":"slow_down"}"#),
+                Resp::status(200, r#"{"access_token":"acc-after-429","refresh_token":"r-429","expires_in":3600}"#),
+                // 4. invalid_grant -> must refuse prompt and NOT fall back to GW_API_KEY
+                Resp::status(400, r#"{"error":"invalid_grant"}"#),
+            ],
+        );
+        server.route(
+            "/gw/v1/chat/completions",
+            vec![Resp::sse(CHAT_OK_SSE), Resp::sse(CHAT_OK_SSE)],
+        );
+        let h = gw_host(&env, &server, json!({}), json!({ "model": "gw/gw-1" })).await;
+
+        let (r1_acc, r1_ref, r2_acc, r2_ref): (String, String, String, String) = eval(
+            &h,
+            r#"LLM:auth_set("gw-oauth", { type = "oauth", access = "old-1", refresh = "r-keep", expires = 0 })
+               local m = LLM:resolve("gw/gw-1")
+               LLM:stream({ model = m, messages = { { role = "user", content = { { type = "text", text = "1" } } } } }, function() end)
+               local a1 = LLM:auth_get("gw-oauth")
+               LLM:auth_set("gw-oauth", { type = "oauth", access = "old-2", refresh = "r-keep", expires = 0 })
+               LLM:stream({ model = m, messages = { { role = "user", content = { { type = "text", text = "2" } } } } }, function() end)
+               local a2 = LLM:auth_get("gw-oauth")
+               return a1.access, a1.refresh, a2.access, a2.refresh"#,
+        )
+        .await;
+        assert_eq!((r1_acc.as_str(), r1_ref.as_str()), ("acc-unrot", "r-keep"));
+        assert_eq!((r2_acc.as_str(), r2_ref.as_str()), ("acc-rot", "r-new"));
+
+        // 429 retried by prepare -> prompt succeeds
+        exec(
+            &h,
+            r#"LLM:auth_set("gw-oauth", { type = "oauth", access = "old-3", refresh = "r-3", expires = 0 })"#,
+        )
+        .await;
+        let prompt_ok = h.prompt("hello", json!({})).await.unwrap();
+        assert!(prompt_ok["not_sent"].is_null(), "429 should retry and succeed: {prompt_ok}");
+
+        // invalid_grant -> refuses prompt and NEVER falls back to GW_API_KEY
+        let chat_before = server.count("/gw/v1/chat/completions");
+        exec(
+            &h,
+            r#"LLM:auth_set("gw-oauth", { type = "oauth", access = "old-4", refresh = "r-bad", expires = 0 })"#,
+        )
+        .await;
+        let prompt_fail = h.prompt("hello", json!({})).await.unwrap();
+        assert_eq!(prompt_fail["not_sent"], true, "{prompt_fail}");
+        let msg = prompt_fail["error"]["message"].as_str().unwrap();
+        assert!(msg.contains("mare login gw"), "error must name login command: {msg}");
+        assert!(!msg.contains("r-bad") && !msg.contains("sk-env-must-not-be-used"), "no secret leak: {msg}");
+        assert_eq!(
+            server.count("/gw/v1/chat/completions"),
+            chat_before,
+            "must never silently fall back to API key"
+        );
+
+        // Expired token with no refresh_token -> refuses prompt
+        exec(&h, r#"LLM:auth_set("gw-oauth", { type = "oauth", access = "only-acc", expires = 0 })"#).await;
+        let prompt_noref = h.prompt("hello", json!({})).await.unwrap();
+        assert_eq!(prompt_noref["not_sent"], true, "{prompt_noref}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// On 401: re-reads auth.json first (uses a concurrently rotated token without calling /token),
+/// then if unchanged forces one refresh and retries once. A second 401 fails naming the command
+/// to sign in again, with no token leak.
+/// Ports pattern `providers/auth.rs:181`.
+#[tokio::test]
+async fn data_oauth_401_rereads_forces_refresh_retries_once_and_second_401_names_login() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/oauth/token",
+            vec![
+                Resp::status(200, r#"{"access_token":"acc-refreshed","refresh_token":"r-2","expires_in":3600}"#),
+                Resp::status(200, r#"{"access_token":"acc-still-bad","refresh_token":"r-3","expires_in":3600}"#),
+            ],
+        );
+        server.route(
+            "/gw/v1/chat/completions",
+            vec![
+                // Scenario 1: 401 -> disk already rotated -> retry succeeds with rotated token
+                Resp::status(401, r#"{"error":{"message":"expired"}}"#),
+                Resp::sse(CHAT_OK_SSE),
+                // Scenario 2: 401 -> disk unchanged -> forced refresh -> retry succeeds
+                Resp::status(401, r#"{"error":{"message":"expired"}}"#),
+                Resp::sse(CHAT_OK_SSE),
+                // Scenario 3: 401 -> forced refresh -> second 401 -> error names login command
+                Resp::status(401, r#"{"error":{"message":"unauthorized"}}"#),
+                Resp::status(401, r#"{"error":{"message":"unauthorized"}}"#),
+            ],
+        );
+        let h = gw_host(&env, &server, json!({}), json!({ "model": "gw/gw-1" })).await;
+
+        let (ok1, ok2, stop3, kind3, err3): (bool, bool, String, String, String) = eval(
+            &h,
+            r#"local m = LLM:resolve("gw/gw-1")
+               local function ask()
+                 return LLM:stream({ model = m, messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
+               end
+               local future = mare.task.now() + 3600000
+               LLM:auth_set("gw-oauth", { type = "oauth", access = "acc-old", refresh = "r-1", expires = future })
+               local rotated = false
+               C.cordis:on("provider/request", function(w, next)
+                 if not rotated then
+                   rotated = true
+                   LLM:auth_set("gw-oauth", { type = "oauth", access = "acc-rotated", refresh = "r-9", expires = future })
+                 end
+                 return next()
+               end)
+               local r1 = ask()
+               local r2 = ask()
+               local r3 = ask()
+               return r1.stop_reason ~= "error", r2.stop_reason ~= "error", tostring(r3.stop_reason), tostring(r3.error_kind), tostring(r3.error)"#,
+        )
+        .await;
+        assert!(ok1 && ok2, "first two scenarios succeed");
+        assert_eq!(stop3, "error", "second 401 must fail");
+        assert_eq!(kind3, "auth", "second 401 must be kind=auth: {err3}");
+        assert!(
+            err3.contains("mare login gw") || err3.contains("/login gw"),
+            "second 401 must name sign-in command: {err3}"
+        );
+        assert!(!err3.contains("acc-still-bad") && !err3.contains("r-3"), "no token leak: {err3}");
+        let auths: Vec<String> = server
+            .requests()
+            .into_iter()
+            .filter(|r| r.path == "/gw/v1/chat/completions")
+            .filter_map(|r| r.header("authorization").map(str::to_owned))
+            .collect();
+        assert_eq!(
+            auths,
+            vec![
+                "Bearer acc-old",
+                "Bearer acc-rotated",
+                "Bearer acc-rotated",
+                "Bearer acc-refreshed",
+                "Bearer acc-refreshed",
+                "Bearer acc-still-bad",
+            ]
+        );
+        assert_eq!(server.count("/oauth/token"), 2);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Priority stays init.lua `api_key` > auth.json OAuth > auth.json stored key > env, catalog
+/// scopes differ between API key and OAuth so caches never mix, and CLI/RPC login work cleanly.
+#[tokio::test]
+async fn data_oauth_priority_catalog_scope_isolation_and_rpc_login() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("GW_API_KEY", "sk-env-secret-9999");
+        let server = MockServer::start().await;
+        server.route(
+            "/oauth/device",
+            vec![Resp::status(
+                200,
+                json!({
+                    "device_code": "dc-rpc",
+                    "user_code": "RPC-1234",
+                    "verification_uri": format!("{}/verify", server.base),
+                    "expires_in": 60,
+                    "interval": 1,
+                })
+                .to_string(),
+            )],
+        );
+        server.route(
+            "/oauth/token",
+            vec![Resp::status(200, r#"{"access_token":"acc-rpc-tok","refresh_token":"ref-rpc","expires_in":3600}"#)],
+        );
+        server.route(
+            "/gw/v1/models",
+            vec![
+                Resp::status(200, r#"{"data":[{"id":"key-only-model"}]}"#),
+                Resp::status(200, r#"{"data":[{"id":"oauth-only-model"}]}"#),
+            ],
+        );
+
+        let mut builder = env
+            .host()
+            .config(json!({
+                "providers": {
+                    "gw": {
+                        "wire_api": "chat",
+                        "base_url": format!("{}/gw/v1", server.base),
+                        "api_key_env": "GW_API_KEY",
+                        "default_model": "gw-1",
+                        "models": [{ "model_id": "gw-1" }],
+                        "oauth": {
+                            "device_url": format!("{}/oauth/device", server.base),
+                            "token_url": format!("{}/oauth/token", server.base),
+                            "client_id": "test-client",
+                            "label": "Gateway plan",
+                        },
+                    },
+                },
+            }))
+            .no_session();
+        builder.opts.mode = mare_plugin::Mode::Rpc;
+        let h = builder.build().await;
+        expose(&h);
+        global(&h, "LLM", h.service_table("llm").unwrap());
+
+        let (key_models, oauth_models, notified, method_oauth, method_key): (String, String, String, String, String) =
+            eval(
+                &h,
+                r#"local notified = {}
+                   mare.ui.connected = function() return true end
+                   mare.ui.notify = function(msg) notified[#notified + 1] = tostring(msg) end
+                   mare.ui.print = function() end
+                   -- 1. API key via env -> fetches key-only-model
+                   LLM:refresh_catalog({ name = "gw", force = true })
+                   local function list_ids()
+                     local ids = {}
+                     for _, m in ipairs(LLM:models("gw")) do ids[#ids + 1] = m.id end
+                     table.sort(ids)
+                     return table.concat(ids, ",")
+                   end
+                   local m1 = list_ids()
+                   -- 2. RPC device login -> notifies code, stores gw-oauth, switches catalog scope
+                   LLM:login("gw", { method = "device" })
+                   local s_oauth = LLM:auth_status("gw").providers[1].method
+                   LLM:refresh_catalog({ name = "gw", force = true })
+                   local m2 = list_ids()
+                   -- 3. Stored API key added alongside OAuth -> OAuth still wins
+                   LLM:login("gw", { method = "api_key", key = "sk-stored-gw-0000" })
+                   local s_still_oauth = LLM:auth_status("gw").providers[1].method
+                   assert(s_still_oauth == "Gateway plan", "OAuth must beat stored API key: " .. tostring(s_still_oauth))
+                   -- 4. Logout removes both -> falls back to env API key
+                   LLM:logout("gw")
+                   local s_key = LLM:auth_status("gw").providers[1].method
+                   return m1, m2, table.concat(notified, "\n"), s_oauth, s_key"#,
+            )
+            .await;
+
+        assert!(key_models.contains("key-only-model") && !key_models.contains("oauth-only-model"), "{key_models}");
+        assert!(
+            oauth_models.contains("oauth-only-model") && !oauth_models.contains("key-only-model"),
+            "{oauth_models}"
+        );
+        assert!(notified.contains("RPC-1234") && !notified.contains("acc-rpc-tok"), "{notified}");
+        assert_eq!(method_oauth, "Gateway plan");
+        assert_eq!(method_key, "API key");
+        h.shutdown().await;
+
+        // Explicit init.lua api_key beats stored OAuth login and status_lines warns.
+        let h_cfg = gw_host(&env, &server, json!({}), json!({ "providers": { "gw": { "api_key": "GW_API_KEY" } } })).await;
+        let (mode, status): (String, String) = eval(
+            &h_cfg,
+            r#"LLM:auth_set("gw-oauth", { type = "oauth", access = "acc-shadowed", refresh = "ref-s", expires = mare.task.now() + 3600000 })
+               local p = LLM:provider("gw")
+               local out = {}
+               for _, l in ipairs(LLM:status_lines()) do
+                 if l.provider == "gw" then out[#out + 1] = (l.warning and "W " or "") .. l.text end
+               end
+               return p.auth_mode(), table.concat(out, "\n")"#,
+        )
+        .await;
+        assert_eq!(mode, "api_key", "explicit init.lua api_key wins over OAuth");
+        assert!(status.contains("W ") && status.contains("gw-oauth"), "status warns about override: {status}");
+        assert!(!status.contains("sk-env-secret-9999") && !status.contains("acc-shadowed"), "{status}");
+        h_cfg.shutdown().await;
+    })
+    .await
+}
