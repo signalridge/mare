@@ -123,18 +123,46 @@ async function sendBestEffortCancel(
   connection: JsonRpcConnection,
   sessionId: string,
   turnId: string,
+  waitForSettle = false,
 ): Promise<void> {
+  const deadline = Date.now() + CANCEL_WAIT_TIMEOUT_MS;
   const params: AgentCancelParams = {
     session_id: sessionId,
     turn_id: turnId,
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancelAbort = new AbortController();
   try {
     await Promise.race([
-      connection.request("agent.cancel", params).catch(() => undefined),
+      connection.request("agent.cancel", params, { signal: cancelAbort.signal }).catch(() => undefined),
       new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, CANCEL_WAIT_TIMEOUT_MS);
-        timer.unref();
+        timer = setTimeout(() => {
+          cancelAbort.abort();
+          resolve();
+        }, Math.max(0, deadline - Date.now()));
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+  }
+  if (!waitForSettle || connection.isClosed) return;
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return;
+  const waitAbort = new AbortController();
+  const waitParams: AgentWaitParams = {
+    session_id: sessionId,
+    turn_id: turnId,
+    timeout_ms: remaining,
+  };
+  try {
+    await Promise.race([
+      connection.request("agent.wait", waitParams, { signal: waitAbort.signal }).catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          waitAbort.abort();
+          resolve();
+        }, remaining);
       }),
     ]);
   } finally {
@@ -157,7 +185,6 @@ async function sendBestEffortDeleteQueued(
       connection.request("agent.delete_queued", params).catch(() => undefined),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, CANCEL_WAIT_TIMEOUT_MS);
-        timer.unref();
       }),
     ]);
   } finally {
@@ -316,7 +343,12 @@ export class Session {
       (res) => {
         if (abortTimedOut && !this.host.connection.isClosed) {
           if (res.turn_id && this.host.supports("agent.cancel")) {
-            void sendBestEffortCancel(this.host.connection, this.id, res.turn_id);
+            void sendBestEffortCancel(
+              this.host.connection,
+              this.id,
+              res.turn_id,
+              this.host.supports("agent.wait"),
+            );
           } else if (
             res.status === "queued" &&
             res.input_id &&
@@ -341,7 +373,6 @@ export class Session {
           abortTimedOut = true;
           resolveAbortTimeout?.();
         }, CANCEL_WAIT_TIMEOUT_MS);
-        abortTimer.unref();
       }
     };
     signal?.addEventListener("abort", onPromptAbort, { once: true });
@@ -382,7 +413,12 @@ export class Session {
 
     if (aborted || signal?.aborted) {
       if (promptResult.turn_id && this.host.supports("agent.cancel")) {
-        await sendBestEffortCancel(this.host.connection, this.id, promptResult.turn_id);
+        await sendBestEffortCancel(
+          this.host.connection,
+          this.id,
+          promptResult.turn_id,
+          this.host.supports("agent.wait"),
+        );
       } else if (
         promptResult.status === "queued" &&
         promptResult.input_id &&
@@ -551,7 +587,12 @@ export class Session {
           this.host.supports("agent.cancel") &&
           !this.host.connection.isClosed
         ) {
-          void sendBestEffortCancel(this.host.connection, this.id, res.turn_id);
+          void sendBestEffortCancel(
+            this.host.connection,
+            this.id,
+            res.turn_id,
+            this.host.supports("agent.wait"),
+          );
         }
       },
       () => undefined,
@@ -569,7 +610,6 @@ export class Session {
           abortTimedOut = true;
           resolveAbortTimeout?.();
         }, CANCEL_WAIT_TIMEOUT_MS);
-        abortTimer.unref();
       }
     };
     signal?.addEventListener("abort", onPromptAbort, { once: true });
@@ -610,7 +650,12 @@ export class Session {
     const turnId = promptResult.turn_id;
     if (aborted || signal?.aborted) {
       if (turnId && this.host.supports("agent.cancel")) {
-        await sendBestEffortCancel(this.host.connection, this.id, turnId);
+        await sendBestEffortCancel(
+          this.host.connection,
+          this.id,
+          turnId,
+          this.host.supports("agent.wait"),
+        );
       }
       throw new AbortError("turn aborted", requestId);
     }
@@ -633,7 +678,12 @@ export class Session {
     const onWaitAbort = (): void => {
       aborted = true;
       if (this.host.supports("agent.cancel")) {
-        cancelPromise = sendBestEffortCancel(this.host.connection, this.id, turnId);
+        cancelPromise = sendBestEffortCancel(
+          this.host.connection,
+          this.id,
+          turnId,
+          this.host.supports("agent.wait"),
+        );
       }
       waitAbort.abort();
     };

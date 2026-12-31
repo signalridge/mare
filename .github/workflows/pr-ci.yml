@@ -42,6 +42,7 @@ jobs:
       scripts: ${{ steps.plan.outputs.scripts }}
       docs_site: ${{ steps.plan.outputs.docs_site }}
       docs_gen: ${{ steps.plan.outputs.docs_gen }}
+      sdk: ${{ steps.plan.outputs.sdk }}
       nix: ${{ steps.plan.outputs.nix }}
       trivy: ${{ steps.plan.outputs.trivy }}
       release_dry_run: ${{ steps.plan.outputs.release_dry_run }}
@@ -532,6 +533,48 @@ jobs:
     permissions:
       contents: read
 
+  sdk:
+    name: sdk
+    needs: [start, plan]
+    if: needs.plan.outputs.sdk == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Build mare debug binary
+        run: cargo build -p mare-cli --bin mare
+      - name: Verify generated SDK types and generator tests
+        run: |
+          python3 scripts/gen_sdk.py --check
+          python3 -m unittest scripts/test_gen_sdk.py
+      - name: Build and test TypeScript SDK
+        working-directory: sdk/typescript
+        env:
+          MARE_BIN: ${{ github.workspace }}/target/debug/mare
+        run: |
+          npm ci --prefer-offline --ignore-scripts --no-audit --no-fund
+          npm run build
+          npm test
+      - name: Install pinned WebSocket extra and test Python SDK
+        env:
+          MARE_BIN: ${{ github.workspace }}/target/debug/mare
+          MARE_REQUIRE_WS_TESTS: "1"
+        run: |
+          python3 -m pip install --require-hashes -r sdk/python/requirements-ws.txt
+          python3 sdk/python/tests/run_suite.py --dev
+
   security:
     needs: [start, plan]
     if: needs.plan.outputs.trivy == 'true'
@@ -567,6 +610,7 @@ jobs:
       - test-windows
       - nix
       - docs
+      - sdk
       - security
       - release-dry-run
     runs-on: ubuntu-latest
@@ -594,6 +638,7 @@ jobs:
           R_TEST_WINDOWS: ${{ needs.test-windows.result }}
           R_NIX: ${{ needs.nix.result }}
           R_DOCS: ${{ needs.docs.result }}
+          R_SDK: ${{ needs.sdk.result }}
           R_SECURITY: ${{ needs.security.result }}
           R_RELEASE_DRY_RUN: ${{ needs.release-dry-run.result }}
         run: |
@@ -614,6 +659,7 @@ jobs:
               "test-windows": os.environ["R_TEST_WINDOWS"],
               "nix": os.environ["R_NIX"],
               "docs": os.environ["R_DOCS"],
+              "sdk": os.environ["R_SDK"],
               "security": os.environ["R_SECURITY"],
               "release-dry-run": os.environ["R_RELEASE_DRY_RUN"],
           }))

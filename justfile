@@ -48,12 +48,14 @@ sdk-gen:
     cargo build -p mare-cli --bin mare
     python3 scripts/gen_sdk.py
 
-# verify client SDKs (generator check, unit tests, TypeScript build and tests)
+# verify client SDKs (generator check, unit tests, TypeScript build and tests, Python tests)
 sdk:
     cargo build -p mare-cli --bin mare
     python3 scripts/gen_sdk.py --check
     python3 -m unittest scripts/test_gen_sdk.py
     cd sdk/typescript && npm ci --prefer-offline --ignore-scripts --no-audit --no-fund && npm run build && npm test
+    python3 -c 'import sys; sys.exit(0) if sys.version_info >= (3, 11) else sys.exit(f"Python >= 3.11 required for sdk/python (found {sys.version.split()[0]})")'
+    PYTHONPATH=sdk/python/src python3 -m unittest discover -s sdk/python/tests
 
 # compare built-in provider presets and models_dev ids against models.dev (developer check; not in CI)
 presets-drift *args:

@@ -292,14 +292,14 @@ export class TurnHandle implements AsyncIterable<TurnEvent> {
   }
 
   async wait(options?: TurnWaitOptions): Promise<AgentWaitResult> {
+    if (this._hasTerminalError) {
+      throw this._terminalError;
+    }
     if (!this.host.supports("agent.wait")) {
       throw new UnsupportedError("agent.wait");
     }
     let turnId = this._turnId;
     if (turnId === undefined) {
-      if (this._hasTerminalError) {
-        throw this._terminalError;
-      }
       turnId = await new Promise<string>((resolve, reject) => {
         this.bindWaiters.push({ resolve, reject });
       });

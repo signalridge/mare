@@ -605,4 +605,35 @@ describe("TurnHandle streaming, buffering, and routing", () => {
         err.message.includes("session.turn(id)"),
     );
   });
+
+  it("finishes session.events() and rejects session.turn(id) immediately after close", { timeout: 2000 }, async () => {
+    const server = new FakeServer();
+    await using mare = await Mare.fromTransport(server);
+    const s = await mare.startSession();
+    await s.close();
+
+    const seen: SessionEvent[] = [];
+    for await (const item of s.events()) seen.push(item);
+    assert.equal(seen.length, 0);
+
+    const closedTurn = s.turn("after-session-close");
+    await assert.rejects(async () => {
+      for await (const item of closedTurn) void item;
+    }, TransportClosedError);
+    await assert.rejects(closedTurn.wait(), TransportClosedError);
+
+    const server2 = new FakeServer();
+    const mare2 = await Mare.fromTransport(server2);
+    const s2 = await mare2.startSession();
+    await mare2.close();
+
+    await assert.rejects(async () => {
+      for await (const item of s2.events()) void item;
+    }, TransportClosedError);
+    const closedTurn2 = s2.turn("after-client-close");
+    await assert.rejects(async () => {
+      for await (const item of closedTurn2) void item;
+    }, TransportClosedError);
+    await assert.rejects(closedTurn2.wait(), TransportClosedError);
+  });
 });

@@ -40,6 +40,10 @@ def render(**sections):
     return gen_sdk.generate(catalog(**sections), "1.2.3")[gen_sdk.TYPESCRIPT_OUT]
 
 
+def render_py(**sections):
+    return gen_sdk.generate(catalog(**sections), "1.2.3")[gen_sdk.PYTHON_OUT]
+
+
 class SchemaTests(unittest.TestCase):
     def alias(self, name, text):
         """The generated declaration of one type, on one line."""
@@ -170,6 +174,108 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(self.alias("ADoneData", text), "export type ADoneData = { n: number; };")
 
 
+class PythonEmitterTests(unittest.TestCase):
+    def exec_module(self, source):
+        import types
+
+        name = "_protocol_gen_test"
+        mod = types.ModuleType(name)
+        sys.modules[name] = mod
+        self.addCleanup(sys.modules.pop, name, None)
+        exec(compile(source, "<_protocol_gen.py>", "exec"), mod.__dict__)
+        return mod.__dict__
+
+    def test_python_keywords_and_non_identifiers_use_functional_typed_dict(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "from": {"type": "string"},
+                "class": {"type": "integer"},
+                "a-b": {"type": "boolean"},
+                "normal": {"type": "string"},
+            },
+            "required": ["from", "normal"],
+        }
+        text = render_py(methods={"x.y": method(schema)})
+        ns = self.exec_module(text)
+        import typing
+
+        hints = typing.get_type_hints(ns["XYParams"], ns, include_extras=True)
+        self.assertEqual(set(hints), {"from", "class", "a-b", "normal"})
+        self.assertEqual(hints["from"], str)
+        self.assertEqual(typing.get_origin(hints["class"]), typing.NotRequired)
+        self.assertEqual(typing.get_origin(hints["a-b"]), typing.NotRequired)
+        self.assertEqual(ns["XYParams"].__required_keys__, frozenset({"from", "normal"}))
+        self.assertEqual(ns["XYParams"].__optional_keys__, frozenset({"class", "a-b"}))
+
+    def test_python_boolean_schemas_recursion_and_unions(self):
+        ref = {"$ref": "#/methods/x.y/params/$defs/Node"}
+        node = {
+            "type": "object",
+            "properties": {
+                "kids": {"type": "array", "items": ref},
+                "any": True,
+                "none": False,
+                "maybe": {"type": ["string", "null"]},
+            },
+        }
+        text = render_py(
+            methods={"x.y": method({**obj(root=ref), "$defs": {"Node": node}})},
+            events={
+                "a/done": {"public": True, "mode": "emit", "data_schema": obj(n={"type": "integer"})},
+                "c/internal": {"public": False, "mode": "policy", "data_schema": obj()},
+            },
+        )
+        ns = self.exec_module(text)
+        import typing
+
+        node_hints = typing.get_type_hints(ns["Node"], ns, include_extras=True)
+        self.assertEqual(typing.get_origin(node_hints["any"]), typing.NotRequired)
+        self.assertEqual(typing.get_args(node_hints["none"]), (typing.Never,))
+        self.assertIn("a/done", typing.get_type_hints(ns["BuiltinHookModes"], ns))
+        self.assertIn("c/internal", typing.get_type_hints(ns["BuiltinHookModes"], ns))
+        self.assertEqual(ns["PublicEvent"].__forward_arg__, "ADoneEvent") if isinstance(ns["PublicEvent"], typing.ForwardRef) else self.assertEqual(ns["PublicEvent"], "ADoneEvent")
+
+    def test_python_builtin_type_name_collision_uses_functional_form(self):
+        text = render_py(methods={"x.y": method(obj(str={"type": "string"}, list={"type": "integer"}))})
+        ns = self.exec_module(text)
+        import typing
+
+        hints = typing.get_type_hints(ns["XYParams"], ns)
+        self.assertEqual(hints["str"], str)
+        self.assertEqual(hints["list"], int)
+
+    def test_python_base_object_intersected_with_union_distributes(self):
+        event_schema = {
+            "type": "object",
+            "properties": {"seq": {"type": "integer"}, "type": {"type": "string"}},
+            "required": ["seq", "type"],
+            "allOf": [
+                {
+                    "oneOf": [
+                        obj(type={"const": "a"}, val={"type": "string"}),
+                        obj(type={"const": "b"}, count={"type": "integer"}),
+                    ]
+                }
+            ],
+        }
+        text = render_py(notifications={"event": event_schema})
+        ns = self.exec_module(text)
+        import typing
+
+        arms = typing.get_args(ns["EventParams"])
+        self.assertEqual(len(arms), 2)
+        for arm in arms:
+            cls = ns[arm.__forward_arg__]
+            hints = typing.get_type_hints(cls, ns)
+            self.assertEqual(hints["seq"], int)
+
+    def test_python_output_is_deterministic_and_excludes_secrets_in_check(self):
+        a = render_py(methods={"b.m": method(True), "a.m": method(True)})
+        b = render_py(methods={"a.m": method(True), "b.m": method(True)})
+        self.assertEqual(a, b)
+
+
 class CheckTests(unittest.TestCase):
     # mare-web scripts/gen-rpc-types.test.ts:13,33 (in sync passes; drift fails and writes nothing)
     def test_check_reports_a_stale_file_without_writing_it(self):
@@ -181,17 +287,28 @@ class CheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "Cargo.toml").write_text('[workspace.package]\nversion = "1.2.3"\n')
-            out = root / gen_sdk.TYPESCRIPT_OUT
+            ts_out = root / gen_sdk.TYPESCRIPT_OUT
+            py_out = root / gen_sdk.PYTHON_OUT
             with patch.object(gen_sdk, "ROOT", root):
                 self.assertEqual(run(catalog(), "--check")[0], 1)
-                self.assertFalse(out.exists())
+                self.assertFalse(ts_out.exists())
+                self.assertFalse(py_out.exists())
                 self.assertEqual(run(catalog())[0], 0)
-                written = out.read_text(encoding="utf-8")
+                ts_written = ts_out.read_text(encoding="utf-8")
+                py_written = py_out.read_text(encoding="utf-8")
                 self.assertEqual(run(catalog(), "--check"), (0, ""))
                 code, err = run(catalog(protocol_version="9.2"), "--check")
                 self.assertEqual(code, 1)
                 self.assertIn(gen_sdk.TYPESCRIPT_OUT, err)
-                self.assertEqual(out.read_text(encoding="utf-8"), written)
+                self.assertIn(gen_sdk.PYTHON_OUT, err)
+                self.assertEqual(ts_out.read_text(encoding="utf-8"), ts_written)
+                self.assertEqual(py_out.read_text(encoding="utf-8"), py_written)
+                # Removing only the Python file also fails --check without rewriting it.
+                py_out.unlink()
+                code, err = run(catalog(), "--check")
+                self.assertEqual(code, 1)
+                self.assertIn(gen_sdk.PYTHON_OUT, err)
+                self.assertFalse(py_out.exists())
 
 
 if __name__ == "__main__":

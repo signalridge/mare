@@ -411,6 +411,32 @@ describe("WebSocketTransport", () => {
       await new Promise<void>((r) => hung.close(() => r()));
     }
 
+    // Server opens WebSocket but never answers initialize -> connectTimeoutMs still fires.
+    let silentWs!: MockWebSocket;
+    const startedSilent = Date.now();
+    await assert.rejects(
+      Mare.connect({
+        url: "ws://127.0.0.1:9999/rpc",
+        token: secret,
+        connectTimeoutMs: 120,
+        socketFactory: (url, init) => {
+          silentWs = new MockWebSocket(url, init);
+          queueMicrotask(() => silentWs.open());
+          return silentWs;
+        },
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof TransportClosedError);
+        assert.match(err.message, /timed out/i);
+        assert.ok(err.message.includes("ws://127.0.0.1:9999/rpc"));
+        assert.ok(!err.message.includes("WebSocketTransport("));
+        assert.ok(!err.message.includes(secret));
+        return true;
+      },
+    );
+    assert.ok(Date.now() - startedSilent < 2000);
+    assert.ok(silentWs.closeCalls.length > 0);
+
     // TLS error surfaced with token redacted via socketFactory
     await assert.rejects(
       WebSocketTransport.connect({
