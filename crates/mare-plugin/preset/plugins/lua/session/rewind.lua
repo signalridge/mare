@@ -45,15 +45,9 @@ return function(D)
 						)
 					if mare.ui.connected() then
 						ui.notify(
-							res.dropped == 1
-									and T(
-										"Branch summary: the {n} oldest message unit didn't fit the summary budget",
-										{ n = res.dropped }
-									)
-								or T(
-									"Branch summary: the {n} oldest message units didn't fit the summary budget",
-									{ n = res.dropped }
-								),
+							T("Branch summary: the {n} oldest message unit(s) didn't fit the summary budget", {
+								n = res.dropped,
+							}),
 							"info"
 						)
 					end

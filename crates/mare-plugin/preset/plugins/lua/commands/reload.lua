@@ -96,8 +96,7 @@ return function(ctx, args)
 			return ctx.kernel:reload(name)
 		end)
 		if ok then
-			local n = #res
-			ui.notify(n == 1 and T("Reloaded {n} plugin", { n = n }) or T("Reloaded {n} plugins", { n = n }))
+			ui.notify(T("Reloaded {n} plugin(s)", { n = #res }))
 		else
 			notify_failure(ctx, name and ("/reload " .. name) or "/reload", "reload", res)
 		end

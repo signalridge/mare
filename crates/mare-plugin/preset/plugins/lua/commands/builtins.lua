@@ -367,10 +367,7 @@ local function register_ops(ctx, commands)
 	})
 
 	ctx:on("reload/completed", function(r)
-		local n = #(r.reloaded or {})
-		local parts = {
-			n == 1 and T("Reloaded {n} plugin", { n = n }) or T("Reloaded {n} plugins", { n = n }),
-		}
+		local parts = { T("Reloaded {n} plugin(s)", { n = #(r.reloaded or {}) }) }
 		if #(r.added or {}) > 0 then
 			parts[#parts + 1] = T("started {plugins}", { plugins = table.concat(r.added, ", ") })
 		end

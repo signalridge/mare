@@ -34,8 +34,7 @@ return function(ctx)
 		)
 	end
 	lines[#lines + 1] = ui.Gap()
-	local summary = failed == 0 and T("All checks passed")
-		or (failed == 1 and T("{n} check failed", { n = failed }) or T("{n} checks failed", { n = failed }))
+	local summary = failed == 0 and T("All checks passed") or T("{n} check(s) failed", { n = failed })
 	lines[#lines + 1] = ui.Paragraph(ui.Line({
 		ui.Span(summary .. T(" · directory permissions and --fix: `mare doctor`")):hl("MareHint"),
 	}))
