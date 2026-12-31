@@ -11,6 +11,7 @@ impl App {
         if self.select.active() {
             self.leave_select_mode();
         }
+        self.leave_block_focus();
         self.pending_prefix = None;
         self.transcript.frame.clear();
         if !self.transcript.is_open() && !self.is_fullscreen() && !mare_tui::modes::handed_off() {
@@ -75,6 +76,7 @@ impl App {
             if self.select.active() {
                 self.leave_select_mode();
             }
+            self.leave_block_focus();
             self.pending_prefix = None;
             self.transcript.frame.clear();
             if !was_open && !self.is_fullscreen() && !mare_tui::modes::handed_off() {

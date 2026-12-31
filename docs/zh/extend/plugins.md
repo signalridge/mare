@@ -128,6 +128,8 @@ return {
 
 当数据条目对应的请求包含在订阅计划内时，可设置 `plan = true`。共享的 `mare_lib.provider_auth` 会包装该 provider 的 `stream`，在返回的消息上设置 `subscription = true`，使 `/usage`、无界面费用和 `usage/changed` 显示 `subscription, not billed`，而不按 token 单价估算费用。
 
+在数据条目上设置 `oauth = { device_url, token_url, client_id, scope?, params?, revoke_url?, label? }` 即可启用 RFC 8628 设备码登录（`mare login <provider>` / `--device-auth`）、令牌刷新（保留未轮换的 refresh token）、HTTP 401 时的一次强制刷新与重试，以及在提供 `revoke_url` 时的尽力 RFC 7009 吊销。所有 OAuth URL 及服务端返回的验证页面 URL 都必须使用 `https://`（仅回环地址允许 `http://`）。令牌保存在 `auth.json`（权限 `0600`）的 `<provider>-oauth` 键下，优先级高于已保存的 API Key 与环境变量，刷新失败时不会静默回退到 API Key，并将 OAuth 响应标记为 `subscription = true`。在 `mare.provider` 叠加配置中设置 `oauth = false` 可关闭该功能。
+
 ### 请求签名
 
 通过已注册的 wire（`ctx.llm:wire(name)`）发送请求的 provider 插件，会传给它一个 endpoint 表（或返回该表的函数），其中有 `url`、`key`、`auth`、`headers` 等字段。对每个请求都要求签名的服务（AWS SigV4、HMAC 网关）还需要一个字段：`sign = function(wire)`。mare 在每个请求发出之前调用它（第一次发送、`on_unauthorized` 刷新凭证后的重发，以及每次重试），此时 `provider/request` 监听器已经运行完毕，传入的是最终的 `wire`（`method`、`url`、`headers`、`body`）。直接把签名头写进 `wire.headers`。发送的 body 与 `mare.json.encode(wire.body)` 的编码结果完全相同，所以对这个字符串计算哈希即可。`sign` 抛出的错误会像其他发送错误一样让请求失败，并且不会发出任何请求。由自定义传输（`provider/transport`）接管的请求不会被签名。

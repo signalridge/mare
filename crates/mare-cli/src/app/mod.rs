@@ -123,6 +123,7 @@ pub(in crate::app) struct TasksDockClipState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum KeyFocus {
     Editor,
+    Blocks,
     Transcript,
     Select,
 }
@@ -716,6 +717,7 @@ impl App {
         self.approval_unhandled_input = false;
         if self.modal.is_some() {
             self.blur_tasks_dock();
+            self.leave_block_focus();
         }
         self.modal_generation += 1;
         self.prune_paste_queues();
