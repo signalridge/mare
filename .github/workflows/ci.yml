@@ -264,7 +264,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: needs.changes.outputs.rust == 'true'
         with:
-          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-lint
       - if: needs.changes.outputs.rust == 'true'
         run: cargo metadata --locked --format-version 1 >/dev/null
       - name: Verify NEWS.md section on release PR
