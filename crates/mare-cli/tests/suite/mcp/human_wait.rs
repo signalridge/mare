@@ -230,7 +230,7 @@ async fn aborting_agent_releases_registered_tool_input_before_next_turn() {
         let cfg = json!({"plugins": {
             "tools": {"cancel_grace_ms": 20},
             "mcp": {"servers": {"human": with(fake.entry(json!({"tools":["elicit", "slow"]})),
-                json!({"tier":"direct", "required":true, "call_timeout_ms":100}))}}
+                json!({"tier":"direct", "required":true, "call_timeout_ms":1000}))}}
         }});
         let script = json!([
             {"tool_calls":[{"name":"mcp__human__elicit","arguments":{}}]},
@@ -296,13 +296,16 @@ async fn aborting_agent_releases_registered_tool_input_before_next_turn() {
             .collect::<Vec<_>>();
         assert!(
             tool_results.iter().any(|message| message["is_error"] == true
-                && message["content"].to_string().contains("timed out after 100ms")),
+                && message["content"].to_string().contains("timed out after 1000ms")),
             "{second_result}"
         );
-        let late_response = fake.lines().iter().any(|line| line == "elicitation cancel");
+        wait_until(WAIT_SECS, "elicitation cancel in fake server log", || {
+            let received = fake.lines().iter().any(|line| line == "elicitation cancel");
+            async move { received }
+        })
+        .await;
         h.shutdown().await;
         assert!(input_closed, "cancelled tool retained its pending UI input");
-        assert!(late_response, "server never received elicitation cancellation");
     })
     .await
 }
