@@ -135,6 +135,15 @@
 ---@field result? table
 ---@field native? mare.NativeMap
 
+---@class (exact) mare.OAuthDeviceConfig
+---@field device_url string RFC 8628 device authorization endpoint (https, or loopback http)
+---@field token_url string RFC 8628 token endpoint (https, or loopback http)
+---@field client_id string OAuth client id
+---@field scope? string optional space-separated scope
+---@field params? table<string, string> optional extra form fields sent to `device_url`
+---@field revoke_url? string optional RFC 7009 revocation endpoint used by logout
+---@field label? string display label for login prompts and status
+
 ---@class (exact) mare.Provider
 ---@field provider string
 ---@field label? string
@@ -156,6 +165,7 @@
 ---@field errors? {codes?: table<string, string|{kind?: string, retryable?: boolean, hint?: string, generic?: boolean}>, map?: (fun(raw: table): table|nil), overflow?: (fun(msg: string, code?: any): boolean), image_limit?: (fun(msg: string, code?: any): boolean), image_unsupported?: (fun(msg: string, code?: any): boolean|nil)}
 ---@field login? {methods: ("oauth"|"device"|"api_key")[], run: async fun(lio?: table)}|(async fun(lio?: table))
 ---@field login_label? string
+---@field oauth? mare.OAuthDeviceConfig|false RFC 8628 device-code OAuth config for data-tier providers (`false` disables it in overlays)
 ---@field auth_keys? string[]
 ---@field is_configured? fun(): boolean
 ---@field prepare? async fun(model: mare.Model, opts: {cancel?: any})

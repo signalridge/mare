@@ -5,6 +5,7 @@ local F = require("llm.provider_fields")
 local TABLE = F.TABLE
 local ANY = F.ANY
 local LOGIN_SCHEMA = F.LOGIN_SCHEMA
+local OAUTH_OBJECT_SCHEMA = F.OAUTH_OBJECT_SCHEMA
 local MODEL_PROPS = F.MODEL_PROPS
 local PROVIDER_FUNC_FIELDS = F.PROVIDER_FUNC_FIELDS
 local WIRE_STATIC_PROPS = F.WIRE_STATIC_PROPS
@@ -112,6 +113,7 @@ local WIRE_SCHEMA = mare.schema.compile_external({
 	additionalProperties = true,
 	properties = WIRE_STATIC_PROPS,
 })
+local OAUTH_OBJECT_COMPILED = mare.schema.compile_external(OAUTH_OBJECT_SCHEMA)
 
 local function collect_wire_fields(wire_specs, key)
 	if type(wire_specs) ~= "table" then
@@ -264,6 +266,30 @@ local function prepare_static_entry(tbl, p_props, m_props, extra_p_checks, extra
 			elseif type(v) ~= "function" then
 				return nil, k, ("expected a function or table for field `login`, got %s"):format(type(v))
 			end
+		elseif not allow_mixed_hooks and k == "oauth" then
+			if v ~= false then
+				if type(v) ~= "table" or is_array(v) then
+					return nil, "oauth", "field `oauth` — expected a table or false"
+				end
+				local ok_oauth, oauth_err = pcall(OAUTH_OBJECT_COMPILED.validate, OAUTH_OBJECT_COMPILED, v)
+				if not ok_oauth then
+					local msg = format_schema_error(oauth_err)
+					msg = msg:gsub("^%$:%s*", "")
+					msg = msg:gsub("`([%w_%.]+)`", "`oauth.%1`")
+					msg = msg:gsub(
+						"Additional properties are not allowed %(['\"]([^'\"]+)['\"] was unexpected%)",
+						"unknown field `oauth.%1`"
+					)
+					msg = msg:gsub("['\"]([^'\"]+)['\"] is a required property", "field `oauth.%1` is required")
+					if msg:find(" does not match ", 1, true) then
+						local field_prefix = msg:match("^(`oauth%.[%w_%.]+`):")
+						msg = (field_prefix or "value")
+							.. " must be an https:// URL (http:// only for localhost), printable ASCII, without user name or #fragment"
+					end
+					return nil, "oauth", ("field `oauth` — %s"):format(msg)
+				end
+			end
+			out.oauth = copy_array_if_empty(v, p_props[k])
 		elseif extra_p_checks and extra_p_checks[k] then
 			local ok, expected = check_extra_kind(v, extra_p_checks[k])
 			if not ok then
@@ -591,6 +617,11 @@ function M.provider_from_config(id, pc, opts, wire_spec)
 		tool_update = pick(pc.tool_update, opts.tool_update),
 		no_key = pick(pc.no_key, opts.no_key),
 		login_label = pc.login_label or opts.login_label,
+		oauth_key = opts.oauth_key,
+		oauth_label = opts.oauth_label,
+		auth_keys = opts.auth_keys,
+		auth_mode = opts.auth_mode,
+		revoke = opts.revoke,
 		models_dev = pick(pc.models_dev, opts.models_dev),
 		reasoning_toggle_off = pick(pc.reasoning_toggle_off, opts.reasoning_toggle_off),
 		key_prefixes = pc.key_prefixes or opts.key_prefixes,
