@@ -104,6 +104,7 @@ async fn remote_at_path_file_dir_range_image_oversize_and_no_local_fallback() {
                 range = run("see @notes.txt:2-3 and @notes.txt:99-100"),
                 single_line = run("see @notes.txt:4"),
                 img_big = run("see @pic.png and @big.txt"),
+                host_port = run("connect to @host:22 later"),
             }
             "#,
         )
@@ -160,16 +161,25 @@ async fn remote_at_path_file_dir_range_image_oversize_and_no_local_fallback() {
         let single = text_of(&res["single_line"]);
         assert!(single.contains(r#"lines="4""#) && single.contains("4\tdelta"), "{single}");
 
-        // Image and oversized file get clear skip notes.
+        // Image and oversized file get clear skip notes without duplicate read-tool tails.
         let img_big = text_of(&res["img_big"]);
         assert!(
-            img_big.contains("[@dev-box:pic.png not attached: image file"),
-            "image must be skipped cleanly: {img_big}"
+            img_big.contains("[@dev-box:pic.png not attached: image file — use the read tool if it is needed]"),
+            "image must be skipped with a single tail: {img_big}"
+        );
+        assert_eq!(
+            img_big.matches("use the read tool").count(),
+            2,
+            "expected one read-tool hint for pic.png and one for big.txt: {img_big}"
         );
         assert!(
             img_big.contains("[@dev-box:big.txt not attached: 2048 bytes, over the 512-byte limit per file"),
             "oversized file must report size limit: {img_big}"
         );
+
+        // Non-explicit range like @host:22 must stay silent when base doesn't exist on target.
+        let host_port = text_of(&res["host_port"]);
+        assert!(!host_port.contains("not attached"), "@host:22 must not emit a skip note: {host_port}");
 
         h.shutdown().await;
     })
@@ -215,6 +225,7 @@ async fn remote_at_path_offline_and_slow_target_bounded_wait_keeps_prompt() {
         assert!(off_note.contains("could not reach down-box"), "{off_note}");
         assert!(!off_note.contains("MUST_NOT_FALLBACK_LOCAL"), "offline target must never read locally: {off_note}");
         assert!(!off_note.contains("Tell the user"), "must not leak model-only text: {off_note}");
+        assert!(!off_note.contains("use the read tool"), "offline note must not suggest read tool: {off_note}");
         h_offline.shutdown().await;
 
         let h_slow = new_host(
@@ -251,6 +262,7 @@ async fn remote_at_path_offline_and_slow_target_bounded_wait_keeps_prompt() {
         assert!(slow_note.contains("@slow-box:local.txt not attached"), "{slow_note}");
         assert!(slow_note.contains("timed out") || slow_note.contains("could not reach slow-box"), "{slow_note}");
         assert!(!slow_note.contains("MUST_NOT_FALLBACK_LOCAL"), "{slow_note}");
+        assert!(!slow_note.contains("use the read tool"), "timeout note must not suggest read tool: {slow_note}");
         h_slow.shutdown().await;
     })
     .await;
@@ -751,6 +763,149 @@ async fn remote_at_completion_tui_enabled_notifies_once_and_restores_on_local() 
         assert_eq!(r["e_local"], true, "completion must be back after /env local");
         assert_eq!(r["e_remote_again"], false);
         assert_eq!(r["n_after_rebind"], 2, "notice must fire once again after rebinding remote: {r}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn remote_at_path_enforces_rules_env_symlinks_and_sensitive_without_dialog() {
+    local(async {
+        let env = TestEnv::new().await;
+        let remote_dir = tempfile::tempdir().unwrap();
+        std::fs::write(remote_dir.path().join("secret.key"), "REMOTE_KEY_SECRET\n").unwrap();
+        std::fs::write(remote_dir.path().join("a.txt"), "REMOTE_A_FORBIDDEN\n").unwrap();
+        std::fs::write(remote_dir.path().join("b.txt"), "REMOTE_B_ALLOWED\n").unwrap();
+        std::fs::write(remote_dir.path().join("p.txt"), "REMOTE_P_PROMPT\n").unwrap();
+        std::fs::write(remote_dir.path().join("ok.txt"), "REMOTE_OK_VALUE\n").unwrap();
+        std::fs::write(remote_dir.path().join(".env"), "REMOTE_ENV_SECRET=1\n").unwrap();
+        std::os::unix::fs::symlink(remote_dir.path().join("secret.key"), remote_dir.path().join("link.txt")).unwrap();
+
+        let h = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "plugins": {
+                    "permissions": {
+                        "enabled": true,
+                        "preset": "auto",
+                        "rules": [
+                            { "tool": "read", "path": "**/*.key", "decision": "forbidden" },
+                            { "path": "**/a.txt", "decision": "forbidden", "env": "dev-box" },
+                            { "path": "**/b.txt", "decision": "forbidden", "env": "other-box" },
+                            { "path": "**/p.txt", "decision": "prompt" }
+                        ]
+                    },
+                    "environments": {
+                        "default": "dev-box",
+                        "list": {
+                            "dev-box": { "command": exec_server_cmd(), "cwd": remote_dir.path() }
+                        }
+                    }
+                }
+            }),
+            json!({ "no_session": true }),
+            true,
+        )
+        .await;
+
+        let res = eval_json(
+            &h,
+            r#"
+            local dialogs = 0
+            local orig_select = mare.ui.select
+            mare.ui.select = function() dialogs = dialogs + 1; return 1 end
+            local msg = {
+                role = "user",
+                content = { { type = "text", text = "check @secret.key @secret.key:1-1 @a.txt @b.txt @p.txt @link.txt @.env @ok.txt" } },
+            }
+            local out = C.cordis:get("bus"):waterfall("input/transform", msg) or msg
+            mare.ui.select = orig_select
+            local txt = ""
+            for _, b in ipairs(out.content or {}) do
+                if b.type == "text" then txt = txt .. "\n" .. b.text end
+            end
+            return { text = txt, dialogs = dialogs }
+            "#,
+        )
+        .await;
+
+        let txt = res["text"].as_str().unwrap();
+        assert_eq!(res["dialogs"], 0, "typed remote @path must never open an approval dialog");
+        assert!(!txt.contains("REMOTE_KEY_SECRET"), "pattern forbidden rule must block secret.key/link.txt: {txt}");
+        assert!(!txt.contains("REMOTE_A_FORBIDDEN"), "env-scoped forbidden rule must block a.txt: {txt}");
+        assert!(!txt.contains("REMOTE_P_PROMPT"), "prompt rule must block p.txt: {txt}");
+        assert!(!txt.contains("REMOTE_ENV_SECRET"), "sensitive .env reminder must block .env: {txt}");
+        assert!(txt.contains("REMOTE_B_ALLOWED"), "other-env forbidden rule must not block b.txt: {txt}");
+        assert!(txt.contains("REMOTE_OK_VALUE"), "unmatched ok.txt must attach: {txt}");
+        assert!(txt.contains("[@dev-box:secret.key not attached: forbidden by a permission rule"), "{txt}");
+        assert!(txt.contains("[@dev-box:secret.key:1-1 not attached: forbidden by a permission rule"), "{txt}");
+        assert!(txt.contains("[@dev-box:a.txt not attached: forbidden by a permission rule"), "{txt}");
+        assert!(txt.contains("[@dev-box:link.txt not attached: forbidden by a permission rule"), "{txt}");
+        assert!(txt.contains("[@dev-box:p.txt not attached:"), "{txt}");
+        assert!(txt.contains("[@dev-box:.env not attached: credential path reminder"), "{txt}");
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn local_at_path_rule_declares_access_and_refuses_only_matching_paths() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.cwd.join("adir")).unwrap();
+        std::fs::write(env.cwd.join("adir/item.txt"), "x\n").unwrap();
+        std::fs::write(env.cwd.join("secret.key"), "LOCAL_KEY_SECRET\n").unwrap();
+        std::fs::write(env.cwd.join("ask.txt"), "LOCAL_ASK_SECRET\n").unwrap();
+        std::fs::write(env.cwd.join("a.txt"), "LOCAL_A_OK\n").unwrap();
+
+        let h = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "plugins": {
+                    "permissions": {
+                        "enabled": true,
+                        "preset": "auto",
+                        "rules": [
+                            { "path": "**/*.key", "decision": "forbidden" },
+                            { "path": "**/ask.txt", "decision": "prompt" }
+                        ]
+                    }
+                }
+            }),
+            json!({ "no_session": true }),
+            true,
+        )
+        .await;
+
+        let res = eval_json(
+            &h,
+            r#"
+            local dialogs = 0
+            local orig_select = mare.ui.select
+            mare.ui.select = function() dialogs = dialogs + 1; return 1 end
+            local msg = { role = "user", content = { { type = "text", text = "check @secret.key @ask.txt @a.txt @adir" } } }
+            local out = C.cordis:get("bus"):waterfall("input/transform", msg) or msg
+            mare.ui.select = orig_select
+            local txt = ""
+            for _, b in ipairs(out.content or {}) do
+                if b.type == "text" then txt = txt .. "\n" .. b.text end
+            end
+            return { text = txt, dialogs = dialogs }
+            "#,
+        )
+        .await;
+
+        let txt = res["text"].as_str().unwrap();
+        assert_eq!(res["dialogs"], 0, "typed local @path must never open an approval dialog");
+        assert!(!txt.contains("tool access declaration is required"), "must declare access: {txt}");
+        assert!(!txt.contains("LOCAL_KEY_SECRET"), "forbidden *.key must be refused: {txt}");
+        assert!(!txt.contains("LOCAL_ASK_SECRET"), "prompt ask.txt must be refused: {txt}");
+        assert!(txt.contains("LOCAL_A_OK"), "unmatched a.txt must still attach: {txt}");
+        assert!(txt.contains(r#"<directory path="adir">"#) && txt.contains("item.txt"), "dir must still attach: {txt}");
+
         h.shutdown().await;
     })
     .await;
