@@ -71,6 +71,7 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 | `input` | `input` → `text` | `mare.ui.input` の入力ダイアログ (行編集キーは `text` にフォールバック)。 |
 | `transcript` | `transcript` → `global` | トランスクリプトのオーバーレイ (`Ctrl+T`) と、サブエージェントのビューのようにプラグインが開くビュー。 |
 | `transcript.search` | `transcript.search` → `transcript` → `global` | トランスクリプトで `/` 検索を入力中に有効 (印字可能文字は `transcript` や `global` より先に検索語へ追加されます)。 |
+| `blocks` | `blocks` → `global` | フルスクリーンのトランスクリプト内のブロックにキーボードフォーカスがあるときに有効 (`F4`)。それ以外のキーはフォーカスを離れてエディターに渡ります。 |
 | `select` | `select` | 選択ダイアログ (`mare.ui.select`)。キーシーケンスを利用できます。検索入力中はプラグイン追加 `keys` の後に `select.search` → `text` → `select` を解決します。 |
 | `select.vim` | `select.vim` → `select` | `vim = true` で開いた選択ダイアログで検索入力中でないときに有効。 |
 | `select.search` | `select.search` → `text` → `select` | 選択ダイアログで `/` 検索を入力中に有効 (プラグイン追加 `keys` の後、単一行 `text` アクションが `select` より先に処理されます)。 |
@@ -129,6 +130,7 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 | `transcript` | トランスクリプトのオーバーレイを開きます。 |
 | `transcript.prev_prompt` | 前のプロンプトへジャンプします（フルスクリーンのみ）。 |
 | `transcript.next_prompt` | 次のプロンプトへジャンプします（フルスクリーンのみ）。 |
+| `transcript.focus_blocks` | 展開できるトランスクリプトのブロックにキーボードフォーカスを移します（フルスクリーンのみ）。 |
 | `toggle-expand` | ツール出力をコンパクト表示と展開表示で切り替えます。 |
 | `steer` | 入力を実行中のターンに送ります。 |
 | `follow-up` | 現在のターンの後に実行されるよう、入力をキューに入れます。 |
@@ -148,6 +150,8 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 `input` コンテキストのダイアログアクションは、`input.accept` (入力を確定) と `input.cancel` (`cancelled` で閉じる) です。
 
 `transcript` コンテキストのアクションは、`view.close`、`view.back`、`view.up`、`view.down`、`view.page_up`、`view.page_down`、`view.top`、`view.bottom`、`view.search`、`view.copy`、`view.next_match`、`view.prev_match`、`view.prev_prompt`、`view.next_prompt` です。
+
+`blocks` コンテキスト（フルスクリーンのみ、`transcript` は継承しません）のアクションは、`blocks.prev`（`<Up>`、`<S-Tab>`）、`blocks.next`（`<Down>`、`<Tab>`）、`blocks.toggle`（`<CR>`、`<Space>`）、`blocks.leave`（`<Esc>`、`<F4>`）です。それ以外のキーはフォーカスを離れてエディターに渡ります。
 
 モーダルコンテキストのアクションと既定キー (`keymap-default` が登録):
 - `select` (`select.vim` は `k`/`j`/`g`/`<S-g>`/`l`/`h` を追加、`select.approval` は `<C-t>` に `select.transcript` を追加): `select.up` (`<Up>`)、`select.down` (`<Down>`)、`select.page_up` (`<PageUp>`)、`select.page_down` (`<PageDown>`)、`select.top` (`<Home>`)、`select.bottom` (`<End>`)、`select.accept` (`<CR>`)、`select.back` (`<Esc>`)、`select.search` (`/`)、`select.tab_next` (`<Tab>`、`<Right>`、`]`)、`select.tab_prev` (`<S-Tab>`、`<Left>`、`[`)、`select.help` (`?`)、`select.preview_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<S-Up>`/`<S-Down>`/`<S-PageUp>`/`<S-PageDown>`/`<S-Home>`/`<S-End>`)、`select.body_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<C-Up>`/`<C-Down>`/`<C-PageUp>`/`<C-PageDown>`/`<C-Home>`/`<C-End>`)。
@@ -263,6 +267,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor` | `↓` | `tasks.focus_down` | `!completion_open` | enter below-editor task dock from bottom edge of editor |
 | `editor` | `Enter` | `editor.submit` |  | send the input |
 | `editor` | `Esc` | `interrupt` |  | interrupt the agent · twice when idle: rewind picker (/undo) |
+| `editor` | `F4` | `transcript.focus_blocks` |  | focus transcript blocks |
 | `editor` | `←` | `agents` | `editor_empty` | sub-agents and other sessions (/agents) |
 | `editor` | `PageDown` | `transcript.page_down` |  | scroll transcript down a page |
 | `editor` | `PageUp` | `transcript.page_up` |  | scroll transcript up a page |
@@ -451,6 +456,14 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `info` | `PageUp` | `info.page_up` |  | scroll page up |
 | `info` | `Space` | `info.page_down` |  | scroll page down |
 | `info` | `↑` | `info.up` |  | scroll up |
+| `blocks` | `↓` | `blocks.next` |  | focus the next expandable block |
+| `blocks` | `Enter` | `blocks.toggle` |  | open or close the focused block |
+| `blocks` | `Esc` | `blocks.leave` |  | leave block focus |
+| `blocks` | `F4` | `blocks.leave` |  | leave block focus |
+| `blocks` | `Shift+Tab` | `blocks.prev` |  | focus the previous expandable block |
+| `blocks` | `Space` | `blocks.toggle` |  | open or close the focused block |
+| `blocks` | `Tab` | `blocks.next` |  | focus the next expandable block |
+| `blocks` | `↑` | `blocks.prev` |  | focus the previous expandable block |
 | `editor.completion` | `PageDown` | `completion.page_down` |  | page down |
 | `editor.completion` | `PageUp` | `completion.page_up` |  | page up |
 | `editor.side` | `Ctrl+D` | `conversations.back` | `editor_empty`, `!completion_open` | close the side conversation and return |

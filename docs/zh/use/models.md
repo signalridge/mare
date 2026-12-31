@@ -60,6 +60,7 @@ mare logout openai                      # 清理本地凭据（仅对 openai-cod
 
 - `login = { methods = { "oauth", "device", "api_key" }, run = function(io) ... end }`：声明支持的登录方式，mare 会在调用 `run(io)`（`io` 提供 `say`、`ask`、`choose`、`method` 以及可选的 `key`）之前校验 `--oauth` / `--device-auth` / `--with-api-key`。调用方未指定 `method` 时（例如 `/login <provider>`），`run(io)` 收到的 `io.method` 为 `nil`；只有显式传入 `method = "auto"` 时才会预先解析出具体登录方式。
 - `auth_keys = { ... }`：列出该 provider 在 `auth.json` 中拥有的全部凭据键名（默认 `{ provider }`）。例如 `openai` 声明 `auth_keys = { "openai-codex", "openai" }`，`mare logout openai` 会将这两条本地凭据从 `auth.json` 中一并删除；其中远端令牌吊销仅对 `openai-codex` OAuth 令牌尽力尝试，独立粘贴保存的 OpenAI API Key 仅从本地移除，不会在 OpenAI 服务端自动吊销。
+- `oauth = { device_url, token_url, client_id, scope?, params?, revoke_url?, label? }`（数据层 provider）：在 `--with-api-key` 之外启用 RFC 8628 设备码登录（`--device-auth`）。令牌保存在 `auth.json`（权限 `0600`）的 `<provider>-oauth` 键下，URL 仅允许 `https://`（或回环 `http://`），自动刷新（保留未轮换的 refresh token），遇到 401 时强制刷新并重试一次，在配置 `revoke_url` 时于退出登录时尽力吊销，失败时不会静默回退到 API Key，并将 OAuth 响应标记为 `subscription = true`。叠加配置中设置 `oauth = false` 可关闭。
 
 Lua 插件可以通过 `ctx.llm:auth_keys(prefix?)`（返回 `auth.json` 中按字典序排列的凭据键名数组，支持按字面前缀过滤）或 `ctx.llm:list_auth_keys(prefix?)`（返回 `{ data = string[] }`）列出已保存的凭据键名。RPC 侧的 `llm.list_auth_keys`（`{ prefix? } -> { data: string[] }`）、`llm.login` 和 `llm.logout` 属于 primary 方法（仅限 owner 连接调用，不对 peer 开放；`llm.list_auth_keys` 仅返回键名，不返回任何密钥值，也不会执行密钥命令），而 `llm.list_providers` 可按需授权给 peer 客户端。
 
@@ -213,7 +214,7 @@ mare.setup {
 }
 ```
 
-常用字段有 `name`、`context_window`、`max_output`、`reasoning`、`efforts`、`input`（列表，例如 `{ "text", "image" }`）和 `cost`（`input`、`output`、`cache_read`、`cache_write`、`cache_write_1h`，每百万 token；另有 `tiers`：由 `{ size = ..., input = ..., ... }` 组成的列表，给出提示词（含缓存 token）超过 `size` 的请求的价格）。`input` 决定是否向模型发送图片；没有 `input` 的模型按接受图片处理。其他方面未知的模型，在你设置之前，上下文窗口为 1,000,000 个 token，最大输出为 16,384。上下文窗口很重要：[自动压缩](sessions.md)由它触发。超过上下文窗口一半的 `max_output`，无论是内置的、provider 列表给出的还是随 provider 一起声明的，都会被降到一半，其余留给对话；你在 `models` 中设置的值保持不变。
+常用字段有 `name`、`context_window`、`max_output`、`reasoning`、`efforts`、`input`（列表，例如 `{ "text", "image", "audio", "video" }`）和 `cost`（`input`、`output`、`cache_read`、`cache_write`、`cache_write_1h`，每百万 token；另有 `tiers`：由 `{ size = ..., input = ..., ... }` 组成的列表，给出提示词（含缓存 token）超过 `size` 的请求的价格）。`input` 决定是否向模型发送图片、音频和视频：没有 `input` 的模型按接受图片处理，而音频和视频必须在 `input` 和当前 wire 的 `media` 字段中同时显式声明。其他方面未知的模型，在你设置之前，上下文窗口为 1,000,000 个 token，最大输出为 16,384。上下文窗口很重要：[自动压缩](sessions.md)由它触发。超过上下文窗口一半的 `max_output`，无论是内置的、provider 列表给出的还是随 provider 一起声明的，都会被降到一半，其余留给对话；你在 `models` 中设置的值保持不变。
 
 如果 provider 的模型列表给出了某个模型的 `max_context_window`（ChatGPT 的列表会给），你设置的超过它的 `context_window` 会被降到它。这适用于所有列出的模型，包括 mare 没有内置条目的模型（例如在你所用的 mare 版本之后发布的模型）：它在 `models` 中的条目只覆盖其中设置的字段，其余字段保留列表中的值。如果这样的模型从列表中消失，或你退出登录，它会回到上文所述未知模型的默认值。
 
@@ -259,12 +260,30 @@ mare.provider("claude-proxy", {
 })
 ```
 
+示例——支持 RFC 8628 设备码 OAuth 的网关：
+
+```lua
+mare.provider("gateway", {
+  wire_api = "chat",
+  base_url = "https://gateway.example.com/v1",
+  oauth = {
+    device_url = "https://auth.example.com/oauth/device",
+    token_url = "https://auth.example.com/oauth/token",
+    revoke_url = "https://auth.example.com/oauth/revoke",
+    client_id = "mare-gateway",
+    scope = "openid offline_access",
+    label = "Gateway subscription",
+  },
+})
+```
+
 ```sh
 mare -m lab/qwen3
 mare -m claude-proxy/claude-sonnet-5-6
+mare login gateway --device-auth
 ```
 
-四种协议通用的字段：`no_key = true` 用于无需认证的服务器，`plan = true` 用于订阅制编码计划（将响应标记为 `subscription = true`，使 `/usage`、无界面费用和 `usage/changed` 显示 `subscription, not billed`），`list_models = false` 禁用自动拉取模型列表（`GET /models` 或 `GET /v1/models`），以及 `api_key`、`api_key_env`、`default_model`、`default_context`、`default_max_output`、`default_reasoning`、`key_prefixes`、`models_dev`（models.dev 的厂商 ID，或设为 `false` 禁用富化）、`headers`、`query_params`、`retries`、`stream_idle_timeout_ms`、`connect_timeout_ms`、`drop_fields`、`transport` 和 `proxy`。针对 `anthropic`（`anthropic-messages`）端点，还支持 provider 级的 `auth`（`"x-api-key"` 或 `"bearer"`）、`replay_unsigned_reasoning`、`fine_grained_tool_streaming`、`reasoning_budgets`、`reasoning_display`、`supports_long_cache_retention` 以及需显式开启的 `tool_update = "addition_only"`（自定义端点默认关闭）。针对使用 WebSocket（`transport = "websocket"`）的 `responses`（`openai-responses`）端点，`incremental = true` 使只在上一次基础上追加内容的请求只发送新增的项并带上 `previous_response_id`（默认关闭：需要服务端支持；HTTP 始终发送完整输入）；在 `providers.openai` 上它优先于 `provider-openai` 的选项 `incremental`，该选项只对 `api.openai.com` 和 `chatgpt.com` 默认开启。针对 `chat`（`openai-chat`）端点，还可用 `dialect`（`"deepseek"`、`"openrouter"`、`"kimi"`、`"cerebras"`、`"zai"`、`"together"`、`"qwen"` 等）、`effort_param`（`"reasoning_effort"` 或 `"openrouter"`）、`reasoning_format`、`max_tokens_key`（`"max_tokens"` 或 `"max_completion_tokens"`，默认 `"max_tokens"`）、`cache_control_format`、`needs_reasoning_placeholder` 以及模型级 `structured_output`（设为 `false` 时将 `output_schema` 请求从 `json_schema` 降级为 `{ type = "json_object" }` 并记录降级日志）按声明选择协议特性而不再依赖 provider 名称；更窄的显式字段优先于 `dialect`，其次才按主机名或模型 ID 探测。
+四种协议通用的字段：`no_key = true` 用于无需认证的服务器，`plan = true` 用于订阅制编码计划（将响应标记为 `subscription = true`，使 `/usage`、无界面费用和 `usage/changed` 显示 `subscription, not billed`），`oauth` 用于 RFC 8628 设备码登录（叠加配置中设为 `false` 可关闭），`list_models = false` 禁用自动拉取模型列表（`GET /models` 或 `GET /v1/models`），以及 `api_key`、`api_key_env`、`default_model`、`default_context`、`default_max_output`、`default_reasoning`、`key_prefixes`、`models_dev`（models.dev 的厂商 ID，或设为 `false` 禁用富化）、`headers`、`query_params`、`retries`、`stream_idle_timeout_ms`、`connect_timeout_ms`、`drop_fields`、`transport` 和 `proxy`。针对 `anthropic`（`anthropic-messages`）端点，还支持 provider 级的 `auth`（`"x-api-key"` 或 `"bearer"`）、`replay_unsigned_reasoning`、`fine_grained_tool_streaming`、`reasoning_budgets`、`reasoning_display`、`supports_long_cache_retention` 以及需显式开启的 `tool_update = "addition_only"`（自定义端点默认关闭）。针对使用 WebSocket（`transport = "websocket"`）的 `responses`（`openai-responses`）端点，`incremental = true` 使只在上一次基础上追加内容的请求只发送新增的项并带上 `previous_response_id`（默认关闭：需要服务端支持；HTTP 始终发送完整输入）；在 `providers.openai` 上它优先于 `provider-openai` 的选项 `incremental`，该选项只对 `api.openai.com` 和 `chatgpt.com` 默认开启。针对 `chat`（`openai-chat`）端点，还可用 `dialect`（`"deepseek"`、`"openrouter"`、`"kimi"`、`"cerebras"`、`"zai"`、`"together"`、`"qwen"` 等）、`effort_param`（`"reasoning_effort"` 或 `"openrouter"`）、`reasoning_format`、`max_tokens_key`（`"max_tokens"` 或 `"max_completion_tokens"`，默认 `"max_tokens"`）、`cache_control_format`、`needs_reasoning_placeholder` 以及模型级 `structured_output`（设为 `false` 时将 `output_schema` 请求从 `json_schema` 降级为 `{ type = "json_object" }` 并记录降级日志）按声明选择协议特性而不再依赖 provider 名称；更窄的显式字段优先于 `dialect`，其次才按主机名或模型 ID 探测。
 
 无论是新建 provider 还是叠加内置 provider，`mare.provider` 中 `headers` 和 `query_params` 的每个值都可以像 `api_key` 一样指定环境变量或命令，并在每次请求（包括拉取模型列表）时解析。只由大写字母、数字和 `_` 组成且以字母开头的字符串（例如 `"MY_TENANT"`）会被当作环境变量名读取；该变量未设置或为空时，这个请求头或参数不会发送。`{ env = "NAME" }` 显式读取一个变量，变量未设置时不发送。`{ cmd = { ... }, refresh_interval_ms = n }` 发送命令去掉首尾空白后的输出，命令失败或没有输出时不发送。其他字符串按原样发送。
 

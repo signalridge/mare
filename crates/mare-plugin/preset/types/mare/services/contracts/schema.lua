@@ -171,6 +171,7 @@ local model = object({
 	reasoning = boolean,
 	tool_update = { type = "string", enum = { "addition_only" } },
 	images = boolean,
+	input = { type = "array", items = string },
 	edit_tool = { type = "string", enum = { "apply_patch", "replace" } },
 	cost = cost,
 	route = string,

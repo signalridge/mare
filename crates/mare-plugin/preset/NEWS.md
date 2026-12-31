@@ -8,7 +8,7 @@ version, `## <version>`.
 - Messages sent while `/compact` or another compaction between turns is running are queued and run when it ends, instead of being refused. For RPC, ACP and peer clients `agent.prompt` now returns `queued` there; `when_busy = "reject"` still returns `busy`.
 - A session can work on another machine or in a container: declare it under `plugins.environments.list` (SSH, Docker or a command) and start with `mare --env <id>`, or choose it with `/env` before the first message. mare must be installed there. The agent reads and lists files there and runs commands with `bash`; `!cmd` runs there too. Commands run in the foreground and without a sandbox, so mare asks before each one unless a rule for that environment (`env = "<id>"`) or the `full-access` preset allows it. Tools that only work on this machine are not offered in such a session.
 - Fast on the ChatGPT plan: `/fast` switches a model that offers it between Fast and the standard speed, remembered per model, shown in the status line and followed by subagents. ChatGPT models whose list defaults to Fast now use it, which draws on the plan's usage faster; `/fast off` goes back to the standard speed and is remembered.
-- Fullscreen: click the first row of a tool call or thinking block to open or close just that block; `Ctrl+O` still switches all of them and clears those choices.
+- Fullscreen: click the first row of a tool call or thinking block to open or close just that block; `Ctrl+O` still switches all of them and clears those choices. From the keyboard, `F4` puts the focus on these blocks: `Up` and `Down` move, `Enter` opens or closes, `Esc` leaves.
 - ACP: editors can switch the permission preset from their mode picker during a session. In an untrusted folder only presets up to `untrusted_preset` are offered.
 - The session cost now includes what subagents, `/review` and other child runs spent: in `/usage`, `/status`, the status line, ACP and `mare -p`. `/usage` and `/status` show that part in a `subagents` row, and resuming or forking a session keeps it.
 - In read-only mode, mare can again answer when a background subagent finishes: the turn that it starts no longer runs in the sandbox of the old tool call.
@@ -27,14 +27,18 @@ version, `## <version>`.
 - On Windows and macOS, mare starts in the language of the system when none of `LC_ALL`, `LC_MESSAGES` and `LANG` is set.
 - `\(…\)` and `\[…\]` are drawn as math, like `$…$` and `$$…$$`, and a `$$` inside a sentence stays as written.
 - ACP: when a login would fix a prompt or the opening of a session, editors get the authentication-required error (`-32000`) instead of an internal error.
+- A status line command that fails shows why: it could not start, ran into its timeout, or ended with an exit code. The last good output stays when a later run fails.
 - `/report` writes a file for a bug report with the version, the terminal, the settings and the end of the log. Secrets are removed, and the conversation is left out; `/report session` adds the last messages.
 - Fullscreen: `Ctrl+Up` and `Ctrl+Down` jump to the previous and the next prompt, and the scrollbar can be dragged.
 - With an OpenAI API key, Flex (half price, slower) is offered as a speed for the models that support it, never by default. Estimated costs follow the tier a request was served with.
 - When `reduce_motion` is not set, mare draws no moving spinners if the system reports a screen reader or asks for reduced motion.
 - A `COMPACT.md` in the config directory, or `plugins.compact.summary_prompt`, replaces the format of the compaction summary. RPC clients and plugins can queue a compaction with `when_busy = "queue"`.
 - ACP: editors that support it can open a terminal to log in (`mare acp --login`).
+- The agent can watch and listen: `read` gives audio and video files up to 8 MiB to models that accept them (Gemini). Other models get a short placeholder, and a file that the provider refuses is named and left out of later requests.
+- A provider declared with `mare.provider` can sign in with a device code: give it an `oauth` table with the addresses and the client id, then run `mare login <provider>`. mare refreshes the token and `mare logout` revokes it.
 - Plugins can generate and edit images with `ctx.llm:generate_image`. The OpenAI provider supports it with an API key and with a ChatGPT login.
 - For integrators: `sdk/typescript` holds a TypeScript client with types generated from `mare rpc schema`. It can stream, steer and cancel turns, manage sessions, answer approvals, add tools and hooks that run in your program, and connect to a running `mare --web`; it is not on npm yet.
+- The agent can reload plugins after you confirm it, and then sees the result or the error. When a new version of a plugin fails to load, the previous one keeps running with its own settings, and `/reload <name>` says so.
 
 ## 1.3.0
 

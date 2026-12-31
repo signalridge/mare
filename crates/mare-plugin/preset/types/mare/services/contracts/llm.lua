@@ -885,6 +885,17 @@ return {
 				order = { "model" },
 				result = boolean,
 			},
+			accepts = {
+				doc = 'Whether `model` (default: current) and its active wire accept `kind` (`"image"`, `"audio"`, or `"video"`). Returns `true` or `false, reason`.',
+				lua_unchecked = true,
+				params = object({
+					kind = { type = "string", enum = { "image", "audio", "video" } },
+				}, { "kind" }),
+				lua = { ref = "string|table|nil" },
+				order = { "kind", "ref" },
+				result = boolean,
+				lua_result = "boolean, string?",
+			},
 			image_providers = {
 				doc = "Return names of ready providers that declare `images`.",
 				params = object({}),

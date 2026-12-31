@@ -120,81 +120,9 @@ local RETRY_KINDS = {
 	stream_closed = true,
 }
 
-local MODEL_TEXT_ONLY_PHRASES = {
-	"not a vision model",
-	"text-only model",
-	"text only model",
-	"only supports text",
-}
-
-local IMAGE_UNSUPPORTED_PHRASES = {
-	"does not support image",
-	"doesn't support image",
-	"don't support image",
-	"not support image",
-	"does not support vision",
-	"doesn't support vision",
-	"not support vision",
-	"does not accept image",
-	"images are not supported",
-	"image is not supported",
-	"image inputs are not supported",
-	"image input is not supported",
-	"image not supported",
-	"vision is not supported",
-	"vision not supported",
-	"image_url is not supported",
-	"input_image is not supported",
-	"unsupported image input",
-}
-
-local function is_non_input_image_error(m)
-	return m:find("image%s+generation") ~= nil
-		or m:find("image%s+output") ~= nil
-		or m:find("image%s+editing") ~= nil
-		or m:find("image%s+creation") ~= nil
-		or m:find("image%s+synthesis") ~= nil
-		or m:find("generating%s+images?") ~= nil
-		or m:find("generate%s+images?") ~= nil
-		or m:find("image/[%w%+%.%-]+") ~= nil
-end
-
-local function is_image_unsupported(msg, code)
-	local m = string.lower(tostring(msg or ""))
-	local c = string.lower(tostring(code or ""))
-	if c == "image_not_supported" or c == "unsupported_image_input" then
-		return true
-	end
-	for _, phrase in ipairs(MODEL_TEXT_ONLY_PHRASES) do
-		if m:find(phrase, 1, true) then
-			return true
-		end
-	end
-	if is_non_input_image_error(m) then
-		return false
-	end
-	for _, phrase in ipairs(IMAGE_UNSUPPORTED_PHRASES) do
-		if m:find(phrase, 1, true) then
-			return true
-		end
-	end
-	if
-		(m:find("image_url", 1, true) or m:find("input_image", 1, true) or m:find("image input", 1, true))
-		and (m:find("not supported", 1, true) or m:find("unsupported", 1, true) or m:find("not allowed", 1, true))
-	then
-		return true
-	end
-	if
-		(
-			m:find("unsupported content type", 1, true)
-			or m:find("unsupported modality", 1, true)
-			or m:find("modality not supported", 1, true)
-		) and (m:find("image", 1, true) or m:find("vision", 1, true))
-	then
-		return true
-	end
-	return false
-end
+local media_errors = require("llm.media_errors")
+local is_image_unsupported = media_errors.is_image_unsupported
+local media_unsupported = media_errors.media_unsupported
 
 local function has_word(m, w)
 	return m:find("%f[%w]" .. w .. "%f[%W]") ~= nil
@@ -1332,6 +1260,7 @@ local function classify_raw(raw, opts, providers)
 	else
 		unsupported_img = is_image_unsupported(msg_text, code_str)
 	end
+	local unsupported_media = (not unsupported_img) and media_unsupported(msg_text, code_str) or nil
 	if
 		not mapped_kind
 		and (not matched_code or matched_code == "invalid")
@@ -1341,6 +1270,9 @@ local function classify_raw(raw, opts, providers)
 		if unsupported_img then
 			err.image_unsupported = true
 		end
+	elseif not mapped_kind and (not matched_code or matched_code == "invalid") and unsupported_media then
+		err.media_unsupported = unsupported_media
+		err.kind = "invalid"
 	else
 		local status = err.status
 		if not opts.no_reply_left and (status == 400 or status == 422 or status == nil) and err.reply_left == nil then
@@ -1465,6 +1397,7 @@ local function classify_raw(raw, opts, providers)
 		request_id = err.request_id,
 		source = err.source,
 		image_unsupported = err.image_unsupported or nil,
+		media_unsupported = err.media_unsupported or nil,
 		body_truncated = err.body_truncated or nil,
 		json_truncated = err.json_truncated or nil,
 	}
@@ -1481,6 +1414,7 @@ return {
 	classify_raw = classify_raw,
 	status_kind = status_kind,
 	is_image_unsupported = is_image_unsupported,
+	media_unsupported = media_unsupported,
 	is_overflow = is_overflow,
 	mare_code = mare_code,
 	canonical_kind = canonical_kind,

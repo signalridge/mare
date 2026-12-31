@@ -351,6 +351,77 @@ fn non_ascii_mime_does_not_panic_and_single_line_cap_marks_truncated() {
     assert!(!short.truncated);
 }
 
+#[test]
+fn estimate_bytes_prices_audio_and_video_from_size_without_double_counting_data() {
+    use super::{IMAGE_ESTIMATE_BYTES, TokenEstimateHints, estimate_bytes, estimate_bytes_with_hints};
+
+    // 1. Spill-backed video block (no inline data) is counted from `size`.
+    let video_size: usize = 3_000_000; // b64 = 4_000_000 -> b64/500*4 = 32_000 bytes
+    let spill_video = serde_json::json!({
+        "type": "video",
+        "mime": "video/mp4",
+        "spill_id": "spill:v1:abc",
+        "sha256": "0".repeat(64),
+        "size": video_size,
+    });
+    let est_spill = estimate_bytes(&spill_video);
+    assert!(
+        (32_000..=32_300).contains(&est_spill),
+        "spill-backed video must be estimated from size (~32000B), got {est_spill}"
+    );
+
+    // 2. Both `size` and a multi-megabyte `data` present: `data` is subtracted and NOT double-counted.
+    let hydrated_video = serde_json::json!({
+        "type": "video",
+        "mime": "video/mp4",
+        "spill_id": "spill:v1:abc",
+        "sha256": "0".repeat(64),
+        "size": video_size,
+        "data": "A".repeat(4_000_000),
+    });
+    let est_hydrated = estimate_bytes(&hydrated_video);
+    assert!(
+        est_hydrated.abs_diff(est_spill) <= 32,
+        "hydrated video with size+data must match spill-only estimate: spill={est_spill}, hydrated={est_hydrated}"
+    );
+
+    // 3. Small video respects the IMAGE_ESTIMATE_BYTES floor.
+    let tiny_video = serde_json::json!({ "type": "video", "mime": "video/mp4", "size": 100 });
+    assert!(estimate_bytes(&tiny_video) >= IMAGE_ESTIMATE_BYTES);
+
+    // 4. Audio block is estimated from b64/650*4.
+    let audio_size: usize = 975_000; // b64 = 1_300_000 -> b64/650*4 = 8_000 bytes
+    let spill_audio = serde_json::json!({ "type": "audio", "mime": "audio/wav", "size": audio_size });
+    let est_audio = estimate_bytes(&spill_audio);
+    assert!((8_000..=8_100).contains(&est_audio), "audio must be estimated from size (~8000B), got {est_audio}");
+
+    // 5. Gemini-shaped inlineData video (with wire mimeType hint) and data:audio/ URL.
+    let mut hints = TokenEstimateHints::default();
+    hints.image_mime_keys.insert("mimeType".into());
+    let gemini_video = serde_json::json!({
+        "inlineData": { "mimeType": "video/mp4", "data": "B".repeat(1_000_000) }
+    });
+    let est_gemini = estimate_bytes_with_hints(&gemini_video, &hints);
+    assert!(
+        (8_000..=8_200).contains(&est_gemini),
+        "Gemini inlineData video must be estimated from b64 length (~8000B), got {est_gemini}"
+    );
+
+    let data_audio = serde_json::json!({
+        "type": "input_audio",
+        "audio_url": format!("data:audio/wav;base64,{}", "C".repeat(1_300_000)),
+    });
+    let est_url = estimate_bytes(&data_audio);
+    assert!((8_000..=8_200).contains(&est_url), "data:audio/ URL must be estimated from b64 (~8000B), got {est_url}");
+
+    // 6. Without the wire hint, Gemini mimeType is not hardcoded in core.
+    assert!(estimate_bytes(&gemini_video) > 900_000);
+
+    // 7. Non-ASCII mime values never panic.
+    let bad_mime = serde_json::json!({ "mime": "视频/mp4", "data": "x" });
+    assert!(estimate_bytes(&bad_mime) > 0);
+}
+
 /// `background` sees through one `bash -c '…'` level (the persistent shell would keep that
 /// shell's `&` child too) and stays off for PowerShell and plain `&&` lists.
 #[test]

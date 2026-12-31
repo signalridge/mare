@@ -62,10 +62,14 @@ pub(in crate::app) struct FullscreenState {
     pub(in crate::app) last_viewport_h: usize,
     pub(in crate::app) last_total_rows: usize,
     pub(in crate::app) last_width: usize,
-    last_ranges: Vec<(usize, usize, usize)>,
+    pub(super) last_ranges: Vec<(usize, usize, usize)>,
     /// The activated block `(id, screen row of its first row)` that the next disclosure change
     /// of it keeps in place.
     hold: Option<(u64, usize)>,
+    /// Currently focused expandable block id (`blocks` context), fullscreen only.
+    pub(super) focused_block: Option<u64>,
+    /// Reveal [`Self::focused_block`]'s header row on the next frame once ranges are known.
+    pub(super) pending_reveal: bool,
     /// the transcript rows of the last frame (cached prefix, live suffix) a drag selects over
     pub(in crate::app) last_rows: Option<TranscriptRows>,
     cache: Option<FullscreenBlockCache>,
@@ -93,6 +97,8 @@ impl FullscreenState {
             last_width: 0,
             last_ranges: Vec::new(),
             hold: None,
+            focused_block: None,
+            pending_reveal: false,
             last_rows: None,
             cache: None,
             external_lines: Vec::new(),
@@ -128,6 +134,8 @@ impl FullscreenState {
         self.last_total_rows = 0;
         self.last_ranges.clear();
         self.hold = None;
+        self.focused_block = None;
+        self.pending_reveal = false;
         self.last_rows = None;
         self.cache = None;
         self.external_lines.clear();
@@ -714,6 +722,7 @@ impl App {
             }
             push_ext(&mut suffix, self.blocks.len(), true);
             let total = prefix.len() + suffix.len();
+            fs.prepare_focused_block(&self.blocks, &all_ranges, total, viewport_h);
             let top = fs.resolve_top(&all_ranges, total, viewport_h, content_w);
             fs.last_top = top;
             fs.last_viewport_h = viewport_h;
@@ -751,12 +760,14 @@ impl App {
         cursor = cursor.map(|(r, c)| (r + viewport_h, c));
 
         // Capture a clean pre-overlay screen copy for drag-selection copying so floating chrome
-        // (jump pill, scrollbar, notice toasts, which-key) is never copied into clipboard text.
+        // (focus marker, jump pill, scrollbar, notice toasts, which-key) is never copied.
         let mut clean_screen = screen.clone();
         clean_screen.truncate(screen_h);
         while clean_screen.len() < screen_h {
             clean_screen.push(Line::empty());
         }
+
+        self.paint_focused_block(&mut screen, &mut cursor, theme, content_w, top, viewport_h);
 
         // Jump-to-bottom pill on the bottom row of the transcript viewport when scrolled up.
         let mut pill_rect = None;

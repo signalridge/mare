@@ -188,6 +188,7 @@ impl App {
                 ed_chain = self.current_editor_chain();
                 ed_chain.iter().map(String::as_str).collect()
             }
+            KeyFocus::Blocks => vec!["blocks", "global"],
             KeyFocus::Transcript => self.transcript_chain(),
             KeyFocus::Select => match &self.modal {
                 Some(Modal::Select { searching, vim, approval, .. }) => {
@@ -220,6 +221,7 @@ impl App {
         let pretty_prefix = p.split_whitespace().map(mare_shared::bindings::key_label).collect::<Vec<_>>().join(" ");
         let cancel_action = match focus {
             KeyFocus::Editor => "interrupt",
+            KeyFocus::Blocks => "blocks.leave",
             KeyFocus::Transcript => "view.back",
             KeyFocus::Select => "select.back",
         };

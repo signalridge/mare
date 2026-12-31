@@ -53,6 +53,9 @@ return function(D)
 						local p = D.providers and req.model and D.providers[req.model.provider] or nil
 						local route = (p and p.routes and req.routes and req.routes.gateway) or nil
 						local wire_name = (req.routes and req.routes.wire) or spec.name
+						local wire_media = (req.routes and req.routes.describe and req.routes.describe.media)
+							or (D.routes and D.routes.wire_media_of and D.routes.wire_media_of(req.model))
+							or spec.media
 						copy.messages = D.history.transform_messages(
 							req.messages,
 							req.model,
@@ -60,7 +63,15 @@ return function(D)
 							p and p.tool_id_policy or nil,
 							route,
 							p and p.route or nil,
-							wire_name
+							wire_name,
+							req.no_images == true,
+							{
+								wire_media = wire_media,
+								purpose = req.purpose or "other",
+								media_omit = req.media_omit,
+								session_id = req.session_id,
+								spill = D.follow and D.follow.spill and D.follow.spill() or nil,
+							}
 						)
 					end
 					encode_req = copy
@@ -194,14 +205,38 @@ return function(D)
 			return response
 		end
 
+		local function append_login_hint(msg, provider_name)
+			if not (D.how_to_login and provider_name) then
+				return msg
+			end
+			local text = tostring(msg or "")
+			if text:find("/login ", 1, true) or text:find("mare login ", 1, true) then
+				return text
+			end
+			return text .. " — " .. D.how_to_login(provider_name)
+		end
+
 		local response = dispatch()
-		if not response.ok and response.status == 401 and type(endpoint.on_unauthorized) == "function" then
-			local should_retry = endpoint.on_unauthorized({
+		local retried_auth = false
+		local on_unauth = endpoint.on_unauthorized
+		if type(on_unauth) ~= "function" and D.providers and endpoint.provider then
+			local p = D.providers[endpoint.provider]
+			on_unauth = p and p.on_unauthorized
+		end
+		if not response.ok and response.status == 401 and type(on_unauth) == "function" then
+			local ok_u, should_retry = pcall(on_unauth, {
 				status = response.status,
 				headers = response.headers,
 				endpoint = endpoint,
 				wire = wire,
 			})
+			if not ok_u then
+				pcall(D.with_response, response, function() end)
+				if type(should_retry) == "table" and should_retry.kind == "auth" then
+					should_retry.message = append_login_hint(should_retry.message, endpoint.provider)
+				end
+				error(should_retry, 0)
+			end
 			if should_retry then
 				local active_meta = D._send_meta and (D._send_meta[req] or D._send_meta[sink]) or nil
 				if
@@ -218,11 +253,15 @@ return function(D)
 				end
 				pcall(D.with_response, response, function() end)
 				encode_and_prepare()
+				retried_auth = true
 				response = dispatch()
 			end
 		end
 		if not response.ok then
 			local err = llm.http_error(nil, nil, label, response, err_opts)
+			if retried_auth and response.status == 401 then
+				err.message = append_login_hint(err.message, endpoint.provider)
+			end
 			if spec.retry and spec.retry(wire, err) then
 				local active_meta = D._send_meta and (D._send_meta[req] or D._send_meta[sink]) or nil
 				if

@@ -12,6 +12,14 @@ end
 function M.create(ctx, cfg, S)
 	local refreshing = false
 	local rerun = false
+	local cancel = mare.task and mare.task.token and mare.task.token() or nil
+	if ctx.effect and cancel then
+		ctx:effect(function()
+			return function()
+				cancel:cancel()
+			end
+		end, "statusline git")
+	end
 	local git_env_exclude = {
 		"GIT_DIR",
 		"GIT_WORK_TREE",
@@ -21,6 +29,9 @@ function M.create(ctx, cfg, S)
 		"GIT_ALTERNATE_OBJECT_DIRECTORIES",
 		"GIT_PREFIX",
 	}
+	local function is_cancelled()
+		return cancel ~= nil and cancel:is_cancelled()
+	end
 	local function run_git_status(timeout_ms)
 		return pcall(mare.proc.run, {
 			cmd = "git",
@@ -29,11 +40,12 @@ function M.create(ctx, cfg, S)
 			env_exclude = git_env_exclude,
 			sandbox = "current",
 			timeout_ms = timeout_ms,
+			cancel = cancel,
 			max_output = 1024 * 1024,
 		})
 	end
 	return function()
-		if not ui.connected() then
+		if not ui.connected() or is_cancelled() then
 			return
 		end
 		if refreshing then
@@ -49,6 +61,9 @@ function M.create(ctx, cfg, S)
 			local pr_checked_branch = nil
 			repeat
 				rerun = false
+				if is_cancelled() then
+					return
+				end
 				local ok_b, b = pcall(M.branch)
 				if ok_b then
 					if b ~= S.branch then
@@ -64,9 +79,17 @@ function M.create(ctx, cfg, S)
 						local dirty = false
 						if cfg.changed_files then
 							local ok, r = run_git_status(cfg.git_timeout_ms)
+							if is_cancelled() then
+								return
+							end
 							if (not ok or not r or r.timed_out) and ui.connected() then
-								mare.task.sleep(50)
+								if not mare.task.sleep(50, cancel) or is_cancelled() then
+									return
+								end
 								ok, r = run_git_status(math.max(cfg.git_timeout_ms or 0, 10000))
+								if is_cancelled() then
+									return
+								end
 							end
 							if ok and r and r.code == 0 and not r.timed_out then
 								local n = 0
@@ -82,6 +105,7 @@ function M.create(ctx, cfg, S)
 						-- skipping duplicate gh calls within the same trailing-rerun burst on the same branch.
 						if
 							cfg.pr
+							and not is_cancelled()
 							and (S.pr_branch ~= S.branch or S.pr == nil)
 							and pr_checked_branch ~= S.branch
 							and mare.proc.which
@@ -95,8 +119,12 @@ function M.create(ctx, cfg, S)
 								cwd = mare.cwd,
 								sandbox = "current",
 								timeout_ms = cfg.pr_timeout_ms,
+								cancel = cancel,
 								max_output = 64 * 1024,
 							})
+							if is_cancelled() then
+								return
+							end
 							local found = nil
 							if ok and r and r.code == 0 and not r.timed_out then
 								local okj, j = pcall(mare.json.decode, r.stdout or "")
@@ -119,7 +147,7 @@ function M.create(ctx, cfg, S)
 						end
 					end
 				end
-			until not rerun or not ui.connected()
+			until not rerun or not ui.connected() or is_cancelled()
 		end)
 	end
 end

@@ -387,6 +387,7 @@ impl App {
     pub(in crate::app) fn handle_paste_at(&mut self, text: &str, at: Instant) {
         self.paste_guard.pasted(at);
         if !self.modal_visible_in_current_view() && !self.transcript.is_open() {
+            self.leave_block_focus();
             self.record_editor_activity(at);
         }
         // Genuine empty bracketed paste (`\x1b[200~\x1b[201~`): many terminals deliver this on

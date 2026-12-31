@@ -163,6 +163,7 @@ return function(D)
 			hosted_tools = spec.hosted_tools and snapshot(spec.hosted_tools) or nil,
 			provider_fields = spec.provider_fields and snapshot(spec.provider_fields) or nil,
 			model_fields = spec.model_fields and snapshot(spec.model_fields) or nil,
+			media = spec.media and snapshot(spec.media) or nil,
 		}
 		local release_hint
 		if type(spec.estimate_hints) == "table" then
@@ -205,6 +206,37 @@ return function(D)
 
 	function R.get_wire(name)
 		return wires[name]
+	end
+
+	--- Resolve the active wire's declared `media` table for `model` (single-route or multi-route).
+	function R.wire_media_of(model)
+		local p = model and providers[model.provider]
+		if not p then
+			return nil
+		end
+		if type(p.routes) == "table" then
+			local _, _, _, route_error, _, resolved = R.route_of(model)
+			if route_error then
+				return nil
+			end
+			return resolved and resolved.describe and resolved.describe.media or nil
+		end
+		local w = p.wire and wires[p.wire] or nil
+		if not w and type(p.route) == "string" then
+			local info = require("llm.validate").WIRE_APIS[p.route]
+			if info then
+				w = wires[info.wire]
+			end
+			if not w then
+				for _, cand in pairs(wires) do
+					if cand.describe and cand.describe.route == p.route then
+						w = cand
+						break
+					end
+				end
+			end
+		end
+		return w and w.describe and w.describe.media or nil
 	end
 
 	--- Collect all registered wire specs referenced by a provider declaration (`wire`, `routes`, or `route`).

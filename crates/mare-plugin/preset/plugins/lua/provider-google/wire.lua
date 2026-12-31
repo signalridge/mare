@@ -252,41 +252,10 @@ local function gemini_major_version(model_id)
 	return major and tonumber(major) or (named and 4 or nil)
 end
 
--- Gemini 3 multimodal functionResponse.parts only accepts PNG, JPEG, and WebP
--- other image mimes go in the trailing user turn.
-local FUNCTION_RESPONSE_IMAGE_MIMES = {
-	["image/png"] = true,
-	["image/jpeg"] = true,
-	["image/webp"] = true,
-}
-
-local GEMINI_IMAGE_MIMES = {
-	["image/png"] = true,
-	["image/jpeg"] = true,
-	["image/webp"] = true,
-	["image/heic"] = true,
-	["image/heif"] = true,
-}
-
-local function sanitize_gemini_image(b)
-	local raw_mime = type(b.mime) == "string" and b.mime or "image/png"
-	local mt = raw_mime:lower():match("^%s*(.-)%s*$")
-	mt = (mt:match("^([^;]+)") or mt):match("^%s*(.-)%s*$")
-	if mt == "image/jpg" then
-		mt = "image/jpeg"
-	end
-	if GEMINI_IMAGE_MIMES[mt] then
-		return { inlineData = { mimeType = mt, data = b.data } }
-	end
-	if type(b.data) == "string" then
-		local png = mare.image.to_png(b.data)
-		if png then
-			return { inlineData = { mimeType = png.mime or "image/png", data = png.data } }
-		end
-	end
-	local label = mt ~= "" and mt or "unknown"
-	return { text = "[An image of type " .. label .. " was left out: Gemini reads PNG, JPEG, WebP, HEIC and HEIF.]" }
-end
+local media = require("provider-google.media")
+local FUNCTION_RESPONSE_IMAGE_MIMES = media.FUNCTION_RESPONSE_IMAGE_MIMES
+local sanitize_gemini_image = media.sanitize_gemini_image
+local encode_media = media.encode_media
 
 local function supports_multimodal_function_response(model_id)
 	local major = gemini_major_version(model_id)
@@ -372,6 +341,8 @@ function M.convert_messages(messages, model_id, own_provider)
 					parts[#parts + 1] = { text = label }
 				elseif b.type == "image" then
 					parts[#parts + 1] = sanitize_gemini_image(b)
+				elseif b.type == "audio" or b.type == "video" then
+					parts[#parts + 1] = encode_media(b)
 				end
 			end
 			push("user", parts)
@@ -436,7 +407,7 @@ function M.convert_messages(messages, model_id, own_provider)
 			end
 			push("model", parts)
 		elseif m.role == "tool_result" then
-			local texts, nested_images, saw_image = {}, {}, false
+			local texts, nested_images, sibling_media, saw_image, saw_media = {}, {}, {}, false, false
 			local can_nest = supports_multimodal_function_response(model_id)
 			for _, b in ipairs(m.content) do
 				if b.type == "text" then
@@ -454,13 +425,23 @@ function M.convert_messages(messages, model_id, own_provider)
 					elseif part.text then
 						texts[#texts + 1] = part.text
 					end
+				elseif b.type == "audio" or b.type == "video" then
+					saw_media = true
+					local part = encode_media(b)
+					if part.inlineData then
+						sibling_media[#sibling_media + 1] = part
+					elseif part.text then
+						texts[#texts + 1] = part.text
+					end
 				end
 			end
 			local text_result = table.concat(texts, "\n")
 			local has_text = text_result:match("%S") ~= nil
-			-- an empty result still needs content the API accepts; images travel as parts
+			-- an empty result still needs content the API accepts; images/media travel as parts
 			local response_value = has_text and text_result
-				or (saw_image and "(see attached image)" or "(no tool output)")
+				or (
+					saw_image and "(see attached image)" or (saw_media and "(see attached media)" or "(no tool output)")
+				)
 			local response = m.is_error and { error = response_value } or { output = response_value }
 			local fn_resp = {
 				name = m.tool_name or names[m.tool_call_id] or "tool",
@@ -472,7 +453,11 @@ function M.convert_messages(messages, model_id, own_provider)
 			if #nested_images > 0 then
 				fn_resp.parts = mare.json.array(nested_images)
 			end
-			push("user", { { functionResponse = fn_resp } })
+			local resp_parts = { { functionResponse = fn_resp } }
+			for _, mp in ipairs(sibling_media) do
+				resp_parts[#resp_parts + 1] = mp
+			end
+			push("user", resp_parts)
 		end
 	end
 	flush_tool_images()
