@@ -10,12 +10,13 @@ fn spawn_approve_lua(id: &str, with_cancel: bool) -> String {
         APPROVAL_DECISION = nil
         {cancel_setup}
         local binding = {{ owner = "test", turn = "t1", request = "{id}", snapshot = "snap-{id}" }}
-        mare.approvals.register_snapshot(binding, {{
+        local lease = mare.approvals.register_snapshot(binding, {{
             call = {{ name = "bash", arguments = {{ command = "echo hi" }}, protected_arguments = false }},
             info = {{ unconfined = false }},
             verdict = {{ amendment_description = "allow echo hi" }},
         }})
         mare.task.spawn(function()
+            local _lease <close> = lease
             local decision = mare.ui.approve({{
                 approval_binding = binding,
                 approval_arguments = {{ command = "echo hi" }},
@@ -41,10 +42,7 @@ async fn approval_modal_delays_while_typing_and_resets_idle_deadline() {
         // User is actively typing in the editor.
         t.key(KeyCode::Char('h'), Modifiers::NONE);
         exec(&t.vt.host, &spawn_approve_lua("delay-1", false)).await;
-        for _ in 0..4 {
-            tokio::task::yield_now().await;
-            t.vt.drain_pending();
-        }
+        wait_delayed_modal(&mut t, 1).await;
         // Approval must stay queued while typing; pressing 'y' must stay in the editor.
         t.key(KeyCode::Char('y'), Modifiers::NONE);
         for _ in 0..4 {
@@ -78,10 +76,7 @@ async fn approval_modal_delays_while_typing_and_resets_idle_deadline() {
 
         // Now a deliberate 'y' answers the approval.
         t.key(KeyCode::Char('y'), Modifiers::NONE);
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-            t.vt.drain_pending();
-        }
+        wait_approval_done(&mut t).await;
         assert_eq!(eval::<Option<String>>(&t.vt.host, "return APPROVAL_DECISION").await.as_deref(), Some("allow"));
     })
     .await
@@ -95,10 +90,7 @@ async fn approval_modal_ignores_decision_keys_before_first_draw_and_excludes_dig
 
         // Idle: approval opens into self.modal, but NO frame has been rendered yet.
         exec(&t.vt.host, &spawn_approve_lua("predraw-1", false)).await;
-        for _ in 0..4 {
-            tokio::task::yield_now().await;
-            t.vt.drain_pending();
-        }
+        wait_has_modal(&mut t).await;
         assert!(t.vt.has_modal(), "idle approval should become active modal");
 
         // Decision keys arriving before the modal has been drawn must not answer it.
@@ -137,10 +129,7 @@ async fn approval_modal_ignores_decision_keys_before_first_draw_and_excludes_dig
 
         // Deliberate 'y' after draw resolves the approval.
         t.key(KeyCode::Char('y'), Modifiers::NONE);
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-            t.vt.drain_pending();
-        }
+        wait_approval_done(&mut t).await;
         assert_eq!(eval::<Option<String>>(&t.vt.host, "return APPROVAL_DECISION").await.as_deref(), Some("allow"));
     })
     .await
@@ -174,10 +163,7 @@ async fn approval_modal_ignores_unbracketed_paste_burst_keys() {
         // After the burst window expires, a deliberate 'y' still works.
         tokio::time::advance(Duration::from_millis(250)).await;
         t.key(KeyCode::Char('y'), Modifiers::NONE);
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-            t.vt.drain_pending();
-        }
+        wait_approval_done(&mut t).await;
         assert_eq!(eval::<Option<String>>(&t.vt.host, "return APPROVAL_DECISION").await.as_deref(), Some("allow"));
     })
     .await
@@ -193,17 +179,11 @@ async fn cancel_token_dismisses_delayed_approval_before_it_opens() {
 
         t.key(KeyCode::Char('h'), Modifiers::NONE);
         exec(&t.vt.host, &spawn_approve_lua("cancel-1", true)).await;
-        for _ in 0..4 {
-            tokio::task::yield_now().await;
-            t.vt.drain_pending();
-        }
+        wait_delayed_modal(&mut t, 1).await;
         assert!(!t.vt.has_modal(), "approval should be waiting in delayed queue");
 
         exec(&t.vt.host, "APPROVAL_TOK:cancel()").await;
-        for _ in 0..4 {
-            tokio::task::yield_now().await;
-            t.vt.drain_pending();
-        }
+        wait_approval_done(&mut t).await;
 
         t.vt.run_production_loop_for(Duration::from_millis(1500)).await;
         assert!(!t.vt.has_modal(), "cancelled delayed approval must never open");
@@ -226,10 +206,7 @@ async fn approval_modal_idle_delay_blocks_enter_from_approving_default_choice() 
         // User finishes typing a draft and hits Enter just as an approval arrives.
         t.vt.type_str("hi");
         exec(&t.vt.host, &spawn_approve_lua("enter-1", false)).await;
-        for _ in 0..4 {
-            tokio::task::yield_now().await;
-            t.vt.drain_pending();
-        }
+        wait_delayed_modal(&mut t, 1).await;
         assert!(!t.vt.has_modal(), "approval must wait behind active typing");
 
         // Pressing Enter submits the draft (not default approval choice 0), and an immediate
@@ -255,10 +232,7 @@ async fn approval_modal_idle_delay_blocks_enter_from_approving_default_choice() 
         assert!(t.screen().contains("Allow once (y)"), "modal should be drawn:\n{}", t.screen());
 
         t.key(KeyCode::Enter, Modifiers::NONE);
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-            t.vt.drain_pending();
-        }
+        wait_approval_done(&mut t).await;
         assert_eq!(eval::<Option<String>>(&t.vt.host, "return APPROVAL_DECISION").await.as_deref(), Some("allow"));
     })
     .await
@@ -307,10 +281,7 @@ async fn approval_modal_after_submit_keeps_idle_delay_so_next_typed_key_cannot_a
         assert!(t.screen().contains("Allow once (y)"), "modal should be drawn:\n{}", t.screen());
 
         t.key(KeyCode::Char('a'), Modifiers::NONE);
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-            t.vt.drain_pending();
-        }
+        wait_approval_done(&mut t).await;
         assert_eq!(
             eval::<Option<String>>(&t.vt.host, "return APPROVAL_DECISION").await.as_deref(),
             Some("allow_session")
@@ -353,10 +324,7 @@ async fn approval_modal_ignores_alt_and_super_modified_decision_keys() {
 
         // Plain `y` still approves normally.
         t.key(KeyCode::Char('y'), Modifiers::NONE);
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-            t.vt.drain_pending();
-        }
+        wait_approval_done(&mut t).await;
         assert_eq!(eval::<Option<String>>(&t.vt.host, "return APPROVAL_DECISION").await.as_deref(), Some("allow"));
     })
     .await
@@ -416,10 +384,7 @@ async fn stacked_approval_under_input_modal_requires_cooldown_and_redraw_after_e
         assert!(t.screen().contains("Allow once (y)"), "reopened approval must be drawn:\n{}", t.screen());
 
         t.key(KeyCode::Char('y'), Modifiers::NONE);
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-            t.vt.drain_pending();
-        }
+        wait_approval_done(&mut t).await;
         assert_eq!(eval::<Option<String>>(&t.vt.host, "return APPROVAL_DECISION").await.as_deref(), Some("allow"));
         tokio::time::resume();
     })
@@ -456,10 +421,7 @@ async fn issue_868_typing_slash_command_plus_enter_does_not_resolve_approval() {
         t.key(KeyCode::Down, Modifiers::NONE);
         t.key(KeyCode::Up, Modifiers::NONE);
         t.key(KeyCode::Enter, Modifiers::NONE);
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-            t.vt.drain_pending();
-        }
+        wait_approval_done(&mut t).await;
         assert_eq!(eval::<Option<String>>(&t.vt.host, "return APPROVAL_DECISION").await.as_deref(), Some("allow"));
         t.until("approval focus notice rendered", |s| s.contains("Approval active")).await;
     })

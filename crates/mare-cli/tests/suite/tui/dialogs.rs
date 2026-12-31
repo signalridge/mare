@@ -1186,9 +1186,11 @@ async fn suspended_approval_blocks_incoming_delayed_approvals_and_respects_cance
             RES1, RES2 = "pending", "pending"
             local b1 = { owner = "test", turn = "t1", request = "r1", snapshot = "s1" }
             local b2 = { owner = "test", turn = "t1", request = "r2", snapshot = "s2" }
-            mare.approvals.register_snapshot(b1, { call = { name = "write", arguments = { path = "1.txt" }, protected_arguments = false }, info = {} })
-            mare.approvals.register_snapshot(b2, { call = { name = "write", arguments = { path = "2.txt" }, protected_arguments = false }, info = {} })
+            APPROVAL_LEASE1 = mare.approvals.register_snapshot(b1, { call = { name = "write", arguments = { path = "1.txt" }, protected_arguments = false }, info = {} })
+            APPROVAL_LEASE2 = mare.approvals.register_snapshot(b2, { call = { name = "write", arguments = { path = "2.txt" }, protected_arguments = false }, info = {} })
             mare.task.spawn(function()
+                local _lease <close> = APPROVAL_LEASE1
+                APPROVAL_LEASE1 = nil
                 RES1 = mare.ui.approve({ approval_binding = b1, approval_arguments = { path = "1.txt" }, tool = "write", choices = { "allow", "deny" }, cancel = TOK1 }) or "nil"
             end)
             "#,
@@ -1205,13 +1207,14 @@ async fn suspended_approval_blocks_incoming_delayed_approvals_and_respects_cance
         exec(
             &t.vt.host,
             r#"mare.task.spawn(function()
+                local _lease <close> = APPROVAL_LEASE2
+                APPROVAL_LEASE2 = nil
                 RES2 = mare.ui.approve({ approval_binding = { owner = "test", turn = "t1", request = "r2", snapshot = "s2" }, approval_arguments = { path = "2.txt" }, tool = "write", choices = { "allow", "deny" }, cancel = TOK2 }) or "nil"
             end)"#,
         )
         .await;
-        for _ in 0..4 {
-            t.step().await;
-        }
+        wait_delayed_modal(&mut t, 1).await;
+        t.step().await;
         assert!(t.vt.transcript_open(), "transcript must remain open");
         assert!(!t.vt.has_modal(), "queued second approval must not jump ahead of suspended approval");
         assert_eq!(t.vt.delayed_modal_count(), 1, "second approval must wait in delayed_approvals");
@@ -1268,8 +1271,9 @@ async fn approval_help_menu_lists_ctrl_t_and_custom_select_approval_rebinding_wo
             r#"
             RES_HELP = "pending"
             local b = { owner = "test", turn = "t1", request = "help-r1", snapshot = "help-s1" }
-            mare.approvals.register_snapshot(b, { call = { name = "write", arguments = { path = "h.txt" }, protected_arguments = false }, info = {} })
+            local lease = mare.approvals.register_snapshot(b, { call = { name = "write", arguments = { path = "h.txt" }, protected_arguments = false }, info = {} })
             mare.task.spawn(function()
+                local _lease <close> = lease
                 RES_HELP = mare.ui.approve({ approval_binding = b, approval_arguments = { path = "h.txt" }, tool = "write", choices = { "allow", "deny" } }) or "nil"
             end)
             "#,
@@ -1326,8 +1330,9 @@ async fn suspended_approval_cancel_surfaces_deferred_info_overlay_on_transcript_
             OV_TOK = mare.task.token()
             OV_RES = "pending"
             local b = { owner = "test", turn = "t1", request = "ov-r1", snapshot = "ov-s1" }
-            mare.approvals.register_snapshot(b, { call = { name = "write", arguments = { path = "ov.txt" }, protected_arguments = false }, info = {} })
+            local lease = mare.approvals.register_snapshot(b, { call = { name = "write", arguments = { path = "ov.txt" }, protected_arguments = false }, info = {} })
             mare.task.spawn(function()
+                local _lease <close> = lease
                 OV_RES = mare.ui.approve({ approval_binding = b, approval_arguments = { path = "ov.txt" }, tool = "write", choices = { "allow", "deny" }, cancel = OV_TOK }) or "nil"
             end)
             "#,
@@ -1371,8 +1376,9 @@ async fn which_key_box_shows_continuations_for_select_approval_and_select_vim() 
             mare.keymap.set("select.vim", "z z", "select.top", { desc = "vim chord top" })
             WK_RES = "pending"
             local b = { owner = "test", turn = "t1", request = "wk-r1", snapshot = "wk-s1" }
-            mare.approvals.register_snapshot(b, { call = { name = "write", arguments = { path = "wk.txt" }, protected_arguments = false }, info = {} })
+            local lease = mare.approvals.register_snapshot(b, { call = { name = "write", arguments = { path = "wk.txt" }, protected_arguments = false }, info = {} })
             mare.task.spawn(function()
+                local _lease <close> = lease
                 WK_RES = mare.ui.approve({ approval_binding = b, approval_arguments = { path = "wk.txt" }, tool = "write", choices = { "allow", "deny" } }) or "nil"
             end)
             "#,
@@ -1437,8 +1443,9 @@ async fn ctrl_t_during_approval_over_plugin_transcript_switches_to_conversation_
             r#"
             PV_RES = "pending"
             local b = { owner = "test", turn = "t1", request = "pv-r1", snapshot = "pv-s1" }
-            mare.approvals.register_snapshot(b, { call = { name = "write", arguments = { path = "pv.txt" }, protected_arguments = false }, info = {} })
+            local lease = mare.approvals.register_snapshot(b, { call = { name = "write", arguments = { path = "pv.txt" }, protected_arguments = false }, info = {} })
             mare.task.spawn(function()
+                local _lease <close> = lease
                 PV_RES = mare.ui.approve({ approval_binding = b, approval_arguments = { path = "pv.txt" }, tool = "write", choices = { "allow", "deny" } }) or "nil"
             end)
             "#,
@@ -1484,7 +1491,7 @@ async fn approval_dialog_sanitizes_external_labels_in_rendered_tui() {
             APPROVAL_RES = "pending"
             local b = { owner = "sub", turn = "t1", request = "san-r1", snapshot = "san-s1" }
             local raw_args = { command = "echo \x1b[31mraw-arg\x1b[0m", path = "/tmp/a\u{200d}b" }
-            mare.approvals.register_snapshot(b, {
+            local lease = mare.approvals.register_snapshot(b, {
                 call = {
                     name = "exec\x1b[31m\u{202e}",
                     arguments = raw_args,
@@ -1506,6 +1513,7 @@ async fn approval_dialog_sanitizes_external_labels_in_rendered_tui() {
                 },
             })
             mare.task.spawn(function()
+                local _lease <close> = lease
                 APPROVAL_RES = mare.ui.approve({
                     approval_binding = b,
                     approval_arguments = raw_args,

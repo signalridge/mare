@@ -953,7 +953,8 @@ async fn select_title_right_resolves_theme_and_modal_enter_delays_queued_approva
         )
         .await;
         let mut saw_styled_title_right = false;
-        for _ in 0..30 {
+        let deadline = Instant::now() + WAIT;
+        while Instant::now() < deadline {
             t.vt.drain_cmds();
             t.vt.frame().await;
             let bytes = t.vt.output();
@@ -1009,12 +1010,13 @@ async fn select_title_right_resolves_theme_and_modal_enter_delays_queued_approva
             &t.vt.host,
             r#"
             local binding = { owner = "test", turn = "t1", request = "modal-cd-1", snapshot = "snap-modal-cd-1" }
-            mare.approvals.register_snapshot(binding, {
+            local lease = mare.approvals.register_snapshot(binding, {
                 call = { name = "bash", arguments = { command = "echo queued" }, protected_arguments = false },
                 info = { unconfined = false },
                 verdict = { amendment_description = "allow echo queued" },
             })
             mare.task.spawn(function()
+                local _lease <close> = lease
                 mare.ui.approve({
                     approval_binding = binding,
                     approval_arguments = { command = "echo queued" },
