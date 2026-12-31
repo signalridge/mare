@@ -133,7 +133,7 @@ return function(D)
 		end
 		return roots
 	end
-	local function path_globs(pattern)
+	local function path_globs(pattern, remote_base)
 		if type(pattern) ~= "string" or pattern == "" then
 			return nil, "invalid path pattern"
 		end
@@ -146,7 +146,9 @@ return function(D)
 			or pattern:sub(1, 2) == "~/"
 			or (mare.os == "windows" and pattern:sub(1, 2) == "~\\")
 		local roots
-		if is_home then
+		if remote_base and D.lib.is_project_relative(pattern) then
+			roots = { remote_base }
+		elseif is_home then
 			roots = anchor_roots_for_home()
 		elseif D.lib.is_project_relative(pattern) then
 			roots = anchor_roots_for_project(proj)
@@ -383,13 +385,14 @@ return function(D)
 		if #info.access == 0 then
 			return nil
 		end
+		local remote_base = rule_env.norm_env(info.environment) and call.cwd ~= "" and call.cwd or nil
 		local all_allowed, prompt, has_write, matched_rules = true, nil, false, {}
 		local scope, scope_seen, scope_ok = nil, false, true
 		for _, item in ipairs(info.access) do
 			local logical_allowed, physical_allowed = false, false
 			for _, r in ipairs(candidates) do
 				if operation_matches(r, item.op) then
-					local globs = r.path and path_globs(r.path) or nil
+					local globs = r.path and path_globs(r.path, remote_base) or nil
 					if r.path and not globs then
 						return { decision = "forbidden", justification = "path pattern could not be evaluated" }
 					end
