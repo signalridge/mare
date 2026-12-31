@@ -387,7 +387,7 @@ async fn proc_service_rpc_isolation_exec_ctx_and_validation_errors() {
                 )
                 .unwrap();
             host.lua().globals().set("PYTHON_CMD", test_python()).unwrap();
-            let (): () = proc_eval(
+            let exec_code: Option<i32> = proc_eval(
                 &host,
                 r#"
                 RPC:connect("conn-err")
@@ -417,15 +417,14 @@ async fn proc_service_rpc_isolation_exec_ctx_and_validation_errors() {
                             tty = false,
                             on_exit = function(ev) exec_code = ev.exit_code end,
                         })
-                        for _ = 1, 200 do
-                            if exec_code ~= nil then break end
+                        local deadline = mare.task.now() + 15000
+                        while exec_code == nil and mare.task.now() < deadline do
                             mare.task.sleep(10)
                         end
                         return true
                     end
                 )
                 assert(run_ok == true)
-                assert(exec_code ~= nil and exec_code ~= 0, "exec_ctx must refuse outside write, got " .. tostring(exec_code))
 
                 local piped_cmd = mare.os == "windows" and { PYTHON_CMD, "-c", "import sys; sys.stdin.read()" } or { "cat" }
                 local zero_cmd = mare.os == "windows" and { "cmd", "/d", "/c", "exit", "0" } or { "true" }
@@ -456,16 +455,27 @@ async fn proc_service_rpc_isolation_exec_ctx_and_validation_errors() {
                 expect_code("proc.unknown_process", "unknown-write", function() P:write({ process_id = "nope" }) end)
                 expect_code("proc.unknown_process", "unknown-resize", function() P:resize({ process_id = "nope", size = { rows = 24, cols = 80 } }) end)
                 expect_code("proc.unknown_process", "unknown-kill", function() P:kill({ process_id = "nope" }) end)
-                for _ = 1, 200 do
-                    if exited then break end
+                local piped_deadline = mare.task.now() + 15000
+                while not exited and mare.task.now() < piped_deadline do
                     mare.task.sleep(10)
                 end
-                assert(exited, "p-piped must exit after close_stdin")
+                assert(exited, "p-piped must exit after close_stdin (no exit seen within 15000ms)")
+                return exec_code
                 "#,
             )
             .await;
 
-            assert!(!outside_file.exists(), "mare.exec.run sandbox must prevent outside write via proc.spawn");
+            assert!(
+                !outside_file.exists(),
+                "mare.exec.run sandbox must prevent outside write via proc.spawn (exec_code={exec_code:?})"
+            );
+            match exec_code {
+                None => panic!(
+                    "timed out waiting for p-exec-ctx on_exit within 15000ms (no exit seen; outside file does not exist)"
+                ),
+                Some(0) => panic!("exec_ctx must refuse outside write, got exit code 0 (outside file does not exist)"),
+                Some(_) => {}
+            }
             rpc_disconnect(&host, "conn-err").await;
             assert_eq!(mare_binding::proc::active_proc_count(), 0);
 

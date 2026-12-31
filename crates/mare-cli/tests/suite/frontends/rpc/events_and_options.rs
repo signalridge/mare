@@ -553,17 +553,32 @@ fn rpc_clean_sibling_session_skips_saved_trust_skills_and_mcp() {
                 matches!(ev["type"].as_str(), Some("mcp/ready") | Some("mcp/error"))
                     && ev.pointer("/data/server").and_then(Value::as_str).is_none_or(|s| s == "proj_mcp")
             };
+            let deadline =
+                std::time::Instant::now() + mare_cli::testkit::scaled_test_timeout(std::time::Duration::from_secs(15));
             // `events.subscribe` delivers on its own cursor task, so `mcp/ready` may arrive on the
-            // wire before the concurrent `mcp.list_servers` reply and be buffered in `rpc.events`.
-            if !rpc.events.iter().any(is_proj_settled) {
-                let deadline = std::time::Instant::now()
-                    + mare_cli::testkit::scaled_test_timeout(std::time::Duration::from_secs(15));
-                while !rpc.events.iter().any(is_proj_settled) {
+            // wire before the concurrent `mcp.list_servers` reply and be buffered in `rpc.events`;
+            // `mcp/error` can also be emitted while `e.connecting` is still true. Re-query until
+            // `proj_mcp` leaves `connecting`.
+            let mut saw_settled_event = rpc.events.iter().any(is_proj_settled);
+            while state_of(&servers).as_deref() == Some("connecting") {
+                if !saw_settled_event {
                     let msg = rpc.read_deadline(deadline).expect("timed out waiting for mcp/ready");
                     let _ = rpc.dispatch(msg);
+                    saw_settled_event = rpc.events.iter().any(is_proj_settled);
+                    if !saw_settled_event {
+                        continue;
+                    }
+                }
+                servers = rpc.call("mcp.list_servers", json!({}));
+                if state_of(&servers).as_deref() == Some("connecting") {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "timed out waiting for proj_mcp to leave connecting: {servers}"
+                    );
+                    // sleep-ok: re-queries mcp.list_servers after settled event while connecting clears
+                    std::thread::sleep(std::time::Duration::from_millis(20));
                 }
             }
-            servers = rpc.call("mcp.list_servers", json!({}));
         }
         let mcp_state = state_of(&servers);
         let tools = rpc.call("mcp.list_tools", json!({}));
