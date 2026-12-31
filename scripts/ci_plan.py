@@ -55,29 +55,6 @@ LUA_CONSUMER_PREDICATES = (
     "test(/^suite::service_exports::/)",
 )
 
-# Leaf preset plugins used only by themselves (no other plugin requires their helpers or consumes
-# their service, and no core runtime loop depends on them). Every other file under
-# crates/mare-plugin/ — including any new, unknown file — runs full mare-cli on Linux.
-LUA_LEAF_FILES = frozenset(
-    {
-        "crates/mare-plugin/preset/plugins/file-ref.lua",
-        "crates/mare-plugin/preset/plugins/locale-default.lua",
-        "crates/mare-plugin/preset/plugins/lua-console.lua",
-        "crates/mare-plugin/preset/plugins/profile.lua",
-        "crates/mare-plugin/preset/plugins/query-disk.lua",
-        "crates/mare-plugin/preset/plugins/review.lua",
-        "crates/mare-plugin/preset/plugins/update-check.lua",
-        "crates/mare-plugin/preset/plugins/web-fetch-http.lua",
-    }
-)
-
-LUA_LEAF_PREFIXES = (
-    "crates/mare-plugin/preset/plugins/lua/file-ref/",
-    "crates/mare-plugin/preset/plugins/lua/locale-default/",
-    "crates/mare-plugin/preset/plugins/lua/review/",
-    "crates/mare-plugin/preset/plugins/lua/web-fetch-http/",
-)
-
 APPROVAL_CONSUMER_PREDICATES = (
     "test(/^acp::approvals::/)",
     "test(/^rpc::forward_approvals::/)",
@@ -583,11 +560,8 @@ def _classify_mare_plugin(path: str, state: _PlanState) -> bool:
 
     state.platforms.add("linux")
     state.windows_sandbox_only = False
-    if path in LUA_LEAF_FILES or path.startswith(LUA_LEAF_PREFIXES):
-        return True
-
-    # Safe default for core plugins (agent, llm, session, tools, mare_lib), Rust engine files,
-    # and any new unknown file under crates/mare-plugin/: run full mare-cli (unit tests included) on Linux.
+    # Everything under crates/mare-plugin/ outside the early branches runs full mare-cli
+    # (unit tests included) on Linux so no plugin's own suites or rpc::/acp:: callers are skipped.
     state.cli_full_linux = True
     return True
 
@@ -1589,8 +1563,9 @@ class CiPlanSelfTests(unittest.TestCase):
             self.assertIn("suite::exec_server::", exec_plan["linux"]["filter"], path)
 
     def test_mare_plugin_routing_classes_and_rpc_acp_unit_tests(self):
-        # 1) Core plugins (including real case agent.lua / lua/agent/*), Rust engine, and unknown files
-        #    run full mare-cli on Linux (unit tests included), without adding macOS/Windows.
+        # 1) Everything under crates/mare-plugin/ outside the early branches (core plugins including
+        #    real case agent.lua / lua/agent/*, former leaves such as review.lua / web-fetch-http.lua,
+        #    Rust engine files, and any new unknown file) runs full mare-cli on Linux without adding macOS/Windows.
         for path in (
             "crates/mare-plugin/preset/plugins/agent.lua",
             "crates/mare-plugin/preset/plugins/lua/agent/loop_request.lua",
@@ -1598,6 +1573,15 @@ class CiPlanSelfTests(unittest.TestCase):
             "crates/mare-plugin/preset/plugins/lua/session/store.lua",
             "crates/mare-plugin/preset/plugins/lua/tools/registry.lua",
             "crates/mare-plugin/preset/plugins/lua/mare_lib/init.lua",
+            "crates/mare-plugin/preset/plugins/review.lua",
+            "crates/mare-plugin/preset/plugins/lua/review/git.lua",
+            "crates/mare-plugin/preset/plugins/web-fetch-http.lua",
+            "crates/mare-plugin/preset/plugins/locale-default.lua",
+            "crates/mare-plugin/preset/plugins/update-check.lua",
+            "crates/mare-plugin/preset/plugins/file-ref.lua",
+            "crates/mare-plugin/preset/plugins/lua-console.lua",
+            "crates/mare-plugin/preset/plugins/profile.lua",
+            "crates/mare-plugin/preset/plugins/query-disk.lua",
             "crates/mare-plugin/preset/plugins/brand-new.lua",
             "crates/mare-plugin/src/lib.rs",
         ):
@@ -1607,29 +1591,7 @@ class CiPlanSelfTests(unittest.TestCase):
             self.assertIn("package(mare-cli)", plan["linux"]["filter"].split(" | "), path)
             self.assertNotIn("package(mare-cli) &", plan["linux"]["filter"], path)
 
-        # 2) Leaf plugins stay narrow on Linux (LUA_CONSUMER_PREDICATES only).
-        for path in (
-            "crates/mare-plugin/preset/plugins/file-ref.lua",
-            "crates/mare-plugin/preset/plugins/lua/file-ref/search.lua",
-            "crates/mare-plugin/preset/plugins/locale-default.lua",
-            "crates/mare-plugin/preset/plugins/lua/locale-default/ja/init.lua",
-            "crates/mare-plugin/preset/plugins/lua-console.lua",
-            "crates/mare-plugin/preset/plugins/profile.lua",
-            "crates/mare-plugin/preset/plugins/query-disk.lua",
-            "crates/mare-plugin/preset/plugins/review.lua",
-            "crates/mare-plugin/preset/plugins/lua/review/git.lua",
-            "crates/mare-plugin/preset/plugins/update-check.lua",
-            "crates/mare-plugin/preset/plugins/web-fetch-http.lua",
-            "crates/mare-plugin/preset/plugins/lua/web-fetch-http/client.lua",
-        ):
-            plan = compute_plan(files=[path], graph=self.graph)
-            self.assertFalse(plan["fail_wide"], path)
-            self.assertEqual(plan["platforms"], ["linux"], path)
-            self.assertIn("package(mare-cli) &", plan["linux"]["filter"], path)
-            self.assertIn("suite::lua_specs::", plan["linux"]["filter"], path)
-            self.assertNotIn("rpc::", plan["linux"]["filter"], path)
-
-        # 3) Permissions and UI branches include rpc:: and acp:: unit tests on Linux,
+        # 2) Permissions and UI branches include rpc:: and acp:: unit tests on Linux,
         #    while macOS and Windows stay as they were.
         for path, extra_linux_needles in (
             ("crates/mare-plugin/preset/plugins/permissions.lua", ("test(/^rpc::/)", "test(/^acp::/)")),
