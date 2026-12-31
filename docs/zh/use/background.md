@@ -71,9 +71,24 @@ mare bg stop <TARGET>   # 通过套接字请求会话优雅退出
 
 从输入框启动的 `$EDITOR` 也会继续运行，重新接入后终端仍归它使用。
 
+## 从另一个终端或 SSH 会话重新接入
+
+接入时，relay 会向会话发送一组白名单内的终端识别环境变量：
+
+- `TERM`、`COLORTERM`、`TERM_PROGRAM`、`TERM_PROGRAM_VERSION`、`KITTY_WINDOW_ID`、`WEZTERM_PANE`、`ALACRITTY_WINDOW_ID`、`VTE_VERSION`、`MARE_COLOR`、`NO_COLOR`、`MARE_NERD_FONT`、`MARE_WIDTH_METHOD`、`MARE_NO_TERM_PROBE`、`MARE_NO_OSC11`
+- 复用器标记：`TMUX`、`TMUX_PANE`、`STY`、`ZELLIJ`
+- 其他终端标记：`GHOSTTY_RESOURCES_DIR`、`WEZTERM_EXECUTABLE`、`ALACRITTY_SOCKET`、`WT_SESSION`、`ITERM_SESSION_ID`、`WARP_SESSION_ID`、`KONSOLE_VERSION`、`VSCODE_INJECTION`、`LC_TERMINAL`、`TERMINAL_EMULATOR`、`NERD_FONT`
+- SSH 会话标记：`SSH_TTY`、`SSH_CONNECTION`
+
+变量值限制在 1024 字节以内，含控制字符的值会被忽略。只要新客户端发送了这组变量，未出现在其中的白名单变量都会视为未设置，而不会沿用旧终端的值。mare 会据此重新检测颜色深度、`NO_COLOR`、图片协议、OSC 8 超链接、通知与响铃、OSC 52 透传、剪贴板复制（包括使用当前接入客户端 `TMUX` 与 `TMUX_PANE` 的 `tmux` 子进程）、浏览器登录（`/login` 和 MCP 登录通过 `mare.env` 读取）、tmux/screen 行尾余量、宽度规则、`bce`、粘贴保护和重排上限，并重新执行带内能力探测。省略 `term_env` 的旧版 relay 仍可接入，并保持当前终端设置不变。
+
+这层覆盖只用于 mare 自身的终端识别。`bash` 工具运行的命令保留的是 worker 启动时的环境（加上 `bash` 工具自身的非交互默认值，如 `TERM=dumb` 和 `NO_COLOR=1`），不会看到新接入终端的变量，唯一例外是 `SSH_AUTH_SOCK`。
+
+对于 SSH 代理转发，worker 启动时会把 `SSH_AUTH_SOCK` 设为 `<state>/agent/<pid>.sock`，位于当前用户所有、权限为 `0700` 的目录中（若目录校验失败则禁用并给出警告）。每次带 `SSH_AUTH_SOCK` 的接入都会通过原子重命名把该符号链接指向新的套接字（拒绝无效路径和指向自身的链接）。不带 `SSH_AUTH_SOCK` 的接入会删除该符号链接，以免没有代理的新客户端沿用上一个客户端的代理。worker 退出时会删除该符号链接，相同 pid 的旧 worker 残留的符号链接会在启动时清理。该符号链接位于 `<state>/host/` 之外，不会改变沙箱命令可访问的范围。
+
 ## 要求与限制
 
 - 能连接这个套接字，就能向会话输入内容。该目录只有你的用户可以访问，mare 也会对沙箱中的命令隐藏它（`fs_host_protect`），与 [Web 监听](web.md)的令牌相同。如果沙箱后端做不到，例如 Linux 上没有 `bubblewrap`，会话会作为普通会话启动并给出提示。
 - 机器重启后，可分离的会话不会保留。请用 `mare --resume` 从会话文件继续（见[会话](sessions.md)）。如果 `logind.conf` 中设置了 `KillUserProcesses=yes`，注销时 systemd 也会结束它。
-- 来自环境变量的设置（例如 `TERM` 和 `SSH_AUTH_SOCK`）保持为启动会话的那个终端的值。请从同类终端接入。
+- 非终端类环境变量（如 `PATH`、`LANG` 和工具设置）保持为启动会话的进程的值。终端识别设置和 `SSH_AUTH_SOCK` 会跟随当前接入的终端（见上文）。
 - 尚不支持 Windows：该选项会被忽略并给出提示。

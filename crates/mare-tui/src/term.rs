@@ -33,7 +33,7 @@ pub struct RenderCaps {
 
 impl Default for RenderCaps {
     fn default() -> Self {
-        Self { sync: true, scroll_region: !mare_shared::ansi::has_zellij_session(|k| std::env::var(k).ok()) }
+        Self { sync: true, scroll_region: !mare_shared::ansi::has_zellij_session(mare_shared::term_env::var) }
     }
 }
 

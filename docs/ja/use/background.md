@@ -71,9 +71,24 @@ mare bg stop <TARGET>   # ソケット経由でセッションを正常終了さ
 
 入力ボックスから起動した `$EDITOR` も動き続け、再接続後も端末を使い続けます。
 
+## 別の端末や SSH セッションから再接続する
+
+接続時、リレーは許可リストに含まれる端末識別用の環境変数をセッションに送ります。
+
+- `TERM`、`COLORTERM`、`TERM_PROGRAM`、`TERM_PROGRAM_VERSION`、`KITTY_WINDOW_ID`、`WEZTERM_PANE`、`ALACRITTY_WINDOW_ID`、`VTE_VERSION`、`MARE_COLOR`、`NO_COLOR`、`MARE_NERD_FONT`、`MARE_WIDTH_METHOD`、`MARE_NO_TERM_PROBE`、`MARE_NO_OSC11`
+- マルチプレクサのマーカー：`TMUX`、`TMUX_PANE`、`STY`、`ZELLIJ`
+- その他の端末マーカー：`GHOSTTY_RESOURCES_DIR`、`WEZTERM_EXECUTABLE`、`ALACRITTY_SOCKET`、`WT_SESSION`、`ITERM_SESSION_ID`、`WARP_SESSION_ID`、`KONSOLE_VERSION`、`VSCODE_INJECTION`、`LC_TERMINAL`、`TERMINAL_EMULATOR`、`NERD_FONT`
+- SSH セッションマーカー：`SSH_TTY`、`SSH_CONNECTION`
+
+値は 1024 バイト以内に制限され、制御文字を含む値は無視されます。この一覧が送られると、新しい端末に存在しない許可リストの変数は古い値を残さず「未設定」として扱われます。mare はこれに基づいて色数、`NO_COLOR`、画像プロトコル、OSC 8 ハイパーリンク、通知とベル、OSC 52 パススルー、クリップボードコピー（接続中のクライアントの `TMUX` と `TMUX_PANE` を使う `tmux` サブプロセスを含む）、ブラウザログイン（`mare.env` を経由する `/login` や MCP ログイン）、tmux/screen の行末マージン、幅計算規則、`bce`、ペーストガード、リフロー上限を再検出し、インバンドの機能プローブを再実行します。`term_env` を省く古いリレーも引き続き接続でき、現在の設定をそのまま維持します。
+
+このオーバーレイは mare 自身の端末識別だけに使われます。`bash` ツールが実行するコマンドは、`SSH_AUTH_SOCK` を除き、新しく接続した端末の変数ではなくワーカー起動時の環境（および `bash` ツール自身の非対話既定値である `TERM=dumb` や `NO_COLOR=1` など）を維持します。
+
+SSH エージェント転送のため、ワーカーは `SSH_AUTH_SOCK` を自分のユーザー所有・モード `0700` のディレクトリ内の `<state>/agent/<pid>.sock` に設定して起動します（ディレクトリの検証に失敗した場合は警告を出して無効化します）。`SSH_AUTH_SOCK` を持つクライアントが接続するたび、このシンボリックリンクはアトミックに新しいソケットへ張り替えられます（不正なパスや自分自身を指すリンクは拒否します）。`SSH_AUTH_SOCK` を持たないクライアントが接続するとリンクは削除されるため、エージェントのないクライアントが前のクライアントのエージェントを使い回すことはありません。ワーカー終了時にも削除され、同じ PID の古いワーカーが残したリンクは起動時に除去されます。このリンクは `<state>/host/` の外に置かれ、サンドボックス内のコマンドが到達できる範囲は変わりません。
+
 ## 要件と制限
 
 - ソケットに接続できる相手は、セッションに入力できます。ディレクトリには自分のユーザーだけがアクセスでき、mare は [Web リスナー](web.md)のトークンと同じく、サンドボックス内のコマンドからこのディレクトリを隠します (`fs_host_protect`)。`bubblewrap` のない Linux など、サンドボックスのバックエンドがこれを行えない場合は、通常のセッションとして起動し、その旨を通知します。
 - マシンを再起動すると、デタッチ可能なセッションは残りません。`mare --resume` でセッションファイルから再開してください ([セッション](sessions.md) を参照)。`logind.conf` に `KillUserProcesses=yes` がある場合は、ログアウト時にも systemd が終了させます。
-- `TERM` や `SSH_AUTH_SOCK` など、環境変数に由来する設定は、セッションを起動した端末のもののままです。同じ種類の端末から接続してください。
+- 端末以外の環境変数（`PATH`、`LANG`、ツールの設定など）は、セッションを起動したプロセスのままです。端末識別設定と `SSH_AUTH_SOCK` は接続中の端末に追従します（上を参照）。
 - Windows にはまだ対応していません。オプションは無視され、通知が表示されます。
