@@ -37,7 +37,7 @@ local function skip_note(env_id, p, why, with_read_hint)
 	return ("[@%s:%s not attached: %s — use the read tool if it is needed]"):format(env_id, p, why), 0
 end
 
-local function check_read_policy(ctx, has_permissions, env_id, cwd, logical, physical)
+local function check_read_policy(ctx, has_permissions, env_id, env_home, cwd, logical, physical)
 	local okp, verdict = pcall(function()
 		return ctx.policy:decide(
 			"tool/before",
@@ -51,6 +51,7 @@ local function check_read_policy(ctx, has_permissions, env_id, cwd, logical, phy
 				read_only = true,
 				unconfined = false,
 				environment = env_id,
+				environment_home = env_home,
 				access_state = "declared",
 				access = {
 					{
@@ -344,8 +345,10 @@ local function attach_one(ctx, has_permissions, env_id, target, binding, ref, cf
 		return skip_note(env_id, p, why, with_read_hint)
 	end
 
+	local tinfo = target.info and target:info() or nil
+	local env_home = (tinfo and type(tinfo.home) == "string" and tinfo.home ~= "") and tinfo.home or nil
 	local resolved = target.fs.resolve(p, binding.cwd)
-	local allowed, deny_why = check_read_policy(ctx, has_permissions, env_id, binding.cwd, resolved, nil)
+	local allowed, deny_why = check_read_policy(ctx, has_permissions, env_id, env_home, binding.cwd, resolved, nil)
 	if not allowed then
 		return skip(deny_why)
 	end
@@ -363,7 +366,7 @@ local function attach_one(ctx, has_permissions, env_id, target, binding, ref, cf
 	local use_range = false
 	if not st and base_path then
 		resolved = target.fs.resolve(base_path, binding.cwd)
-		local b_allowed, b_deny = check_read_policy(ctx, has_permissions, env_id, binding.cwd, resolved, nil)
+		local b_allowed, b_deny = check_read_policy(ctx, has_permissions, env_id, env_home, binding.cwd, resolved, nil)
 		if not b_allowed then
 			return skip(b_deny)
 		end
@@ -399,7 +402,7 @@ local function attach_one(ctx, has_permissions, env_id, target, binding, ref, cf
 		real = resolved
 	end
 	if real ~= resolved then
-		local r_allowed, r_deny = check_read_policy(ctx, has_permissions, env_id, binding.cwd, resolved, real)
+		local r_allowed, r_deny = check_read_policy(ctx, has_permissions, env_id, env_home, binding.cwd, resolved, real)
 		if not r_allowed then
 			-- Match local refusal behaviour even when a non-explicit base path resolved to a forbidden link target.
 			return skip_note(env_id, p, r_deny)

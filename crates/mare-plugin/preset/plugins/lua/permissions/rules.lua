@@ -133,7 +133,7 @@ return function(D)
 		end
 		return roots
 	end
-	local function path_globs(pattern, remote_base)
+	local function path_globs(pattern, remote_base, is_remote, remote_home)
 		if type(pattern) ~= "string" or pattern == "" then
 			return nil, "invalid path pattern"
 		end
@@ -146,10 +146,17 @@ return function(D)
 			or pattern:sub(1, 2) == "~/"
 			or (mare.os == "windows" and pattern:sub(1, 2) == "~\\")
 		local roots
-		if remote_base and D.lib.is_project_relative(pattern) then
+		if is_home then
+			if is_remote then
+				if type(remote_home) ~= "string" or remote_home == "" then
+					return nil, "remote home directory is unknown"
+				end
+				roots = { remote_home }
+			else
+				roots = anchor_roots_for_home()
+			end
+		elseif remote_base and D.lib.is_project_relative(pattern) then
 			roots = { remote_base }
-		elseif is_home then
-			roots = anchor_roots_for_home()
 		elseif D.lib.is_project_relative(pattern) then
 			roots = anchor_roots_for_project(proj)
 		end
@@ -321,7 +328,7 @@ return function(D)
 			or (scope:match("^write:(.+)$") and p and mare.proc.sandbox.within(p, { scope:sub(7) }))
 	end
 	local function sensitive_exempt(call, item)
-		if item.recursive or not item.physical then
+		if item.recursive or not item.physical or item.target ~= nil then
 			return false
 		end
 		for _, r in ipairs(all_rules()) do
@@ -356,6 +363,7 @@ return function(D)
 		return false
 	end
 	local function path_verdict(call, info)
+		local is_remote, remote_home = rule_env.remote_info(info.environment, info.environment_home)
 		local candidates = {}
 		for _, r in ipairs(all_rules()) do
 			local err, ignored = validate_rule(r)
@@ -366,7 +374,7 @@ return function(D)
 				and not r.argv
 				and (not r.tool or r.tool == call.name)
 				and rule_env.env_matches(r, info.environment)
-				and cwd_ok(r.cwd, call.cwd, r.decision ~= "allow")
+				and cwd_ok(r.cwd, call.cwd, r.decision ~= "allow", is_remote, remote_home)
 			then
 				candidates[#candidates + 1] = r
 			end
@@ -385,53 +393,55 @@ return function(D)
 		if #info.access == 0 then
 			return nil
 		end
-		local remote_base = rule_env.norm_env(info.environment) and call.cwd ~= "" and call.cwd or nil
+		local remote_base = is_remote and call.cwd ~= "" and call.cwd or nil
 		local all_allowed, prompt, has_write, matched_rules = true, nil, false, {}
 		local scope, scope_seen, scope_ok = nil, false, true
 		for _, item in ipairs(info.access) do
 			local logical_allowed, physical_allowed = false, false
 			for _, r in ipairs(candidates) do
 				if operation_matches(r, item.op) then
-					local globs = r.path and path_globs(r.path, remote_base) or nil
-					if r.path and not globs then
-						return { decision = "forbidden", justification = "path pattern could not be evaluated" }
+					local globs, abort = rule_env.rule_globs(path_globs, r, remote_base, is_remote, remote_home)
+					if type(abort) == "table" then
+						return abort
 					end
-					local function hit(path)
-						if not globs then
-							return not item.recursive or r.decision ~= "allow"
-						end
-						for _, glob in ipairs(globs) do
-							if item.recursive then
-								if r.decision == "allow" then
-									if glob:covers_recursive(path) then
+					if not abort then
+						local function hit(path)
+							if not globs then
+								return not item.recursive or r.decision ~= "allow"
+							end
+							for _, glob in ipairs(globs) do
+								if item.recursive then
+									if r.decision == "allow" then
+										if glob:covers_recursive(path) then
+											return true
+										end
+									elseif glob:overlaps(path) then
 										return true
 									end
-								elseif glob:overlaps(path) then
+								elseif glob:matches(path, r.decision ~= "allow") then
 									return true
 								end
-							elseif glob:matches(path, r.decision ~= "allow") then
-								return true
 							end
+							return false
 						end
-						return false
-					end
-					local logical, physical = hit(item.logical), item.physical and hit(item.physical) or false
-					if (logical or physical) and r.decision == "forbidden" then
-						return r
-					end
-					if (logical or physical) and r.decision == "prompt" then
-						prompt = r
-					end
-					if r.decision == "allow" then
-						if scope_covers(r, item) then
-							logical_allowed = logical_allowed or logical
-							physical_allowed = physical_allowed or physical
-							if logical or physical then
-								matched_rules[#matched_rules + 1] = r
-								if not scope_seen then
-									scope, scope_seen = r.scope, true
-								elseif r.scope ~= scope then
-									scope_ok = false
+						local logical, physical = hit(item.logical), item.physical and hit(item.physical) or false
+						if (logical or physical) and r.decision == "forbidden" then
+							return r
+						end
+						if (logical or physical) and r.decision == "prompt" then
+							prompt = r
+						end
+						if r.decision == "allow" then
+							if scope_covers(r, item) then
+								logical_allowed = logical_allowed or logical
+								physical_allowed = physical_allowed or physical
+								if logical or physical then
+									matched_rules[#matched_rules + 1] = r
+									if not scope_seen then
+										scope, scope_seen = r.scope, true
+									elseif r.scope ~= scope then
+										scope_ok = false
+									end
 								end
 							end
 						end
@@ -570,22 +580,10 @@ return function(D)
 	--- Evaluate shell rules on the parsed command. Returns
 	--- { parsed, segs = {{argv, op, rule}}, decision = "forbidden"|"prompt"|"allow"|nil,
 	---   rule = the deciding rule, unmatched = n }
-	local function shell_verdict(call, repr, env)
+	local function shell_verdict(call, repr, env, env_home)
 		local shell = repr.shell or (mare.os == "windows" and "powershell" or "bash")
 		local command = repr.text
-		local parse_cwd = call.cwd or mare.cwd
-		local parsed
-		if repr.kind == "shell" then
-			parsed = mare.text.shell_parse(command, { shell = shell, cwd = parse_cwd })
-		elseif repr.kind == "argv" then
-			parsed = mare.text.shell_parse(repr.argv, { shell = shell, cwd = parse_cwd })
-		else
-			parsed = {
-				analyzable = false,
-				reason = repr.reason or "command representation is not analyzable",
-				segments = {},
-			}
-		end
+		local parsed = rule_env.parse_repr(repr, shell, call.cwd or mare.cwd, env, env_home)
 		-- the built-in parse is the only authority ( fixes its parser, a complex
 		-- parse switches auto-approval off). `permission/parse` listeners get a copy and may
 		-- only tighten: mark the command or single segments not analyzable, add deny reasons,

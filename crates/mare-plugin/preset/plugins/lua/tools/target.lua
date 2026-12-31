@@ -251,8 +251,10 @@ function M.prepare_guard(envs, def, call, info, cancel, session_id)
 			return err, nil, nil
 		end
 		if type(info) == "table" then
+			local tinfo = target.info and target:info() or nil
 			info.unconfined = true
 			info.environment = binding.env_id
+			info.environment_home = (tinfo and type(tinfo.home) == "string" and tinfo.home ~= "") and tinfo.home or nil
 		end
 		return nil, target, M.pin(binding, envs)
 	end

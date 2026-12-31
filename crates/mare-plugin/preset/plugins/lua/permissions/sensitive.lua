@@ -114,13 +114,45 @@ return function(D)
 		end
 		return out
 	end
-	local function hit(path, recursive, home, state, auth, ci)
+	local function hit(path, recursive, home, state, auth, ci, is_remote, remote_base, remote_home)
 		if basename_hit(basename(path, ci)) then
 			return true
+		end
+		local rel_tilde
+		if is_remote and not remote_home then
+			rel_tilde = path:match("^~/(.*)$")
 		end
 		for _, home_root in ipairs(home or {}) do
 			for _, dir in ipairs(dirs) do
 				if not off[dir[1]] and within(path, home_root .. "/" .. dir[2], recursive, ci) then
+					return true
+				end
+			end
+		end
+		if rel_tilde then
+			for _, dir in ipairs(dirs) do
+				if not off[dir[1]] and within(rel_tilde, dir[2], recursive, ci) then
+					return true
+				end
+			end
+			if
+				not off.mare_auth
+				and (
+					equal(rel_tilde, ".config/mare/auth.json", ci) or equal(rel_tilde, ".config/mare/auth.json.bak", ci)
+				)
+			then
+				return true
+			end
+			if not off.mare_mcp_oauth and within(rel_tilde, ".local/state/mare/mcp-oauth", recursive, ci) then
+				return true
+			end
+			if not off.mare_host_token then
+				local name = basename(rel_tilde, ci)
+				if
+					equal(rel_tilde, ".local/state/mare/host/token", ci)
+					or equal(rel_tilde, ".local/state/mare/host/token.bak", ci)
+					or (within(rel_tilde, ".local/state/mare/host", false, ci) and name:match("^%.token%..*%.tmp$"))
+				then
 					return true
 				end
 			end
@@ -147,7 +179,10 @@ return function(D)
 			end
 		end
 		for _, pattern in ipairs(cfg.patterns or {}) do
-			local globs = assert(D.rules.path_globs(pattern))
+			local globs = D.rules.path_globs(pattern, remote_base, is_remote, remote_home)
+			if not globs then
+				return true
+			end
 			for _, glob in ipairs(globs) do
 				if
 					(recursive and glob:overlaps(path))
@@ -231,13 +266,16 @@ return function(D)
 		local tail = sep_pos and p:sub(sep_pos + 1) or nil
 		return prefix, tail
 	end
-	local function expand_tilde_target(p, cur_cwd)
+	local function expand_tilde_target(p, cur_cwd, is_remote, remote_home)
 		local prefix, tail = split_tilde(p)
 		if prefix == nil then
 			return p, nil
 		end
 		if prefix == "" then
-			local h = mare.fs.home or cur_cwd
+			local h = is_remote and remote_home or (mare.fs.home or cur_cwd)
+			if not h or h == "" then
+				return p, nil
+			end
 			return tail and join_paths(h, tail) or h, nil
 		end
 		if prefix == "+" then
@@ -251,13 +289,16 @@ return function(D)
 		end
 		return p, nil
 	end
-	local function lexical_join_norm(p, cur_cwd)
-		local expanded, user_tilde = expand_tilde_target(p, cur_cwd)
+	local function lexical_join_norm(p, cur_cwd, is_remote, remote_home)
+		local expanded, user_tilde = expand_tilde_target(p, cur_cwd, is_remote, remote_home)
 		if user_tilde then
 			return lexical_normalize(expanded), user_tilde
 		end
 		if is_abs_path(expanded) then
 			return lexical_normalize(expanded), nil
+		end
+		if is_remote and not remote_home and split_tilde(expanded) == "" then
+			return expanded, nil
 		end
 		return lexical_normalize(join_paths(cur_cwd, expanded)), nil
 	end
@@ -277,13 +318,26 @@ return function(D)
 		return type(src) == "table" and src.layer ~= "default"
 	end
 	local function collect(call, info, repr, parsed)
-		if cfg.enabled == false or info.unconfined or (D.presets.LIKE[D.P.preset] or D.P.preset) == "full-access" then
+		local rule_env = require("permissions.rule_env")
+		local is_remote_call, remote_home = rule_env.remote_info(info.environment, info.environment_home)
+		if
+			cfg.enabled == false
+			or (info.unconfined and not is_remote_call)
+			or (D.presets.LIKE[D.P.preset] or D.P.preset) == "full-access"
+		then
 			return nil
 		end
-		local home, state, auth = roots(mare.fs.home), roots(mare.paths.state), roots(mare.paths.auth)
+		local remote_base = is_remote_call and call.cwd ~= "" and call.cwd or nil
+		local local_home, local_state, local_auth = roots(mare.fs.home), roots(mare.paths.state), roots(mare.paths.auth)
+		local remote_home_roots = remote_home and { remote_home } or {}
+		local remote_state = remote_home and { join_paths(remote_home, ".local/state/mare") } or {}
+		local remote_auth = remote_home and { join_paths(remote_home, ".config/mare/auth.json") } or {}
 		local found = {}
 		local function consider(item, unresolved)
-			local is_remote = item.target ~= nil
+			local is_remote = item.target ~= nil or is_remote_call
+			local home = is_remote and remote_home_roots or local_home
+			local state = is_remote and remote_state or local_state
+			local auth = is_remote and remote_auth or local_auth
 			local ci_logical = item.case_insensitive == true
 			local ci_physical = item.case_insensitive == true
 			if not is_remote and item.case_insensitive == nil and mare.os ~= "windows" and mare.os ~= "macos" then
@@ -301,12 +355,26 @@ return function(D)
 				end
 			end
 			local sensitive = unresolved
-				or hit(item.logical, item.recursive, home, state, auth, ci_logical)
-				or (item.physical ~= nil and hit(item.physical, item.recursive, home, state, auth, ci_physical))
+				or hit(item.logical, item.recursive, home, state, auth, ci_logical, is_remote, remote_base, remote_home)
+				or (
+					item.physical ~= nil
+					and hit(
+						item.physical,
+						item.recursive,
+						home,
+						state,
+						auth,
+						ci_physical,
+						is_remote,
+						remote_base,
+						remote_home
+					)
+				)
 			if not sensitive and item.user_tilde and home and home[1] then
 				local synth = item.user_tilde.tail and join_paths(home[1], item.user_tilde.tail) or home[1]
 				synth = lexical_normalize(synth)
-				sensitive = hit(synth, item.recursive, home, state, auth, ci_logical)
+				sensitive =
+					hit(synth, item.recursive, home, state, auth, ci_logical, is_remote, remote_base, remote_home)
 			end
 			if sensitive and (unresolved or not D.rules.sensitive_exempt(call, item)) then
 				found[#found + 1] = item
@@ -322,23 +390,31 @@ return function(D)
 			local initial_cwd = call.cwd or mare.cwd
 			if not (type(parsed) == "table" and parsed.literal_paths ~= nil) then
 				local input = repr.kind == "argv" and repr.argv or repr.text
-				parsed = mare.text.shell_parse(input, { shell = repr.shell or "bash", cwd = initial_cwd })
+				parsed = mare.text.shell_parse(input, {
+					shell = repr.shell or "bash",
+					cwd = initial_cwd,
+					home = is_remote_call and (remote_home or "") or nil,
+				})
 			end
 			for _, entry in ipairs(parsed.literal_paths or {}) do
 				local candidate = type(entry) == "table" and entry.path or entry
 				local eff_cwd = (type(entry) == "table" and entry.cwd) or initial_cwd
-				local target, user_tilde = expand_tilde_target(candidate, eff_cwd)
-				local ok, path = pcall(mare.fs.resolve_path, target, eff_cwd)
-				local lex_logical, lex_user_tilde = lexical_join_norm(target, eff_cwd)
-				local unresolved = not ok and is_security_resolution_err(path)
+				local target, user_tilde = expand_tilde_target(candidate, eff_cwd, is_remote_call, remote_home)
+				local ok, path
+				if not is_remote_call then
+					ok, path = pcall(mare.fs.resolve_path, target, eff_cwd)
+				end
+				local lex_logical, lex_user_tilde = lexical_join_norm(target, eff_cwd, is_remote_call, remote_home)
+				local unresolved = not is_remote_call and not ok and is_security_resolution_err(path)
 				local item = {
 					shell = true,
 					op = nil,
 					path = candidate,
 					recursive = false,
-					logical = ok and path.logical or lex_logical,
-					physical = ok and path.physical or lex_logical,
-					case_insensitive = ok and path.case_insensitive == true or false,
+					target = is_remote_call and info.environment or nil,
+					logical = (not is_remote_call and ok and path.logical) or lex_logical,
+					physical = (not is_remote_call and ok and path.physical) or lex_logical,
+					case_insensitive = (not is_remote_call and ok and path.case_insensitive == true) or false,
 					user_tilde = user_tilde or lex_user_tilde,
 				}
 				consider(item, unresolved)

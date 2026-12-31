@@ -112,7 +112,7 @@ return function(D)
 		local missing_repr = repr ~= nil and repr.kind == "unanalyzable"
 		local sv, argv
 		if repr then
-			sv = shell_verdict(call, repr, info.environment)
+			sv = shell_verdict(call, repr, info.environment, info.environment_home)
 			-- the segment a new rule would cover: the only segment, or the only unmatched one
 			if sv.parsed.analyzable and not sv.parsed.script then
 				for _, sg in ipairs(sv.segs) do

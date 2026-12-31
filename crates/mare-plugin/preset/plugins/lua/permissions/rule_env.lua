@@ -19,6 +19,55 @@ function M.norm_env(env)
 	return env
 end
 
+--- Return `(is_remote, remote_home_or_nil)` for a policy call's environment fields.
+function M.remote_info(env, env_home)
+	if M.norm_env(env) == nil then
+		return false, nil
+	end
+	if type(env_home) == "string" and env_home ~= "" then
+		return true, env_home
+	end
+	return true, nil
+end
+
+--- Parse a tool command representation with remote-aware `home` (never falling back to local home).
+function M.parse_repr(repr, shell, parse_cwd, env, env_home)
+	local is_remote, remote_home = M.remote_info(env, env_home)
+	if repr.kind == "shell" then
+		return mare.text.shell_parse(repr.text, {
+			shell = shell,
+			cwd = parse_cwd,
+			home = is_remote and (remote_home or "") or nil,
+		})
+	elseif repr.kind == "argv" then
+		return mare.text.shell_parse(repr.argv, {
+			shell = shell,
+			cwd = parse_cwd,
+			home = is_remote and (remote_home or "") or nil,
+		})
+	end
+	return {
+		analyzable = false,
+		reason = repr.reason or "command representation is not analyzable",
+		segments = {},
+	}
+end
+
+--- Evaluate whether `r.path` compiles on the target and return `(globs, deny_verdict_or_skip)`.
+function M.rule_globs(path_globs, r, remote_base, is_remote, remote_home)
+	if not r.path then
+		return nil, false
+	end
+	local globs, gerr = path_globs(r.path, remote_base, is_remote, remote_home)
+	if globs then
+		return globs, false
+	end
+	if r.decision ~= "allow" then
+		return nil, { decision = "forbidden", justification = gerr or "path pattern could not be evaluated" }
+	end
+	return nil, true
+end
+
 --- Validate an optional `rule.env` field. Returns an error string on failure, or nil when valid.
 function M.validate_env(env)
 	if env == nil then
