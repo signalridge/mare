@@ -96,9 +96,18 @@ function M.format_report(r, label)
 		})
 	end
 	if #(r.failed or {}) > 0 then
-		local f = {}
+		local order, groups = {}, {}
 		for _, x in ipairs(r.failed) do
-			f[#f + 1] = x.path .. " (" .. x.error .. ")"
+			local err = tostring(x.error)
+			if not groups[err] then
+				groups[err] = {}
+				order[#order + 1] = err
+			end
+			groups[err][#groups[err] + 1] = x.path
+		end
+		local f = {}
+		for _, err in ipairs(order) do
+			f[#f + 1] = table.concat(groups[err], ", ") .. " (" .. err .. ")"
 		end
 		parts[#parts + 1] = T("failed: {items}", { items = table.concat(f, ", ") })
 	end

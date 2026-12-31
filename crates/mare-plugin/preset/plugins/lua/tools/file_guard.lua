@@ -106,7 +106,14 @@ return function(D)
 			if not data then
 				return nil, nil, err, kind
 			end
-			return { kind = "present", size = #data, mtime = st.mtime, hash = mare.crypto.sha256(data) }, data
+			return {
+				kind = "present",
+				size = #data,
+				mtime = st.mtime,
+				nlink = st.nlink,
+				hash = mare.crypto.sha256(data),
+			},
+				data
 		end
 		local st = mare.fs.stat(path)
 		if not st or st.kind ~= "file" then
@@ -148,13 +155,19 @@ return function(D)
 		end
 		return ci and real:lower() or real, ci
 	end
-	local function remote_obs_key(path, target, base_cwd)
+	local function remote_obs_key(path, target, base_cwd, realpaths)
 		local rabs = remote_abs(path, target, base_cwd)
+		if type(realpaths) == "table" and type(realpaths[rabs]) == "string" and realpaths[rabs] ~= "" then
+			return target:id() .. ":" .. realpaths[rabs]
+		end
 		local real, rerr, rkind = target.fs.realpath(rabs)
 		if is_env_code(rkind) then
 			return nil, rerr, rkind
 		end
 		if real then
+			if type(realpaths) == "table" then
+				realpaths[rabs] = real
+			end
 			return target:id() .. ":" .. real
 		end
 		if rkind == "not_found" then
@@ -165,7 +178,11 @@ return function(D)
 					return nil, derr, dkind
 				end
 				if rdir then
-					return target:id() .. ":" .. (rdir == "/" and "" or rdir) .. "/" .. name
+					local joined = (rdir == "/" and "" or rdir) .. "/" .. name
+					if type(realpaths) == "table" then
+						realpaths[rabs] = joined
+					end
+					return target:id() .. ":" .. joined
 				end
 			end
 		end
@@ -175,9 +192,9 @@ return function(D)
 	-- keeps the record, and a hard link is a different path that must be read on its own.
 	-- Remote observations are prefixed with `<env_id>:` so they never collide with local paths.
 	---@param target? mare.Target
-	local function obs_key(path, target, base_cwd)
+	local function obs_key(path, target, base_cwd, realpaths)
 		if is_remote(target) then
-			return remote_obs_key(path, target, base_cwd)
+			return remote_obs_key(path, target, base_cwd, realpaths)
 		end
 		local abs_p = mare.fs.resolve(path)
 		local ok, rp = pcall(mare.fs.resolve_path, abs_p)
@@ -193,8 +210,8 @@ return function(D)
 		end
 		return (path_key(abs_p, abs_p))
 	end
-	local function record(path, obs, target, base_cwd)
-		local key, kerr, kkind = obs_key(path, target, base_cwd)
+	local function record(path, obs, target, base_cwd, realpaths)
+		local key, kerr, kkind = obs_key(path, target, base_cwd, realpaths)
 		if not key then
 			return nil, kerr, kkind
 		end
@@ -204,14 +221,15 @@ return function(D)
 
 	--- observe(path, data?, opts?) — record that the agent has seen `path` now (data = its content
 	--- if already read; a missing file is recorded as absent; `data == false` clears the record)
-	---@param opts? {target?: mare.Target, cwd?: string}
+	---@param opts? {target?: mare.Target, cwd?: string, realpaths?: table<string, string>}
 	function tools.observe(_, _, path, data, opts)
 		local target = type(opts) == "table" and opts.target or nil
 		local base_cwd = type(opts) == "table" and opts.cwd or nil
+		local realpaths = type(opts) == "table" and opts.realpaths or nil
 		if is_remote(target) then
 			local rpath = remote_abs(path, target, base_cwd)
 			if data == false then
-				local key = obs_key(rpath, target, base_cwd)
+				local key = obs_key(rpath, target, base_cwd, realpaths)
 				if key then
 					observed[key] = nil
 				end
@@ -223,7 +241,7 @@ return function(D)
 				observed[key] = nil
 				return
 			end
-			record(rpath, ver or { kind = "absent" }, target, base_cwd)
+			record(rpath, ver or { kind = "absent" }, target, base_cwd, realpaths)
 			return
 		end
 		path = mare.fs.resolve(path)
@@ -269,11 +287,12 @@ return function(D)
 
 	--- guard(path, verb, tool, opts?) -> current {version, data} | nil, error message, code?. verb =
 	--- "edit" (must exist and be observed) | "write" (create, or overwrite an observed file)
-	---@param opts? {target?: mare.Target, cwd?: string, preview_hashes?: table<string, string|false>}
+	---@param opts? {target?: mare.Target, cwd?: string, preview_hashes?: table<string, string|false>, realpaths?: table<string, string>}
 	local function guard(path, verb, tool, opts)
 		local target = type(opts) == "table" and opts.target or nil ---@type mare.Target?
 		local base_cwd = type(opts) == "table" and opts.cwd or nil
 		local preview_hashes = type(opts) == "table" and opts.preview_hashes or nil
+		local realpaths = type(opts) == "table" and opts.realpaths or nil
 		local remote = is_remote(target)
 		local rtarget = target --[[@as mare.Target]]
 		local label = short_path_for(path, target, base_cwd)
@@ -350,7 +369,7 @@ return function(D)
 			end
 		end
 		if cfg.read_before_edit then
-			local key, kerr, kkind = obs_key(path, target, base_cwd)
+			local key, kerr, kkind = obs_key(path, target, base_cwd, realpaths)
 			if not key then
 				return nil, env_err_msg(rtarget, kerr, kkind), kkind
 			end
@@ -388,10 +407,11 @@ return function(D)
 
 	--- commit(path, content, cur, tool, opts?) — atomic write; creates new files without clobbering,
 	--- then records the new version
-	---@param opts? {target?: mare.Target, cwd?: string, mode?: integer}
+	---@param opts? {target?: mare.Target, cwd?: string, mode?: integer, expected_hash?: string, realpaths?: table<string, string>}
 	local function commit(path, content, cur, tool, opts)
 		local target = type(opts) == "table" and opts.target or nil ---@type mare.Target?
 		local base_cwd = type(opts) == "table" and opts.cwd or nil
+		local realpaths = type(opts) == "table" and opts.realpaths or nil
 		local remote = is_remote(target)
 		local rtarget = target --[[@as mare.Target]]
 		local label = short_path_for(path, target, base_cwd)
@@ -399,18 +419,30 @@ return function(D)
 		local linked = false
 		if remote then
 			if cur.version then
-				local real, rerr, rkind = rtarget.fs.realpath(path)
-				if is_env_code(rkind) then
-					return nil, env_err_msg(rtarget, rerr, rkind), rkind
+				local cached = type(realpaths) == "table" and realpaths[path] or nil
+				if type(cached) == "string" and cached ~= "" then
+					write_path = cached
+				else
+					local real, rerr, rkind = rtarget.fs.realpath(path)
+					if is_env_code(rkind) then
+						return nil, env_err_msg(rtarget, rerr, rkind), rkind
+					end
+					if real then
+						write_path = real
+						if type(realpaths) == "table" then
+							realpaths[path] = real
+						end
+					end
 				end
-				if real then
-					write_path = real
+				if type(cur.version) == "table" and cur.version.nlink ~= nil then
+					linked = (cur.version.nlink or 1) > 1
+				else
+					local st, serr, skind = rtarget.fs.stat(write_path)
+					if is_env_code(skind) then
+						return nil, env_err_msg(rtarget, serr, skind), skind
+					end
+					linked = st and (st.nlink or 1) > 1 or false
 				end
-				local st, serr, skind = rtarget.fs.stat(write_path)
-				if is_env_code(skind) then
-					return nil, env_err_msg(rtarget, serr, skind), skind
-				end
-				linked = st and (st.nlink or 1) > 1 or false
 			end
 		else
 			-- write through a symlink to its target: the atomic rename would otherwise replace the
@@ -421,10 +453,10 @@ return function(D)
 			local st = cur.version and mare.fs.stat(write_path)
 			linked = st and (st.nlink or 1) > 1 or false
 		end
-		local expected_hash = (tool == "edit" or tool == "write")
-				and type(cur.version) == "table"
-				and type(cur.version.hash) == "string"
-				and cur.version.hash
+		local expected_hash = (remote and opts and opts.expected_hash)
+			or ((tool == "edit" or tool == "write" or (remote and tool == "apply_patch")) and type(cur.version) == "table" and type(
+				cur.version.hash
+			) == "string" and cur.version.hash)
 			or nil
 		local fs_write = remote and rtarget.fs.write or mare.fs.write
 		local ok, err, kind = fs_write(write_path, content, {
@@ -469,9 +501,9 @@ return function(D)
 		end
 		local ver, _, _, vkind = version_of(path, content, nil, target, base_cwd)
 		if ver then
-			record(path, ver, target, base_cwd)
+			record(path, ver, target, base_cwd, realpaths)
 		elseif remote and is_env_code(vkind) then
-			observed[target:id() .. ":" .. path] = nil
+			observed[rtarget:id() .. ":" .. path] = nil
 		end
 		return true
 	end
@@ -484,10 +516,11 @@ return function(D)
 		local locks = {} -- key -> {locked, waiters}
 		---@param paths string[]
 		---@param cancel? mare.Token
-		---@param opts? {target?: mare.Target, cwd?: string}
+		---@param opts? {target?: mare.Target, cwd?: string, realpaths?: table<string, string>}
 		local function acquire(paths, cancel, opts)
 			local target = type(opts) == "table" and opts.target or nil ---@type mare.Target?
 			local base_cwd = type(opts) == "table" and opts.cwd or nil
+			local realpaths = type(opts) == "table" and opts.realpaths or nil
 			local remote = is_remote(target)
 			local keys, seen = {}, {}
 			for _, p in ipairs(paths) do
@@ -496,7 +529,7 @@ return function(D)
 					local rabs = remote_abs(p, target, base_cwd)
 					local env_prefix = "env:" .. target:id() .. ":path:"
 					ks = { env_prefix .. rabs }
-					local rkey = remote_obs_key(rabs, target, base_cwd)
+					local rkey = remote_obs_key(rabs, target, base_cwd, realpaths)
 					if rkey then
 						local real = rkey:sub(#target:id() + 2)
 						if real ~= rabs then
@@ -663,7 +696,7 @@ return function(D)
 
 	--- fs_guard(path, verb, tool, opts?) -> cur | nil, err, code? — the read-before-edit check other edit
 	--- tools (apply_patch, plugins) use; verb = "edit" | "write"
-	---@param opts? {target?: mare.Target, cwd?: string, preview_hashes?: table<string, string|false>}
+	---@param opts? {target?: mare.Target, cwd?: string, preview_hashes?: table<string, string|false>, realpaths?: table<string, string>}
 	function tools.fs_guard(_, _, path, verb, tool, opts)
 		local target = type(opts) == "table" and opts.target or nil
 		local base_cwd = type(opts) == "table" and opts.cwd or nil
@@ -671,7 +704,7 @@ return function(D)
 	end
 	--- fs_commit(path, content, cur, tool, opts?) -> true | nil, err, code? — atomic, version-checked
 	--- write; opts.mode sets the file mode (a moved file keeps its source's mode)
-	---@param opts? {target?: mare.Target, cwd?: string, mode?: integer}
+	---@param opts? {target?: mare.Target, cwd?: string, mode?: integer, expected_hash?: string, realpaths?: table<string, string>}
 	function tools.fs_commit(_, _, path, content, cur, tool, opts)
 		local target = type(opts) == "table" and opts.target or nil
 		local base_cwd = type(opts) == "table" and opts.cwd or nil

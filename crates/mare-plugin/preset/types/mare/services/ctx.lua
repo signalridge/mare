@@ -179,7 +179,7 @@ function Ctx:get(name) end
 ---@class (exact) mare.ServiceProvideOptions
 ---@field contract? mare.ServiceContract explicit contract for a new runtime service
 
----@alias mare.ToolContext {cancel: mare.Token, update?: fun(partial: table), cwd: string, target?: mare.Target, preview_hashes?: table<string, string|false>, tool_call_id: string, idempotency_key: string, declared_tools?: string[], permissions?: mare.PermissionProfile, permission_scope?: "turn"|"session"}
+---@alias mare.ToolContext {cancel: mare.Token, update?: fun(partial: table), cwd: string, target?: mare.Target, preview_hashes?: table<string, string|false>, remote_realpaths?: table<string, string>, tool_call_id: string, idempotency_key: string, declared_tools?: string[], permissions?: mare.PermissionProfile, permission_scope?: "turn"|"session"}
 
 ---@class (exact) mare.ToolDef
 ---@field name? string registered tool name (set by `tools:register`, present on `tools:get` / `tools:list` results)

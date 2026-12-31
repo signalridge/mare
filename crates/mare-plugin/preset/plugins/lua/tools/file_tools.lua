@@ -501,7 +501,13 @@ return function(D)
 			local target = (t and t.target and not t.target:is_local()) and t.target or nil
 			local base_cwd = t and t.cwd or nil
 			local path = abs(a.path, target, base_cwd)
-			local gopts = target and { target = target, cwd = base_cwd, preview_hashes = t.preview_hashes }
+			local gopts = target
+					and {
+						target = target,
+						cwd = base_cwd,
+						preview_hashes = t.preview_hashes,
+						realpaths = t.remote_realpaths,
+					}
 				or (t and t.preview_hashes and { preview_hashes = t.preview_hashes } or nil)
 			return tools.with_file_lock(tools, ctx, { path }, function()
 				local cur, gerr, gcode = guard(path, "write", "write", gopts)
@@ -566,10 +572,15 @@ return function(D)
 				is_new = true
 			end
 			if type(preview_pins) == "table" then
-				preview_pins[path] = is_new and false or mare.crypto.sha256(old)
+				if is_new then
+					preview_pins[path] = false
+				else
+					preview_pins[path] = mare.crypto.sha256(old)
+				end
 			end
 			local dpath = display_rel(path, target, call_cwd)
-			return edit_result_display(dpath, old, a.content or "", { full_path = dpath, is_new = is_new })
+			local full_path = is_rem and (target:id() .. ":" .. path) or path
+			return edit_result_display(dpath, old, a.content or "", { full_path = full_path, is_new = is_new })
 		end,
 		render = function(a, res, expanded)
 			if res.is_error then
@@ -637,17 +648,15 @@ return function(D)
 			local target = (t and t.target and not t.target:is_local()) and t.target or nil
 			local base_cwd = t and t.cwd or nil
 			local path = abs(a.path, target, base_cwd)
-			local gopts = target and { target = target, cwd = base_cwd, preview_hashes = t.preview_hashes }
+			local gopts = target
+					and {
+						target = target,
+						cwd = base_cwd,
+						preview_hashes = t.preview_hashes,
+						realpaths = t.remote_realpaths,
+					}
 				or (t and t.preview_hashes and { preview_hashes = t.preview_hashes } or nil)
-			if target then
-				local ex, eerr, ekind = target.fs.exists(path)
-				if is_env_err(ekind) then
-					return env_error_result(target:id(), eerr, ekind)
-				end
-				if not ex then
-					return { content = "File not found: " .. a.path, is_error = true }
-				end
-			elseif not mare.fs.exists(path) then
+			if not target and not mare.fs.exists(path) then
 				return { content = "File not found: " .. a.path, is_error = true }
 			end
 			return tools.with_file_lock(tools, ctx, { path }, function()
@@ -711,8 +720,10 @@ return function(D)
 			if type(preview_pins) == "table" then
 				preview_pins[path] = mare.crypto.sha256(old)
 			end
+			local is_rem = target ~= nil and not target:is_local()
 			local dpath = display_rel(path, target, call_cwd)
-			return edit_result_display(dpath, old, new, { full_path = dpath })
+			local full_path = is_rem and (target:id() .. ":" .. path) or path
+			return edit_result_display(dpath, old, new, { full_path = full_path })
 		end,
 		render = function(a, res)
 			if res.is_error then

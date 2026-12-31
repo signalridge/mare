@@ -95,4 +95,139 @@ function M.case_only_move(from, to)
 	return not dst_is_entry and stored ~= name_b
 end
 
+-- Remote case-only rename detection (same directory, names differ only by case).
+-- Returns true when the directory does not list both spellings as distinct entries
+-- (so writing to `from` and calling `target.fs.rename(from, to)` avoids deleting the
+-- only copy on case-insensitive targets such as macOS), false otherwise, or nil, err, code.
+function M.remote_case_only_move(target, from, to, base_cwd)
+	local a = target.fs.resolve(from, base_cwd)
+	local b = target.fs.resolve(to, base_cwd)
+	if a == b then
+		return false
+	end
+	local dir_a, name_a = a:match("^(.*)/([^/]+)$")
+	local dir_b, name_b = b:match("^(.*)/([^/]+)$")
+	if not dir_a or not dir_b or not name_a or not name_b then
+		return false
+	end
+	if dir_a == "" then
+		dir_a = "/"
+	end
+	if dir_b == "" then
+		dir_b = "/"
+	end
+	if dir_a ~= dir_b or name_a == name_b or name_a:lower() ~= name_b:lower() then
+		return false
+	end
+	local entries, lerr, lcode = target.fs.list(dir_a, { strict = true })
+	if not entries then
+		return nil, lerr, lcode
+	end
+	local has_a, has_b = false, false
+	for _, e in ipairs(entries) do
+		if e.name == name_a then
+			has_a = true
+		elseif e.name == name_b then
+			has_b = true
+		end
+	end
+	return not (has_a and has_b)
+end
+
+-- Display `<env>:<rel_to_cwd>` for a remote path inside apply_patch summaries.
+function M.remote_display_path(target, base_cwd, p)
+	local full = target.fs.resolve(p, base_cwd)
+	local display = full
+	if type(base_cwd) == "string" and base_cwd ~= "" then
+		local prefix = base_cwd == "/" and "/" or (base_cwd:gsub("/+$", "") .. "/")
+		if full:sub(1, #prefix) == prefix then
+			display = full:sub(#prefix + 1)
+		end
+	end
+	return target:id() .. ":" .. display
+end
+
+function M.format_remote_summary(target, base_cwd, changes)
+	local slines = { "Success. Updated the following files:" }
+	for _, ch in ipairs(changes) do
+		local tag = ch.kind == "add" and "A" or (ch.kind == "delete" and "D" or "M")
+		slines[#slines + 1] = tag .. " " .. M.remote_display_path(target, base_cwd, ch.move_to or ch.path)
+	end
+	return table.concat(slines, "\n")
+end
+
+function M.expected_hash_for(cur_state, planned_old)
+	if not cur_state or not cur_state.version then
+		return nil
+	end
+	if type(planned_old) == "string" then
+		return mare.crypto.sha256(planned_old)
+	end
+	if type(cur_state.version) == "table" and type(cur_state.version.hash) == "string" then
+		return cur_state.version.hash
+	end
+	return nil
+end
+
+function M.commit_remote_move(
+	tools,
+	target,
+	base_cwd,
+	ch,
+	cur,
+	dest,
+	st,
+	gopts,
+	commit_opts,
+	env_error_fmt,
+	is_env_code
+)
+	local ralias, rerr, rcode = M.remote_case_only_move(target, ch.path, ch.move_to, base_cwd)
+	if ralias == nil then
+		return nil, is_env_code(rcode) and env_error_fmt(target:id(), rerr, rcode) or rerr, rcode
+	end
+	if ralias then
+		local ok, werr, wcode = tools:fs_commit(
+			ch.path,
+			ch.new or "",
+			cur,
+			"apply_patch",
+			commit_opts(st and st.mode or nil, M.expected_hash_for(cur, ch.old))
+		)
+		if ok then
+			ok, werr, wcode = target.fs.rename(ch.path, ch.move_to)
+			if not ok and is_env_code(wcode) then
+				werr = env_error_fmt(target:id(), werr, wcode)
+			end
+		end
+		if ok then
+			tools:observe(ch.move_to, nil, gopts)
+		end
+		return ok, werr, wcode
+	end
+	local ok, werr, wcode = tools:fs_commit(
+		ch.move_to,
+		ch.new or "",
+		dest,
+		"apply_patch",
+		commit_opts(st and st.mode or nil, M.expected_hash_for(dest, nil))
+	)
+	if ok then
+		local rfrom, rferr, rfk = target.fs.realpath(ch.path)
+		local rto, rterr, rtk = target.fs.realpath(ch.move_to)
+		if is_env_code(rfk) then
+			return nil, env_error_fmt(target:id(), rferr, rfk), rfk
+		elseif is_env_code(rtk) then
+			return nil, env_error_fmt(target:id(), rterr, rtk), rtk
+		elseif (rfrom or ch.path) ~= (rto or ch.move_to) then
+			ok, werr, wcode = target.fs.remove(ch.path)
+			if is_env_code(wcode) then
+				werr = env_error_fmt(target:id(), werr, wcode)
+			end
+			tools:observe(ch.path, nil, gopts)
+		end
+	end
+	return ok, werr, wcode
+end
+
 return M

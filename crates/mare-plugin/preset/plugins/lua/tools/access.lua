@@ -33,7 +33,7 @@ return function(D)
 		local dense, count = mare_lib.is_dense_list(value)
 		assert(dense, "access must be a dense list")
 		mare.json.encode_strict(value) -- enforce the shared JSON budget before path inspection
-		local entries, seen = mare.json.array(), {}
+		local entries, seen, rp_memo = mare.json.array(), {}, {}
 		for i = 1, count do
 			local item = value[i]
 			assert(type(item) == "table", "access entry must be an object")
@@ -47,25 +47,36 @@ return function(D)
 			local entry
 			if is_remote then
 				local logical = target.fs.resolve(item.path, cwd)
-				local physical = logical
-				local real, _, rkind = target.fs.realpath(logical)
-				if real then
-					physical = real
-				elseif rkind == "not_found" then
-					local dir, name = logical:match("^(.*)/([^/]+)$")
-					if dir and name then
-						if dir == "" then
-							dir = "/"
+				local physical = rp_memo[logical]
+				if not physical then
+					physical = logical
+					local real, _, rkind = target.fs.realpath(logical)
+					if real then
+						physical = real
+					elseif rkind == "not_found" then
+						local dir, name = logical:match("^(.*)/([^/]+)$")
+						if dir and name then
+							if dir == "" then
+								dir = "/"
+							end
+							local rdir = rp_memo[dir]
+							local dkind
+							if not rdir then
+								rdir, _, dkind = target.fs.realpath(dir)
+								if rdir then
+									rp_memo[dir] = rdir
+								elseif type(dkind) == "string" and dkind:sub(1, 4) == "ENV_" then
+									error("ENV_ERROR:" .. dkind .. ":" .. tostring(target:id()), 0)
+								end
+							end
+							if rdir then
+								physical = (rdir == "/" and "" or rdir) .. "/" .. name
+							end
 						end
-						local rdir, _, dkind = target.fs.realpath(dir)
-						if rdir then
-							physical = (rdir == "/" and "" or rdir) .. "/" .. name
-						elseif type(dkind) == "string" and dkind:sub(1, 4) == "ENV_" then
-							error("ENV_ERROR:" .. dkind .. ":" .. tostring(target:id()), 0)
-						end
+					elseif type(rkind) == "string" and rkind:sub(1, 4) == "ENV_" then
+						error("ENV_ERROR:" .. rkind .. ":" .. tostring(target:id()), 0)
 					end
-				elseif type(rkind) == "string" and rkind:sub(1, 4) == "ENV_" then
-					error("ENV_ERROR:" .. rkind .. ":" .. tostring(target:id()), 0)
+					rp_memo[logical] = physical
 				end
 				entry = {
 					kind = "file",

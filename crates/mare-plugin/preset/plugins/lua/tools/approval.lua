@@ -365,7 +365,14 @@ return function(D)
 		if type(info) == "table" and info.access_state == "declared" and type(info.access) == "table" then
 			for _, entry in ipairs(info.access) do
 				if type(entry) == "table" and entry.kind == "file" then
-					add_location(entry.logical or entry.path)
+					local loc = entry.logical or entry.path
+					if remote_target ~= nil and type(loc) == "string" and loc ~= "" then
+						local prefix = remote_target:id() .. ":"
+						if loc:sub(1, #prefix) ~= prefix then
+							loc = prefix .. loc
+						end
+					end
+					add_location(loc)
 				end
 			end
 		end
@@ -621,9 +628,10 @@ return function(D)
 	local approval_tx, approval_rx = mare.task.channel()
 	approval_tx:send(true)
 	---@param cancel? mare.Token
-	---@param provided_opts? {approval_id?: string, child_approval_id?: integer, emit_resolved?: boolean, remote_target?: mare.Target, preview_pins?: table<string, string|false>}
-	---@return table, mare.HumanApprovalReceipt?, string?
-	local function approve(call, info, verdict, custom, cancel, version, declaration, provided_opts)
+	---@param provided_opts? {approval_id?: string, child_approval_id?: integer, emit_resolved?: boolean}
+	---@param remote_target? mare.Target
+	---@return table, mare.HumanApprovalReceipt?, string?, table<string, string|false>?
+	local function approve(call, info, verdict, custom, cancel, version, declaration, provided_opts, remote_target)
 		if cancel then
 			while not approval_rx:try_recv() do
 				if not mare.task.sleep(25, cancel) then
@@ -657,8 +665,10 @@ return function(D)
 		then
 			(provided_opts --[[@as table]]).emit_resolved = false
 		end
-		---@type {approval_id?: string, child_approval_id?: integer, emit_resolved?: boolean, requested?: boolean, remote_target?: mare.Target, preview_pins?: table<string, string|false>}
+		---@type {approval_id?: string, child_approval_id?: integer, emit_resolved?: boolean}
 		local req_opts = provided_opts or { emit_resolved = false }
+		---@type table<string, string|false>
+		local preview_pins = {}
 		---@return table, mare.HumanApprovalReceipt?
 		local function run_request()
 			local lib = require("mare_lib")
@@ -671,13 +681,8 @@ return function(D)
 			call.schema = orig_schema
 			review_call.schema = projected_schema
 			local review_info = lib.copy_deep(info)
-			---@type table<string, string|false>
-			local preview_pins = {}
 			local raw_preview, approval_detail =
-				build_approval_detail(review_call, review_info, verdict, req_opts.remote_target, preview_pins)
-			if next(preview_pins) ~= nil then
-				req_opts.preview_pins = preview_pins
-			end
+				build_approval_detail(review_call, review_info, verdict, remote_target, preview_pins)
 			if approval_detail ~= nil then
 				review_info.approval_detail = approval_detail
 			end
@@ -732,40 +737,23 @@ return function(D)
 			if not service then
 				return { decision = "unavailable", reason = "approval service unavailable", source = "none" }
 			end
-			---@type {approval_id?: string, child_approval_id?: integer, emit_resolved?: boolean}
-			local svc_opts = {}
-			if req_opts.approval_id ~= nil then
-				svc_opts.approval_id = req_opts.approval_id
-			end
-			if req_opts.child_approval_id ~= nil then
-				svc_opts.child_approval_id = req_opts.child_approval_id
-			end
-			if req_opts.emit_resolved ~= nil then
-				svc_opts.emit_resolved = req_opts.emit_resolved
-			end
-			local _sync_opts <close> = setmetatable({}, {
-				__close = function()
-					local so = svc_opts --[[@as table]]
-					req_opts.approval_id = so.approval_id
-					req_opts.requested = so.requested
-				end,
-			})
 			return service:request("tool", {
 				call = review_call,
 				info = review_info,
 				verdict = verdict,
 				schema = lib.copy_deep(projected_schema),
-			}, check_policy, answer, cancel, svc_opts)
+			}, check_policy, answer, cancel, req_opts)
 		end
 		local ok, a, human_receipt = pcall(run_request)
 		local approval_id = (req_opts --[[@as table]]).approval_id
+		local out_pins = next(preview_pins) ~= nil and preview_pins or nil
 		if cancel and cancel:is_cancelled() then
 			return { decision = "deny", reason = "approval cancelled", source = "cancelled" }, nil, approval_id
 		end
 		if not ok then
 			return { decision = "deny", reason = tostring(a), source = "error" }, nil, approval_id
 		end
-		return a, human_receipt, approval_id
+		return a, human_receipt, approval_id, out_pins
 	end
 
 	--- the tool result the model reads for a denied approval: the user's decline and the headless one say not to retry or work

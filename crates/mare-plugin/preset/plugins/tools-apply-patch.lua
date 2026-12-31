@@ -225,13 +225,15 @@ return {
 							end
 						end
 						local display_path = disp(dest_path)
+						local full_path = is_remote and (target:id() .. ":" .. target.fs.resolve(dest_path, call_cwd))
+							or dest_path
 						if ch.kind == "delete" then
 							out[#out + 1] = ui.Line({ ui.Span("Delete " .. display_path):hl("MareToolName") })
 							out[#out + 1] = ui.Diff({
 								old = project(ch.old or ""),
 								new = "",
 								path = display_path,
-								full_path = display_path,
+								full_path = full_path,
 							})
 						elseif ch.move_to and ch.move_to ~= ch.path then
 							local src_display = disp(ch.path)
@@ -242,7 +244,7 @@ return {
 								old = project(ch.old or ""),
 								new = project(ch.new or ""),
 								path = display_path,
-								full_path = display_path,
+								full_path = full_path,
 							})
 						elseif ch.kind == "add" then
 							out[#out + 1] = ui.Line({ ui.Span("Add " .. display_path):hl("MareToolName") })
@@ -250,7 +252,7 @@ return {
 								old = project(ch.old or ""),
 								new = project(ch.new or ""),
 								path = display_path,
-								full_path = display_path,
+								full_path = full_path,
 								is_new = ch.old == nil or nil,
 							})
 						else
@@ -259,7 +261,7 @@ return {
 								old = project(ch.old or ""),
 								new = project(ch.new or ""),
 								path = display_path,
-								full_path = display_path,
+								full_path = full_path,
 							})
 						end
 					end
@@ -277,7 +279,13 @@ return {
 				local function is_env_code(code)
 					return type(code) == "string" and code:sub(1, 4) == "ENV_"
 				end
-				local gopts = is_remote and { target = target, cwd = base_cwd, preview_hashes = t.preview_hashes }
+				local gopts = is_remote
+						and {
+							target = target,
+							cwd = base_cwd,
+							preview_hashes = t.preview_hashes,
+							realpaths = t.remote_realpaths,
+						}
 					or (t and t.preview_hashes and { preview_hashes = t.preview_hashes } or nil)
 				-- (1) preflight — simulate the whole patch in memory and collect every refusal; any
 				-- refusal → nothing is written; (2) commit in order, stop at the first failure, no
@@ -355,7 +363,14 @@ return {
 					local function key(path)
 						if is_remote then
 							local rabs = target.fs.resolve(path, base_cwd)
+							local cached = t and t.remote_realpaths and t.remote_realpaths[rabs] or nil
+							if cached then
+								return target:id() .. ":" .. cached
+							end
 							local real = target.fs.realpath(rabs)
+							if real and t and t.remote_realpaths then
+								t.remote_realpaths[rabs] = real
+							end
 							return target:id() .. ":" .. (real or rabs)
 						end
 						local abs = mare.fs.resolve(path)
@@ -479,7 +494,7 @@ return {
 						end
 						return not st or st.size ~= before.size or st.mtime ~= before.mtime
 					end
-					local function commit_opts(mode)
+					local function commit_opts(mode, expected_hash)
 						if not is_remote and not mode then
 							return gopts
 						end
@@ -490,7 +505,16 @@ return {
 							end
 						end
 						o.mode = mode
+						if is_remote and expected_hash ~= nil then
+							o.expected_hash = expected_hash
+						end
 						return o
+					end
+					local function expected_for(cur_state, planned_old)
+						if not is_remote then
+							return nil
+						end
+						return case_move().expected_hash_for(cur_state, planned_old)
 					end
 					local stop, stop_env_code
 					for i, ch in ipairs(changes) do
@@ -520,28 +544,19 @@ return {
 							-- the moved file keeps its mode (an executable script stays executable)
 							local st = is_remote and target.fs.stat(ch.path) or mare.fs.stat(ch.path)
 							if is_remote then
-								ok, werr, wcode = tools:fs_commit(
-									ch.move_to,
-									ch.new or "",
+								ok, werr, wcode = case_move().commit_remote_move(
+									tools,
+									target,
+									base_cwd,
+									ch,
+									cur,
 									dest,
-									"apply_patch",
-									commit_opts(st and st.mode or nil)
+									st,
+									gopts,
+									commit_opts,
+									env_error_fmt,
+									is_env_code
 								)
-								if ok then
-									local rfrom, _, rfk = target.fs.realpath(ch.path)
-									local rto, _, rtk = target.fs.realpath(ch.move_to)
-									if is_env_code(rfk) then
-										ok, werr, wcode = nil, env_error_fmt(target:id(), rfrom, rfk), rfk
-									elseif is_env_code(rtk) then
-										ok, werr, wcode = nil, env_error_fmt(target:id(), rto, rtk), rtk
-									elseif (rfrom or ch.path) ~= (rto or ch.move_to) then
-										ok, werr, wcode = target.fs.remove(ch.path)
-										if is_env_code(wcode) then
-											werr = env_error_fmt(target:id(), werr, wcode)
-										end
-										tools:observe(ch.path, nil, gopts)
-									end
-								end
 							else
 								local alias, aerr = case_only_move(ch.path, ch.move_to)
 								if alias == nil then
@@ -613,7 +628,13 @@ return {
 								end
 							end
 						else
-							ok, werr, wcode = tools:fs_commit(ch.path, ch.new or "", cur, "apply_patch", gopts)
+							ok, werr, wcode = tools:fs_commit(
+								ch.path,
+								ch.new or "",
+								cur,
+								"apply_patch",
+								is_remote and commit_opts(nil, expected_for(cur, ch.old)) or gopts
+							)
 						end
 						if ok then
 							o.status = "completed"
@@ -701,8 +722,10 @@ return {
 						env = is_remote and target:id() or nil,
 					}
 					if not stop then
+						local summary = is_remote and case_move().format_remote_summary(target, base_cwd, changes)
+							or res.summary
 						return {
-							content = res.summary,
+							content = summary,
 							details = details,
 							changes = live_changes,
 						}
