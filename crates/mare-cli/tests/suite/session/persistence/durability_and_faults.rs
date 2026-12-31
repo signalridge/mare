@@ -1670,3 +1670,479 @@ async fn append_compaction_rejects_invalid_args_without_poisoning_session() {
     })
     .await
 }
+
+/// Aborting a Lua coroutine (e.g. losing arm of `mare.task.select`) while `append_batch_async`
+/// is already in flight on the blocking pool must still commit disk and memory together, keep
+/// `commit_mutex` and `active_writes` held until both finish, and never poison the session.
+#[tokio::test]
+async fn aborted_persist_message_mid_append_keeps_disk_and_memory_together() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "ok" }])).build().await;
+        expose(&h);
+        let (seed, path): (String, String) = eval(
+            &h,
+            r#"
+            local owner = S:identity()
+            local seed = S:persist_message({
+                message = { role = "user", content = { { type = "text", text = "w1" } } },
+                durable = true,
+                owner = owner,
+            })
+            assert(type(seed) == "string" and S:leaf() == seed)
+            return seed, assert(S:info().path)
+            "#,
+        )
+        .await;
+
+        let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        mare_binding::store::before_append_batch_async(move || {
+            let _ = paused_tx.send(());
+            let _ = resume_rx.recv();
+        });
+
+        let h_w2 = h.clone();
+        let w2_task = tokio::task::spawn_local(async move {
+            eval::<String>(
+                &h_w2,
+                r#"
+                local owner = S:identity()
+                local cancel_tx, cancel_rx = mare.task.channel()
+                mare._test_cancel_w2 = cancel_tx
+                local _, tag = mare.task.select(function()
+                    S:persist_message({
+                        entry_id = "w2-entry-id",
+                        message = { role = "user", content = { { type = "text", text = "w2" } } },
+                        durable = true,
+                        owner = owner,
+                    })
+                    return "wrote"
+                end, function()
+                    cancel_rx:recv()
+                    return "cancelled"
+                end)
+                return tag
+                "#,
+            )
+            .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), paused_rx)
+            .await
+            .expect("w2 must pause inside blocking append_batch_async")
+            .unwrap();
+
+        // Abort w2 while its blocking append is still paused in flight.
+        let _: () = eval(&h, "mare._test_cancel_w2:send(true)").await;
+        let w2_tag = tokio::time::timeout(std::time::Duration::from_secs(5), w2_task)
+            .await
+            .expect("w2 select must return promptly when cancelled")
+            .unwrap();
+        assert_eq!(w2_tag, "cancelled", "w2 caller must be aborted while append is in flight");
+
+        // While w2's append is still in flight, session switch must see active_writes > 0.
+        let (switch_ok, switch_err): (bool, String) = eval(
+            &h,
+            r#"
+            local ok, err = pcall(S.create, S)
+            return ok == true, tostring(err or "")
+            "#,
+        )
+        .await;
+        assert!(
+            !switch_ok && switch_err.contains("write is in progress"),
+            "session switch must be blocked while aborted w2 append is in flight: ok={switch_ok} err={switch_err}"
+        );
+
+        // Start w3 while w2 is still paused; w3 must wait for w2 to finish disk + memory publish.
+        let h_w3 = h.clone();
+        let w3_task = tokio::task::spawn_local(async move {
+            eval::<String>(
+                &h_w3,
+                r#"
+                return S:persist_message({
+                    entry_id = "w3-entry-id",
+                    message = { role = "user", content = { { type = "text", text = "w3" } } },
+                    durable = true,
+                    owner = S:identity(),
+                })
+                "#,
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+        assert!(!w3_task.is_finished(), "w3 must wait for w2's commit lock and publication");
+
+        // Release w2's blocking append.
+        let _ = resume_tx.send(());
+        let w3_id = tokio::time::timeout(std::time::Duration::from_secs(5), w3_task)
+            .await
+            .expect("w3 must finish after w2 releases")
+            .unwrap();
+        assert_eq!(w3_id, "w3-entry-id");
+
+        let check: serde_json::Value = eval::<String>(
+            &h,
+            r#"
+            local ok_dup = pcall(S.persist_message, S, {
+                entry_id = "w2-entry-id",
+                message = { role = "user", content = { { type = "text", text = "w2-dup" } } },
+                durable = true,
+                owner = S:identity(),
+            })
+            local has_w2 = false
+            for _, e in ipairs(S:entries()) do
+                if e.entry_id == "w2-entry-id" then has_w2 = true end
+            end
+            return mare.json.encode({
+                leaf = S:leaf(),
+                has_w2 = has_w2,
+                dup_rejected = not ok_dup,
+                poison = mare.task.session_error() or false,
+            })
+            "#,
+        )
+        .await
+        .parse()
+        .unwrap();
+        assert_eq!(check["leaf"], "w3-entry-id", "{check}");
+        assert_eq!(check["has_w2"], true, "w2 must be published in memory: {check}");
+        assert_eq!(check["dup_rejected"], true, "w2 entry_id must reject duplicate retry: {check}");
+        assert_eq!(check["poison"], false, "abort must not poison session: {check}");
+
+        h.shutdown().await;
+
+        let disk_entries = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
+        let messages: Vec<&serde_json::Value> = disk_entries.iter().filter(|e| e["type"] == "message").collect();
+        assert_eq!(messages.len(), 3, "expected w1, w2, w3 on disk: {messages:?}");
+        assert_eq!(messages[0]["entry_id"], seed);
+        assert_eq!(messages[1]["entry_id"], "w2-entry-id");
+        assert_eq!(messages[1]["parent_entry_id"], seed);
+        assert_eq!(messages[2]["entry_id"], "w3-entry-id");
+        assert_eq!(messages[2]["parent_entry_id"], "w2-entry-id");
+    })
+    .await
+}
+
+/// Aborting a direct `S:add_record` caller (e.g. losing arm of `mare.task.select`) while its
+/// async append is in flight must still publish the record into memory and `known_ids`.
+#[tokio::test]
+async fn aborted_add_record_mid_append_keeps_disk_and_memory_together() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "ok" }])).build().await;
+        expose(&h);
+        let path: String = eval(
+            &h,
+            r#"
+            S:persist_message({
+                message = { role = "user", content = { { type = "text", text = "seed" } } },
+                durable = true,
+                owner = S:identity(),
+            })
+            return assert(S:info().path)
+            "#,
+        )
+        .await;
+
+        let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        mare_binding::store::before_append_batch_async(move || {
+            let _ = paused_tx.send(());
+            let _ = resume_rx.recv();
+        });
+
+        let h_rec = h.clone();
+        let rec_task = tokio::task::spawn_local(async move {
+            eval::<String>(
+                &h_rec,
+                r#"
+                local cancel_tx, cancel_rx = mare.task.channel()
+                mare._test_cancel_rec = cancel_tx
+                local _, tag = mare.task.select(function()
+                    S:add_record("test/select-cancel", { v = 7 }, {
+                        entry_id = "rec-mid-id",
+                        sync = true,
+                        owner = S:identity(),
+                    })
+                    return "wrote"
+                end, function()
+                    cancel_rx:recv()
+                    return "cancelled"
+                end)
+                return tag
+                "#,
+            )
+            .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), paused_rx)
+            .await
+            .expect("add_record must pause inside blocking append_batch_async")
+            .unwrap();
+
+        let _: () = eval(&h, "mare._test_cancel_rec:send(true)").await;
+        let tag = tokio::time::timeout(std::time::Duration::from_secs(5), rec_task)
+            .await
+            .expect("add_record select must return promptly when cancelled")
+            .unwrap();
+        assert_eq!(tag, "cancelled");
+
+        let _ = resume_tx.send(());
+        // Wait for writer to drain by performing a follow-up durable write.
+        let check: serde_json::Value = eval::<String>(
+            &h,
+            r#"
+            S:add_record("test/after-cancel", { v = 8 }, { sync = true, owner = S:identity() })
+            local recs = S:list_records("test/select-cancel").data
+            local ok_dup = pcall(S.add_record, S, "test/select-cancel", { v = 9 }, {
+                entry_id = "rec-mid-id",
+                sync = true,
+                owner = S:identity(),
+            })
+            return mare.json.encode({
+                mem_count = #recs,
+                dup_rejected = not ok_dup,
+                poison = mare.task.session_error() or false,
+            })
+            "#,
+        )
+        .await
+        .parse()
+        .unwrap();
+        assert_eq!(check["mem_count"], 1, "aborted add_record must be published in memory: {check}");
+        assert_eq!(check["dup_rejected"], true, "known_ids must reject duplicate entry_id: {check}");
+        assert_eq!(check["poison"], false, "abort must not poison session: {check}");
+        h.shutdown().await;
+
+        let disk = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(disk.matches("rec-mid-id").count(), 1, "disk must hold rec-mid-id once: {disk}");
+    })
+    .await
+}
+
+/// Aborting a `session:child` handle's `append` caller while its async append is in flight must
+/// still update `seen` and `last`, and serialize the next `append` onto the new parent.
+#[tokio::test]
+async fn aborted_child_append_mid_append_keeps_disk_and_memory_together() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "ok" }])).build().await;
+        expose(&h);
+        let child_path: String = eval(
+            &h,
+            r#"
+            local ch = assert(S:child({ run_id = "cancel-child", seq = 1, label = "c1" }))
+            mare._test_child = ch
+            return ch.path
+            "#,
+        )
+        .await;
+
+        let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        mare_binding::store::before_append_batch_async(move || {
+            let _ = paused_tx.send(());
+            let _ = resume_rx.recv();
+        });
+
+        let h_c1 = h.clone();
+        let c1_task = tokio::task::spawn_local(async move {
+            eval::<String>(
+                &h_c1,
+                r#"
+                local cancel_tx, cancel_rx = mare.task.channel()
+                mare._test_cancel_c1 = cancel_tx
+                local _, tag = mare.task.select(function()
+                    mare._test_child.append({
+                        type = "message",
+                        entry_id = "child-c1",
+                        message = { role = "user", content = { { type = "text", text = "c1" } } },
+                    }, { sync = true })
+                    return "wrote"
+                end, function()
+                    cancel_rx:recv()
+                    return "cancelled"
+                end)
+                return tag
+                "#,
+            )
+            .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), paused_rx)
+            .await
+            .expect("child append must pause inside blocking append_batch_async")
+            .unwrap();
+
+        let _: () = eval(&h, "mare._test_cancel_c1:send(true)").await;
+        let tag = tokio::time::timeout(std::time::Duration::from_secs(5), c1_task)
+            .await
+            .expect("child append select must return promptly when cancelled")
+            .unwrap();
+        assert_eq!(tag, "cancelled");
+
+        let _ = resume_tx.send(());
+        let dup_rejected: bool = eval(
+            &h,
+            r#"
+            local ch = mare._test_child
+            ch.append({
+                type = "message",
+                entry_id = "child-c2",
+                message = { role = "user", content = { { type = "text", text = "c2" } } },
+            }, { sync = true })
+            local ok_dup = pcall(ch.append, {
+                type = "message",
+                entry_id = "child-c1",
+                message = { role = "user", content = { { type = "text", text = "c1-dup" } } },
+            }, { sync = true })
+            ch.close()
+            return not ok_dup
+            "#,
+        )
+        .await;
+        assert!(dup_rejected, "child handle seen set must reject duplicate entry_id after mid-append cancel");
+        h.shutdown().await;
+
+        let disk_entries = mare_store::read_entries(std::path::Path::new(&child_path)).unwrap();
+        let messages: Vec<&serde_json::Value> = disk_entries.iter().filter(|e| e["type"] == "message").collect();
+        assert_eq!(messages.len(), 2, "expected c1, c2 on disk: {messages:?}");
+        assert_eq!(messages[0]["entry_id"], "child-c1");
+        assert_eq!(messages[1]["entry_id"], "child-c2");
+        assert_eq!(messages[1]["parent_entry_id"], "child-c1");
+    })
+    .await
+}
+
+/// Aborting a write while it is still queued behind an in-flight write (before its own
+/// `append_batch_async` has been handed to disk) must leave neither disk nor memory changed.
+#[tokio::test]
+async fn aborted_queued_write_before_append_leaves_neither_disk_nor_memory() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "ok" }])).build().await;
+        expose(&h);
+        let (seed, path): (String, String) = eval(
+            &h,
+            r#"
+            local owner = S:identity()
+            local seed = S:persist_message({
+                message = { role = "user", content = { { type = "text", text = "seed" } } },
+                durable = true,
+                owner = owner,
+            })
+            return seed, assert(S:info().path)
+            "#,
+        )
+        .await;
+
+        let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        mare_binding::store::before_append_batch_async(move || {
+            let _ = paused_tx.send(());
+            let _ = resume_rx.recv();
+        });
+
+        let h_w1 = h.clone();
+        let w1_task = tokio::task::spawn_local(async move {
+            eval::<String>(
+                &h_w1,
+                r#"
+                return S:persist_message({
+                    entry_id = "q-w1",
+                    message = { role = "user", content = { { type = "text", text = "w1" } } },
+                    durable = true,
+                    owner = S:identity(),
+                })
+                "#,
+            )
+            .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), paused_rx)
+            .await
+            .expect("w1 must pause inside blocking append_batch_async")
+            .unwrap();
+
+        let h_w2 = h.clone();
+        let w2_task = tokio::task::spawn_local(async move {
+            eval::<String>(
+                &h_w2,
+                r#"
+                local cancel_tx, cancel_rx = mare.task.channel()
+                mare._test_cancel_q2 = cancel_tx
+                local _, tag = mare.task.select(function()
+                    S:persist_message({
+                        entry_id = "q-w2",
+                        message = { role = "user", content = { { type = "text", text = "w2" } } },
+                        durable = true,
+                        owner = S:identity(),
+                    })
+                    return "wrote"
+                end, function()
+                    cancel_rx:recv()
+                    return "cancelled"
+                end)
+                return tag
+                "#,
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+        let _: () = eval(&h, "mare._test_cancel_q2:send(true)").await;
+        let tag = tokio::time::timeout(std::time::Duration::from_secs(5), w2_task)
+            .await
+            .expect("queued w2 select must return promptly when cancelled")
+            .unwrap();
+        assert_eq!(tag, "cancelled");
+
+        let _ = resume_tx.send(());
+        let w1_id = tokio::time::timeout(std::time::Duration::from_secs(5), w1_task)
+            .await
+            .expect("w1 must finish after release")
+            .unwrap();
+        assert_eq!(w1_id, "q-w1");
+
+        let check: serde_json::Value = eval::<String>(
+            &h,
+            r#"
+            local has_q2 = false
+            for _, e in ipairs(S:entries()) do
+                if e.entry_id == "q-w2" then has_q2 = true end
+            end
+            local ok_retry = pcall(S.persist_message, S, {
+                entry_id = "q-w2",
+                message = { role = "user", content = { { type = "text", text = "w2-retry" } } },
+                durable = true,
+                owner = S:identity(),
+            })
+            return mare.json.encode({
+                has_q2_before = has_q2,
+                retry_ok = ok_retry,
+                leaf = S:leaf(),
+                poison = mare.task.session_error() or false,
+            })
+            "#,
+        )
+        .await
+        .parse()
+        .unwrap();
+        assert_eq!(check["has_q2_before"], false, "aborted queued write must not be in memory: {check}");
+        assert_eq!(check["retry_ok"], true, "retrying aborted queued entry_id must succeed: {check}");
+        assert_eq!(check["leaf"], "q-w2", "{check}");
+        assert_eq!(check["poison"], false, "{check}");
+        h.shutdown().await;
+
+        let disk_entries = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
+        let messages: Vec<&serde_json::Value> = disk_entries.iter().filter(|e| e["type"] == "message").collect();
+        assert_eq!(messages.len(), 3, "expected seed, q-w1, q-w2(retry): {messages:?}");
+        assert_eq!(messages[0]["entry_id"], seed);
+        assert_eq!(messages[1]["entry_id"], "q-w1");
+        assert_eq!(messages[1]["parent_entry_id"], seed);
+        assert_eq!(messages[2]["entry_id"], "q-w2");
+        assert_eq!(messages[2]["parent_entry_id"], "q-w1");
+    })
+    .await
+}
