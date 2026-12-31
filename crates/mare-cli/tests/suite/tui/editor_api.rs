@@ -280,6 +280,7 @@ async fn completion_sources_merge_by_score_timeout_discard_stale_and_retract_on_
                     return { { label = "#beta_lo", insert = "#beta_lo ", score = 1 } }
                 end,
             })
+            local _, slow_rx = mare.task.channel()
             REL_SLOW = mare.ui.completion.register({
                 name = "slow_timeout",
                 triggers = { "#" },
@@ -287,7 +288,7 @@ async fn completion_sources_merge_by_score_timeout_discard_stale_and_retract_on_
                 score_offset = 500,
                 timeout_ms = 40,
                 complete = function()
-                    mare.task.sleep(300)
+                    slow_rx:recv()
                     return { { label = "#too_late", insert = "#too_late " } }
                 end,
             })
@@ -320,6 +321,7 @@ async fn completion_sources_merge_by_score_timeout_discard_stale_and_retract_on_
         exec(
             &t.vt.host,
             r##"
+            STALE_TX, STALE_RX = mare.task.channel()
             STALE_FINISHED = false
             REL_SEQ = mare.ui.completion.register({
                 name = "seq_probe",
@@ -328,7 +330,7 @@ async fn completion_sources_merge_by_score_timeout_discard_stale_and_retract_on_
                 timeout_ms = 500,
                 complete = function(ctx)
                     if ctx.token == "#ab" then
-                        mare.task.sleep(60)
+                        STALE_RX:recv()
                         STALE_FINISHED = true
                         return { { label = "#STALE_AB", insert = "#STALE_AB " } }
                     elseif ctx.token == "#abc" then
@@ -343,6 +345,7 @@ async fn completion_sources_merge_by_score_timeout_discard_stale_and_retract_on_
         t.vt.type_str("#ab");
         t.vt.type_str("c");
         t.until("fresh #FRESH_ABC shown", |s| s.contains("#FRESH_ABC")).await;
+        exec(&t.vt.host, "STALE_TX:send(true)").await;
         t.until_vt("stale completion task settled", |t| {
             futures_util::FutureExt::now_or_never(eval::<bool>(&t.vt.host, "return STALE_FINISHED")).unwrap_or(false)
         })
