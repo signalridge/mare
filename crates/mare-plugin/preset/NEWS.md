@@ -17,7 +17,7 @@ version, `## <version>`.
 - The agent can suggest an optional plugin when you ask for something mare has no tool for. It is installed only after you choose Enable, and mare reloads when the turn ends.
 - `/tui fullscreen` and `/tui inline` switch the screen mode of the running TUI for this session; `/tui` alone goes to the other mode.
 - Most of the interface is available in Simplified Chinese and Japanese: trust and approval prompts, the input area, tool rows, dialogs, notices and desktop notifications. mare follows the system language; `locale` (for example `"en"` or `"ja"`) sets it. Plugins can translate their own text with `mare.i18n`.
-- An interactive session can outlive its terminal on Linux and macOS: start it with `--set detachable=true` or `MARE_DETACHABLE=1`, and when the terminal closes or the connection drops it keeps running. `Ctrl+Z` leaves it, `mare bg` lists such sessions, `mare bg attach` shows one in the current terminal, also when another terminal still shows it, and `mare bg stop` ends one. Off by default.
+- An interactive session can outlive its terminal on Linux and macOS: start it with `--set detachable=true` or `MARE_DETACHABLE=1`, and when the terminal closes or the connection drops it keeps running. `Ctrl+Z` or `/detach` leaves it, quitting while work is still running asks whether to keep it in the background, `mare bg` lists such sessions, `mare bg attach` shows one in the current terminal, also when another terminal still shows it, and `mare bg stop` ends one. Off by default.
 - `mare --bg [PROMPT]` starts such a session in the background (Linux and macOS): it prints the session's name and the command that attaches to it, and returns.
 - Automatic compaction no longer has to stop the turn for its summary: close to the threshold mare writes it in the background, holds it, and swaps it in when compaction is due. `/usage` counts these requests. `mare.plugin("compact", { background = false })` turns it off.
 - `/language` lists the installed interface languages, previews the one under the cursor and saves the choice; `/language ja` sets one directly. Plugins can add languages through the `locale` service.
@@ -29,8 +29,8 @@ version, `## <version>`.
 - When `reduce_motion` is not set, mare draws no moving spinners if the system reports a screen reader or asks for reduced motion.
 - A `COMPACT.md` in the config directory, or `plugins.compact.summary_prompt`, replaces the format of the compaction summary. RPC clients and plugins can queue a compaction with `when_busy = "queue"`.
 - ACP: editors that support it can open a terminal to log in (`mare acp --login`).
-- For integrators: `sdk/typescript` holds a TypeScript client with types generated from `mare rpc schema`; it is not on npm yet.
 - Plugins can generate and edit images with `ctx.llm:generate_image`. The OpenAI provider supports it with an API key and with a ChatGPT login.
+- For integrators: `sdk/typescript` holds a TypeScript client with types generated from `mare rpc schema`. It can stream, steer and cancel turns, manage sessions and answer approvals; it is not on npm yet.
 
 ## 1.3.0
 

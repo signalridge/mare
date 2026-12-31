@@ -172,10 +172,10 @@ fn registered_mcp_tool_keeps_rpc_ui_callback_outside_outer_timeout() {
         format!(
             r#"
         mare.setup {{ model = "faux/echo" }}
-        mare.plugin("tools", {{ timeout_ms = 100 }})
+        mare.plugin("tools", {{ timeout_ms = 1000 }})
         mare.plugin("mcp", {{ servers = {{ human = {{
             command = {}, args = {{ "scripted", {} }},
-            tier = "direct", required = true, call_timeout_ms = 100
+            tier = "direct", required = true, call_timeout_ms = 1000
         }} }} }})
     "#,
             serde_json::to_string(fake_mcp_bin()).unwrap(),
@@ -203,8 +203,8 @@ fn registered_mcp_tool_keeps_rpc_ui_callback_outside_outer_timeout() {
         "ui.select" => json!({"index":0}),
         "ui.input" => {
             inputs += 1;
-            // sleep-ok: simulates human response delay exceeding 1s threshold while turn waits on elicitation
-            std::thread::sleep(std::time::Duration::from_millis(1200));
+            // sleep-ok: simulates human response delay exceeding 2x both 1000ms call/tool timeouts
+            std::thread::sleep(std::time::Duration::from_millis(2200));
             json!({"text":"Ada"})
         }
         "approval.request" => json!({"decision":"allow"}),

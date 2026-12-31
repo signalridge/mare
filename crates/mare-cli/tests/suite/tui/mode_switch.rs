@@ -56,7 +56,8 @@ fn merge(into: &mut Value, from: Value) {
 async fn switch(t: &mut Term, on: bool) -> (String, Value) {
     exec(&t.vt.host, &format!("set_mode({on})")).await;
     let mut bytes = Vec::new();
-    for _ in 0..200 {
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
         t.vt.frame().await;
         let out = t.vt.output();
         t.parser.process(&out);
@@ -170,29 +171,87 @@ async fn going_inline_writes_at_most_max_rows() {
     .await;
 }
 
+/// True when the screen shows any `para-NNN` with `NNN >= min` (16 rows hold only ~5-6 paragraphs,
+/// so waiting for one exact paragraph fails whenever coalesced appends scroll past it).
+fn has_para_at_least(screen: &str, min: usize) -> bool {
+    let mut rest = screen;
+    while let Some(idx) = rest.find("para-") {
+        let after = &rest[idx + 5..];
+        if after.len() >= 3 && after[..3].bytes().all(|b| b.is_ascii_digit()) {
+            if let Ok(n) = after[..3].parse::<usize>()
+                && n >= min
+            {
+                return true;
+            }
+            rest = &after[3..];
+        } else {
+            rest = after;
+        }
+    }
+    false
+}
+
 /// An answer that streams across switches ends up in the scrollback whole and once: part of it
 /// written before going fullscreen, part after coming back, the end while fullscreen again.
 #[tokio::test]
 async fn a_streaming_answer_survives_round_trips_exactly_once() {
     local(async {
         let paragraphs = numbered("para", 1..=60);
-        let script = json!([{ "text": paragraphs.join("\n\n"), "delay_ms": 10 }]);
+        let script = json!([{ "text": paragraphs.join("\n\n"), "delay_ms": 1 }]);
         let mut t = term(script, json!({}), false, 80, 16).await;
+        exec(
+            &t.vt.host,
+            r#"
+            local orig_append = mare.ui.append
+            local accum = ""
+            local g1_tx, g1_rx = mare.task.channel()
+            local g2_tx, g2_rx = mare.task.channel()
+            local g3_tx, g3_rx = mare.task.channel()
+            STREAM_GATES = { g1_tx, g2_tx, g3_tx }
+            local held = { false, false, false }
+            mare.ui.append = function(id, text)
+                orig_append(id, text)
+                accum = accum .. tostring(text or "")
+                if not held[1] and accum:find("para-017", 1, true) then
+                    held[1] = true
+                    mare.task.timeout(60000, function() return g1_rx:recv() end)
+                elseif not held[2] and accum:find("para-028", 1, true) then
+                    held[2] = true
+                    mare.task.timeout(60000, function() return g2_rx:recv() end)
+                elseif not held[3] and accum:find("para-042", 1, true) then
+                    held[3] = true
+                    mare.task.timeout(60000, function() return g3_rx:recv() end)
+                    mare.ui.append = orig_append
+                end
+            end
+            "#,
+        )
+        .await;
         t.submit("write a lot").await;
-        t.until("a part in the scrollback", |s| s.contains("para-015")).await;
+        // Held at para-017: para-001 is in scrollback, para >= 15 is visible, stream active.
+        t.until("a part in the scrollback", |s| has_para_at_least(s, 15)).await;
         assert!(t.history().contains("para-001") && !t.screen().contains("para-001"), "{}", t.history());
+        assert!(t.vt.busy(), "must switch to fullscreen while answer is still streaming");
 
         let (_, answer) = switch(&mut t, true).await;
         assert_eq!(answer, json!({ "status": "switched", "fullscreen": true }));
         assert!(t.parser.screen().alternate_screen(), "not on the alternate screen");
         assert_eq!(t.parser.screen().mouse_protocol_mode(), vt100::MouseProtocolMode::ButtonMotion);
-        t.until("the view follows the stream", |s| s.contains("para-025")).await;
+        // Release gate 1: streams to para-028 and holds again.
+        exec(&t.vt.host, "STREAM_GATES[1]:send(true)").await;
+        t.until("the view follows the stream", |s| has_para_at_least(s, 25)).await;
         t.key(KeyCode::Home, Modifiers::CONTROL);
         t.until("the whole answer is there", |s| s.contains("para-001")).await;
+        assert!(t.vt.busy(), "must switch back inline while answer is still streaming");
 
         switch(&mut t, false).await;
-        t.until("the stream goes on inline", |s| s.contains("para-040")).await;
+        // Release gate 2: streams to para-042 and holds so para >= 40 is on screen.
+        exec(&t.vt.host, "STREAM_GATES[2]:send(true)").await;
+        t.until("the stream goes on inline", |s| has_para_at_least(s, 40)).await;
+        assert!(t.vt.busy(), "must switch to fullscreen a second time while answer is still streaming");
         switch(&mut t, true).await;
+        // Release gate 3: finishes streaming to para-060.
+        exec(&t.vt.host, "STREAM_GATES[3]:send(true)").await;
         t.idle().await;
         t.until("the end in fullscreen", |s| s.contains("para-060")).await;
         switch(&mut t, false).await;

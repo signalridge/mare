@@ -306,7 +306,7 @@ async fn ctrl_c_works_without_keymap_default() {
         t.until("the exit hint", |s| s.contains("Press Ctrl+C again to exit")).await;
         assert!(!t.vt.quit_requested());
         t.ctrl('c');
-        assert!(t.vt.quit_requested(), "two presses on an empty input exit");
+        t.until_vt("two presses on an empty input exit", |t| t.vt.quit_requested()).await;
     })
     .await
 }
@@ -366,7 +366,7 @@ async fn idle_keys_keep_drafts_and_exit_on_two_ctrl_c() {
         t.until("the exit hint", |s| s.contains("Press Ctrl+C again to exit")).await;
         assert!(!t.vt.quit_requested());
         t.ctrl('c');
-        assert!(t.vt.quit_requested(), "two presses within 2 s exit");
+        t.until_vt("two presses within 2 s exit", |t| t.vt.quit_requested()).await;
     })
     .await
 }
@@ -3842,7 +3842,7 @@ async fn issue_835_stuck_compaction_clears_and_ctrl_c_allows_exit() {
         .await;
         assert!(!t.vt.quit_requested());
         t.ctrl('c');
-        assert!(t.vt.quit_requested(), "third Ctrl+C must exit cleanly instead of looping SIGKILL");
+        t.until_vt("third Ctrl+C must exit cleanly instead of looping SIGKILL", |t| t.vt.quit_requested()).await;
     })
     .await
 }
