@@ -411,6 +411,30 @@ return function(D)
 		return nil
 	end
 
+	local function normalize_mime(mime)
+		if type(mime) ~= "string" then
+			return nil
+		end
+		local base = mime:match("^[^;]*")
+		if not base then
+			return nil
+		end
+		base = base:match("^%s*(.-)%s*$"):lower()
+		return base ~= "" and base or nil
+	end
+
+	local function mentioned_mimes(reason, kind)
+		local found = {}
+		local lower = string.lower(tostring(reason or ""))
+		for m in lower:gmatch(kind .. "/[%w%+%.%-]+") do
+			local mime = m:gsub("%.+$", "")
+			if mime ~= "" then
+				found[mime] = true
+			end
+		end
+		return next(found) and found or nil
+	end
+
 	-- Find audio/video blocks of `refused_kind` that first appeared after the last successful
 	-- assistant reply from `refusing_provider` and were not already omitted on this request.
 	local function find_media_suspects(messages, refused_kind, refusing_provider, omitted, accepts)
@@ -441,6 +465,7 @@ return function(D)
 					suspects[#suspects + 1] = {
 						key = key,
 						sha256 = type(node.sha256) == "string" and node.sha256 or nil,
+						mime = normalize_mime(node.mime),
 						kind = refused_kind,
 						provider = refusing_provider,
 						name = node.path or node.name or refused_kind,
@@ -511,6 +536,23 @@ return function(D)
 			return nil
 		end
 		local reason = tostring(msg.error or ("unsupported " .. refused_kind))
+		local named = mentioned_mimes(reason, refused_kind)
+		local matched
+		if named then
+			matched = {}
+			for _, s in ipairs(suspects) do
+				if s.mime and named[s.mime] then
+					matched[#matched + 1] = s
+				end
+			end
+		end
+		local block_reread
+		if matched and #matched > 0 then
+			suspects = matched
+			block_reread = true
+		else
+			block_reread = #suspects == 1
+		end
 		local names = {}
 		for _, s in ipairs(suspects) do
 			record_rejection(sid, {
@@ -520,6 +562,7 @@ return function(D)
 				provider = s.provider,
 				reason = reason,
 				name = s.name,
+				block_reread = block_reread,
 			})
 			names[#names + 1] = tostring(s.name)
 		end

@@ -681,3 +681,198 @@ async fn forked_subagent_inherits_parent_clip_from_spill() {
     })
     .await
 }
+
+fn google_two_read_sse(c1: &str, p1: &str, c2: &str, p2: &str) -> String {
+    format!(
+        "data: {{\"candidates\":[{{\"content\":{{\"role\":\"model\",\"parts\":[{{\"functionCall\":{{\"id\":\"{c1}\",\"name\":\"read\",\"args\":{{\"path\":\"{p1}\"}}}}}},{{\"functionCall\":{{\"id\":\"{c2}\",\"name\":\"read\",\"args\":{{\"path\":\"{p2}\"}}}}}}]}},\"finishReason\":\"STOP\"}}],\"usageMetadata\":{{\"promptTokenCount\":10,\"candidatesTokenCount\":5}}}}\n\n"
+    )
+}
+
+#[tokio::test]
+async fn named_mime_refusal_only_rejects_matching_clip_and_keeps_good_clip_inline() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let refused_body = json!({
+            "error": {
+                "code": 400,
+                "status": "INVALID_ARGUMENT",
+                "message": "Unsupported MIME type: video/X-Matroska; codecs=vp9"
+            }
+        })
+        .to_string();
+        server.route(
+            "/google",
+            vec![
+                // Turn 1: read s.mp4 and t.mkv together; provider rejects video/x-matroska, retry keeps s.mp4 inline.
+                Resp::sse(google_two_read_sse("nm1", "s.mp4", "nm2", "t.mkv")),
+                Resp::status(400, refused_body),
+                Resp::sse(GOOGLE_TEXT_SSE),
+                // Turn 2: follow-up still sends s.mp4 inline and t.mkv as placeholder.
+                Resp::sse(GOOGLE_TEXT_SSE),
+                // Turn 3: re-read s.mp4 succeeds (not blocked).
+                Resp::sse(google_tool_read_sse("nm3", "s.mp4")),
+                Resp::sse(GOOGLE_TEXT_SSE),
+                // Turn 4: re-read t.mkv is refused (blocked by exact MIME match).
+                Resp::sse(google_tool_read_sse("nm4", "t.mkv")),
+                Resp::sse(GOOGLE_TEXT_SSE),
+            ],
+        );
+        let h = recovery_host(&mut env, &server, json!({})).await;
+        let s_bytes = tiny_mp4(64, 0x61);
+        let t_bytes = tiny_mkv(64, 0x62);
+        let s_b64 = base64::engine::general_purpose::STANDARD.encode(&s_bytes);
+        std::fs::write(env.work.path().join("s.mp4"), &s_bytes).unwrap();
+        std::fs::write(env.work.path().join("t.mkv"), &t_bytes).unwrap();
+
+        eval_json(
+            &h,
+            r#"NOTICES = {}; C.cordis:on("host/notice", function(ev) NOTICES[#NOTICES + 1] = ev end); return true"#,
+        )
+        .await;
+
+        let t1 = eval_json(&h, r#"local r = AGENT:prompt("read s and t"); return AGENT:wait(r.turn_id)"#).await;
+        assert_eq!(t1["termination_reason"], "completed", "{t1}");
+
+        // Notice must name t.mkv and must not blame s.mp4.
+        let notices = eval_json(&h, r#"return NOTICES"#).await;
+        assert!(
+            notices.as_array().unwrap().iter().any(|n| {
+                let text = n["text"].as_str().unwrap_or("");
+                n["level"] == "info" && text.contains("t.mkv") && !text.contains("s.mp4")
+            }),
+            "expected notice naming only t.mkv: {notices}"
+        );
+
+        let reqs = server.requests();
+        // Retry (index 2): s.mp4 stays inline, t.mkv is replaced.
+        let retry = reqs[2].json();
+        assert_eq!(collect_inline_data(&retry), vec![s_b64.clone()], "retry must keep good s.mp4 inline: {retry}");
+        let retry_texts = collect_texts(&retry).join("\n");
+        assert!(retry_texts.contains("t.mkv") && retry_texts.contains("the provider refused it"), "{retry_texts}");
+
+        // Only 1 media/rejected-v1 record, for t.mkv with block_reread = true.
+        let recs = eval_json(
+            &h,
+            r#"return require("mare_lib").all_records(SESSION, "media/rejected-v1", { branch = "current" })"#,
+        )
+        .await;
+        let arr = recs.as_array().unwrap();
+        assert_eq!(arr.len(), 1, "only matching clip may be recorded: {recs}");
+        assert_eq!(arr[0]["name"], "t.mkv");
+        assert_eq!(arr[0]["block_reread"], true);
+
+        // Turn 2: s.mp4 still inline, t.mkv still placeholder.
+        let t2 = eval_json(&h, r#"local r = AGENT:prompt("next"); return AGENT:wait(r.turn_id)"#).await;
+        assert_eq!(t2["termination_reason"], "completed", "{t2}");
+        assert_eq!(collect_inline_data(&reqs_at(&server, 3)), vec![s_b64.clone()]);
+        assert!(collect_texts(&reqs_at(&server, 3)).join("\n").contains("the provider refused it"));
+
+        // Turn 3: re-reading s.mp4 succeeds.
+        let t3 = eval_json(&h, r#"local r = AGENT:prompt("reread s"); return AGENT:wait(r.turn_id)"#).await;
+        assert_eq!(t3["termination_reason"], "completed", "{t3}");
+        let nm3 = t3["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool_result" && m["tool_call_id"] == "nm3")
+            .expect("nm3");
+        assert_ne!(nm3["is_error"], true, "good s.mp4 must stay readable: {nm3}");
+
+        // Turn 4: re-reading t.mkv is refused.
+        let t4 = eval_json(&h, r#"local r = AGENT:prompt("reread t"); return AGENT:wait(r.turn_id)"#).await;
+        assert_eq!(t4["termination_reason"], "completed", "{t4}");
+        let nm4 = t4["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool_result" && m["tool_call_id"] == "nm4")
+            .expect("nm4");
+        assert_eq!(nm4["is_error"], true, "refused t.mkv must stay blocked: {nm4}");
+        let nm4_text = nm4["content"][0]["text"].as_str().unwrap_or("");
+        assert!(nm4_text.contains("google") && nm4_text.contains("previously refused"), "{nm4_text}");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+fn reqs_at(server: &MockServer, idx: usize) -> Value {
+    server.requests()[idx].json()
+}
+
+#[tokio::test]
+async fn unnamed_mime_multi_clip_refusal_replaces_both_without_blocking_reread() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let refused_body = json!({
+            "error": {
+                "code": 400,
+                "status": "INVALID_ARGUMENT",
+                "message": "Unsupported video input."
+            }
+        })
+        .to_string();
+        server.route(
+            "/google",
+            vec![
+                // Turn 1: two video clips, unnamed refusal -> both replaced on retry.
+                Resp::sse(google_two_read_sse("um1", "u.mp4", "um2", "v.mkv")),
+                Resp::status(400, refused_body),
+                Resp::sse(GOOGLE_TEXT_SSE),
+                // Turn 2: re-read u.mp4 succeeds and fresh occurrence is sent inline.
+                Resp::sse(google_tool_read_sse("um3", "u.mp4")),
+                Resp::sse(GOOGLE_TEXT_SSE),
+            ],
+        );
+        let h = recovery_host(&mut env, &server, json!({})).await;
+        let u_bytes = tiny_mp4(64, 0x71);
+        let v_bytes = tiny_mkv(64, 0x72);
+        let u_b64 = base64::engine::general_purpose::STANDARD.encode(&u_bytes);
+        std::fs::write(env.work.path().join("u.mp4"), &u_bytes).unwrap();
+        std::fs::write(env.work.path().join("v.mkv"), &v_bytes).unwrap();
+
+        let t1 = eval_json(&h, r#"local r = AGENT:prompt("read u and v"); return AGENT:wait(r.turn_id)"#).await;
+        assert_eq!(t1["termination_reason"], "completed", "{t1}");
+
+        // Retry (index 2): both occurrences replaced.
+        let retry = reqs_at(&server, 2);
+        assert!(collect_inline_data(&retry).is_empty(), "both ambiguous suspects must be omitted on retry: {retry}");
+        let retry_texts = collect_texts(&retry).join("\n");
+        assert!(retry_texts.contains("u.mp4") && retry_texts.contains("v.mkv"), "{retry_texts}");
+
+        // Both records exist with block_reread = false.
+        let recs = eval_json(
+            &h,
+            r#"return require("mare_lib").all_records(SESSION, "media/rejected-v1", { branch = "current" })"#,
+        )
+        .await;
+        let arr = recs.as_array().unwrap();
+        assert_eq!(arr.len(), 2, "expected 2 records: {recs}");
+        assert!(
+            arr.iter().all(|r| r["block_reread"] == false),
+            "ambiguous multi-suspect records must not block re-read: {recs}"
+        );
+
+        // Turn 2: re-reading u.mp4 succeeds and sends the new occurrence inline.
+        let t2 = eval_json(&h, r#"local r = AGENT:prompt("reread u"); return AGENT:wait(r.turn_id)"#).await;
+        assert_eq!(t2["termination_reason"], "completed", "{t2}");
+        let um3 = t2["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool_result" && m["tool_call_id"] == "um3")
+            .expect("um3");
+        assert_ne!(um3["is_error"], true, "re-reading u.mp4 must be allowed after ambiguous refusal: {um3}");
+        let after_reread = reqs_at(&server, 4);
+        assert_eq!(
+            collect_inline_data(&after_reread),
+            vec![u_b64],
+            "new u.mp4 occurrence must be sent inline: {after_reread}"
+        );
+
+        h.shutdown().await;
+    })
+    .await
+}

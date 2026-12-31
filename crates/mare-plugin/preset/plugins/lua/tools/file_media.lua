@@ -92,6 +92,7 @@ local function rejected_reason(session, provider, kind, sha256)
 		local rec = recs[i]
 		if
 			type(rec) == "table"
+			and rec.block_reread == true
 			and rec.provider == provider
 			and rec.kind == kind
 			and type(rec.sha256) == "string"
