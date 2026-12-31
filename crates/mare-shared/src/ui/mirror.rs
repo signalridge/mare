@@ -9,6 +9,9 @@ use std::sync::Arc;
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc};
 
+/// Component name used when broadcasting status updates over RPC.
+pub const STATUS_COMPONENT: &str = "status";
+
 /// One shell update observed after the TUI command channel accepted it.
 #[derive(Clone, Debug)]
 pub enum ShellMirrorEvent {
@@ -67,6 +70,12 @@ pub enum ShellMirrorEvent {
     Flag {
         name: String,
         value: bool,
+    },
+    EditorState {
+        text: String,
+        cursor: usize,
+        shell_mode: bool,
+        image_markers: Vec<String>,
     },
 }
 

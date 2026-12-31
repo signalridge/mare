@@ -9,3 +9,4 @@ pub(crate) use lifecycle::{StartupGcGuard, session_info_for_kernel};
 pub(crate) mod request_gate;
 pub(crate) mod session_identity;
 pub(crate) mod trust;
+mod web_ui;

@@ -1511,13 +1511,13 @@ mod tests {
         service_names.insert("process".into());
         service_names.insert("sandbox".into());
 
-        // Non-service JSON/Lua field or component literals in `src/rpc/` colliding with service names (all must match).
+        // Non-service JSON/Lua field or global names in `src/rpc/` whose word collides with a built-in
+        // service name. Every entry must remain matched so stale exemptions cannot linger.
         const FIELD_LITERAL_ALLOWLIST: &[(&str, &str, &str)] = &[
             ("forward_approvals.rs", "permissions", r#"t.set("#),
             ("forward_ui.rs", "ui", r#"lua.globals().get::<Table>("mare")?.get("ui")?"#),
             ("forward_ui.rs", "ui", r#"const UI_LUA_NAMESPACE: &str = "ui";"#),
             ("forward_ui.rs", "status", r#"broadcast_component(&sid, &host, Some(methods::UI_STATUS), "status""#),
-            ("runtime.rs", "status", r#"Some(methods::UI_STATUS),"#),
             ("forward_ui.rs", "context", r#"o.get::<Option<String>>("context")"#),
             ("forward_ui.rs", "options", r#"qt.get::<Option<Table>>("options")"#),
             ("forward_ui.rs", "images", r#"o.get::<Option<Table>>("images")"#),

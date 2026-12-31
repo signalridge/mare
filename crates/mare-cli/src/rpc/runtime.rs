@@ -192,6 +192,9 @@ impl RpcRuntime {
                         );
                         rpc.broadcast_editor_state(session_id.as_deref().unwrap_or(""), &host, &state);
                     }
+                    mare_host::ShellBroadcast::EditorState(state) => {
+                        rpc.broadcast_editor_state(state.session_id.as_deref().unwrap_or(""), &host, &state);
+                    }
                     mare_host::ShellBroadcast::EditorHint { session_id, text } => {
                         rpc.broadcast_ui(
                             &host,
@@ -223,7 +226,7 @@ impl RpcRuntime {
                             &sid,
                             &host,
                             Some(methods::UI_STATUS),
-                            "status",
+                            mare_shared::ui::STATUS_COMPONENT,
                             serde_json::to_value(params).unwrap_or(J::Null),
                         );
                     }
