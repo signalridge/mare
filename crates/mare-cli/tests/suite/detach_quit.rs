@@ -181,7 +181,9 @@ fn pty_quit_dialog_narrow_and_keep_running_preserves_turn() {
 
     std::fs::write(&gate, "go").unwrap();
     let mut second = d.attach("my 'proj'").no_term_probe().pty(COLS, ROWS);
-    second.wait_screen("turn completed after reattach", |s| s.contains("TURN_COMPLETE"));
+    second.wait_screen("turn completed and idle prompt after reattach", |s| {
+        s.contains("TURN_COMPLETE") && s.contains(READY) && !s.contains("Work is still running")
+    });
     second.send(b"/quit\r");
     assert_eq!(second.wait_exit_code(15), Some(0));
 }
@@ -281,8 +283,8 @@ fn pty_quit_dialog_closes_when_turn_ends_while_open() {
 
     // Release the turn while the dialog is open; the stale dialog must close on its own.
     std::fs::write(&gate, "go").unwrap();
-    first.wait_screen("dialog closed and turn complete", |s| {
-        s.contains("TURN_COMPLETE") && !s.contains("Work is still running")
+    first.wait_screen("dialog closed and turn complete at idle prompt", |s| {
+        s.contains("TURN_COMPLETE") && s.contains(READY) && !s.contains("Work is still running")
     });
     // Pressing Enter at the idle prompt must NOT detach the session.
     first.send(b"\r");
@@ -332,7 +334,8 @@ fn pty_quit_dialog_job_only_and_partial_refresh() {
                 }
             ]
         },
-        { "text": "FG_TURN_DONE" }
+        { "text": "FG_TURN_DONE" },
+        { "text": "BG_JOB_WAKE_DONE" }
     ]);
     let mut first = d
         .start(script)
@@ -365,9 +368,11 @@ fn pty_quit_dialog_job_only_and_partial_refresh() {
         s.contains("Work is still running") && s.contains("Stops 1 job") && !s.contains("the current turn")
     });
 
-    // Clean up.
+    // Clean up and wait for the background job's wake turn to settle back to the idle prompt.
     std::fs::write(&job_gate, "go").unwrap();
-    first.wait_screen("dialog closed after job ends", |s| !s.contains("Work is still running"));
+    first.wait_screen("dialog closed and wake turn finished at idle prompt", |s| {
+        !s.contains("Work is still running") && s.contains("BG_JOB_WAKE_DONE") && s.contains(READY)
+    });
     first.send(b"/quit\r");
     assert_eq!(first.wait_exit_code(15), Some(0));
     wait_until("worker exited", || d.sockets().is_empty());
