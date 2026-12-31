@@ -200,6 +200,35 @@ impl UpdateOutcome {
     }
 }
 
+/// Read the latest matching `session_id` directly from `<root>/index.sqlite` without creating,
+/// modifying, locking exclusively or rebuilding the index. Returns `None` if the index is absent,
+/// unreadable, locked, has another schema version, or has no matching row whose session file exists.
+pub fn latest_session_id_readonly(root: &Path, q: &Query) -> Option<String> {
+    let db = root.join(DB_NAME);
+    if !db.is_file() {
+        return None;
+    }
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(&db, flags).ok()?;
+    conn.busy_timeout(std::time::Duration::from_millis(200)).ok()?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).ok()?;
+    if version != SCHEMA_VERSION {
+        return None;
+    }
+    let (w, mut p) = q.filter();
+    p.push(Sql::Integer(q.limit.unwrap_or(20)));
+    let sql = format!("SELECT session_id, path FROM sessions{w} ORDER BY seq DESC LIMIT ?");
+    let mut st = conn.prepare(&sql).ok()?;
+    let rows =
+        st.query_map(rusqlite::params_from_iter(&p), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).ok()?;
+    for row in rows.flatten() {
+        if crate::compression::resolve_existing_path(Path::new(&row.1)).is_some() {
+            return Some(row.0);
+        }
+    }
+    None
+}
+
 impl Index {
     /// Open the index of the sessions under `root` (`root/index.sqlite`); an unusable file is set
     /// aside and a new one created. Does not build it: see [`Index::ensure_built`].

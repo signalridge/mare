@@ -84,6 +84,7 @@ fn checkpoint(path: &Path) -> crate::Checkpoint {
 }
 
 mod lifecycle_and_concurrency;
+mod readonly_peek;
 mod reconcile;
 mod rollback;
 mod schema_and_errors;
