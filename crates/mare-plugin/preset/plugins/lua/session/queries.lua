@@ -257,6 +257,8 @@ return function(D)
 		return snap
 	end
 
+	local plain_path = mare.store.plain_path
+	D.same_path = require("session.load_helpers").same_path
 	function D.normalize_cwd(p)
 		local r = mare.fs.resolve(p)
 		return (#r > 1 and r:gsub("[/\\]+$", "")) or r
@@ -350,11 +352,7 @@ return function(D)
 			or (
 				allow_path
 				and cur_path
-				and (
-					session_id == cur_path
-					or mare.store.plain_path(D.normalize_cwd(session_id))
-						== mare.store.plain_path(D.normalize_cwd(cur_path))
-				)
+				and D.same_path(plain_path(D.normalize_cwd(session_id)), plain_path(D.normalize_cwd(cur_path)))
 			)
 		then
 			if not cross_project and not same_project(S.cwd or mare.cwd) then
@@ -368,7 +366,7 @@ return function(D)
 		local resolved_query = (path_like and not allow_path) and nil or session_id
 		local hits = {}
 		local resolved_path = allow_path and mare.store.resolve_path(mare.fs.resolve(session_id)) or nil
-		local resolved_plain = resolved_path and mare.store.plain_path(resolved_path) or nil
+		local resolved_plain = resolved_path and plain_path(resolved_path) or nil
 		local function matches_row(r)
 			-- Fail closed for restricted callers: rows without an explicit matching cwd are
 			-- excluded before id/prefix matching so cross-project sessions cannot be probed.
@@ -383,9 +381,9 @@ return function(D)
 					if
 						matches_row(r)
 						and (
-							r.path == resolved_path
-							or r.path == session_id
-							or (resolved_plain and mare.store.plain_path(r.path) == resolved_plain)
+							D.same_path(r.path, resolved_path)
+							or D.same_path(r.path, session_id)
+							or D.same_path(plain_path(r.path), resolved_plain)
 						)
 					then
 						hits = { r }
@@ -564,7 +562,7 @@ return function(D)
 		elseif all then
 			for _, d in ipairs(mare.fs.list(mare.store.root) or {}) do
 				if d.kind == "dir" then
-					target_dirs[#target_dirs + 1] = mare.store.root .. "/" .. d.name
+					target_dirs[#target_dirs + 1] = mare.store.root .. mare.fs.sep .. d.name
 				end
 			end
 			table.sort(target_dirs)

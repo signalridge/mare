@@ -8,6 +8,20 @@ local function one_line_err(err)
 end
 M.one_line_err = one_line_err
 
+--- True when two session paths name the same path (case-insensitive and `/` == `\` on Windows).
+---@param a any
+---@param b any
+---@return boolean
+function M.same_path(a, b)
+	if type(a) ~= "string" or type(b) ~= "string" or a == "" or b == "" then
+		return false
+	end
+	if a == b then
+		return true
+	end
+	return mare.fs.path_within(a, b, false) and mare.fs.path_within(b, a, false)
+end
+
 --- True when `v` is a native userdata (not a Lua test-double proxy table), avoiding
 --- inline `type(v) == "userdata"` checks that narrow typed contracts to `userdata` in LuaLS.
 ---@param v any

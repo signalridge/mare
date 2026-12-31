@@ -316,13 +316,14 @@ return function(D)
 	--- children(run_id?) -> { {path, run_id, name} } sub-session files (newest run first)
 	function session.children(_, _, run_id)
 		local out = {}
-		local root = D.child_dir() .. "/agents"
+		local sep = mare.fs.sep
+		local root = D.child_dir() .. sep .. "agents"
 		local runs = mare.fs.list(root)
 		for _, r in ipairs(runs or {}) do
 			if r.kind == "dir" then
-				for _, f in ipairs(mare.fs.list(root .. "/" .. r.name) or {}) do
+				for _, f in ipairs(mare.fs.list(root .. sep .. r.name) or {}) do
 					if f.name:match("%.jsonl$") or f.name:match("%.jsonl%.gz$") then
-						local path = root .. "/" .. r.name .. "/" .. f.name
+						local path = root .. sep .. r.name .. sep .. f.name
 						local ok_header, header = read_child_header(path)
 						if ok_header and type(header) == "table" then
 							local effective_run_id
