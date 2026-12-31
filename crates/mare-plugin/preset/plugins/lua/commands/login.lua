@@ -1,5 +1,6 @@
 -- /login: implementation of the command registered by plugins/commands.lua (the entry
 -- layer); loaded on the first /login. Runs in the commands plugin's env.
+local T = mare.i18n.bind("commands")
 return function(ctx, args)
 	local llm = ctx:get("llm")
 	local list = {}
@@ -23,10 +24,10 @@ return function(ctx, args)
 		for i, x in ipairs(list) do
 			items[i] = { label = x.name, detail = x.login_label }
 		end
-		items[#items + 1] = { label = "Paste an API key", detail = "identify provider by key prefix" }
-		local i = ui.select({ title = "Log in to", items = items })
+		items[#items + 1] = { label = T("Paste an API key"), detail = T("identify provider by key prefix") }
+		local i = ui.select({ title = T("Log in to"), items = items })
 		if i == #items then
-			local key = ui.input({ title = "Paste API key", secret = true })
+			local key = ui.input({ title = T("Paste API key"), secret = true })
 			key = key and key:match("^%s*(.-)%s*$")
 			if not key or key == "" then
 				return
@@ -46,8 +47,10 @@ return function(ctx, args)
 				for idx, x in ipairs(list) do
 					pick[idx] = { label = x.name, detail = x.login_label }
 				end
-				local j =
-					ui.select({ title = "Could not identify provider from key prefix — choose one", items = pick })
+				local j = ui.select({
+					title = T("Could not identify provider from key prefix — choose one"),
+					items = pick,
+				})
 				p = j and list[j]
 			end
 			if not p then
@@ -60,7 +63,7 @@ return function(ctx, args)
 	end
 	if not p then
 		if args ~= "" then
-			ui.notify("No login for " .. args, "error")
+			ui.notify(T("No login for {provider}", { provider = args }), "error")
 		end
 		return
 	end
@@ -68,7 +71,7 @@ return function(ctx, args)
 		-- llm.login: the provider's flow, then a catalogue refresh
 		local ok, err = pcall(ctx:get("llm").login, ctx:get("llm"), p.name, login_opts)
 		if ok then
-			ui.notify("Logged in to " .. p.name, "success")
+			ui.notify(T("Logged in to {provider}", { provider = p.name }), "success")
 		elseif
 			type(err) == "table"
 			and (err.code == "cancelled" or (type(err.data) == "table" and err.data.cancelled == true))
@@ -76,7 +79,9 @@ return function(ctx, args)
 			return
 		else
 			ui.notify(
-				"Login failed: " .. tostring(type(err) == "table" and (err.message or mare.json.encode(err)) or err),
+				T("Login failed: {err}", {
+					err = tostring(type(err) == "table" and (err.message or mare.json.encode(err)) or err),
+				}),
 				"error"
 			)
 		end

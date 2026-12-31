@@ -1,4 +1,5 @@
 -- Helper functions for session/lifecycle.lua's load_opened flow.
+local T = mare.i18n.bind("session")
 local M = {}
 
 local function one_line_err(err)
@@ -80,18 +81,20 @@ function M.resolve_unopened_mode(D, path, known, f)
 		end
 	end
 	if corrupt and snapshot_error then
-		hint = "this session file is damaged and was left untouched (" .. snapshot_error .. ")"
+		hint = T("this session file is damaged and was left untouched ({err})", { err = snapshot_error })
 	elseif snapshot_error then
-		hint = hint
-			.. ": a stable completed snapshot could not be read; view read-only or retry after the writer finishes"
+		hint = T(
+			"{hint}: a stable completed snapshot could not be read; view read-only or retry after the writer finishes",
+			{ hint = hint }
+		)
 	end
 	if fork_available then
-		items[#items + 1] = { label = "Fork into a new session", detail = "use the last completed snapshot" }
+		items[#items + 1] = { label = T("Fork into a new session"), detail = T("use the last completed snapshot") }
 	end
 	items[#items + 1] = {
-		label = "View read-only",
-		detail = corrupt and "unreadable lines are skipped; nothing is written"
-			or "nothing is written; tools with side effects won't run",
+		label = T("View read-only"),
+		detail = corrupt and T("unreadable lines are skipped; nothing is written")
+			or T("nothing is written; tools with side effects won't run"),
 	}
 	local i = ui.select({ title = hint, items = items })
 	if i == nil then
@@ -150,25 +153,30 @@ function M.resolve_resume_cwd(cfg, tail, path, opened, f, reuse, lease, snap, re
 		if mode == "ask" and mare.ui.connected() then
 			---@type mare.SelectItem[]
 			local items = {}
+			local actions = {}
 			if exists then
-				items[#items + 1] = { label = "Use the session's directory", detail = rec }
+				items[#items + 1] = { label = T("Use the session's directory"), detail = rec }
+				actions[#actions + 1] = "session_dir"
 			end
-			items[#items + 1] = { label = "Use the current directory", detail = mare.cwd }
+			items[#items + 1] = { label = T("Use the current directory"), detail = mare.cwd }
+			actions[#actions + 1] = "current_dir"
 			if not exists then
-				items[#items + 1] = { label = "Choose another directory", detail = "enter a directory path" }
+				items[#items + 1] = { label = T("Choose another directory"), detail = T("enter a directory path") }
+				actions[#actions + 1] = "choose_dir"
 			end
-			items[#items + 1] = { label = "View read-only", detail = "nothing is written" }
+			items[#items + 1] = { label = T("View read-only"), detail = T("nothing is written") }
+			actions[#actions + 1] = "readonly"
 			while true do
 				local i = ui.select({
-					title = exists and "This session was recorded in another directory"
-						or ("This session's directory no longer exists: " .. rec),
+					title = exists and T("This session was recorded in another directory")
+						or T("This session's directory no longer exists: {path}", { path = rec }),
 					items = items,
 				})
 				if i == nil then
 					require("mare_lib").fail("cancelled", "session switch cancelled")
 				end
-				local pick = items[i].label
-				if pick == "View read-only" then
+				local action = actions[i]
+				if action == "readonly" then
 					readonly = true
 					if opened then
 						readonly_opened = true
@@ -176,12 +184,12 @@ function M.resolve_resume_cwd(cfg, tail, path, opened, f, reuse, lease, snap, re
 						lease.discard_target = not reuse
 					end
 					break
-				elseif pick == "Use the session's directory" then
+				elseif action == "session_dir" then
 					snap.resume_cwd = rec
 					break
-				elseif pick == "Choose another directory" then
+				elseif action == "choose_dir" then
 					local entered = ui.input({
-						title = "Directory to resume in",
+						title = T("Directory to resume in"),
 						placeholder = mare.cwd,
 					})
 					if entered ~= nil then
@@ -193,7 +201,7 @@ function M.resolve_resume_cwd(cfg, tail, path, opened, f, reuse, lease, snap, re
 								snap.resume_cwd = chosen
 								break
 							end
-							ui.notify("Not a directory: " .. chosen, "warning")
+							ui.notify(T("Not a directory: {path}", { path = chosen }), "warning")
 						end
 					end
 				else
@@ -421,7 +429,7 @@ function M.run_finish_switch(D, ctx, S, critical_call, changed, lease, opts)
 			end
 			if S.unstable and mare.ui.connected() then
 				ui.notify(
-					"Unstable: this session is being written right now — the read-only view may be incomplete",
+					T("Unstable: this session is being written right now — the read-only view may be incomplete"),
 					"warning"
 				)
 			end
@@ -439,7 +447,12 @@ function M.run_finish_switch(D, ctx, S, critical_call, changed, lease, opts)
 		end, true)
 		attempt(function()
 			if readonly and mare.ui.connected() then
-				ui.notify(require("session.readonly")().notice, "info")
+				ui.notify(
+					T(
+						"read-only view — nothing is saved; tools with side effects won't run; fork a completed snapshot; back up or repair damaged sources first"
+					),
+					"info"
+				)
 			end
 		end)
 		attempt(function()
@@ -452,7 +465,7 @@ function M.run_finish_switch(D, ctx, S, critical_call, changed, lease, opts)
 		attempt(function()
 			-- Inputs queued when the process stopped run as follow-ups.
 			if S.queue and ((#(S.queue.steer or {}) + #(S.queue.follow_up or {})) > 0) and mare.ui.connected() then
-				ui.notify("Restored queued messages from the last run — they run after your next prompt", "info")
+				ui.notify(T("Restored queued messages from the last run — they run after your next prompt"), "info")
 			end
 		end)
 		attempt(function()
@@ -495,17 +508,18 @@ function M.run_finish_switch(D, ctx, S, critical_call, changed, lease, opts)
 		end)
 		attempt(function()
 			if ctx.agent:interrupted() and mare.ui.connected() then
-				ui.notify("The last turn was interrupted — /continue resumes it from here", "warning")
+				ui.notify(T("The last turn was interrupted — /continue resumes it from here"), "warning")
 			end
 		end)
 		attempt(function()
 			-- Never skip damaged records silently: say how many were left out.
 			if skipped > 0 then
-				local what = fork_it and "the fork keeps only the history before the first damaged record"
-					or "read-only view"
+				local what = fork_it and T("the fork keeps only the history before the first damaged record")
+					or T("read-only view")
 				if mare.ui.connected() then
 					ui.notify(
-						("Skipped %d damaged record%s — %s"):format(skipped, skipped == 1 and "" or "s", what),
+						skipped == 1 and T("Skipped {n} damaged record — {what}", { n = skipped, what = what })
+							or T("Skipped {n} damaged records — {what}", { n = skipped, what = what }),
 						"warning"
 					)
 				end

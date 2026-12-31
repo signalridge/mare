@@ -1,5 +1,6 @@
 -- The key list shared by /hotkeys and /help: the keymap's bindings (mare.keymap.list, each with
 -- its description), any unbound essential actions, and the input-line prefixes.
+local T = mare.i18n.bind("commands")
 local M = {}
 
 M.PREFIXES = {
@@ -7,6 +8,14 @@ M.PREFIXES = {
 	{ "!", "on an empty line: shell mode (!! keeps the output out of the context)" },
 	{ "@", "mention a file" },
 }
+
+local function prefixes_ui()
+	return {
+		{ "/", T("command (/help lists them)") },
+		{ "!", T("on an empty line: shell mode (!! keeps the output out of the context)") },
+		{ "@", T("mention a file") },
+	}
+end
 
 local NAMES = {
 	cr = "Enter",
@@ -95,16 +104,16 @@ function M.groups()
 			end
 		end
 	end
-	local bound = { { "Ctrl+C", "interrupt / clear input · twice to exit (reserved)" } }
+	local bound = { { "Ctrl+C", T("interrupt / clear input · twice to exit (reserved)") } }
 	local hinted_editor = {}
 	local function capability_suffix(when)
 		local items = type(when) == "string" and { when } or (type(when) == "table" and when or {})
 		for _, w in ipairs(items) do
 			if w == "kitty_keyboard" then
-				return " [needs kitty]"
+				return T(" [needs kitty]")
 			end
 			if w == "!kitty_keyboard" then
-				return " [no kitty]"
+				return T(" [no kitty]")
 			end
 		end
 		return ""
@@ -157,7 +166,7 @@ function M.groups()
 							key = k.key,
 							action = k.action,
 							entry = {
-								M.pretty(k.key) .. " (after ↑)",
+								T("{key} (after ↑)", { key = M.pretty(k.key) }),
 								(k.desc or k.action) .. capability_suffix(k.when),
 							},
 						}
@@ -206,28 +215,28 @@ function M.groups()
 	for _, k in ipairs(mare.keymap.list({ context = "editor.history" })) do
 		if not seen_editor[k.key .. "\0" .. k.action] then
 			editor[#editor + 1] = {
-				M.pretty(k.key) .. " (after ↑)",
+				T("{key} (after ↑)", { key = M.pretty(k.key) }),
 				(k.desc or k.action) .. capability_suffix(k.when),
 			}
 		end
 	end
 	local out = {}
 	if #missing > 0 then
-		out[#out + 1] = { title = "No key", entries = missing }
+		out[#out + 1] = { title = T("No key"), entries = missing }
 	end
-	out[#out + 1] = { title = "Shortcuts", entries = bound }
-	out[#out + 1] = { title = "Input editor", entries = editor }
-	out[#out + 1] = { title = "Input prefixes", entries = M.PREFIXES }
+	out[#out + 1] = { title = T("Shortcuts"), entries = bound }
+	out[#out + 1] = { title = T("Input editor"), entries = editor }
+	out[#out + 1] = { title = T("Input prefixes"), entries = prefixes_ui() }
 	local unbound = M.unbound_essential()
 	if #unbound > 0 then
 		local missing_modal = {}
 		for _, u in ipairs(unbound) do
 			missing_modal[#missing_modal + 1] = {
 				u.context .. ": " .. u.action,
-				"no key bound (Ctrl+C still cancels modals)",
+				T("no key bound (Ctrl+C still cancels modals)"),
 			}
 		end
-		out[#out + 1] = { title = "Unbound accept/cancel", entries = missing_modal }
+		out[#out + 1] = { title = T("Unbound accept/cancel"), entries = missing_modal }
 	end
 	return out
 end

@@ -55,11 +55,33 @@ return function(D)
 		return out
 	end
 
+	local function lifetime_ui(lifetime)
+		if lifetime == "every session, this cwd only" then
+			return T("every session, this cwd only")
+		elseif lifetime == "every session, every project" then
+			return T("every session, every project")
+		elseif lifetime == "this session" then
+			return T("this session")
+		elseif lifetime == "this turn" then
+			return T("this turn")
+		elseif lifetime == "set in your configuration; edit it there" then
+			return T("set in your configuration; edit it there")
+		end
+		local owner = type(lifetime) == "string"
+			and lifetime:match("^added by plugin `([^`]+)`; disable the plugin to remove it$")
+		if owner then
+			return T("added by plugin `{owner}`; disable the plugin to remove it", { owner = owner })
+		end
+		return lifetime
+	end
+
 	local function show_text()
 		local lines = { T("Permission rules and grants") }
 		for _, row in ipairs(rows()) do
 			local entry = row.entry
-			lines[#lines + 1] = entry and ("  %s — %s"):format(entry.label, entry.lifetime) or row.header or row.note
+			lines[#lines + 1] = entry and ("  %s — %s"):format(entry.label, lifetime_ui(entry.lifetime))
+				or row.header
+				or row.note
 		end
 		mare.ui.notify(table.concat(lines, "\n"), "info")
 	end
@@ -125,7 +147,7 @@ return function(D)
 					end
 					items[i] = {
 						label = entry.label,
-						detail = entry.lifetime,
+						detail = lifetime_ui(entry.lifetime),
 						disabled = not entry.removable,
 						item_id = entry.id,
 					}
