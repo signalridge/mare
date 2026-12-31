@@ -341,7 +341,7 @@ async fn remote_bound_read_ls_isolation_hiding_and_forced_env_unsupported() {
             local read_local_only = T:execute({ id = "r2", name = "read", arguments = { path = "local-only.txt" } }, { approve = trap_approve })
             local ls_res = T:execute({ id = "l1", name = "ls", arguments = { path = "." } }, { approve = trap_approve })
 
-            local write_res = T:execute({ id = "w1", name = "write", arguments = { path = "local-only.txt", content = "PWNED" } }, { approve = trap_approve })
+            local write_res = T:execute({ id = "w1", name = "write", arguments = { path = "local-only.txt", content = "PWNED" } }, { approve = trap_approve, on_state = function() return true end })
             local access_res = T:execute({ id = "a1", name = "local_access_only", arguments = { p = "local-only.txt" } }, { approve = trap_approve })
             local def_res = T:execute({ id = "d1", name = "call_tool", arguments = { name = "deferred_local_tool", arguments = {} } }, { approve = trap_approve })
             local ind_res = T:execute({ id = "i1", name = "independent_tool", arguments = {} }, { approve = trap_approve })
@@ -370,12 +370,10 @@ async fn remote_bound_read_ls_isolation_hiding_and_forced_env_unsupported() {
         let names = res["names"].as_object().unwrap();
         assert_eq!(names.get("read"), Some(&json!(true)));
         assert_eq!(names.get("ls"), Some(&json!(true)));
+        assert_eq!(names.get("write"), Some(&json!(true)));
         assert_eq!(names.get("bash"), Some(&json!(true)));
         assert_eq!(names.get("independent_tool"), Some(&json!(true)));
         for hidden in [
-            "write",
-            "edit",
-            "apply_patch",
             "job_output",
             "job_list",
             "job_write",
@@ -399,8 +397,13 @@ async fn remote_bound_read_ls_isolation_hiding_and_forced_env_unsupported() {
         assert!(!res["ls_res"]["content"].as_str().unwrap().contains("local-only.txt"));
         assert_eq!(res["read_summary"], "Read(dev-box:note.txt)");
 
+        assert!(res["write_res"]["is_error"].is_null(), "remote write should succeed on target: {}", res["write_res"]);
+        assert!(
+            res["write_res"]["content"].as_str().unwrap_or("").contains("dev-box:local-only.txt"),
+            "remote write result must name target: {}",
+            res["write_res"]
+        );
         for (label, r) in [
-            ("write", &res["write_res"]),
             ("local_access_only", &res["access_res"]),
             ("job_list", &res["job_res"]),
         ] {
@@ -1004,10 +1007,10 @@ async fn background_open_wait_is_bounded_and_honest_text_and_approval_env() {
         .await;
         let prompt = r2["prompt"].as_str().unwrap();
         assert!(prompt.contains("Execution environment: dev-box"), "prompt missing environments section: {prompt}");
-        assert!(prompt.contains("bash, ls, read"), "prompt must list target-aware tools: {prompt}");
+        assert!(prompt.contains("apply_patch, bash, edit, ls, read, write"), "prompt must list target-aware tools: {prompt}");
         assert!(
-            prompt.contains("bash and !cmd run on dev-box without a sandbox"),
-            "prompt must honestly state bash and !cmd run remotely without a sandbox: {prompt}"
+            prompt.contains("write, edit, apply_patch, bash and !cmd run on dev-box without a sandbox"),
+            "prompt must honestly state write, edit, apply_patch, bash and !cmd run remotely without a sandbox: {prompt}"
         );
         assert!(prompt.contains("@path resolves on dev-box"), "prompt must state @path resolves on target: {prompt}");
         assert!(
