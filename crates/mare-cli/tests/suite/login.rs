@@ -2549,6 +2549,7 @@ async fn data_oauth_refuses_non_https_urls_bad_fields_and_overlay_disable() {
                     "client_id": "c",
                 }),
                 "oauth.device_url",
+                "must be an https:// URL",
             ),
             (
                 json!({
@@ -2557,6 +2558,7 @@ async fn data_oauth_refuses_non_https_urls_bad_fields_and_overlay_disable() {
                     "client_id": "c",
                 }),
                 "oauth.token_url",
+                "must be an https:// URL",
             ),
             (
                 json!({
@@ -2566,6 +2568,7 @@ async fn data_oauth_refuses_non_https_urls_bad_fields_and_overlay_disable() {
                     "client_id": "c",
                 }),
                 "oauth.revoke_url",
+                "must be an https:// URL",
             ),
             (
                 json!({
@@ -2574,6 +2577,15 @@ async fn data_oauth_refuses_non_https_urls_bad_fields_and_overlay_disable() {
                     "client_id": "c",
                 }),
                 "oauth.device_url",
+                "printable ASCII",
+            ),
+            (
+                json!({
+                    "device_url": "https://auth.example.com/device",
+                    "client_id": "c",
+                }),
+                "oauth.token_url",
+                "is required",
             ),
             (
                 json!({
@@ -2583,9 +2595,10 @@ async fn data_oauth_refuses_non_https_urls_bad_fields_and_overlay_disable() {
                     "bogus": true,
                 }),
                 "oauth.bogus",
+                "unknown field",
             ),
         ];
-        for (oauth_cfg, expected_field) in bad_cases {
+        for (oauth_cfg, expected_field, expected_detail) in bad_cases {
             let h = env
                 .host()
                 .config(json!({
@@ -2611,6 +2624,9 @@ async fn data_oauth_refuses_non_https_urls_bad_fields_and_overlay_disable() {
             )
             .await;
             assert!(diag.contains(expected_field), "expected {expected_field} in: {diag}");
+            assert!(diag.contains(expected_detail), "expected {expected_detail} in: {diag}");
+            assert!(!diag.contains("(?i)") && !diag.contains("$:"), "unreadable validator text in: {diag}");
+            assert!(!diag.contains('\u{202E}'), "bidi control char leaked in: {diag}");
             h.shutdown().await;
         }
 

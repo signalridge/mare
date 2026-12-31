@@ -274,9 +274,18 @@ local function prepare_static_entry(tbl, p_props, m_props, extra_p_checks, extra
 				local ok_oauth, oauth_err = pcall(OAUTH_OBJECT_COMPILED.validate, OAUTH_OBJECT_COMPILED, v)
 				if not ok_oauth then
 					local msg = format_schema_error(oauth_err)
+					msg = msg:gsub("^%$:%s*", "")
 					msg = msg:gsub("`([%w_%.]+)`", "`oauth.%1`")
-					msg = msg:gsub("Additional properties are not allowed %('([^']+)'", "unknown field `oauth.%1` (%1")
-					msg = msg:gsub("'([^']+)' is a required property", "field `oauth.%1` is required")
+					msg = msg:gsub(
+						"Additional properties are not allowed %(['\"]([^'\"]+)['\"] was unexpected%)",
+						"unknown field `oauth.%1`"
+					)
+					msg = msg:gsub("['\"]([^'\"]+)['\"] is a required property", "field `oauth.%1` is required")
+					if msg:find(" does not match ", 1, true) then
+						local field_prefix = msg:match("^(`oauth%.[%w_%.]+`):")
+						msg = (field_prefix or "value")
+							.. " must be an https:// URL (http:// only for localhost), printable ASCII, without user name or #fragment"
+					end
 					return nil, "oauth", ("field `oauth` — %s"):format(msg)
 				end
 			end
