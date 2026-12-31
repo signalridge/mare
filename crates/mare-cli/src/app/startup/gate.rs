@@ -97,17 +97,26 @@ fn watch_startup_recovery(
     Ok(ids)
 }
 
+/// Slash commands that need nothing from trust, session loading, or `app/ready`, so they run
+/// immediately even while startup is still in progress.
+fn is_startup_exempt_command(text: &str) -> bool {
+    matches!(text.trim().strip_prefix('/'), Some("quit" | "exit" | "q" | "detach"))
+}
+
 impl App {
     /// While startup is in progress or blocked, Enter sends nothing and keeps nothing for later
     /// like every refused prompt,
     /// "not sent: <reason>" in the transcript (a card while startup still sets the transcript
     /// up) and the text back in the input box ([`crate::not_sent`]). A blocked startup never
-    /// traps the input: slash commands (/new, /resume, /reload, /quit, …) still run. True when
-    /// `text` was refused.
+    /// traps the input: slash commands (/new, /resume, /reload, /quit, …) still run. While
+    /// startup is still in progress, `/quit`, `/exit`, `/q`, and `/detach` still run immediately
+    /// because they need nothing from trust, session loading, or `app/ready`. True when `text`
+    /// was refused.
     pub(in crate::app) fn refused_during_startup(&mut self, text: &str) -> bool {
         let reason = match &self.startup.error {
             Some(_) if text.trim_start().starts_with('/') => return false,
             Some(error) => format!("startup is blocked: {error} — /new, /resume or /reload can fix it"),
+            None if self.startup.starting && is_startup_exempt_command(text) => return false,
             None if self.startup.starting => "startup is still in progress — press Enter once it's ready".into(),
             None => return false,
         };
@@ -251,6 +260,42 @@ mod tests {
                     "immediate cli prompt",
                     "Up after an accepted immediate initial CLI prompt must recall it from editor history"
                 );
+
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn quit_and_detach_bypass_startup_gate_while_other_input_waits() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let tmp = tempfile::tempdir().unwrap();
+                let opts = mare_host::HostOptions {
+                    cwd: tmp.path().to_path_buf(),
+                    mode: mare_shared::ui::Mode::Tui,
+                    config: serde_json::json!({}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: true,
+                };
+                let ui = UiShared::new();
+                let host = mare_host::Host::with_ui(opts, ui.clone()).await.unwrap();
+                let (app_tx, _app_rx) = tokio::sync::mpsc::unbounded_channel();
+                let mut app = App::new(host.clone(), ui, app_tx, 80, 24);
+                assert!(app.startup.starting);
+
+                for cmd in ["/quit", "/exit", "/q", "/detach", "  /quit  "] {
+                    assert!(!app.refused_during_startup(cmd), "{cmd:?} must be accepted while startup is in progress");
+                }
+                for refused in ["hello", "/model", "/quit extra", "/detach now"] {
+                    assert!(
+                        app.refused_during_startup(refused),
+                        "{refused:?} must stay refused while startup is in progress"
+                    );
+                }
 
                 host.shutdown().await;
             })
