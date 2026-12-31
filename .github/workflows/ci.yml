@@ -14,7 +14,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  RUST_MIN_STACK: '8388608'
 jobs:
   changes:
     name: changes
@@ -524,6 +523,8 @@ jobs:
     if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.lua == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    env:
+      RUST_MIN_STACK: '8388608'
     strategy:
       fail-fast: false
       matrix:
@@ -593,6 +594,8 @@ jobs:
     if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.lua == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      RUST_MIN_STACK: '8388608'
     strategy:
       fail-fast: false
       matrix:

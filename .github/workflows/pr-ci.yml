@@ -15,7 +15,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  RUST_MIN_STACK: '8388608'
 
 jobs:
   start:
@@ -328,6 +327,8 @@ jobs:
     if: needs.plan.outputs.run_macos == 'true'
     runs-on: macos-latest
     timeout-minutes: 50
+    env:
+      RUST_MIN_STACK: '8388608'
     strategy:
       fail-fast: false
       matrix:
@@ -404,6 +405,8 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
+    env:
+      RUST_MIN_STACK: '8388608'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-rust
