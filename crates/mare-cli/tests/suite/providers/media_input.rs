@@ -262,7 +262,6 @@ async fn gemini_read_mp4_and_wav_send_sibling_inline_data_and_store_in_spill_onl
     .await
 }
 
-#[cfg(unix)]
 fn walkdir(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
@@ -660,8 +659,7 @@ async fn clip_survives_resume_and_fork_and_missing_or_corrupt_spill_becomes_plac
         .await;
 
         // 3. Corrupt spill object (digest mismatch) -> placeholder, no error.
-        let mut spill_files = Vec::new();
-        #[cfg(unix)]
+        let mut spill_files: Vec<std::path::PathBuf> = Vec::new();
         for p in walkdir(env.home.path()) {
             if let Ok(b) = std::fs::read(&p)
                 && b == mp4_bytes
