@@ -5,7 +5,7 @@ return {
 	[" (+{n} subscription request, not billed)"] = "（+{n} 次订阅请求，不计费）",
 	[" (+{n} subscription requests, not billed)"] = "（+{n} 次订阅请求，不计费）",
 	[" (incomplete)"] = "（不完整）",
-	[" ({n} 1h)"] = "（{n} 1 小时）",
+	[" ({n} 1h)"] = "（其中 1 小时 {n}）",
 	[" ({n} reasoning)"] = "（含 {n} 推理）",
 	[" · resets in {d}d"] = " · {d} 天后重置",
 	[" · resets in {h}h {m}m"] = " · {h} 小时 {m} 分钟后重置",

@@ -469,7 +469,7 @@ return function(D)
 		local drained, drain_err = D.store.drain_side(nil, owner)
 		if not drained then
 			if mare.ui.connected() then
-				ui.notify(drain_err, "warning")
+				require("session.fmt").notify_translated(drain_err, "warning")
 			end
 			require("mare_lib").fail("busy", drain_err)
 		end
@@ -822,7 +822,7 @@ return function(D)
 		local drained, drain_err = D.store.drain_side(nil, owner)
 		if not drained then
 			if mare.ui.connected() then
-				ui.notify(drain_err, "warning")
+				require("session.fmt").notify_translated(drain_err, "warning")
 			end
 			require("mare_lib").fail("busy", drain_err)
 		end

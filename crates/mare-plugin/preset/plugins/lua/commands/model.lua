@@ -28,7 +28,10 @@ return function(ctx, args)
 			or args:find("/", 1, true)
 			or not err:find("unknown model", 1, true)
 		then
-			ui.notify(err, "error")
+			local translated = connected and mare.i18n and mare.i18n.locale and mare.i18n.locale() ~= "en"
+			local shown = (not headless_client and translated) and T("Model selection failed: {err}", { err = err })
+				or err
+			ui.notify(shown, "error")
 			return false, err
 		end
 		filter = args

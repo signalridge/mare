@@ -146,7 +146,9 @@ return function(D)
 							"warning"
 						)
 					elseif err then
-						ui.notify(err, "warning")
+						local fmt = require("session.fmt")
+						local shown = fmt.translate_error(fmt.translator(ui.connected and ui.connected()), err)
+						ui.notify(shown, "warning")
 					end
 				end)
 				return
@@ -158,14 +160,26 @@ return function(D)
 		local p, known = resolve_resume(args, true)
 		if not p then
 			local msg = known or ("No session matches " .. args)
-			ui.notify(msg, "warning")
+			local fmt = require("session.fmt")
+			local shown = known
+				or (
+					fmt.active_translated(ui.connected and ui.connected())
+						and T("No session matches {args}", { args = args })
+					or msg
+				)
+			ui.notify(shown, "warning")
 			return false, msg
 		end
 		local svc = session_svc()
 		local ok, res = pcall(svc.load, svc, { path = p })
 		if not ok then
 			local msg = error_message(res)
-			ui.notify(msg, "warning")
+			local fmt = require("session.fmt")
+			local connected = ui.connected and ui.connected()
+			local translated, matched = fmt.translate_error(fmt.translator(connected), msg)
+			local shown = matched and translated
+				or (fmt.active_translated(connected) and T("Could not resume session: {err}", { err = msg }) or msg)
+			ui.notify(shown, "warning")
 			return false, msg
 		end
 		return true, res
@@ -554,11 +568,16 @@ return function(D)
 						"^session%.fork failed: source session `[^`\r\n]+` has no persisted file$"
 					) ~= nil or msg:match("^source session `[^`\r\n]+` has no persisted file$") ~= nil or msg == "session.fork failed: Cannot fork: source has no recorded completed turn"))
 					or (err_code == "unknown_session" and msg == "fork target session has no persisted file")
+				local fmt = require("session.fmt")
+				local connected = ui.connected and ui.connected()
+				local translated, matched = fmt.translate_error(fmt.translator(connected), msg)
+				local shown = matched and translated
+					or (fmt.active_translated(connected) and T("Could not clone session: {err}", { err = msg }) or msg)
 				if not is_empty_refusal and type(err_code) == "string" then
-					ui.notify(msg, "warning")
+					ui.notify(shown, "warning")
 					error(cloned, 0)
 				end
-				ui.notify(msg, "warning")
+				ui.notify(shown, "warning")
 				return false, msg
 			end
 			ui.notify(T("Cloned session"))
@@ -661,7 +680,12 @@ return function(D)
 				if err_tbl and err_tbl.code == "agent.no_pending_work" then
 					ui.notify(T("Nothing to continue: the last turn completed"), "info")
 				elseif not ok then
-					ui.notify(tostring(err_tbl and err_tbl.message or err), "warning")
+					local msg = tostring(err_tbl and err_tbl.message or err)
+					local fmt = require("session.fmt")
+					local shown = fmt.active_translated(ui.connected and ui.connected())
+							and T("Could not continue: {err}", { err = msg })
+						or msg
+					ui.notify(shown, "warning")
 				end
 			end)
 		end,

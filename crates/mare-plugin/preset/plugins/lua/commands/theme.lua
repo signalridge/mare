@@ -25,9 +25,23 @@ return function(ctx, args)
 	---@type mare.SelectItem[]
 	local items = { { label = "auto", detail = T("follow the terminal background") } }
 	local selected = before.preference == "auto" and 1 or nil
+	local function origin_label(origin)
+		if origin == "builtin" then
+			return T("builtin")
+		elseif origin == "plugin" then
+			return T("plugin")
+		elseif origin == "user" then
+			return T("user")
+		elseif origin == "project" then
+			return T("project")
+		elseif origin == "config" then
+			return T("config")
+		end
+		return origin
+	end
 	for _, d in ipairs(theme:list().data) do
 		names[#names + 1] = d.name
-		items[#items + 1] = { label = d.label, detail = d.name .. " · " .. d.origin }
+		items[#items + 1] = { label = d.label, detail = d.name .. " · " .. origin_label(d.origin) }
 		if d.name == before.preference then
 			selected = #names
 		end
