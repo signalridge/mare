@@ -233,10 +233,24 @@ fn mare_log_debug_records_dispatch_tool_and_lifecycle_metadata_while_default_sta
         .stdin(Stdio::null())
         .run_output();
     assert!(out_default.status.success(), "default headless run failed: {out_default:?}");
-    assert!(
-        !home_default.path().join("state/log").exists(),
-        "default MARE_LOG=info must preserve lazy writer zero-I/O behavior without creating log dir"
-    );
+    let default_log = home_default.path().join("state/log/mare.log");
+    if cfg!(windows) && default_log.exists() {
+        // On Windows, neither WinAcl nor WinUser declares `fs_protect`, so
+        // `permissions/lifecycle.lua:notice_partial` logs a single WARN on startup.
+        // Verify no DEBUG/INFO/dispatch/tool records leaked at the default level.
+        let text = std::fs::read_to_string(&default_log).unwrap();
+        let records = parse_log_records(&text);
+        assert!(
+            !records.is_empty()
+                && records.iter().all(|r| r.level == "WARN" && r.raw.contains("Sandbox file protection is PARTIAL")),
+            "default MARE_LOG=info on Windows logged unexpected records:\n{text}"
+        );
+    } else {
+        assert!(
+            !home_default.path().join("state/log").exists(),
+            "default MARE_LOG=info must preserve lazy writer zero-I/O behavior without creating log dir"
+        );
+    }
 
     let home_debug = tempfile::tempdir().unwrap();
     let work_debug = tempfile::tempdir().unwrap();

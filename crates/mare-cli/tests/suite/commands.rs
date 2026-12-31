@@ -704,8 +704,7 @@ async fn review_untracked_diff_tolerates_autocrlf_warning_and_keeps_errors() {
             .await;
         expose(&h);
         global(&h, "R", h.service_table("review").unwrap());
-        let (text, err): (Option<String>, Option<String>) =
-            eval(&h, r#"return R:run({ kind = "uncommitted" })"#).await;
+        let (text, err): (Option<String>, Option<String>) = eval(&h, r#"return R:run({ kind = "uncommitted" })"#).await;
         let text = text.unwrap_or_else(|| panic!("expected diff with autocrlf=true, got error: {err:?}"));
         assert!(
             text.contains("brand-new.txt") && text.contains("+untracked content"),
@@ -3546,6 +3545,9 @@ async fn wave3e_slash_commands_clean_errors_feedback_and_doctor_web_backends() {
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
+        let export_blocker = env.cwd.join("export-blocker");
+        std::fs::write(&export_blocker, "not a directory").unwrap();
+        global(&h, "BAD_EXPORT", export_blocker.join("wave3e_out.md").to_string_lossy().into_owned());
 
         let summary: String = eval(
             &h,
@@ -3577,7 +3579,7 @@ async fn wave3e_slash_commands_clean_errors_feedback_and_doctor_web_backends() {
             CM:run("/mcp login")
             CM:run("/mcp reconnect")
             CM:run("/mcp enable")
-            CM:run("/export /dev/null/wave3e_out.md")
+            CM:run("/export " .. BAD_EXPORT)
             mare.task.sleep(100)
 
             -- #859 & #997: status payloads preserved for completed/cancelled, rejected surfaced cleanly

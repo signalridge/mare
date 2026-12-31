@@ -1064,7 +1064,8 @@ async fn agents_md_budget_keeps_the_nearest_file_and_skips_blank_bom_duplicate_a
         let files: Vec<String> =
             eval(&h, "local o = {} for _, f in ipairs(X:files()) do o[#o + 1] = f.path end return o").await;
         assert!(
-            files.iter().any(|f| f.ends_with("a/b/CLAUDE.md")) && !files.iter().any(|f| f.ends_with("a/b/AGENTS.md"))
+            files.iter().any(|f| std::path::Path::new(f).ends_with("a/b/CLAUDE.md"))
+                && !files.iter().any(|f| std::path::Path::new(f).ends_with("a/b/AGENTS.md"))
         );
         h.shutdown().await;
 
@@ -1080,7 +1081,10 @@ async fn agents_md_budget_keeps_the_nearest_file_and_skips_blank_bom_duplicate_a
         global(&h, "X", h.service_table("context").unwrap());
         let prompt: String = eval(&h, "return (X:system_prompt())").await;
         assert!(!prompt.contains("ROOT-DOC") && prompt.contains("D-CLAUDE"), "{prompt}");
-        assert!(prompt.contains("[omitted: ") && prompt.contains(&format!("{}/AGENTS.md", root.display())), "{prompt}");
+        assert!(
+            prompt.contains("[omitted: ") && prompt.contains(&root.join("AGENTS.md").display().to_string()),
+            "{prompt}"
+        );
         h.shutdown().await;
 
         // 0 turns instruction files off
