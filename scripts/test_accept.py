@@ -238,6 +238,31 @@ class AcceptanceTempTests(FixtureTestCase):
                             )
                             command.chmod(0o755)
                             continue
+                        if name == "python3":
+                            command.write_text(
+                                "#!/bin/sh\n"
+                                'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
+                                'case "$*" in\n'
+                                '  "-m venv "*)\n'
+                                '    mkdir -p "$3/bin"\n'
+                                '    cat > "$3/bin/python" <<\'EOF\'\n'
+                                '#!/bin/sh\n'
+                                'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
+                                'case "$*" in\n'
+                                '  "-m pip "*) exit "${MARE_FAKE_PIP_RC:-0}" ;;\n'
+                                'esac\n'
+                                'exit 0\n'
+                                'EOF\n'
+                                '    chmod 755 "$3/bin/python"\n'
+                                '    exit 0\n'
+                                '    ;;\n'
+                                'esac\n'
+                                'case "$*" in *--doc*) echo "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured";; esac\n'
+                                'case "$*|$MAKE_LEAK" in *"scripts/test_gen_docs.py"*"|nobinary") ;; *"scripts/test_gen_docs.py"*) [ "$MARE_BIN" = "$CARGO_TARGET_DIR/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}debug/mare" ] || exit 91;; esac\n'
+                                'printf "%s|%s|%s|%s|%s|%s\\n" "$CARGO_TARGET_DIR" "$TMPDIR" "$TEMP" "$TMP" "$MBX_DISABLE" "$MARE_TMPDIR" >> "$LOG"\n'
+                            )
+                            command.chmod(0o755)
+                            continue
                         command.write_text(
                             "#!/bin/sh\n"
                             'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
@@ -704,9 +729,22 @@ class AcceptanceCounterProofTests(FixtureTestCase):
             f"#!/bin/sh\n"
             'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
             'case "$*" in\n'
+            '  "-m venv "*)\n'
+            '    mkdir -p "$3/bin"\n'
+            '    cat > "$3/bin/python" <<\'EOF\'\n'
+            '#!/bin/sh\n'
+            'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
+            'case "$*" in\n'
+            '  "-m pip "*) exit "${MARE_FAKE_PIP_RC:-0}" ;;\n'
+            'esac\n'
+            'exit 0\n'
+            'EOF\n'
+            '    chmod 755 "$3/bin/python"\n'
+            '    exit 0\n'
+            '    ;;\n'
             '  scripts/nextest_test_home.py*) echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured"; exit 0 ;;\n'
             '  scripts/bench.py*) exit "${MARE_FAKE_BENCH_RC:-0}" ;;\n'
-            '  scripts/test_accept.py*|scripts/test_nextest_test_home.py*|"-m unittest scripts/test_gen_docs.py"*|"-m unittest scripts/test_gen_sdk.py"*|"-m unittest discover -s sdk/python/tests"*|"-m unittest scripts/test_prerelease_explore.py"*|scripts/test_gen_docs.py*|scripts/check_notices.py*|scripts/check_file_size.py*|scripts/check_i18n.py*|scripts/gen_options.py*|scripts/gen_docs.py*|scripts/gen_sdk.py*|scripts/check_lua_public_api.py*) exit 0 ;;\n'
+            '  scripts/test_accept.py*|scripts/test_nextest_test_home.py*|"-m unittest scripts/test_gen_docs.py"*|"-m unittest scripts/test_gen_sdk.py"*|"-m unittest scripts/test_prerelease_explore.py"*|scripts/test_gen_docs.py*|scripts/check_notices.py*|scripts/check_file_size.py*|scripts/check_i18n.py*|scripts/gen_options.py*|scripts/gen_docs.py*|scripts/gen_sdk.py*|scripts/check_lua_public_api.py*) exit 0 ;;\n'
             f'  *) exec "{sys.executable}" "$@" ;;\n'
             "esac\n"
         )
@@ -857,6 +895,34 @@ if "--rpc" in sys.argv:
             self.assertIn("build --release --locked -p mare-cli --bin mare", invocations)
             self.assertIn("build --release --locked -p mare-cli --bin mare --features faux", invocations)
             self.assertIn("build --locked -p mare-cli --bin mare", invocations)
+            self.assertTrue(
+                any(
+                    line.startswith("-m pip install ")
+                    and "--require-hashes" in line
+                    and "-r sdk/python/requirements-ws.txt" in line
+                    for line in invocations
+                ),
+                f"expected hashed pip install in command log: {invocations}",
+            )
+            self.assertIn("sdk/python/tests/run_suite.py --dev", invocations)
+            pip_fail = subprocess.run(
+                [
+                    "sh",
+                    "scripts/accept.sh",
+                    "--steps",
+                    "build mare,sdk",
+                    "--selftest-legacy-tmp-dir",
+                    shell_path(root / "legacy-tmp"),
+                ],
+                cwd=root,
+                check=False,
+                env=dict(env, MARE_FAKE_PIP_RC="1"),
+                capture_output=True,
+                text=True, encoding="utf-8", errors="replace",
+                timeout=(120 if WINDOWS else 30),
+            )
+            self.assertNotEqual(pip_fail.returncode, 0, pip_fail.stdout + pip_fail.stderr)
+            self.assertIn("| sdk | FAIL |", pip_fail.stdout)
             release_bin = root / "target" / "release" / ("mare.exe" if WINDOWS else "mare")
             self.assertTrue(release_bin.is_file())
             faux_check = subprocess.run(
