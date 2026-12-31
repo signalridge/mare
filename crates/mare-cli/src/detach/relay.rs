@@ -88,6 +88,16 @@ pub(super) fn connect_socket(path: &Path, pid: u32) -> io::Result<UnixStream> {
     connected
 }
 
+/// Format a failed `query` error for users: timeouts say the session did not answer instead of
+/// leaking a raw OS error like `Resource temporarily unavailable (os error 11)`.
+pub(super) fn format_query_error(pid: u32, err: &io::Error) -> String {
+    if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
+        format!("background session {pid} did not answer")
+    } else {
+        format!("could not query background session {pid}: {err}")
+    }
+}
+
 /// Query a worker's info snapshot from `path` (does not touch the worker's terminal or Lua).
 /// Returns `Ok(None)` when the socket disappeared or was stale and pruned.
 pub(super) fn query_socket(path: &Path, pid: u32) -> io::Result<Option<Info>> {

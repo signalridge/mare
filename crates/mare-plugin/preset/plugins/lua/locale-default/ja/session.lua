@@ -184,6 +184,7 @@ return {
 	["non-interactive too (headless, ACP, RPC)"] = "非対話も含む（ヘッドレス、ACP、RPC）",
 	["nothing is written"] = "何も書き込みません",
 	["nothing is written; tools with side effects won't run"] = "何も書き込みません。副作用のあるツールは実行されません",
+	["open in another terminal — `{cmd}` takes it over"] = "別の端末で開かれています — `{cmd}` で引き継げます",
 	["other branch · "] = "別ブランチ · ",
 	["read-only view"] = "読み取り専用表示",
 	["read-only view — nothing is saved; tools with side effects won't run; fork a completed snapshot; back up or repair damaged sources first"] = "読み取り専用表示 — 何も保存されません。副作用のあるツールは実行されません。完了済みスナップショットからフォークできます。破損元は先にバックアップまたは修復してください",

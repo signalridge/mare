@@ -45,7 +45,7 @@ Detached. Reattach: mare bg attach myproject-a1b2
 - 当 `mare -r <id|prefix|name>` 按会话 id、名称或唯一前缀匹配到单个运行中的 worker 时，会直接接入（如果已有另一个终端接入，则会接管）。
 - 当 stdin/stdout 不是终端，或设置了 `TERM=dumb`、`-p`/`--json`/`--mode`/`--rpc`/`--bg`/`--fork-session`/`-c --all`、`-r -N`、文件路径、提示词参数，或运行中会话无法接管的选项（`--model`、除 `detachable` 外的 `--set`、`--effort`、`--agent`、`--tools`、`--exclude-tools`、`--add-dir`、`--append-system-prompt`、`--session-id`、`--name`、`--max-turns`、`--permission`、`--approval-policy`、`--yolo`、`--strict-config`、`--trust`、`--no-trust`、`--approve-mcps`、`--clean`、`--no-alt-screen`、`--startuptime`、`--profile-startup`，或 `-r` 时指向其他目录的 `-C`）时，会跳过自动接入。若存在匹配的 worker，mare 会明确指出哪些选项或提示词未应用，并继续正常启动。
 
-在 TUI 内，`/resume` 会将由可分离 worker 持有的会话标记为 `后台`。选择此类会话时，锁提示会给出可在 shell 中直接执行的 `mare bg attach` 命令，同时仍只提供只读查看或分叉（不提供嵌套接入）。peer 注册表（`mare.peers.list()`）为这些 worker 提供 `session_id` 与 `detachable = { attached = bool }` 字段；attach 套接字路径绝不会写入注册表。
+在 TUI 内，`/resume` 会将处于分离状态的可分离 worker 标记为 `后台`；已接入另一个终端的可分离 worker 仍标记为 `已在 <name> 中打开`。选择此类会话时，锁提示会给出可在 shell 中直接执行的 `mare bg attach` 命令（分离时提示正在后台运行，已接入时提示已在另一个终端打开并可用该命令接管），同时仍只提供只读查看或分叉（不提供嵌套接入）。peer 注册表（`mare.peers.list()`）为这些 worker 提供 `session_id` 与 `detachable = { attached = bool }` 字段；attach 套接字路径绝不会写入注册表。
 
 新的接入会接管已连接的终端：先前的 relay 会恢复它的终端，打印 `Detached: attached from another terminal` 和重新接入命令，并以 `0` 退出。会话仍不能在自己内部接入自己。
 

@@ -100,7 +100,7 @@ pub(super) fn list_in(dir: &Path) -> Vec<Info> {
             Ok(Some(info)) => sessions.push(info),
             Ok(None) => {}
             Err(e) => {
-                let _ = writeln!(io::stderr(), "mare: warning: could not query session {pid}: {e}");
+                let _ = writeln!(io::stderr(), "mare: warning: {}", relay::format_query_error(pid, &e));
             }
         }
     }

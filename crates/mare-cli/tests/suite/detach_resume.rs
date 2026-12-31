@@ -277,6 +277,12 @@ fn pty_continue_and_resume_skip_attach_for_exclusions_and_newer_session() {
     let mut past_hung = d.run_raw_in_dir(work_a.path(), &["-c"]).no_term_probe().pty(COLS, ROWS);
     past_hung.wait_screen("attached w1 despite hung socket", |s| s.contains("WORKER_ONE"));
     assert!(t0.elapsed() < Duration::from_secs(12), "hung socket stalled -c for {:?}", t0.elapsed());
+    let hung_text = past_hung.text();
+    assert!(hung_text.contains("background session 999999 did not answer"), "hung warning: {hung_text:?}");
+    assert!(
+        !hung_text.contains("Resource temporarily unavailable") && !hung_text.contains("os error 11"),
+        "raw OS timeout error leaked: {hung_text:?}"
+    );
     past_hung.send(b"\x1a");
     assert_eq!(past_hung.wait_exit_code(15), Some(0));
     drop(_remove_hung);
@@ -337,6 +343,7 @@ fn pty_resume_picker_marks_background_and_lock_prompt_names_quoted_command() {
         ),
     );
     let peer_name = "bg 'demo'";
+    let expected_cmd = "mare bg attach 'bg '\\''demo'\\'''";
     let mut bg = d
         .run_raw_in_dir(work.path(), &["--set", "detachable=true", "--set", &format!("peer.name={peer_name}")])
         .no_term_probe()
@@ -344,6 +351,33 @@ fn pty_resume_picker_marks_background_and_lock_prompt_names_quoted_command() {
     bg.wait_screen("bg ready", |s| s.contains(READY));
     bg.prompt_screen("bg mark session", "bg reply", |s| s.contains("BG_MARK_REPLY") && s.contains(READY));
     let worker = d.worker();
+    wait_until("peer registry shows attached", || {
+        d.peer_entry(worker).is_some_and(|e| e.pointer("/detachable/attached") == Some(&json!(true)))
+    });
+
+    // While attached in another terminal, `/resume` keeps `open in <name>` and the lock prompt
+    // says it is open in another terminal and that `mare bg attach` takes it over.
+    let mut att_viewer = d.run_raw_in_dir(work.path(), &[]).no_term_probe().pty(COLS, ROWS);
+    att_viewer.wait_screen("att viewer ready", |s| s.contains(READY));
+    att_viewer.send(b"/resume");
+    att_viewer.wait_screen("att resume popup", |s| s.contains("› /resume"));
+    att_viewer.send(b"\r");
+    att_viewer.wait_screen("picker shows open in mark when attached", |s| {
+        s.contains(&format!("open in {peer_name}")) && !s.contains("background")
+    });
+    att_viewer.send(b"\r");
+    att_viewer.wait_screen("lock prompt shows takeover hint when attached", |s| {
+        let joined = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        joined.contains("open in another terminal")
+            && joined.contains(expected_cmd)
+            && joined.contains("takes it over")
+            && !joined.contains("running in the background")
+    });
+    att_viewer.send(b"\x1b");
+    att_viewer.wait_screen("att dismissed", |s| !s.contains("open in another terminal"));
+    att_viewer.send(b"\x04");
+    assert_eq!(att_viewer.wait_exit_code(15), Some(0));
+
     bg.send(b"\x1a");
     assert_eq!(bg.wait_exit_code(15), Some(0));
     wait_until("peer registry shows detached", || {
@@ -359,7 +393,6 @@ fn pty_resume_picker_marks_background_and_lock_prompt_names_quoted_command() {
     viewer.wait_screen("picker shows background mark", |s| s.contains("background") && s.contains(peer_name));
     // Press Enter on the highlighted background session -> lock prompt with exact quoted command.
     viewer.send(b"\r");
-    let expected_cmd = "mare bg attach 'bg '\\''demo'\\'''";
     viewer.wait_screen("lock prompt shows quoted attach command", |s| {
         let joined = s.split_whitespace().collect::<Vec<_>>().join(" ");
         joined.contains("running in the background")

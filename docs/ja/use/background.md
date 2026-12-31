@@ -45,7 +45,7 @@ Detached. Reattach: mare bg attach myproject-a1b2
 - `mare -r <id|prefix|name>` がセッション ID、名前、または一意な接頭辞で実行中のワーカー 1 つに一致する場合は、そのワーカーに接続します（別の端末が接続中なら引き継ぎます）。
 - stdin/stdout が端末でない場合、`TERM=dumb`、`-p`/`--json`/`--mode`/`--rpc`/`--bg`/`--fork-session`/`-c --all`、`-r -N`、ファイルパス、プロンプト引数、または実行中セッションに適用できないオプション（`--model`、`detachable` 以外の `--set`、`--effort`、`--agent`、`--tools`、`--exclude-tools`、`--add-dir`、`--append-system-prompt`、`--session-id`、`--name`、`--max-turns`、`--permission`、`--approval-policy`、`--yolo`、`--strict-config`、`--trust`、`--no-trust`、`--approve-mcps`、`--clean`、`--no-alt-screen`、`--startuptime`、`--profile-startup`、`-r` 時に別ディレクトリを指す `-C`）がある場合は自動接続しません。一致するワーカーがある場合は、適用されなかったオプションやプロンプトを明示して通常起動を続けます。
 
-TUI 内では、`/resume` がデタッチ可能なワーカーに保持されているセッションへ `バックグラウンド` の印を付けます。選ぶと通常の読み取り専用 / フォークのロックプロンプトに、シェルでそのまま実行できる `mare bg attach` コマンドが表示されます（入れ子の接続は提供しません）。peer レジストリ（`mare.peers.list()`）はこれらのワーカーに対して `session_id` と `detachable = { attached = bool }` を持ちますが、attach ソケットのパスは一切公開しません。
+TUI 内では、`/resume` がデタッチ済みのワーカーへ `バックグラウンド` の印を付け、別の端末に接続中のデタッチ可能ワーカーには従来どおり `<name> で開かれています` の印を残します。選ぶと通常の読み取り専用 / フォークのロックプロンプトに、シェルでそのまま実行できる `mare bg attach` コマンドが表示されます（デタッチ済みならバックグラウンド実行中、接続中なら別の端末で開かれておりそのコマンドで引き継げることを示します。入れ子の接続は提供しません）。peer レジストリ（`mare.peers.list()`）はこれらのワーカーに対して `session_id` と `detachable = { attached = bool }` を持ちますが、attach ソケットのパスは一切公開しません。
 
 新しい接続は既存の端末から引き継ぎます。前のリレーは端末を元に戻し、`Detached: attached from another terminal` と再接続コマンドを表示して `0` で終了します。セッションの中からそのセッション自身に接続することは引き続きできません。
 

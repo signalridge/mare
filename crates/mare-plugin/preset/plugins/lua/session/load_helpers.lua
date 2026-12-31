@@ -50,7 +50,7 @@ local function background_holder_cmd(path, known)
 			end
 			if sid == session_id then
 				local label = (type(p.name) == "string" and p.name ~= "") and p.name or tostring(p.pid)
-				return attach_command(label)
+				return attach_command(label), p.detachable.attached == true
 			end
 		end
 	end
@@ -114,9 +114,13 @@ function M.resolve_unopened_mode(D, path, known, f)
 		or "this session is open in another mare process"
 	local bg_hint
 	if locked and not here and not corrupt then
-		local attach_cmd = background_holder_cmd(path, known)
+		local attach_cmd, attached = background_holder_cmd(path, known)
 		if attach_cmd then
-			bg_hint = T("running in the background — `{cmd}`", { cmd = attach_cmd })
+			if attached then
+				bg_hint = T("open in another terminal — `{cmd}` takes it over", { cmd = attach_cmd })
+			else
+				bg_hint = T("running in the background — `{cmd}`", { cmd = attach_cmd })
+			end
 		end
 	end
 	if not mare.ui.connected() then
@@ -175,6 +179,7 @@ function M.resolve_unopened_mode(D, path, known, f)
 		detail = corrupt and T("unreadable lines are skipped; nothing is written")
 			or T("nothing is written; tools with side effects won't run"),
 	}
+	---@type mare.UiSelectOpts
 	local select_opts = { title = hint, items = items }
 	if bg_hint then
 		select_opts.body = bg_hint

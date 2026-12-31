@@ -184,6 +184,7 @@ return {
 	["non-interactive too (headless, ACP, RPC)"] = "含非交互会话（无界面、ACP、RPC）",
 	["nothing is written"] = "不会写入任何内容",
 	["nothing is written; tools with side effects won't run"] = "不会写入任何内容；有副作用的工具不会运行",
+	["open in another terminal — `{cmd}` takes it over"] = "已在另一个终端打开 — `{cmd}` 可接管",
 	["other branch · "] = "其他分支 · ",
 	["read-only view"] = "只读视图",
 	["read-only view — nothing is saved; tools with side effects won't run; fork a completed snapshot; back up or repair damaged sources first"] = "只读视图 — 不会保存任何内容；有副作用的工具不会运行；可从已完成的快照分叉；请先备份或修复损坏的源会话",

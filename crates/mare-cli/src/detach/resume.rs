@@ -42,7 +42,7 @@ fn query_live(dir: &Path) -> Vec<Info> {
             Ok(Some(info)) => sessions.push(info),
             Ok(None) => {}
             Err(e) => {
-                let _ = writeln!(io::stderr(), "mare: warning: could not query background session {pid}: {e}");
+                let _ = writeln!(io::stderr(), "mare: warning: {}", relay::format_query_error(pid, &e));
             }
         }
     }
@@ -107,77 +107,138 @@ pub(super) fn match_continue_worker<'a>(
 
 /// Options that a running worker cannot take over when attaching.
 fn unapplicable_reasons(cli: &Cli, resume_worker: Option<&Info>) -> Vec<&'static str> {
+    let Cli {
+        prompt,
+        model,
+        agent,
+        effort,
+        tools,
+        exclude_tools,
+        add_dir,
+        append_system_prompt,
+        session_id,
+        name,
+        no_session,
+        max_turns,
+        timeout,
+        permission,
+        approval_policy,
+        yolo,
+        peer,
+        web_listen,
+        no_web_ui,
+        set,
+        strict_config,
+        trust,
+        no_trust,
+        approve_mcps,
+        clean,
+        startuptime,
+        profile_startup,
+        no_alt_screen,
+        cwd,
+        // Handled before `unapplicable_reasons`: non-TUI modes (`resolve_mode`), subcommands /
+        // `--bg` (`launch`), and session-selection flags (`try_attach`).
+        print: _,
+        mode: _,
+        json: _,
+        stream_deltas: _,
+        output_schema: _,
+        rpc: _,
+        web: _,
+        command: _,
+        bg: _,
+        continue_: _,
+        resume: _,
+        all: _,
+        fork_session: _,
+    } = cli;
     let mut out = Vec::new();
-    if cli.prompt.iter().any(|s| !s.is_empty()) {
+    if prompt.iter().any(|s| !s.is_empty()) {
         out.push("prompt");
     }
-    if cli.model.is_some() {
+    if model.is_some() {
         out.push("--model");
     }
-    if cli.effort.is_some() {
+    if effort.is_some() {
         out.push("--effort");
     }
-    if cli.agent.is_some() {
+    if agent.is_some() {
         out.push("--agent");
     }
-    if cli.tools.is_some() {
+    if tools.is_some() {
         out.push("--tools");
     }
-    if !cli.exclude_tools.is_empty() {
+    if !exclude_tools.is_empty() {
         out.push("--exclude-tools");
     }
-    if !cli.add_dir.is_empty() {
+    if !add_dir.is_empty() {
         out.push("--add-dir");
     }
-    if cli.append_system_prompt.is_some() {
+    if append_system_prompt.is_some() {
         out.push("--append-system-prompt");
     }
-    if cli.session_id.is_some() {
+    if session_id.is_some() {
         out.push("--session-id");
     }
-    if cli.name.is_some() {
+    if name.is_some() {
         out.push("--name");
     }
-    if cli.max_turns.is_some() {
+    if *no_session {
+        out.push("--no-session");
+    }
+    if max_turns.is_some() {
         out.push("--max-turns");
     }
-    if cli.permission.is_some() {
+    if timeout.is_some() {
+        out.push("--timeout");
+    }
+    if permission.is_some() {
         out.push("--permission");
     }
-    if cli.approval_policy.is_some() {
+    if approval_policy.is_some() {
         out.push("--approval-policy");
     }
-    if cli.yolo {
+    if *yolo {
         out.push("--yolo");
     }
-    if cli.set.iter().any(|(k, _)| k != super::OPTION) {
+    if *peer {
+        out.push("--peer");
+    }
+    if web_listen.is_some() {
+        out.push("--web-listen");
+    }
+    if *no_web_ui {
+        out.push("--no-web-ui");
+    }
+    if set.iter().any(|(k, _)| k != super::OPTION) {
         out.push("--set");
     }
-    if cli.strict_config {
+    if *strict_config {
         out.push("--strict-config");
     }
-    if cli.trust {
+    if *trust {
         out.push("--trust");
     }
-    if cli.no_trust {
+    if *no_trust {
         out.push("--no-trust");
     }
-    if cli.approve_mcps {
+    if *approve_mcps {
         out.push("--approve-mcps");
     }
-    if cli.clean {
+    if *clean {
         out.push("--clean");
     }
-    if cli.no_alt_screen {
+    if *no_alt_screen {
         out.push("--no-alt-screen");
     }
-    if cli.startuptime.is_some() {
+    if startuptime.is_some() {
         out.push("--startuptime");
     }
-    if cli.profile_startup {
+    if *profile_startup {
         out.push("--profile-startup");
     }
-    if let (Some(c), Some(w)) = (&cli.cwd, resume_worker) {
+    if let (Some(c), Some(w)) = (cwd, resume_worker) {
         let want = dunce::canonicalize(c).ok();
         let have = canonical(Path::new(&w.cwd));
         if want.as_deref() != Some(have.as_path()) {
@@ -397,5 +458,14 @@ mod tests {
             Some(&w),
         );
         assert_eq!(r, vec!["prompt", "--model", "--set", "-C"]);
+
+        assert_eq!(unapplicable_reasons(&parse(&["mare", "-c", "--peer"]), None), vec!["--peer"]);
+        assert_eq!(
+            unapplicable_reasons(
+                &parse(&["mare", "-c", "--timeout", "10s", "--web-listen", "127.0.0.1:0", "--no-web-ui"]),
+                None,
+            ),
+            vec!["--timeout", "--web-listen", "--no-web-ui"]
+        );
     }
 }

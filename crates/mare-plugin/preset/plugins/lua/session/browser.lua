@@ -244,8 +244,8 @@ return function(deps)
 	end
 
 	--- the sessions open in other processes: their peer registry entries (core `session_id`,
-	--- falling back to `plugins.session.session_id`), id -> the process's peer name, and a set
-	--- of ids held by detachable background workers (`detachable` table present)
+	--- falling back to `plugins.session.session_id`), id -> the process's peer name, and a map
+	--- of detachable worker states ("attached" | "detached")
 	local function open_elsewhere()
 		local out, bg = {}, {}
 		local ok, list = pcall(function()
@@ -265,7 +265,7 @@ return function(deps)
 				if type(sid) == "string" and sid ~= "" then
 					out[sid] = tostring(p.name or p.pid)
 					if type(p.detachable) == "table" then
-						bg[sid] = true
+						bg[sid] = p.detachable.attached == true and "attached" or "detached"
 					end
 				end
 			end
