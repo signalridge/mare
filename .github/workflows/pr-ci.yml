@@ -122,7 +122,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: needs.plan.outputs.rust_lint == 'true'
         with:
-          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-lint
       - if: needs.plan.outputs.rust_lint == 'true'
         run: cargo metadata --locked --format-version 1 >/dev/null
       - name: Verify NEWS.md section on release PR
@@ -330,7 +330,9 @@ jobs:
     needs: [start, plan]
     if: needs.plan.outputs.run_macos == 'true'
     runs-on: macos-latest
-    timeout-minutes: 35
+    timeout-minutes: 50
+    env:
+      RUST_MIN_STACK: '8388608'
     strategy:
       fail-fast: false
       matrix:

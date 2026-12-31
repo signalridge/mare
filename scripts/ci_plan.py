@@ -1823,6 +1823,31 @@ class CiPlanSelfTests(unittest.TestCase):
         )
         self.assertTrue(ok, msgs)
 
+    def test_shared_rust_cache_keys_have_matching_env(self):
+        groups: dict[tuple[str, str], dict[str, dict[str, str]]] = {}
+        norm = lambda v: re.sub(r"\s+#.*$", "", v).strip().strip("'\"")
+        for p in sorted((ROOT / ".github/workflows").glob("*.y*ml")):
+            text = p.read_text(encoding="utf-8") + "\n"
+            m = re.search(r"(?m)^env:\n((?:  [^\n]*\n)*)", text)
+            wf_env = {k: norm(v) for k, v in re.findall(r"(?m)^  ((?:CARGO|RUST)\w*):\s*(.+)$", m.group(1))} if m else {}
+            jobs = text.split("\njobs:\n", 1)[1] if "\njobs:\n" in text else ""
+            for job, body in re.findall(r"(?m)^  ([\w-]+):\n((?:(?:    [^\n]*|)\n)*)", jobs):
+                sk = re.search(r"(?m)^          shared-key:\s*(.+)$", body)
+                if not sk or "Swatinem/rust-cache@" not in body:
+                    continue
+                ro = re.search(r"(?m)^    runs-on:\s*(.+)$", body)
+                os_src = ro.group(1) if ro else ""
+                if "matrix.os" in os_src and (mo := re.search(r"(?m)^        os:\s*\[([^\]]+)\]", body)):
+                    os_src = mo.group(1)
+                plat = "macos" if "macos" in os_src else "windows" if "windows" in os_src else "linux"
+                je = re.search(r"(?m)^    env:\n((?:      [^\n]*\n)*)", body)
+                job_env = {k: norm(v) for k, v in re.findall(r"(?m)^      ((?:CARGO|RUST)\w*):\s*(.+)$", je.group(1))} if je else {}
+                groups.setdefault((norm(sk.group(1)), plat), {})[f"{p.name}/{job}"] = {**wf_env, **job_env}
+        self.assertTrue(any(len(v) > 1 for v in groups.values()), groups)
+        for (key, plat), entries in sorted(groups.items()):
+            first = next(iter(entries.values()))
+            self.assertTrue(all(v == first for v in entries.values()), f"{key} ({plat}): {entries}")
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
