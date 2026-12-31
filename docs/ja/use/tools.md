@@ -19,7 +19,7 @@ mare の組み込みツールはすべて Lua プラグイン (`tools`、`tools-
 | `call_tool` | `tools` | ネイティブの会話途中ツール追加 (`tool_update = "addition_only"`) に非対応のモデルで、名前と引数を指定して遅延ツールを呼び出します (`tools[]` を固定しプロンプトキャッシュを保ちます)。 |
 | `subagent`, `subagent_*` | `subagent` | 子エージェントの起動と管理 ([サブエージェントとサイドスレッド](subagents.md) を参照)。 |
 | `request_permissions` | `permissions` | 理由と `turn` / `session` スコープを添えて追加の読み書きパスやネットワークホストを申請します ([権限とサンドボックス](permissions.md#追加権限の申請) を参照)。 |
-| `plugins` | `plugins` | カタログにある任意のプラグインを一覧表示し、ユーザーの確認後に有効化します ([エージェントに頼む](../configure/packages.md#エージェントに頼む) を参照)。サブエージェントでは使えません。 |
+| `plugins` | `plugins` | カタログにある任意のプラグインを一覧表示し、ユーザーの確認後に有効化または再読み込みします ([エージェントに頼む](../configure/packages.md#エージェントに頼む) を参照)。サブエージェントでは使えません。 |
 
 ### 編集前の読み取り確認と編集モード
 

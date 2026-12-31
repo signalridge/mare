@@ -4,8 +4,9 @@
 --                   Ctrl-C cancels an active operation. Plugins declared in init.lua are shown
 --                   but remain managed there.
 --   /news the NEWS.md sections of the running mare and the enabled plugins again
--- The `plugins` tool (not in subagents) lets the agent list the catalog and, once the user says
--- yes, enable an entry; a full reload after the turn loads it and a notice tells the model.
+-- The `plugins` tool (not in subagents) lets the agent list the catalog, enable an entry after
+-- the user confirms, or request a single-plugin / full reload. A reload runs after the turn ends
+-- and a notice tells the model what happened.
 -- Package changes (sync, update, a plugin turned on or off, init.lua edited) apply on /reload:
 -- new packages are installed and loaded, removed ones unloaded, packages' config() runs again.
 -- Update news (LazyVim `news`): after mare or an enabled plugin changes version, its NEWS.md
@@ -61,7 +62,7 @@ return {
 		end
 		local function get_tool()
 			if not tool_fn then
-				tool_fn = require("plugins.agent_tool").create(ctx, get_run(), get_pending().queue)
+				tool_fn = require("plugins.agent_tool").create(ctx, get_run(), get_pending())
 			end
 			return tool_fn
 		end
@@ -167,22 +168,24 @@ return {
 		if mare.mode ~= "child" then
 			ctx:inject({ "tools" }, function(ctx)
 				ctx.tools:register("plugins", {
-					snippet = "List or enable optional mare plugins (the user confirms)",
-					description = "List or enable mare's optional plugins from the plugin catalog. Use `list` when "
-						.. "the user asks whether mare can do something it cannot do with the current tools, or says "
-						.. "a capability is missing. If one listed plugin clearly provides it, answer first, then call "
-						.. "`enable` once with a one-line `reason`; the user decides. Do not use it for tasks the "
-						.. "current tools can do, for loosely related plugins, or in parallel with other tools.",
+					snippet = "List, enable, or reload mare plugins (the user confirms)",
+					description = "List, enable, or reload mare plugins. Use `list` when the user asks whether "
+						.. "mare can do something it cannot do with the current tools, or says a capability is "
+						.. "missing. If one listed plugin clearly provides it, answer first, then call `enable` "
+						.. "once with a one-line `reason`; the user decides. Use `reload` after writing or editing "
+						.. "a plugin file (pass `name`, or omit for a full reload); the user decides, and the "
+						.. "result wakes a new turn. Do not use it for tasks the current tools can do, for loosely "
+						.. "related plugins, or in parallel with other tools.",
 					parameters = {
 						type = "object",
 						properties = {
-							action = { type = "string", enum = { "list", "enable" } },
-							name = { type = "string", description = "enable: the plugin's name, as listed" },
+							action = { type = "string", enum = { "list", "enable", "reload" } },
+							name = { type = "string", description = "enable/reload: the plugin's name" },
 							source = {
 								type = "string",
 								description = "enable: its catalog, when several have the name",
 							},
-							reason = { type = "string", description = "enable: one line shown to the user" },
+							reason = { type = "string", description = "enable/reload: one line shown to the user" },
 							query = { type = "string", description = "list: only plugins containing this text" },
 						},
 						required = { "action" },
@@ -208,14 +211,19 @@ return {
 
 		-- a plugin the tool enabled waits here for the end of the turn; the table outlives reloads
 		local waiting = mare.shared("plugins.pending_reload")
+		ctx:on("turn/completed", function(ev)
+			if waiting.entry then
+				get_pending().on_turn_completed(ev)
+			end
+		end)
 		ctx:on("agent/settled", function(ev)
 			if waiting.entry and not ev.busy then
 				ctx:spawn(get_pending().attempt)
 			end
 		end)
-		ctx:on("reload/completed", function()
+		ctx:on("reload/completed", function(r)
 			if waiting.entry then
-				get_pending().finish()
+				get_pending().finish(r)
 			end
 		end)
 		if waiting.entry then

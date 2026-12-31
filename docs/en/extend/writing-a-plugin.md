@@ -324,9 +324,9 @@ mare ships a bundled `plugin-authoring` skill (extracted to `~/.local/share/mare
    }
    ```
 
-3. **Load and call it on the next request:** run `/reload` so mare discovers the new plugin, then call `tag_text` on the next model turn (`"v1:hello"`).
-4. **Edit and reload:** change `"v1:"` to `"v2:"` and run `/reload local_tagger`. (`/reload <name>` re-reads the plugin entry file and the modules it `require`d from its own `lua/`; plugins that `require` its modules reload after it. Only core modules stay cached.) Call `tag_text` again and observe `"v2:hello"`.
-5. **Verify failed-reload rollback:** introduce a deliberate syntax error in `local_tagger.lua` and run `/reload local_tagger`. mare reports the load error in the notice and `/plugins`, keeps the previous working `v2` tool active, and lets subsequent requests keep calling `tag_text` until you fix the file and reload again.
+3. **Load and call it on the next request:** call the `plugins` tool with `{ action = "reload", name = "local_tagger" }` (or run `/reload`). After you confirm, mare reloads when the turn ends (a full reload for a new file) and wakes a new turn with the result so the agent can call `tag_text` (`"v1:hello"`).
+4. **Edit and reload:** change `"v1:"` to `"v2:"` and call `plugins` with `{ action = "reload", name = "local_tagger" }` (or run `/reload local_tagger`). Reloading an already-loaded plugin re-reads its entry file and the modules it `require`d from its own `lua/`; plugins that `require` its modules reload after it. Only core modules stay cached. Call `tag_text` again and observe `"v2:hello"`.
+5. **Verify failed-reload rollback:** introduce a deliberate syntax error or an error inside `apply()` in `local_tagger.lua` and reload `local_tagger`. mare reports the load error (in the woken turn, notice, and `/plugins`), keeps the previous working `v2` tool active (unless the previous version itself can no longer restart), and lets subsequent requests keep calling `tag_text` until you fix the file and reload again.
 
 ## Publish it as a package
 

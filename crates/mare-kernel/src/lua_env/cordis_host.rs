@@ -313,6 +313,15 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
 /// `prims.kernel` for the `kernel` host plugin (the old Ctx introspection and reload methods).
 fn kernel_prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Table> {
     let t = lua.create_table()?;
+    let map_reload_err = |e: anyhow::Error| {
+        if let Some(coded) = e.chain().find_map(|c| c.downcast_ref::<mare_shared::errors::Coded>()) {
+            return mlua::Error::external(coded.clone());
+        }
+        if let Some(known) = e.chain().find_map(|c| c.downcast_ref::<crate::ServiceCallError>()) {
+            return mlua::Error::external(known.clone());
+        }
+        mlua::Error::runtime(format!("{e:#}"))
+    };
     let k = kernel.clone();
     // reload(name|nil) -> applied names: the full reload (definitions prepared in Rust, then
     // boot.lua switches the tree), detached like the old `ctx:reload`, since it may dispose the
@@ -326,15 +335,34 @@ fn kernel_prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result
                 let h = mare_shared::txn_scope::spawn_local(async move { kernel.reload(name.as_deref()).await });
                 match h.await {
                     Ok(Ok(v)) => Ok(v),
-                    Ok(Err(e)) => {
-                        if let Some(coded) = e.chain().find_map(|c| c.downcast_ref::<mare_shared::errors::Coded>()) {
-                            return Err(mlua::Error::external(coded.clone()));
-                        }
-                        if let Some(known) = e.chain().find_map(|c| c.downcast_ref::<crate::ServiceCallError>()) {
-                            return Err(mlua::Error::external(known.clone()));
-                        }
-                        Err(mlua::Error::runtime(format!("{e:#}")))
+                    Ok(Err(e)) => Err(map_reload_err(e)),
+                    Err(e) => Err(mlua::Error::runtime(e.to_string())),
+                }
+            }
+        })?,
+    )?;
+    let k = kernel.clone();
+    // reload_report(name|nil) -> {applied, started, failures, failed_plugins, restored, kept, pending}
+    t.set(
+        "reload_report",
+        mare_shared::lua::reg::internal_async_fn(lua, move |lua, name: Option<String>| {
+            let k = k.clone();
+            async move {
+                let kernel = Kernel::from_weak(&k).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?;
+                let h = mare_shared::txn_scope::spawn_local(async move { kernel.reload_report(name.as_deref()).await });
+                match h.await {
+                    Ok(Ok(report)) => {
+                        let out = lua.create_table()?;
+                        out.set("applied", lua.create_sequence_from(report.applied)?)?;
+                        out.set("started", lua.create_sequence_from(report.started)?)?;
+                        out.set("failures", lua.create_sequence_from(report.failures)?)?;
+                        out.set("failed_plugins", lua.create_sequence_from(report.failed_plugins)?)?;
+                        out.set("restored", lua.create_sequence_from(report.restored)?)?;
+                        out.set("kept", lua.create_sequence_from(report.kept)?)?;
+                        out.set("pending", lua.create_sequence_from(report.pending)?)?;
+                        Ok(out)
                     }
+                    Ok(Err(e)) => Err(map_reload_err(e)),
                     Err(e) => Err(mlua::Error::runtime(e.to_string())),
                 }
             }
