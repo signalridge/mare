@@ -2151,8 +2151,7 @@ function mare.keymap.is_reserved(key)
 	return km_host.is_reserved(norm)
 end
 
---- actions() -> { {name, desc, contexts?, core, essential?} }: core actions from the registry followed by
---- registered Lua actions (`core = false`).
+--- actions() -> { {name, desc, contexts?, core, essential?, owner?} }: core then Lua actions (`core = false`).
 function mare.keymap.actions()
 	local out = {}
 	for _, a in ipairs(km_host.core_actions()) do
@@ -2173,7 +2172,8 @@ function mare.keymap.actions()
 	for _, name in ipairs(names) do
 		local a = named(name)
 		if a then
-			out[#out + 1] = { name = name, desc = a.desc, contexts = a.contexts, core = false, essential = false }
+			out[#out + 1] =
+				{ name = name, desc = a.desc, contexts = a.contexts, core = false, essential = false, owner = a.owner }
 		end
 	end
 	return out

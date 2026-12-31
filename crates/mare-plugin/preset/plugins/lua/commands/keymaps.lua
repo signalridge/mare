@@ -65,16 +65,16 @@ function M.register(ctx, commands)
 		end, "next favorite / recent model")
 
 		-- Alt+, / Alt+.: one supported effort level down / up
-		for _, k in ipairs({
-			{ "effort.down", "<M-,>", -1, "lower" },
-			{ "effort.up", "<M-.>", 1, "raise" },
-		}) do
-			register_editor_action(sub, k[1], k[2], function()
-				ctx:spawn(function()
-					require("commands.effort").step(ctx, k[3])
-				end)
-			end, k[4] .. " reasoning effort (the model's levels)")
-		end
+		register_editor_action(sub, "effort.down", "<M-,>", function()
+			ctx:spawn(function()
+				require("commands.effort").step(ctx, -1)
+			end)
+		end, "lower reasoning effort (the model's levels)")
+		register_editor_action(sub, "effort.up", "<M-.>", function()
+			ctx:spawn(function()
+				require("commands.effort").step(ctx, 1)
+			end)
+		end, "raise reasoning effort (the model's levels)")
 
 		-- per-model effort: a switch restores the level remembered for the model, or says
 		-- when the current one is adjusted (never a silent clamp)

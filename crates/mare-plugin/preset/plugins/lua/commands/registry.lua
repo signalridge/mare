@@ -54,7 +54,7 @@ end
 local function to_info(d)
 	local info = { name = d.name }
 	if d.description ~= nil then
-		info.description = d.description
+		info.description = (d.owner and mare.i18n and mare.i18n.t(d.owner, d.description)) or d.description
 	end
 	if d.args ~= nil then
 		info.args = d.args
@@ -240,8 +240,13 @@ function M.create(ctx)
 				message = ("command /%s: complete must be callable"):format(name),
 			}, 0)
 		end
+		local owner = mare_lib.caller_name(self.ctx)
+		if owner ~= nil and string.sub(owner, 1, 4) == "rpc:" then
+			owner = nil
+		end
 		local def = {
 			name = name,
+			owner = owner,
 			description = opts.description or (opts.alias_of and ("alias of /" .. opts.alias_of) or nil),
 			args = opts.args,
 			acp_args = opts.acp_args,
@@ -456,6 +461,9 @@ function M.create(ctx)
 	end
 
 	local commands = Commands.new(ctx)
+	ctx:on("locale/changed", function()
+		ctx.bus:emit("commands/changed")
+	end)
 	return {
 		commands = commands,
 		stacks = stacks,
