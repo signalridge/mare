@@ -183,6 +183,7 @@
 ---@field catalog? fun(for_fetch?: boolean): table|nil
 ---@field on_unauthorized? fun(err: table, info?: table): boolean|nil
 ---@field replace? boolean allow replacing an existing provider of the same name
+---@field media? {audio?: boolean, video?: boolean} optional provider-level inline audio/video support (intersected with the wire's `media`)
 
 ---@class (exact) mare.WireDecoder
 ---@field event fun(ev: table): boolean|nil

@@ -237,6 +237,7 @@ return function(D)
 				max_request_body_bytes = eff.max_request_body_bytes,
 				transport = eff.transport or cfg.transport,
 				endpoint_config = eff,
+				media = eff.media,
 			}
 		end
 
@@ -277,6 +278,8 @@ return function(D)
 			no_key = entry.no_key or nil,
 			-- Chat Completions ids: [A-Za-z0-9_-], at most 40 characters
 			tool_id_policy = { max = 40 },
+			-- Opt-in only: a chat provider gets `input_audio` only when it declares `media.audio = true`.
+			media = { audio = type(entry.media) == "table" and entry.media.audio == true },
 			is_configured = auth.is_configured,
 			errors = setmetatable({}, {
 				__index = function(_, k)

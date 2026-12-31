@@ -274,7 +274,7 @@ function M.accepts(D, caller, kind, ref_or_opts)
 	if route_error then
 		return false, route_error
 	end
-	local wire_media = (resolved and resolved.describe and resolved.describe.media) or D.routes.wire_media_of(model)
+	local wire_media = D.routes.wire_media_of(model)
 	if not M.wire_accepts_kind(wire_media, kind) then
 		local p = D.providers and D.providers[model.provider]
 		local wire_name = (resolved and resolved.config and resolved.config.wire)

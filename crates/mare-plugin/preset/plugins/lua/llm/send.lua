@@ -53,8 +53,8 @@ return function(D)
 						local p = D.providers and req.model and D.providers[req.model.provider] or nil
 						local route = (p and p.routes and req.routes and req.routes.gateway) or nil
 						local wire_name = (req.routes and req.routes.wire) or spec.name
-						local wire_media = (req.routes and req.routes.describe and req.routes.describe.media)
-							or (D.routes and D.routes.wire_media_of and D.routes.wire_media_of(req.model))
+						local wire_media = (D.routes and D.routes.wire_media_of and D.routes.wire_media_of(req.model))
+							or (req.routes and req.routes.describe and req.routes.describe.media)
 							or spec.media
 						copy.messages = D.history.transform_messages(
 							req.messages,

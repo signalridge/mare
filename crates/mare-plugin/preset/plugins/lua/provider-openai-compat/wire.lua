@@ -469,38 +469,29 @@ function M.convert_messages(system, messages, endpoint, opts)
 		pending_tool_additions = {}
 	end
 	local pending_tool_images = {}
+	local has_tool_audio = false
+	local media = require("provider-openai-compat.media")
+	local allow_audio = type(opts.media) == "table" and opts.media.audio == true
 	local function flush_tool_images()
 		if #pending_tool_images == 0 then
 			return
 		end
-		local parts = { { type = "text", text = "Attached image(s) from tool result:" } }
+		local label = has_tool_audio and "Attached media from tool result:" or "Attached image(s) from tool result:"
+		local parts = { { type = "text", text = label } }
 		for _, img in ipairs(pending_tool_images) do
 			parts[#parts + 1] = img
 		end
 		out[#out + 1] = { role = "user", content = mare.json.array(parts) }
 		pending_tool_images = {}
+		has_tool_audio = false
 	end
 	for _, m in ipairs(messages) do
 		if m.role == "user" then
 			flush_tool_additions()
 			flush_tool_images()
 			after_tool = false
-			local parts, has_image = {}, false
-			for _, b in ipairs(m.content) do
-				if b.type == "text" then
-					parts[#parts + 1] = { type = "text", text = b.text }
-				elseif b.type == "mention" then
-					local label = b.name and ("@" .. b.path .. " (" .. b.name .. ")") or ("@" .. b.path)
-					parts[#parts + 1] = { type = "text", text = label }
-				elseif b.type == "image" then
-					has_image = true
-					parts[#parts + 1] = {
-						type = "image_url",
-						image_url = { url = ("data:%s;base64,%s"):format(b.mime or "image/png", b.data) },
-					}
-				end
-			end
-			if has_image then
+			local parts, has_media = media.encode_user_content(m.content, allow_audio)
+			if has_media then
 				out[#out + 1] = { role = "user", content = parts }
 			else
 				local texts = {}
@@ -628,10 +619,16 @@ function M.convert_messages(system, messages, endpoint, opts)
 					parts[#parts + 1] = b.text
 				elseif b.type == "image" then
 					has_images = true
-					pending_tool_images[#pending_tool_images + 1] = {
-						type = "image_url",
-						image_url = { url = ("data:%s;base64,%s"):format(b.mime or "image/png", b.data) },
-					}
+					pending_tool_images[#pending_tool_images + 1] = media.encode_image(b)
+				elseif b.type == "audio" then
+					local encoded, is_media = media.encode_audio(b, allow_audio)
+					if is_media then
+						has_images = true
+						has_tool_audio = true
+						pending_tool_images[#pending_tool_images + 1] = encoded
+					else
+						parts[#parts + 1] = encoded.text
+					end
 				end
 			end
 			local text_result = table.concat(parts, "\n")
