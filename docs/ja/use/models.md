@@ -60,6 +60,7 @@ mare logout openai                      # ローカル認証情報を削除 (OAu
 
 - `login = { methods = { "oauth", "device", "api_key" }, run = function(io) ... end }`: 対応するログイン方式を宣言します。mare は `run(io)` (`io` は `say`、`ask`、`choose`、`method`、任意の `key` を提供) を呼ぶ前に `--oauth` / `--device-auth` / `--with-api-key` の妥当性を検証します。`/login <provider>` のように `method` を省略した呼び出しでは `io.method` は `nil` のまま渡され、`method = "auto"` を明示した場合にのみ具体的な方式が解決されて渡されます。
 - `auth_keys = { ... }`: そのプロバイダーが `auth.json` 内で所有するキー一覧 (既定は `{ provider }`)。たとえば `openai` は `auth_keys = { "openai-codex", "openai" }` を宣言しているため、`mare logout openai` は両方のローカルエントリを `auth.json` から削除します。ただしサーバー側のトークン失効は `openai-codex` の OAuth トークンに対してベストエフォートで行うだけで、別途貼り付けた OpenAI API キーはローカルから消えるのみで OpenAI 側では失効されません。
+- `oauth = { device_url, token_url, client_id, scope?, params?, revoke_url?, label? }` (データ層プロバイダー): `--with-api-key` と併せて RFC 8628 デバイスコードログイン (`--device-auth`) を有効にします。トークンは `auth.json` (モード `0600`) の `<provider>-oauth` に保存され、URL は `https://` (またはループバック `http://`) のみ許可され、自動更新 (ローテーションされない refresh token を保持)、401 時の強制更新と 1 回のリトライ、`revoke_url` 指定時のベストエフォート失効を行い、失敗時に API キーへ暗黙フォールバックせず OAuth 応答を `subscription = true` とマークします。オーバーレイで `oauth = false` を指定すると無効化できます。
 
 Lua プラグインは `ctx.llm:auth_keys(prefix?)`（`auth.json` に保存されている認証キー名のソート済み配列を返す。リテラル接頭辞での絞り込み可）または `ctx.llm:list_auth_keys(prefix?)`（`{ data = string[] }` を返す）でキー名を取得できます。RPC 側では `llm.list_auth_keys`（`{ prefix? } -> { data: string[] }`）、`llm.login`、`llm.logout` は primary メソッド（owner 接続のみ呼び出し可能でピア接続には非公開。`llm.list_auth_keys` はキー名だけを返し、シークレット値は返さずキー取得コマンドも実行しません）であり、ピア接続に許可できるのは `llm.list_providers` です。
 
@@ -259,12 +260,30 @@ mare.provider("claude-proxy", {
 })
 ```
 
+例 — RFC 8628 デバイスコード OAuth に対応したゲートウェイ:
+
+```lua
+mare.provider("gateway", {
+  wire_api = "chat",
+  base_url = "https://gateway.example.com/v1",
+  oauth = {
+    device_url = "https://auth.example.com/oauth/device",
+    token_url = "https://auth.example.com/oauth/token",
+    revoke_url = "https://auth.example.com/oauth/revoke",
+    client_id = "mare-gateway",
+    scope = "openid offline_access",
+    label = "Gateway subscription",
+  },
+})
+```
+
 ```sh
 mare -m lab/qwen3
 mare -m claude-proxy/claude-sonnet-5-6
+mare login gateway --device-auth
 ```
 
-4 つのワイヤー共通の主なフィールド: 認証のないサーバー向けの `no_key = true`、サブスクリプション制コーディングプラン向けの `plan = true` (レスポンスに `subscription = true` を付け、`/usage`・ヘッドレス費用・`usage/changed` に `subscription, not billed` を表示)、モデル一覧取得 (`GET /models` や `GET /v1/models`) を無効化する `list_models = false`、`api_key`、`api_key_env`、`default_model`、`default_context`、`default_max_output`、`default_reasoning`、`key_prefixes`、`models_dev` (models.dev のプロバイダー ID、または補完を無効化する `false`)、`headers`、`query_params`、`retries`、`stream_idle_timeout_ms`、`connect_timeout_ms`、`drop_fields`、`transport`、`proxy`。`anthropic` (`anthropic-messages`) エンドポイントでは、プロバイダー単位の `auth` (`"x-api-key"` または `"bearer"`)、`replay_unsigned_reasoning`、`fine_grained_tool_streaming`、`reasoning_budgets`、`reasoning_display`、`supports_long_cache_retention`、および明示的に有効化する `tool_update = "addition_only"` (カスタムエンドポイントでは既定で無効) も利用できます。WebSocket (`transport = "websocket"`) を使う `responses` (`openai-responses`) エンドポイントでは、`incremental = true` にすると、前回のリクエストに追記するだけのリクエストは新しい項目だけを `previous_response_id` 付きで送ります (既定は無効。サーバー側の対応が必要で、HTTP では常に完全な入力を送ります)。`providers.openai` ではこのフィールドが `provider-openai` のオプション `incremental` より優先されます。このオプションが既定で有効になるのは `api.openai.com` と `chatgpt.com` だけです。`chat` (`openai-chat`) エンドポイントではさらに、`dialect` (`"deepseek"`、`"openrouter"`、`"kimi"`、`"cerebras"`、`"zai"`、`"together"`、`"qwen"` など)、`effort_param` (`"reasoning_effort"` または `"openrouter"`)、`reasoning_format`、`max_tokens_key` (`"max_tokens"` または `"max_completion_tokens"`、既定は `"max_tokens"`)、`cache_control_format`、`needs_reasoning_placeholder`、およびモデル単位の `structured_output` (`false` の場合は `output_schema` リクエストを `json_schema` から `{ type = "json_object" }` へフォールバックして調整履歴に記録) によりプロバイダー名に依存せずプロトコル固有の挙動を指定できます。より具体的なフィールドが `dialect` に優先し、その次にホストやモデル ID からの自動判定が適用されます。
+4 つのワイヤー共通の主なフィールド: 認証のないサーバー向けの `no_key = true`、サブスクリプション制コーディングプラン向けの `plan = true` (レスポンスに `subscription = true` を付け、`/usage`・ヘッドレス費用・`usage/changed` に `subscription, not billed` を表示)、RFC 8628 デバイスコードログイン向けの `oauth` (オーバーレイで `false` を指定すると無効)、モデル一覧取得 (`GET /models` や `GET /v1/models`) を無効化する `list_models = false`、`api_key`、`api_key_env`、`default_model`、`default_context`、`default_max_output`、`default_reasoning`、`key_prefixes`、`models_dev` (models.dev のプロバイダー ID、または補完を無効化する `false`)、`headers`、`query_params`、`retries`、`stream_idle_timeout_ms`、`connect_timeout_ms`、`drop_fields`、`transport`、`proxy`。`anthropic` (`anthropic-messages`) エンドポイントでは、プロバイダー単位の `auth` (`"x-api-key"` または `"bearer"`)、`replay_unsigned_reasoning`、`fine_grained_tool_streaming`、`reasoning_budgets`、`reasoning_display`、`supports_long_cache_retention`、および明示的に有効化する `tool_update = "addition_only"` (カスタムエンドポイントでは既定で無効) も利用できます。WebSocket (`transport = "websocket"`) を使う `responses` (`openai-responses`) エンドポイントでは、`incremental = true` にすると、前回のリクエストに追記するだけのリクエストは新しい項目だけを `previous_response_id` 付きで送ります (既定は無効。サーバー側の対応が必要で、HTTP では常に完全な入力を送ります)。`providers.openai` ではこのフィールドが `provider-openai` のオプション `incremental` より優先されます。このオプションが既定で有効になるのは `api.openai.com` と `chatgpt.com` だけです。`chat` (`openai-chat`) エンドポイントではさらに、`dialect` (`"deepseek"`、`"openrouter"`、`"kimi"`、`"cerebras"`、`"zai"`、`"together"`、`"qwen"` など)、`effort_param` (`"reasoning_effort"` または `"openrouter"`)、`reasoning_format`、`max_tokens_key` (`"max_tokens"` または `"max_completion_tokens"`、既定は `"max_tokens"`)、`cache_control_format`、`needs_reasoning_placeholder`、およびモデル単位の `structured_output` (`false` の場合は `output_schema` リクエストを `json_schema` から `{ type = "json_object" }` へフォールバックして調整履歴に記録) によりプロバイダー名に依存せずプロトコル固有の挙動を指定できます。より具体的なフィールドが `dialect` に優先し、その次にホストやモデル ID からの自動判定が適用されます。
 
 新しいプロバイダーでも組み込みプロバイダーへのオーバーレイでも、`mare.provider` の `headers` と `query_params` の各値は `api_key` と同じく環境変数やコマンドを指定でき、リクエストのたび (モデル一覧の取得を含む) に解決されます。大文字・数字・`_` だけからなり英字で始まる文字列 (`"MY_TENANT"` など) は環境変数名として読み取られ、その変数が未設定または空のときはそのヘッダーやパラメーターを送りません。`{ env = "NAME" }` は変数を明示的に読み取り、未設定のときは送りません。`{ cmd = { ... }, refresh_interval_ms = n }` はコマンドの出力の前後の空白を除いて送り、コマンドが失敗したか何も出力しなかったときは送りません。それ以外の文字列はそのまま送ります。
 
