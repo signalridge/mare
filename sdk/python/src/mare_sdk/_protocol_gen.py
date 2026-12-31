@@ -4260,6 +4260,7 @@ class ToolsRegisterParams(TypedDict):
     replace: NotRequired[bool]
     side_effect: NotRequired[Literal["read", "write", "external"]]
     snippet: NotRequired[str]
+    target: NotRequired[Union[Literal["local"], list[Literal["fs", "proc", "pty"]]]]
     timeout_ms: NotRequired[int]
     callbacks: list[Literal["execute"]]
     scope: NotRequired[Literal["all", "session"]]
@@ -5580,6 +5581,8 @@ BuiltinHookModes = TypedDict(
         "copy/completed": "Literal[\"emit\"]",
         "copy/request": "Literal[\"emit\"]",
         "editor/changed": "Literal[\"emit\"]",
+        "environments/bound": "Literal[\"emit\"]",
+        "environments/changed": "Literal[\"emit\"]",
         "fs/changes-inexact": "Literal[\"emit\"]",
         "fs/watch-event": "Literal[\"emit\"]",
         "host/notice": "Literal[\"emit\"]",
