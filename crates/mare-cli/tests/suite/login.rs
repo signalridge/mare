@@ -2210,7 +2210,7 @@ async fn data_oauth_device_login_polls_stores_and_uses_bearer_then_logout_revoke
                local m = LLM:resolve("gw/gw-1")
                LLM:stream({ model = m, messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
                local st = mare.fs.stat(mare.paths.auth)
-               return table.concat(said, "\n"), mode, table.concat(lines, "\n"), sub, mare.fs.read(mare.paths.auth), st.mode"#,
+               return table.concat(said, "\n"), mode, table.concat(lines, "\n"), sub, mare.fs.read(mare.paths.auth), st.mode or 0"#,
         )
         .await;
 
