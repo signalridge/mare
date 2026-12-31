@@ -26,6 +26,7 @@ version, `## <version>`.
 - On Windows and macOS, mare starts in the language of the system when none of `LC_ALL`, `LC_MESSAGES` and `LANG` is set.
 - `\(…\)` and `\[…\]` are drawn as math, like `$…$` and `$$…$$`, and a `$$` inside a sentence stays as written.
 - ACP: when a login would fix a prompt or the opening of a session, editors get the authentication-required error (`-32000`) instead of an internal error.
+- A status line command that fails shows why: it could not start, ran into its timeout, or ended with an exit code. The last good output stays when a later run fails.
 - `/report` writes a file for a bug report with the version, the terminal, the settings and the end of the log. Secrets are removed, and the conversation is left out; `/report session` adds the last messages.
 - Fullscreen: `Ctrl+Up` and `Ctrl+Down` jump to the previous and the next prompt, and the scrollbar can be dragged.
 - With an OpenAI API key, Flex (half price, slower) is offered as a speed for the models that support it, never by default. Estimated costs follow the tier a request was served with.

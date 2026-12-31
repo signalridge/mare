@@ -120,7 +120,10 @@ fn assert_restored(p: &PtySession, after: &Path, code: i32) {
     assert!(flags.contains(&"icanon") && flags.contains(&"echo"), "tty left in raw mode: {stty}");
     let out = p.text();
     for (on, off) in [("\x1b[?2004h", "\x1b[?2004l"), ("\x1b[>5u", "\x1b[<1u")] {
-        let on = out.rfind(on).unwrap_or_else(|| panic!("{on:?} was never turned on"));
+        let on = out.rfind(on).unwrap_or_else(|| {
+            let head = &out[..out.floor_char_boundary(out.len().min(400))];
+            panic!("{on:?} was never turned on (len={}): head={head:?} tail={:?}", out.len(), tail(&out, 800))
+        });
         assert!(out.rfind(off).is_some_and(|off| off > on), "{off:?} is missing: {:?}", tail(&out, 800));
     }
 }

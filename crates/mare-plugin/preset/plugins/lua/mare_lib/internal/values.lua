@@ -130,37 +130,61 @@ return function(M)
 		if left == right then
 			return true
 		end
-		local pa, pb, n = { left }, { right }, 1
-		local seen = {}
+		if type(left) ~= "table" or type(right) ~= "table" then
+			return false
+		end
+		local is_array = mare.json.is_array
+		local stack, n = { left, right }, 2
+		local seen, steps = nil, 0
 		while n > 0 do
-			local a, b = pa[n], pb[n]
-			pa[n], pb[n] = nil, nil
-			n = n - 1
+			local b, a = stack[n], stack[n - 1]
+			stack[n], stack[n - 1] = nil, nil
+			n = n - 2
 			if a ~= b then
-				if type(a) ~= "table" or type(b) ~= "table" or mare.json.is_array(a) ~= mare.json.is_array(b) then
+				if type(a) ~= "table" or type(b) ~= "table" or is_array(a) ~= is_array(b) then
 					return false
 				end
-				local sa = seen[a]
-				if not sa then
-					sa = {}
-					seen[a] = sa
+				steps = steps + 1
+				local skip = false
+				if seen then
+					local sa = seen[a]
+					if sa and sa[b] then
+						skip = true
+					else
+						if not sa then
+							sa = {}
+							seen[a] = sa
+						end
+						sa[b] = true
+					end
+				elseif steps > 64 then
+					seen = { [a] = { [b] = true } }
 				end
-				if not sa[b] then
-					sa[b] = true
+				if not skip then
+					local count_a = 0
 					for k, v in pairs(a) do
 						local bv = b[k]
 						if bv == nil then
 							return false
 						end
+						count_a = count_a + 1
 						if v ~= bv then
-							n = n + 1
-							pa[n], pb[n] = v, bv
+							if type(v) ~= "table" or type(bv) ~= "table" then
+								return false
+							end
+							n = n + 2
+							stack[n - 1], stack[n] = v, bv
 						end
 					end
-					for k in pairs(b) do
-						if a[k] == nil then
+					local count_b = 0
+					for _ in pairs(b) do
+						count_b = count_b + 1
+						if count_b > count_a then
 							return false
 						end
+					end
+					if count_b ~= count_a then
+						return false
 					end
 				end
 			end
@@ -187,12 +211,15 @@ return function(M)
 		if n == 0 or #messages < n then
 			return nil
 		end
+		local equal_values = M.equal_values
 		local prefix, j = { 0 }, 0
 		for i = 2, n do
-			while j > 0 and not M.equal_values(history[i], history[j + 1]) do
+			local eq = equal_values(history[i], history[j + 1])
+			while j > 0 and not eq do
 				j = prefix[j]
+				eq = equal_values(history[i], history[j + 1])
 			end
-			if M.equal_values(history[i], history[j + 1]) then
+			if eq then
 				j = j + 1
 			end
 			prefix[i] = j
@@ -200,10 +227,12 @@ return function(M)
 		local found
 		j = 0
 		for i = 1, #messages do
-			while j > 0 and not M.equal_values(messages[i], history[j + 1]) do
+			local eq = equal_values(messages[i], history[j + 1])
+			while j > 0 and not eq do
 				j = prefix[j]
+				eq = equal_values(messages[i], history[j + 1])
 			end
-			if M.equal_values(messages[i], history[j + 1]) then
+			if eq then
 				j = j + 1
 			end
 			if j == n then

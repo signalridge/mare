@@ -253,7 +253,7 @@ async fn approval_modal_after_submit_keeps_idle_delay_so_next_typed_key_cannot_a
 
         // An approval arrives shortly after submit (within the 1s typing idle delay).
         exec(&t.vt.host, &spawn_approve_lua("after-submit-1", false)).await;
-        t.vt.run_production_loop_for(Duration::from_millis(50)).await;
+        wait_delayed_modal(&mut t, 1).await;
 
         // Typing 'a' for the next message must stay in the editor and never grant allow_session.
         t.key(KeyCode::Char('a'), Modifiers::NONE);
@@ -354,10 +354,24 @@ async fn stacked_approval_under_input_modal_requires_cooldown_and_redraw_after_e
             "#,
         )
         .await;
-        t.vt.run_production_loop_for(Duration::from_millis(50)).await;
-        let out = t.vt.output();
-        t.parser.process(&out);
-        assert!(t.screen().contains("Passphrase"), "input modal must sit on top of approval:\n{}", t.screen());
+        let deadline = Instant::now() + WAIT;
+        let mut yields = 0usize;
+        while !t.screen().contains("Passphrase") {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for Passphrase input modal on top of approval:\n{}",
+                t.screen()
+            );
+            tokio::task::yield_now().await;
+            t.vt.drain_pending();
+            t.vt.frame().await;
+            let out = t.vt.output();
+            t.parser.process(&out);
+            yields += 1;
+            if yields > 64 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
 
         // Send two Enters back-to-back in the same burst: the first submits the input modal,
         // and the second must NOT approve the stacked approval underneath.
