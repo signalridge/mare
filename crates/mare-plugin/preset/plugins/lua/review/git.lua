@@ -55,7 +55,7 @@ function M.run(args, ok_codes, opts)
 			or (r.stdout ~= "" and r.stdout or ("git exited with code " .. tostring(r.code)))
 		return nil, err
 	end
-	if r.code ~= 0 and r.stderr ~= "" then
+	if r.code ~= 0 and r.stderr ~= "" and r.stdout == "" then
 		return nil, r.stderr
 	end
 	local dropped = (type(r.dropped) == "number" and r.dropped > 0) and r.dropped or nil

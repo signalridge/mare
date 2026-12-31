@@ -683,6 +683,63 @@ async fn review_runs_a_read_only_session_over_uncommitted_changes_or_a_commit() 
     .await
 }
 
+/// With `core.autocrlf=true` (Git for Windows default), `git diff --no-index` exits 1 with a
+/// CRLF warning on stderr while printing the full diff on stdout. Warnings with diff output must
+/// not drop the file, while real errors (`code = 1`, empty stdout, stderr message) still fail.
+#[tokio::test]
+async fn review_untracked_diff_tolerates_autocrlf_warning_and_keeps_errors() {
+    local(async {
+        let env = TestEnv::new().await;
+        git(&env.cwd, &["init", "-q"]);
+        git(&env.cwd, &["config", "core.autocrlf", "true"]);
+        std::fs::write(env.cwd.join("tracked.txt"), "one\n").unwrap();
+        git(&env.cwd, &["add", "."]);
+        git(&env.cwd, &["commit", "-qm", "first commit"]);
+        std::fs::write(env.cwd.join("brand-new.txt"), "untracked content\n").unwrap();
+        let h = env
+            .host()
+            .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
+            .faux(json!([]))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "R", h.service_table("review").unwrap());
+        let (text, err): (Option<String>, Option<String>) =
+            eval(&h, r#"return R:run({ kind = "uncommitted" })"#).await;
+        let text = text.unwrap_or_else(|| panic!("expected diff with autocrlf=true, got error: {err:?}"));
+        assert!(
+            text.contains("brand-new.txt") && text.contains("+untracked content"),
+            "untracked LF file must be included under core.autocrlf=true: {text}"
+        );
+        assert!(!text.contains("failed to diff untracked files"), "CRLF warning must not be reported as error: {text}");
+
+        // Real `git diff --no-index` failure (code 1, empty stdout, error on stderr) stays visible.
+        exec(
+            &h,
+            r#"
+            local orig_run = mare.proc.run
+            mare.proc.run = function(opts)
+                local res = orig_run(opts)
+                if opts.args and opts.args[1] == "ls-files" then
+                    res.stdout = res.stdout .. "missing-file.txt\0"
+                end
+                return res
+            end
+            "#,
+        )
+        .await;
+        let (text2, err2): (Option<String>, Option<String>) =
+            eval(&h, r#"return R:run({ kind = "uncommitted" })"#).await;
+        let text2 = text2.unwrap_or_else(|| panic!("expected partial diff, got error: {err2:?}"));
+        assert!(
+            text2.contains("failed to diff untracked files") && text2.contains("missing-file.txt"),
+            "missing file error must still be surfaced: {text2}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// The /review rubric is layered over the reviewer's default prompt: the rubric asks the
 /// reviewer to apply the project's AGENTS.md rules, so the reviewer must receive the AGENTS.md
 /// text and its cwd along with the rubric. Codex review.rs:1241-1260 (the review request still
