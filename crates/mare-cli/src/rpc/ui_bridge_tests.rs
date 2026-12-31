@@ -95,7 +95,7 @@ async fn wire_node_trees_roundtrip_and_reject_paths_closures_and_oversized_image
             let mut saw_img = false;
             let mut saw_print = false;
             for _ in 0..30 {
-                let msg = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr)).await.unwrap();
+                let msg = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr)).await.unwrap();
                 match msg["method"].as_str() {
                     Some("event") if msg["params"]["type"] == "ui/print" => {
                         let data = &msg["params"]["data"];
@@ -160,7 +160,7 @@ async fn wire_node_trees_roundtrip_and_reject_paths_closures_and_oversized_image
             let _ = &cw;
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -230,7 +230,7 @@ async fn ui_attach_recovers_shell_takes_over_components_and_detaches_cleanly() {
             rt.host.lua().load(r#"mare.ui.working("running", "tool", {})"#).exec().unwrap();
             let mut saw_takeover = false;
             for _ in 0..8 {
-                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr2)).await.unwrap();
+                let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr2)).await.unwrap();
                 if m["method"] == "ui/component-updated" && m["params"]["component"] == "working" {
                     assert_eq!(m["params"]["payload"]["label"], "running", "{m}");
                     saw_takeover = true;
@@ -273,9 +273,9 @@ async fn ui_attach_recovers_shell_takes_over_components_and_detaches_cleanly() {
             drop(cr2);
             drop(cw1);
             drop(cr1);
-            tokio::time::timeout(Duration::from_secs(5), ptask).await.unwrap().unwrap();
-            tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
-            tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), ptask).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task2).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -424,7 +424,7 @@ async fn keymap_and_editor_sync_lifecycle() {
             let _ = &cw;
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -443,7 +443,7 @@ async fn in_place_new_takeover_cancels_pending_input() {
                 host.lua().load(r#"return mare.ui.input({ title = "Old session" })"#).eval_async::<mlua::Value>().await
             });
             loop {
-                let msg = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr1)).await.unwrap();
+                let msg = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr1)).await.unwrap();
                 if msg["method"] == "ui.input" {
                     assert_eq!(msg["params"]["session_id"], old_sid);
                     break;
@@ -461,7 +461,7 @@ async fn in_place_new_takeover_cancels_pending_input() {
                 host.lua().load(r#"return mare.ui.input({ title = "New session" })"#).eval_async::<mlua::Value>().await
             });
             loop {
-                let msg = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr1)).await.unwrap();
+                let msg = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr1)).await.unwrap();
                 if msg["method"] == "ui.input" {
                     assert_eq!(msg["params"]["session_id"], new_sid);
                     break;
@@ -479,8 +479,8 @@ async fn in_place_new_takeover_cancels_pending_input() {
             let _ = tokio::time::timeout(Duration::from_secs(2), input).await.expect("old input must be cancelled").unwrap();
             let _ = tokio::time::timeout(Duration::from_secs(2), old_input).await.expect("pre-transition input must not be orphaned").unwrap();
             drop((cw1, cr1, cw2, cr2));
-            tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
-            tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task2).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         }).await;
 }
@@ -508,7 +508,7 @@ async fn ui_attach_responder_and_detach_does_not_leak_caps_ui_to_new_session() {
                 h1.lua().load(r#"return mare.ui.confirm("ok?")"#).eval_async::<Option<bool>>().await.unwrap()
             });
             let req = loop {
-                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr)).await.unwrap();
+                let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr)).await.unwrap();
                 if m["method"] == "ui.confirm" {
                     break m;
                 }
@@ -532,7 +532,7 @@ async fn ui_attach_responder_and_detach_does_not_leak_caps_ui_to_new_session() {
             );
 
             drop((cw, cr));
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -572,7 +572,7 @@ async fn in_place_transition_editor_mirror_callbacks_use_live_session_id() {
 
             let mut got_sid = None;
             for _ in 0..12 {
-                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr)).await.unwrap();
+                let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr)).await.unwrap();
                 if m["method"] == "ui.editor_state" && m["params"]["text"] == "after rekey" {
                     got_sid = m["params"]["session_id"].as_str().map(str::to_string);
                     break;
@@ -585,7 +585,7 @@ async fn in_place_transition_editor_mirror_callbacks_use_live_session_id() {
             );
 
             drop((cw, cr));
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -625,7 +625,7 @@ async fn ui_attach_responder_survives_reattach_and_unrelated_set_capabilities_an
                 h1.lua().load(r#"return mare.ui.confirm("after reattach")"#).eval_async::<Option<bool>>().await.unwrap()
             });
             let req = loop {
-                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr)).await.unwrap();
+                let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr)).await.unwrap();
                 if m["method"] == "ui.confirm" {
                     break m;
                 }
@@ -651,7 +651,7 @@ async fn ui_attach_responder_survives_reattach_and_unrelated_set_capabilities_an
                     .unwrap()
             });
             let req = loop {
-                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr)).await.unwrap();
+                let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr)).await.unwrap();
                 if m["method"] == "ui.confirm" {
                     break m;
                 }
@@ -682,7 +682,7 @@ async fn ui_attach_responder_survives_reattach_and_unrelated_set_capabilities_an
             assert!(rt2.host.answerer.holder().is_none(), "explicit ui withdrawal must release s2 answerer");
 
             drop((cw, cr));
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -807,7 +807,7 @@ async fn withdrawing_ui_responder_and_disconnect_clear_responder_and_release_ans
             assert!(rt.host.shell.is_responder(holder));
 
             drop((rcw, rcr));
-            tokio::time::timeout(Duration::from_secs(5), rem_task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), rem_task).await.unwrap().unwrap();
             assert!(!rt.host.shell.is_responder(holder), "disconnect must clear responder");
             assert!(!rt.host.shell.is_attached(holder), "disconnect must detach shell");
             assert!(rt.host.answerer.holder().is_none(), "disconnect must release host.answerer");
@@ -851,7 +851,7 @@ async fn on_revoke_and_ui_detach_isolated_by_session_id() {
                     .await
             });
             let cb_req = loop {
-                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr1)).await.unwrap();
+                let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr1)).await.unwrap();
                 if m["method"] == "ui.input" {
                     break m;
                 }
@@ -872,7 +872,7 @@ async fn on_revoke_and_ui_detach_isolated_by_session_id() {
 
             drop(cw1);
             drop(cr1);
-            tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -956,7 +956,7 @@ async fn peer_cannot_bypass_primary_via_ui_or_keymap() {
 
             drop(pcw);
             drop(pcr);
-            tokio::time::timeout(Duration::from_secs(5), ptask).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), ptask).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
             drop(host_guard);
         })
@@ -1076,7 +1076,7 @@ async fn editor_submit_validates_before_clearing_draft_and_preserves_attachments
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -1128,8 +1128,8 @@ async fn responder_false_takeover_receives_updates_without_double_delivery() {
             drop(cr2);
             drop(_cw1);
             drop(_cr1);
-            tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
-            tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task2).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -1211,7 +1211,7 @@ async fn ui_detach_preserves_approvals_and_session_close_cancels_ui_and_external
                     .await
             });
             loop {
-                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr)).await.unwrap();
+                let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr)).await.unwrap();
                 if m["method"] == "ui.input" {
                     assert_eq!(m["params"]["session_id"], s2);
                     break;
@@ -1224,7 +1224,7 @@ async fn ui_detach_preserves_approvals_and_session_close_cancels_ui_and_external
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
             drop(host_guard);
         })
@@ -1324,7 +1324,7 @@ async fn legacy_unknown_fields_are_rejected_without_default_session_fallback() {
 
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
             drop(host_guard);
         })
@@ -1419,10 +1419,10 @@ async fn ui_set_keymap_contract_supports_priority_and_rejects_non_number_priorit
             assert_eq!(stored_prios, vec![20, 5]);
             drop(cw2);
             drop(cr2);
-            tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task2).await.unwrap().unwrap();
             drop(cw);
             drop(cr);
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -1479,7 +1479,7 @@ async fn in_place_transition_updates_editor_mirror_session_id() {
             assert_eq!(editor_sid, new_sid, "update_editor must emit new session_id after in-place transition");
 
             drop((cw1, cr1));
-            tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -1615,9 +1615,9 @@ async fn disconnect_releases_external_editor_lock_before_inflight_grace() {
 
             drop((cw2, cr2));
             drop((_cw0, _cr0));
-            tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
-            tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
-            tokio::time::timeout(Duration::from_secs(5), task0).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task2).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task0).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -1714,9 +1714,9 @@ async fn multi_client_viewport_restores_remaining_client_on_detach() {
             assert!(resizes >= 1, "restoring viewport on detach must emit ui/resize");
 
             drop((cw2, cr2));
-            tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task2).await.unwrap().unwrap();
             drop((cw1, cr1));
-            tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -1856,9 +1856,9 @@ async fn ui_invalidate_viewport_update_is_restored_after_other_client_detaches()
             assert_eq!(rt.host.ui.height.load(std::sync::atomic::Ordering::Relaxed), 40);
 
             drop((cw2, cr2));
-            tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task2).await.unwrap().unwrap();
             drop((cw1, cr1));
-            tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -1935,7 +1935,7 @@ async fn multi_client_viewport_restores_remaining_client_on_disconnect() {
                 .unwrap();
 
             drop((cw2, cr2));
-            tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task2).await.unwrap().unwrap();
 
             assert_eq!(
                 rt.host.ui.width.load(std::sync::atomic::Ordering::Relaxed),
@@ -1951,7 +1951,7 @@ async fn multi_client_viewport_restores_remaining_client_on_disconnect() {
             assert!(resizes >= 1, "restoring viewport on disconnect must emit ui/resize");
 
             drop((cw1, cr1));
-            tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -2053,9 +2053,9 @@ async fn in_place_session_switch_clears_stale_ui_shell_snapshot() {
             assert!(snap.get("editor_hint").is_none_or(J::is_null), "stale editor_hint leaked: {snap}");
 
             drop((cw2, cr2));
-            tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task2).await.unwrap().unwrap();
             drop((cw1, cr1));
-            tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -2119,7 +2119,7 @@ async fn rekey_session_migrates_suppressed_subscriptions_and_global_registration
 
             drop(conn);
             drop((cw, cr));
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -2178,7 +2178,7 @@ async fn callback_editor_disconnect_releases_callback_editor_active() {
                 "callback_editor_active must be released after callback future is dropped/aborted: {ext_res:?}"
             );
             drop((cw1, cr1));
-            tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -2325,7 +2325,7 @@ async fn ui_send_editor_preserves_draft_on_failure_override_and_refuses_nonempty
             );
 
             drop((cw, cr));
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -2435,7 +2435,7 @@ async fn callback_editor_multi_client_responder_disconnect_releases_lock_and_bro
 
             // Drop client A while the callback editor dialog is open; host remains alive.
             drop((cw1, cr1));
-            tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
             let _ = tokio::time::timeout(Duration::from_secs(5), cb_task).await.unwrap().unwrap();
 
             // Client B must receive an editor-state broadcast with external_editor_running = false.
@@ -2470,7 +2470,7 @@ async fn callback_editor_multi_client_responder_disconnect_releases_lock_and_bro
             );
 
             drop((cw2, cr2));
-            tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task2).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -2658,7 +2658,7 @@ async fn commands_run_tree_completes_navigation_before_returning() {
             );
 
             drop((cw, cr));
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -4628,7 +4628,7 @@ async fn single_overlay_slot_and_responder_close_overlay_prevent_stale_reload_re
             let mut help_overlay = None;
             let mut cmd_ok = false;
             for _ in 0..30 {
-                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr1)).await.unwrap();
+                let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr1)).await.unwrap();
                 if m.get("id") == Some(&json!(3)) {
                     assert!(m["error"].is_null(), "/help failed: {m}");
                     cmd_ok = true;
@@ -4663,7 +4663,7 @@ async fn single_overlay_slot_and_responder_close_overlay_prevent_stale_reload_re
                 .exec()
                 .unwrap();
             let status_ov = loop {
-                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr1)).await.unwrap();
+                let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr1)).await.unwrap();
                 if m["method"] == "ui.overlay" && m["params"]["title"] == "Status" {
                     break m["params"].clone();
                 }
@@ -4702,7 +4702,7 @@ async fn single_overlay_slot_and_responder_close_overlay_prevent_stale_reload_re
             assert_eq!(ovs[0]["title"], "Status");
             assert_eq!(ovs[0]["opening_id"], status_id);
             drop((cw3, cr3));
-            tokio::time::timeout(Duration::from_secs(5), task3).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task3).await.unwrap().unwrap();
 
             // Delayed close carrying stale `help_id` must NOT close newly opened "Status".
             rpc_send(
@@ -4725,7 +4725,7 @@ async fn single_overlay_slot_and_responder_close_overlay_prevent_stale_reload_re
             assert_eq!(close_ok["result"]["opening_id"], status_id);
 
             let viewer_saw_close = loop {
-                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr2)).await.unwrap();
+                let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr2)).await.unwrap();
                 if m["method"] == "ui.overlay" && m["params"]["open"] == false {
                     break m["params"].clone();
                 }
@@ -4794,11 +4794,11 @@ async fn single_overlay_slot_and_responder_close_overlay_prevent_stale_reload_re
             );
 
             drop((cw4, cr4));
-            tokio::time::timeout(Duration::from_secs(5), task4).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task4).await.unwrap().unwrap();
             drop((cw2, cr2));
-            tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task2).await.unwrap().unwrap();
             drop((cw1, cr1));
-            tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -4929,7 +4929,7 @@ async fn questions_and_select_survive_transient_disconnect_and_tab_handover() {
             )
             .await;
             let q_req1 = loop {
-                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr1)).await.unwrap();
+                let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr1)).await.unwrap();
                 if m["method"] == "ui.questions" {
                     break m;
                 }
@@ -4938,7 +4938,7 @@ async fn questions_and_select_survive_transient_disconnect_and_tab_handover() {
 
             // Simulate transient WebSocket disconnect / page reload on Tab 1.
             drop((cw1, cr1));
-            tokio::time::timeout(Duration::from_secs(2), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
 
             // Tab 2 reconnects via initialize + ui.attach(responder=true): ui.attach reply MUST precede re-offered ui.questions.
             let (task2, mut cr2, mut cw2) = spawn_web_conn(&rpc);
@@ -4987,7 +4987,7 @@ async fn questions_and_select_survive_transient_disconnect_and_tab_handover() {
             )
             .await;
             let sel_req2 = loop {
-                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr2)).await.unwrap();
+                let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr2)).await.unwrap();
                 if m["method"] == "ui.select" {
                     break m;
                 }
@@ -5047,7 +5047,7 @@ async fn questions_and_select_survive_transient_disconnect_and_tab_handover() {
             )
             .await;
             let _q_req3 = loop {
-                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr3)).await.unwrap();
+                let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr3)).await.unwrap();
                 if m["method"] == "ui.questions" {
                     break m;
                 }
@@ -5084,24 +5084,24 @@ async fn questions_and_select_survive_transient_disconnect_and_tab_handover() {
             )
             .await;
             let _ = loop {
-                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr4)).await.unwrap();
+                let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr4)).await.unwrap();
                 if m["method"] == "ui.questions" {
                     break m;
                 }
             };
             drop((cw4, cr4));
-            tokio::time::timeout(Duration::from_secs(2), task4).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task4).await.unwrap().unwrap();
             let expired_res = tokio::time::timeout(Duration::from_secs(1), read_reply(&mut cr_ctrl, 13))
                 .await
                 .expect("ui.questions must fail closed when grace expires");
             assert_eq!(expired_res["result"]["result"]["err"], "unavailable", "{expired_res}");
 
             drop((cw3, cr3));
-            tokio::time::timeout(Duration::from_secs(2), task3).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task3).await.unwrap().unwrap();
             drop((cw2, cr2));
-            tokio::time::timeout(Duration::from_secs(2), task2).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task2).await.unwrap().unwrap();
             drop((cw_ctrl, cr_ctrl));
-            tokio::time::timeout(Duration::from_secs(2), task_ctrl).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task_ctrl).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -5187,7 +5187,7 @@ async fn profile_command_over_rpc_bounds_large_timeline_and_sanitizes_errors() {
             assert!(!err_msg.contains("runtime error:"), "RPC error leaked raw runtime error: {err_msg}");
 
             drop((cw, cr));
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -5263,7 +5263,7 @@ async fn status_reports_working_compacting_during_manual_compact_and_returns_to_
             assert_eq!(after_idle["result"]["state"], "idle", "{after_idle}");
 
             drop((cw, cr));
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -5433,7 +5433,7 @@ async fn select_handle_update_before_live_handover_delivers_updated_items_to_sec
 
             // Also verify handle:update while parked (after Tab 2 disconnects transiently, before Tab 3 attaches).
             drop((cw2, cr2));
-            tokio::time::timeout(Duration::from_secs(2), task2).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task2).await.unwrap().unwrap();
             let parked_upd: bool = rt
                 .host
                 .lua()
@@ -5486,11 +5486,11 @@ async fn select_handle_update_before_live_handover_delivers_updated_items_to_sec
             assert_eq!(cmd_res["result"]["result"]["item_id"], "parked-2", "{cmd_res}");
 
             drop((cw1, cr1));
-            tokio::time::timeout(Duration::from_secs(2), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
             drop((cw3, cr3));
-            tokio::time::timeout(Duration::from_secs(2), task3).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task3).await.unwrap().unwrap();
             drop((cw_ctrl, cr_ctrl));
-            tokio::time::timeout(Duration::from_secs(2), task_ctrl).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task_ctrl).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -5608,7 +5608,7 @@ async fn select_handle_close_wakes_parked_select_immediately() {
 
             // Drop Tab 1 so select parks waiting for reconnect grace (5s).
             drop((cw1, cr1));
-            tokio::time::timeout(Duration::from_secs(2), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
             tokio::time::sleep(Duration::from_millis(20)).await;
 
             // Calling handle:close() while parked must resolve immediately with reason="cancelled".
@@ -5625,7 +5625,7 @@ async fn select_handle_close_wakes_parked_select_immediately() {
             assert_eq!(cmd_res["result"]["result"]["reason"], "cancelled", "{cmd_res}");
 
             drop((cw_ctrl, cr_ctrl));
-            tokio::time::timeout(Duration::from_secs(2), task_ctrl).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task_ctrl).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -5780,11 +5780,11 @@ async fn ui_attach_viewport_await_race_returns_responder_false_and_emits_revocat
             assert_eq!(tab2_revoked["params"]["responder"], false, "{tab2_revoked}");
 
             drop((cw1, cr1));
-            tokio::time::timeout(Duration::from_secs(2), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
             drop((cw2, cr2));
-            tokio::time::timeout(Duration::from_secs(2), task2).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task2).await.unwrap().unwrap();
             drop((cw3, cr3));
-            tokio::time::timeout(Duration::from_secs(2), task3).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task3).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -5909,9 +5909,9 @@ async fn ui_attach_flush_events_await_revocation_returns_responder_false() {
             );
 
             drop((cw1, cr1));
-            tokio::time::timeout(Duration::from_secs(2), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
             drop((cw2, cr2));
-            tokio::time::timeout(Duration::from_secs(2), task2).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task2).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -6028,7 +6028,7 @@ async fn revoked_ui_attach_wakes_parked_request_on_sibling_session_immediately()
 
             // Drop tmp tab so session B's ui.select parks waiting for a new answerer (5s grace).
             drop((cw_tmp, cr_tmp));
-            tokio::time::timeout(Duration::from_secs(2), task_tmp).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task_tmp).await.unwrap().unwrap();
             tokio::time::sleep(Duration::from_millis(20)).await;
 
             // Conn 1 initializes (without auto-attaching), starts ui.attach(A), and pauses inside flush_events().await.
@@ -6125,9 +6125,9 @@ async fn revoked_ui_attach_wakes_parked_request_on_sibling_session_immediately()
             assert_eq!(cmd_res["result"]["result"]["idx"], 2, "{cmd_res}");
 
             drop((cw1, cr1, cw2, cr2, cw_ctrl, cr_ctrl));
-            tokio::time::timeout(Duration::from_secs(2), task1).await.unwrap().unwrap();
-            tokio::time::timeout(Duration::from_secs(2), task2).await.unwrap().unwrap();
-            tokio::time::timeout(Duration::from_secs(2), task_ctrl).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task2).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task_ctrl).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -6214,7 +6214,7 @@ async fn tasks_cancel_confirm_dialog_shows_task_name_aligns_buttons_and_auto_dis
             assert!(cancel_fut.await.unwrap().unwrap());
 
             drop((cw, cr));
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -6308,7 +6308,7 @@ async fn ui_call_keymap_interrupt_emits_key_interrupt_handlers_before_abort_fall
             assert!(empty2, "draft text in RPC editor must report editor_empty == false");
 
             drop((cw, cr));
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -6356,7 +6356,7 @@ async fn ui_notify_forwards_non_empty_id_and_omits_absent_empty_or_invalid() {
             }
 
             drop((cw, cr));
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -6457,13 +6457,13 @@ async fn ui_confirm_and_input_park_across_disconnect_and_reoffer_on_reattach() {
 
             rpc_send(&mut cw_ctrl, json!({"jsonrpc":"2.0","id":10,"method":"commands.run","params":{"session_id":sid,"line":"/ask-confirm"}})).await;
             loop {
-                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr1)).await.unwrap();
+                let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr1)).await.unwrap();
                 if m["method"] == "ui.confirm" {
                     break;
                 }
             }
             drop((cw1, cr1));
-            tokio::time::timeout(Duration::from_secs(2), t1).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), t1).await.unwrap().unwrap();
 
             let (t2, mut cr2, mut cw2) = spawn_web(&rpc);
             rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":true}}})).await;
@@ -6499,13 +6499,13 @@ async fn ui_confirm_and_input_park_across_disconnect_and_reoffer_on_reattach() {
             // 2. ui.input survives disconnect & re-offers to reattached tab (even when initialize has ui=false until ui.attach).
             rpc_send(&mut cw_ctrl, json!({"jsonrpc":"2.0","id":11,"method":"commands.run","params":{"session_id":sid,"line":"/ask-input"}})).await;
             loop {
-                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr2)).await.unwrap();
+                let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cr2)).await.unwrap();
                 if m["method"] == "ui.input" {
                     break;
                 }
             }
             drop((cw2, cr2));
-            tokio::time::timeout(Duration::from_secs(2), t2).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), t2).await.unwrap().unwrap();
 
             let (t3, mut cr3, mut cw3) = spawn_web(&rpc);
             rpc_send(&mut cw3, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}})).await;
@@ -6528,8 +6528,8 @@ async fn ui_confirm_and_input_park_across_disconnect_and_reoffer_on_reattach() {
             assert_eq!(input_res["result"]["result"]["text"], "reattached-input", "{input_res}");
 
             drop((cw3, cr3, cw_ctrl, cr_ctrl));
-            tokio::time::timeout(Duration::from_secs(2), t3).await.unwrap().unwrap();
-            tokio::time::timeout(Duration::from_secs(2), task_ctrl).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), t3).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task_ctrl).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -6649,7 +6649,7 @@ async fn ui_confirm_input_editor_restored_in_pending_interactions_after_reconnec
                 )
                 .await;
                 loop {
-                    let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cur_cr)).await.unwrap();
+                    let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut cur_cr)).await.unwrap();
                     if m["method"] == expected_method {
                         break;
                     }
@@ -6669,7 +6669,7 @@ async fn ui_confirm_input_editor_restored_in_pending_interactions_after_reconnec
                 rpc_send(&mut next_cw, json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}})).await;
                 let mut buffered = Vec::new();
                 let attach = loop {
-                    let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut next_cr)).await.unwrap();
+                    let m = tokio::time::timeout_at(test_deadline(), rpc_read(&mut next_cr)).await.unwrap();
                     if m.get("method").is_none() && m["id"] == 2 {
                         break m;
                     }
@@ -6726,7 +6726,7 @@ async fn ui_confirm_input_editor_restored_in_pending_interactions_after_reconnec
 
             drop((cur_cw, cur_cr, cw_ctrl, cr_ctrl));
             tokio::time::timeout(Duration::from_secs(2), cur_task).await.unwrap().unwrap();
-            tokio::time::timeout(Duration::from_secs(2), task_ctrl).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task_ctrl).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -7049,7 +7049,7 @@ async fn raw_rpc_ui_select_hands_over_across_disconnect_without_ui_attach() {
 
             drop((cw_b, cr_b, cw_ctrl, cr_ctrl));
             tokio::time::timeout(Duration::from_secs(2), t_b).await.unwrap().unwrap();
-            tokio::time::timeout(Duration::from_secs(2), task_ctrl).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task_ctrl).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
@@ -7186,7 +7186,7 @@ async fn ui_detach_keeps_client_declined_across_other_responder_disconnect() {
 
             drop((cw_b, cr_b, cw_ctrl, cr_ctrl));
             tokio::time::timeout(Duration::from_secs(2), t_b).await.unwrap().unwrap();
-            tokio::time::timeout(Duration::from_secs(2), task_ctrl).await.unwrap().unwrap();
+            tokio::time::timeout_at(test_deadline(), task_ctrl).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;
