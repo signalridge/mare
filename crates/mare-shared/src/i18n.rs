@@ -95,6 +95,10 @@ pub struct Bound<'s> {
 }
 
 impl Bound<'_> {
+    pub fn locale(&self) -> Option<String> {
+        self.store.locale()
+    }
+
     pub fn tr<'a>(&self, english: &'a str) -> Cow<'a, str> {
         self.store.tr(self.ns, english)
     }

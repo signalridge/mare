@@ -1,4 +1,6 @@
 -- tasks.dock: below-editor live task dock + plain line-oriented progress.
+local T = mare.i18n.bind("tasks")
+local fmt = require("tasks.fmt")
 local DOCK_MAX_ITEMS = 5
 local DOCK_MAX_RATIO = 0.25
 local DOCK_REDRAW_MS = 100
@@ -221,27 +223,6 @@ return function(ctx, _cfg, store, view, svc)
 		selected_id = nav_rows[1].task.id
 	end
 
-	local function fmt_tokens(n)
-		n = tonumber(n) or 0
-		if n <= 0 then
-			return nil
-		end
-		if n >= 1000 then
-			return ("%.1fk tok"):format(n / 1000)
-		end
-		return tostring(n) .. " tok"
-	end
-
-	local function fmt_duration(ms)
-		local s = math.max(0, math.floor((ms or 0) / 1000))
-		if s < 60 then
-			return s .. "s"
-		elseif s < 3600 then
-			return ("%dm%02ds"):format(s // 60, s % 60)
-		end
-		return ("%dh%02dm"):format(s // 3600, (s % 3600) // 60)
-	end
-
 	local function render_row(r, w, selected)
 		local t = r.task
 		local indent = string.rep("  ", r.depth)
@@ -263,10 +244,10 @@ return function(ctx, _cfg, store, view, svc)
 		local right_parts = {}
 		if not store.is_terminal(t.status) then
 			if w > 52 and tc > 0 then
-				right_parts[#right_parts + 1] = ("%d %s"):format(tc, tc == 1 and "tool" or "tools")
+				right_parts[#right_parts + 1] = fmt.tools(tc)
 			end
 			if w > 64 then
-				local tk = fmt_tokens(tok)
+				local tk = fmt.tokens(tok)
 				if tk then
 					right_parts[#right_parts + 1] = tk
 				end
@@ -300,7 +281,7 @@ return function(ctx, _cfg, store, view, svc)
 				items[#items + 1] = ui.Elapsed(math.max(0, now_ms - t.started_at_ms), { style = "MareDim" })
 			elseif t.ended_at_ms and t.started_at_ms then
 				items[#items + 1] = ui.Span(" · "):hl("MareDim")
-				items[#items + 1] = ui.Span(fmt_duration(t.ended_at_ms - t.started_at_ms)):hl("MareDim")
+				items[#items + 1] = ui.Span(fmt.duration(t.ended_at_ms - t.started_at_ms)):hl("MareDim")
 			end
 			local row = ui.Row(items)
 			if r.waiting then
@@ -326,22 +307,22 @@ return function(ctx, _cfg, store, view, svc)
 		end
 		local detail
 		if t._cancelling then
-			detail = "cancelling…"
+			detail = T("cancelling…")
 		elseif t.status == "cancelled" then
-			detail = "cancelled · stopping"
+			detail = T("cancelled · stopping")
 		elseif t.status == "interrupted" then
-			detail = "interrupted · stopping"
+			detail = T("interrupted · stopping")
 		elseif t.waiting then
-			detail = t.waiting_reason or "Waiting for approval"
+			detail = fmt.waiting_text(t)
 		elseif t.phase then
-			detail = t.phase .. (t.last_action and (" · " .. t.last_action) or "")
+			detail = t.phase .. (t.last_action and (" · " .. fmt.last_action(t.last_action)) or "")
 		elseif t.last_action then
-			detail = t.last_action
+			detail = fmt.last_action(t.last_action)
 		elseif t.description and t.description ~= t.label then
 			detail = t.description
 		end
 		if r.collapsed and (r.child_count or 0) > 0 then
-			local count_label = ("%d %s"):format(r.child_count, r.child_count == 1 and "agent" or "agents")
+			local count_label = fmt.agents(r.child_count)
 			detail = detail and (count_label .. " · " .. detail) or count_label
 		end
 		if detail and w > 48 then
@@ -361,7 +342,7 @@ return function(ctx, _cfg, store, view, svc)
 			items[#items + 1] = ui.Elapsed(math.max(0, now_ms - t.started_at_ms), { style = "MareDim" })
 		elseif t.ended_at_ms and t.started_at_ms then
 			items[#items + 1] = ui.Span(" · "):hl("MareDim")
-			items[#items + 1] = ui.Span(fmt_duration(t.ended_at_ms - t.started_at_ms)):hl("MareDim")
+			items[#items + 1] = ui.Span(fmt.duration(t.ended_at_ms - t.started_at_ms)):hl("MareDim")
 		end
 		local row = ui.Row(items)
 		if r.waiting then
@@ -393,20 +374,20 @@ return function(ctx, _cfg, store, view, svc)
 	local function format_footer_bar(above_n, below_n, extra_waiting, sel_row, w, reachable, scroll_cap)
 		local parts = {}
 		if extra_waiting > 0 then
-			parts[#parts + 1] = ("! +%d waiting"):format(extra_waiting)
+			parts[#parts + 1] = T("! +{count} waiting", { count = extra_waiting })
 		end
 		if not focused then
 			if below_n > 0 then
 				if (scroll_cap or 0) > 0 then
-					parts[#parts + 1] = ("↓ %d more"):format(below_n)
+					parts[#parts + 1] = T("↓ {count} more", { count = below_n })
 					if w > 48 then
-						parts[#parts + 1] = "↓ to scroll"
+						parts[#parts + 1] = T("↓ to scroll")
 					end
 				else
-					parts[#parts + 1] = ("%d more"):format(below_n)
+					parts[#parts + 1] = T("{count} more", { count = below_n })
 				end
 			elseif reachable and #reachable > 0 then
-				parts[#parts + 1] = "↓ focus"
+				parts[#parts + 1] = T("↓ focus")
 				local any_open, any_cancel = false, false
 				for _, r in ipairs(reachable) do
 					if can_open_row(r) then
@@ -417,27 +398,28 @@ return function(ctx, _cfg, store, view, svc)
 					end
 				end
 				if any_open then
-					parts[#parts + 1] = "Enter view"
+					parts[#parts + 1] = T("Enter view")
 				end
 				if any_cancel then
-					parts[#parts + 1] = "x stop"
+					parts[#parts + 1] = T("x stop")
 				end
 			end
 		else
 			if above_n > 0 then
-				parts[#parts + 1] = ("↑ %d more"):format(above_n)
+				parts[#parts + 1] = T("↑ {count} more", { count = above_n })
 			end
 			if below_n > 0 then
-				parts[#parts + 1] = ((scroll_cap or 0) > 0 and "↓ %d more" or "%d more"):format(below_n)
+				parts[#parts + 1] = (scroll_cap or 0) > 0 and T("↓ {count} more", { count = below_n })
+					or T("{count} more", { count = below_n })
 			end
 			if can_open_row(sel_row) then
-				parts[#parts + 1] = "Enter to view"
+				parts[#parts + 1] = T("Enter to view")
 			end
 			if sel_row and store.can_cancel(sel_row.task) then
-				parts[#parts + 1] = "x to stop"
+				parts[#parts + 1] = T("x to stop")
 			end
 			if sel_row and (sel_row.has_children or (sel_row.depth or 0) > 0) then
-				parts[#parts + 1] = "Space/←→ fold"
+				parts[#parts + 1] = T("Space/←→ fold")
 			end
 			parts[#parts + 1] = "Esc"
 		end
@@ -634,7 +616,7 @@ return function(ctx, _cfg, store, view, svc)
 			if #st.pinned > 0 then
 				return render_row(st.pinned[1], st.w, false)
 			end
-			local summary = mare.text.trunc_width(("  ● %d agents"):format(#st.nav_rows), st.w)
+			local summary = mare.text.trunc_width(("  ● %s"):format(fmt.agents(#st.nav_rows)), st.w)
 			return ui.Line({ ui.Span(summary):hl("MareDim") })
 		end
 		reconcile_selection(st.reachable)
@@ -643,8 +625,10 @@ return function(ctx, _cfg, store, view, svc)
 		end
 
 		if st.summary_only then
-			local base = (#st.pinned > 0) and ("  ● %d agents · ! %d waiting"):format(#st.nav_rows, #st.pinned)
-				or ("  ● %d agents"):format(#st.nav_rows)
+			local agents_lbl = fmt.agents(#st.nav_rows)
+			local base = (#st.pinned > 0)
+					and ("  ● %s · %s"):format(agents_lbl, T("! {count} waiting", { count = #st.pinned }))
+				or ("  ● %s"):format(agents_lbl)
 			local hint = " · /agents"
 			local raw_summary = mare.text.width(base .. hint) <= st.w and (base .. hint) or base
 			local summary = mare.text.trunc_width(raw_summary, st.w)
@@ -681,14 +665,15 @@ return function(ctx, _cfg, store, view, svc)
 			local rem = math.max(0, #st.nav_rows - shown)
 			local suffix
 			if st.extra_waiting > 0 and rem > 0 and st.scroll_cap == 0 then
-				suffix = ("! +%d waiting · %d more"):format(st.extra_waiting, rem)
+				suffix = T("! +{waiting} waiting · {count} more", { waiting = st.extra_waiting, count = rem })
 			elseif st.scroll_cap > 0 and rem > 0 then
-				suffix = ("↓ %d more"):format(rem)
+				suffix = T("↓ {count} more", { count = rem })
 			elseif rem > 0 then
-				suffix = ("%d more"):format(rem)
+				suffix = T("{count} more", { count = rem })
 			end
-			local raw_summary = suffix and ("  ● %d agents · %s"):format(#st.nav_rows, suffix)
-				or ("  ● %d agents"):format(#st.nav_rows)
+			local agents_lbl = fmt.agents(#st.nav_rows)
+			local raw_summary = suffix and ("  ● %s · %s"):format(agents_lbl, suffix)
+				or ("  ● %s"):format(agents_lbl)
 			local summary = mare.text.trunc_width(raw_summary, st.w)
 			out[#out + 1] = ui.Line({ ui.Span(summary):hl("MareDim") })
 			return ui.Lines(out)
@@ -787,7 +772,10 @@ return function(ctx, _cfg, store, view, svc)
 		local tid = t.task_id
 		if action == "started" and not printed_starts[tid] then
 			printed_starts[tid] = true
-			local line = ("[task] Started %s%s"):format(t.label or tid, t.type and (" [" .. t.type .. "]") or "")
+			local line = T("[task] Started {label}{type}", {
+				label = t.label or tid,
+				type = t.type and (" [" .. t.type .. "]") or "",
+			})
 			ui.print(ui.Line({ ui.Span(line):hl("MareDim") }))
 		end
 	end
@@ -804,6 +792,9 @@ return function(ctx, _cfg, store, view, svc)
 				render = render_dock,
 			})
 			ctx:on("theme/changed", function()
+				schedule_draw({ immediate = true })
+			end)
+			ctx:on("locale/changed", function()
 				schedule_draw({ immediate = true })
 			end)
 			ctx:on("ui/layout-changed", function(ev)
@@ -1062,7 +1053,10 @@ return function(ctx, _cfg, store, view, svc)
 		end
 		if not store.can_cancel(target.task) then
 			if not store.is_terminal(target.task.status) and not target.task._cancelling then
-				ui.notify(("Task %q cannot be stopped"):format(target.task.label or target.task.id), "warning")
+				ui.notify(
+					T('Task "{name}" cannot be stopped', { name = target.task.label or target.task.id }),
+					"warning"
+				)
 			end
 			return true
 		end

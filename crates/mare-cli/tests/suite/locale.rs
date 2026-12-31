@@ -565,3 +565,111 @@ async fn switching_locale_redraws_placeholder_and_undo_hint() {
     })
     .await
 }
+
+/// The task dock translates host-assigned waiting reasons in the reader's locale while keeping
+/// the `tasks` service contract field English and leaving plugin-supplied manual reasons verbatim.
+#[tokio::test]
+async fn dock_waiting_reason_follows_locale_in_zh_cn() {
+    crate::suite::tui::local(async {
+        let config = json!({
+            "locale": "zh-CN",
+            "terminal": { "alternate_screen": "always" },
+            "plugins": {
+                "locale-default": { "enabled": true },
+                "tasks": { "enabled": true },
+            },
+        });
+        let mut t = Term::with(json!([]), config, 100, 30).await;
+        expose(&t.vt.host);
+        let service_reason: String = eval(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            local info = C.cordis:get("session"):info()
+            ts:register({ task_id = "sub-a", kind = "subagent", label = "Alpha", subagent_id = "sa-a" })
+            ts:register({ task_id = "sub-b", kind = "subagent", label = "Beta", subagent_id = "sa-b" })
+            ts:register({ task_id = "sub-c", kind = "subagent", label = "Gamma" })
+            ts:update({ task_id = "sub-c", waiting = true, waiting_reason = "Custom plugin wait" })
+            local oa = { subagent_id = "sa-a", parent_session_id = info.session_id, parent_session_epoch = info.session_epoch }
+            local ob = { subagent_id = "sa-b", parent_session_id = info.session_id, parent_session_epoch = info.session_epoch }
+            C.cordis:emit("agent/child-approval", { request_id = "req-1", origin = oa })
+            C.cordis:emit("agent/approval-queue", { pending = { ob } })
+            return tostring(ts:get("sub-a").waiting_reason)
+            "#,
+        )
+        .await;
+        assert_eq!(service_reason, "Waiting for approval", "service contract stays English");
+        t.until("translated waiting reasons in dock", |s| {
+            s.contains("Alpha")
+                && s.contains("Beta")
+                && s.contains("Gamma")
+                && s.contains("等待审批")
+                && s.contains("等待审批（#1）")
+                && s.contains("Custom plugin wait")
+        })
+        .await;
+        let screen = t.screen();
+        assert!(!screen.contains("Waiting for approval"), "dock leaked English waiting reason:\n{screen}");
+    })
+    .await
+}
+
+/// The subagent approval dialog's remember-rule line is rendered from the host snapshot's
+/// verified rule in the active locale rather than English, even when Lua's text is overridden.
+#[tokio::test]
+async fn subagent_remember_rule_line_follows_locale_in_zh_cn() {
+    crate::suite::tui::local(async {
+        let config = json!({
+            "locale": "zh-CN",
+            "terminal": { "alternate_screen": "always" },
+            "plugins": {
+                "locale-default": { "enabled": true },
+            },
+        });
+        let mut t = Term::with(json!([]), config, 100, 30).await;
+        let desc_en = mare_binding::approval::describe_rule(&json!({
+            "tool": "write",
+            "decision": "allow",
+            "expires": "session",
+        }));
+        assert_eq!(desc_en, "don't ask again for `write` calls, for this sub-agent's session");
+        exec(
+            &t.vt.host,
+            r#"
+            local binding = { owner = "o1", turn = "t1", request = "r1", snapshot = "s1" }
+            local lease = mare.approvals.register_snapshot(binding, {
+                call = { name = "write", arguments = { path = "a.txt", content = "x" }, origin = { label = "First helper" } },
+                verdict = {
+                    amendment = {
+                        tool = "write",
+                        decision = "allow",
+                        expires = "session",
+                        description = "SPOOFED",
+                    },
+                },
+            })
+            mare.task.spawn(function()
+                mare.ui.approve({
+                    approval_binding = binding,
+                    approval_arguments = { path = "a.txt", content = "x" },
+                    tool = "write",
+                    choices = { "allow", "allow_amend", "deny" },
+                    origin = { label = "First helper" },
+                    amendment_description = "IGNORED",
+                })
+                lease:release()
+            end)
+            "#,
+        )
+        .await;
+        t.until("translated remember rule line", |s| s.contains("允许并记住 (A):")).await;
+        let screen = t.screen();
+        assert!(
+            screen.contains("不再询问") && !screen.contains("don't ask again") && !screen.contains("SPOOFED"),
+            "subagent remember-rule line must be localized from the verified rule:\n{screen}"
+        );
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("dialog closed", |s| !s.contains("允许并记住 (A):")).await;
+    })
+    .await
+}

@@ -221,9 +221,8 @@ impl App {
         });
         tokio::task::spawn_local(async move {
             let lua = h.lua();
-            let ev = mare_shared::lua::json_to_lua(lua, &payload).unwrap_or(mlua::Value::Nil);
-            let ranked = collect_ranked(lua, &ui, &ev, &token, force).await;
-            let mut items = Vec::with_capacity(ranked.len());
+            let mut items = Vec::new();
+            let mut command_arguments = false;
             if command.is_some()
                 && let Some(serde_json::Value::Array(arguments)) = h.bail_json("input/complete", payload.clone()).await
             {
@@ -246,26 +245,32 @@ impl App {
                         auto_execute: false,
                     });
                 }
+                command_arguments = !items.is_empty();
             }
-            for (source_id, t) in ranked {
-                let s = |k: &str| t.get::<Option<String>>(k).ok().flatten();
-                let label = s("label").unwrap_or_default();
-                let insert = s("insert").unwrap_or_else(|| label.clone());
-                let cursor_offset = t.get::<Option<usize>>("cursor_offset").ok().flatten();
-                let consume_trailing = s("consume_trailing");
-                let auto_execute = t.get::<Option<bool>>("auto_execute").ok().flatten().unwrap_or(false);
-                items.push(CompletionItem {
-                    source_id: Some(source_id),
-                    icon: s("icon"),
-                    style: s("style"),
-                    label,
-                    insert,
-                    cursor_offset,
-                    consume_trailing,
-                    detail: s("detail"),
-                    hint: s("hint"),
-                    auto_execute,
-                });
+            if !command_arguments || force {
+                let ev = mare_shared::lua::json_to_lua(lua, &payload).unwrap_or(mlua::Value::Nil);
+                let ranked = collect_ranked(lua, &ui, &ev, &token, force).await;
+                items.reserve(ranked.len());
+                for (source_id, t) in ranked {
+                    let s = |k: &str| t.get::<Option<String>>(k).ok().flatten();
+                    let label = s("label").unwrap_or_default();
+                    let insert = s("insert").unwrap_or_else(|| label.clone());
+                    let cursor_offset = t.get::<Option<usize>>("cursor_offset").ok().flatten();
+                    let consume_trailing = s("consume_trailing");
+                    let auto_execute = t.get::<Option<bool>>("auto_execute").ok().flatten().unwrap_or(false);
+                    items.push(CompletionItem {
+                        source_id: Some(source_id),
+                        icon: s("icon"),
+                        style: s("style"),
+                        label,
+                        insert,
+                        cursor_offset,
+                        consume_trailing,
+                        detail: s("detail"),
+                        hint: s("hint"),
+                        auto_execute,
+                    });
+                }
             }
             let hint = if empty_argument {
                 let name = command.as_deref().unwrap_or_default();

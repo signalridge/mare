@@ -1,5 +1,6 @@
 -- statusline.bars: formatting helpers, MCP/quota/job probes and missing-permissions warning;
 -- part of the `statusline` plugin (plugins/statusline.lua).
+local T = mare.i18n.bind("statusline")
 local M = {}
 
 local MODE_STYLE = {
@@ -48,12 +49,12 @@ local function window_label(w)
 		return nil
 	end
 	if m >= 7 * 24 * 60 - 60 then
-		return "wk"
+		return T("wk")
 	end
 	if m >= 24 * 60 then
-		return ("%dd"):format(math.floor(m / 1440 + 0.5))
+		return T("{n}d", { n = math.floor(m / 1440 + 0.5) })
 	end
-	return ("%dh"):format(math.max(1, math.floor(m / 60 + 0.5)))
+	return T("{n}h", { n = math.max(1, math.floor(m / 60 + 0.5)) })
 end
 
 local function window_expired(w, now_ms)
@@ -84,7 +85,7 @@ local function quota_text(limits)
 			low = true
 		end
 	end
-	return table.concat(parts, " · ") .. " left", low
+	return T("{parts} left", { parts = table.concat(parts, " · ") }), low
 end
 
 local function peer_allow()
@@ -103,15 +104,23 @@ end
 
 function M.warn_no_permissions()
 	local policy = mare.proc.sandbox.current()
-	local WARN = policy
-			and ("Built-in permissions service is off: sandbox %s is active; built-in approvals are unavailable. Other policy hooks may apply."):format(
-				tostring(policy.level or "custom")
-			)
-		or "Built-in permissions service is off: no session sandbox is set and built-in approvals are unavailable. Other policy hooks may apply."
 	if mare.ui.connected() then
-		mare.ui.notify(WARN, "error")
+		local warn = policy
+				and T(
+					"Built-in permissions service is off: sandbox {level} is active; built-in approvals are unavailable. Other policy hooks may apply.",
+					{ level = tostring(policy.level or "custom") }
+				)
+			or T(
+				"Built-in permissions service is off: no session sandbox is set and built-in approvals are unavailable. Other policy hooks may apply."
+			)
+		mare.ui.notify(warn, "error")
 	else
-		io.stderr:write("mare: warning: " .. WARN .. "\n")
+		local warn = policy
+				and ("Built-in permissions service is off: sandbox %s is active; built-in approvals are unavailable. Other policy hooks may apply."):format(
+					tostring(policy.level or "custom")
+				)
+			or "Built-in permissions service is off: no session sandbox is set and built-in approvals are unavailable. Other policy hooks may apply."
+		io.stderr:write("mare: warning: " .. warn .. "\n")
 	end
 end
 

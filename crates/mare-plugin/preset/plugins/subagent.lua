@@ -89,6 +89,9 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
+		if mare.exec.current() then
+			error("subagent cannot initialize inside a tool context", 0)
+		end
 		local lib = require("mare_lib")
 		local types = require("subagent.types")(ctx, lib)
 		local discovery = require("subagent.discovery")(ctx, cfg, types, lib)
@@ -101,6 +104,24 @@ return {
 		local attach_background_watcher
 		local watcher_gen = {}
 		local watcher_cancels = {}
+		local watch_tx, watch_rx = mare.task.channel()
+		local watch_dispatcher_closed = false
+		ctx:spawn(function()
+			while not watch_dispatcher_closed do
+				local item = watch_rx:recv()
+				if not item or watch_dispatcher_closed then
+					break
+				end
+				local ok, err = pcall(ctx.spawn, ctx, item.fn)
+				if not ok then
+					if item.on_fail then
+						pcall(item.on_fail, err)
+					else
+						mare.log("warn", "subagent completion notice could not start: " .. tostring(err))
+					end
+				end
+			end
+		end)
 		-- Apply-closure state shared with the `subagent.*` modules: fields that are reassigned
 		-- live here so every module reads the current value; shared tables are the same instances.
 		local state = {
@@ -109,6 +130,15 @@ return {
 			watcher_gen = watcher_gen,
 			watcher_cancels = watcher_cancels,
 			unload_cancel = unload_cancel,
+			spawn_watcher = function(fn, on_fail)
+				if watch_dispatcher_closed then
+					return false, "subagent plugin is unloading"
+				end
+				if not watch_tx:send({ fn = fn, on_fail = on_fail }) then
+					return false, "subagent watcher dispatcher is closed"
+				end
+				return true
+			end,
 			draining = false,
 			unloading_for_reload = false,
 			lost = {}, -- subagent_id -> interrupted subagent info (loaded session)
@@ -142,6 +172,8 @@ return {
 		if ctx.effect then
 			ctx:effect(function()
 				return function()
+					watch_dispatcher_closed = true
+					watch_rx:close()
 					cancel_all_watchers()
 					if state.unloading_for_reload and next(active_watchers) ~= nil then
 						mare.g[WATCHERS_CARRY] = {

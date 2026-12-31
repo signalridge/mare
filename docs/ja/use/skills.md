@@ -90,6 +90,8 @@ check $release-notes before tagging, then follow $changelog
 
 名前に英字・数字・`_`・`-` 以外の文字 (ドット、空白、コロンなど) を含むスキルは指定できません。`/skill:<name>` で読み込んでください。
 
+TUI では、シェルモード以外で単語の先頭に `$` を入力すると、指定できるスキルのあいまい補完が開きます。`Tab` または `Enter` で挿入し、`Esc` で閉じます。
+
 ## プロンプトテンプレート
 
 `~/.config/mare/prompts/` または `.mare/prompts/` に Markdown ファイルを置くと、ファイル名 (`.md` なし) をコマンド名とするスラッシュコマンドが登録されます。インストール済みパッケージの `prompts/` にあるテンプレートも読み込まれます。

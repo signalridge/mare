@@ -35,7 +35,9 @@ LUA_CALL = re.compile(
 )
 RUST_CALL = re.compile(r"""\.trf?\(\s*"((?:[^"\\]|\\.)*)\"""", re.S)
 RUST_TESTS = re.compile(r"^#\[cfg\(test\)\]\s*\n(?:#\[.*\]\s*\n)*mod \w+ \{", re.M)
-ENTRY = re.compile(r"""^\t\["((?:[^"\\]|\\.)*)"\] = "((?:[^"\\]|\\.)*)",$""")
+ENTRY = re.compile(
+    r"""^\t\[(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')\] = (?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'),$"""
+)
 PLACEHOLDER = re.compile(r"\{\w+\}")
 COMMAND = re.compile(r"(?<![\w./])/[a-z][\w-]*")
 ZERO_WIDTH = re.compile("[\u200b\ufeff]")
@@ -86,7 +88,8 @@ def check(root: Path) -> list[str]:
                     if line.startswith("\t") and not line.startswith("\t--"):
                         errors.append(f'{at}: write one `["English"] = "translation",` per line')
                     continue
-                key, value = unescape(entry[1]), unescape(entry[2])
+                key = unescape(entry[1] if entry[1] is not None else entry[2])
+                value = unescape(entry[3] if entry[3] is not None else entry[4])
                 translated.add((ns, key))
                 if (ns, key) not in used:
                     errors.append(f"{at}: no source translates {key!r} in `{ns}`")
@@ -119,8 +122,11 @@ class SelfTest(unittest.TestCase):
             self.assertIn(part, error)
 
     def test_every_call_form_is_a_source_key(self) -> None:
-        zh = "".join(f'\t["{key}"] = "x",\n' for key in ("a", 'b \\"q\\"', "c", "d", "e f", "g"))
-        lua = 'T"a" T("b \\"q\\"") T(\'c\', {}) T([[d]]) FOOT("z") x.T("z")\n'
+        zh = (
+            "".join(f'\t["{key}"] = "x",\n' for key in ("a", 'b \\"q\\"', "c", "d", "e f", "g"))
+            + """\t['h "q"'] = 'y "q"',\n"""
+        )
+        lua = """T"a" T("b \\"q\\"") T('c', {}) T([[d]]) T('h "q"') FOOT("z") x.T("z")\n"""
         rust = 'tx.tr(\n    "e \\\n     f",\n); tx.trf("g", &[]);\n#[cfg(test)]\nmod tests {\n x.tr("z")\n}\n'
         self.assertEqual(self.errors(zh, lua=lua, rust=rust), [])
 

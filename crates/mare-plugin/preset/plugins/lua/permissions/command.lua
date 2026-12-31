@@ -1,5 +1,6 @@
 -- permissions.command: /permission (log, caps, rules), /yolo and the `permissions` service;
 -- part of the `permissions` plugin (plugins/permissions.lua), loaded at the start of its apply.
+local T = mare.i18n.bind("permissions")
 return function(D)
 	local ctx = D.ctx
 	local P, copy, shared, quiet = D.P, D.copy, D.shared, D.quiet
@@ -21,25 +22,27 @@ return function(D)
 			end
 			items[i] = {
 				label = ("%s  %s"):format(LABEL[name], name),
-				detail = DESC[name] .. (name == P.preset and "  (current)" or ""),
+				detail = Pr.desc_ui(name) .. (name == P.preset and T("  (current)") or ""),
 			}
 		end
-		local title = P.preset == "custom" and "Permissions — current: custom (not a preset)" or "Permissions"
+		local title = P.preset == "custom" and T("Permissions — current: custom (not a preset)") or T("Permissions")
 		if not mare.trusted then
-			title = title .. " (untrusted folder)"
+			title = title .. T(" (untrusted folder)")
 		end
 		-- what this host's sandbox can actually enforce
 		local lib = require("mare_lib")
 		local caps = mare.proc.sandbox.capabilities()
-		title = title .. "  ·  sandbox " .. lib.sanitize_label(caps.summary or caps.mechanism)
+		title = title
+			.. "  ·  "
+			.. T("sandbox {summary}", { summary = lib.sanitize_label(caps.summary or caps.mechanism) })
 		if is_partial() then
-			title = title .. "  ·  PARTIAL (some sandbox controls unavailable)"
+			title = title .. "  ·  " .. T("PARTIAL (some sandbox controls unavailable)")
 		end
 		local i, _, key = mare.ui.select({
 			title = title,
 			items = items,
 			selected = sel,
-			keys = { { key = "ctrl+g", label = "rules and grants", allow_empty = true } },
+			keys = { { key = "ctrl+g", label = T("rules and grants"), allow_empty = true } },
 		})
 		if key == "ctrl+g" then
 			return D.manage_ui.open()
@@ -47,7 +50,7 @@ return function(D)
 		if i and (PRESETS[i] ~= P.preset or not P.sandbox_ready) then
 			local ok, err = set_preset(PRESETS[i], { source = "user", confirm = true })
 			if not ok and err ~= "cancelled" then
-				mare.ui.notify("permission: " .. lib.sanitize_label(err), "warning")
+				mare.ui.notify(T("permission: {err}", { err = lib.sanitize_label(Pr.format_error_ui(err)) }), "warning")
 			end
 		end
 	end
@@ -66,7 +69,10 @@ return function(D)
 			end
 			local ok, err = set_preset(next_preset, { source = "user", confirm = true })
 			if not ok and err ~= "cancelled" then
-				mare.ui.notify("permission: " .. require("mare_lib").sanitize_label(err), "warning")
+				mare.ui.notify(
+					T("permission: {err}", { err = require("mare_lib").sanitize_label(Pr.format_error_ui(err)) }),
+					"warning"
+				)
 			end
 		end)
 	end, {
@@ -239,9 +245,9 @@ return function(D)
 			end
 		end
 		if #lines == 0 then
-			lines[1] = ui.Line({ ui.Span("No permission decisions in this session"):hl("MareDim") })
+			lines[1] = ui.Line({ ui.Span(T("No permission decisions in this session")):hl("MareDim") })
 		end
-		mare.ui.overlay("Permission log", ui.Lines(lines))
+		mare.ui.overlay(T("Permission log"), ui.Lines(lines))
 	end
 
 	-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
@@ -277,7 +283,12 @@ return function(D)
 				if args ~= "" then
 					local ok, err = set_preset(args, { source = "user", confirm = true })
 					if not ok then
-						mare.ui.notify("permission: " .. require("mare_lib").sanitize_label(err), "warning")
+						mare.ui.notify(
+							T("permission: {err}", {
+								err = require("mare_lib").sanitize_label(Pr.format_error_ui(err)),
+							}),
+							"warning"
+						)
 					end
 					return
 				end
@@ -290,7 +301,10 @@ return function(D)
 			run = function()
 				local ok, err = set_preset("full-access", { source = "user", confirm = true })
 				if not ok and err ~= "cancelled" then
-					mare.ui.notify("permission: " .. require("mare_lib").sanitize_label(err), "warning")
+					mare.ui.notify(
+						T("permission: {err}", { err = require("mare_lib").sanitize_label(Pr.format_error_ui(err)) }),
+						"warning"
+					)
 				end
 			end,
 		})

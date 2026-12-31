@@ -1,21 +1,24 @@
 -- statusline.visibility: segment visibility state and `/statusline` picker;
 -- part of the `statusline` plugin (plugins/statusline.lua).
+local T = mare.i18n.bind("statusline")
 local M = {}
 
-local SEGMENTS = {
-	{ "mode", "permission mode capsule (READ / AUTO / FULL)" },
-	{ "model", "model name" },
-	{ "effort", "reasoning effort next to the model" },
-	{ "speed", "the model's speed when it is not the standard one (Fast)" },
-	{ "context", "context window gauge" },
-	{ "cwd", "working directory (wide terminals)" },
-	{ "branch", "git branch" },
-	{ "pr", "the branch's pull request (gh)" },
-	{ "changes", "number of changed files" },
-	{ "cost", "session cost" },
-	{ "quota", "subscription quota left" },
-	{ "tips", "rotating usage tips" },
-}
+local function segments()
+	return {
+		{ "mode", T("permission mode capsule (READ / AUTO / FULL)") },
+		{ "model", T("model name") },
+		{ "effort", T("reasoning effort next to the model") },
+		{ "speed", T("the model's speed when it is not the standard one (Fast)") },
+		{ "context", T("context window gauge") },
+		{ "cwd", T("working directory (wide terminals)") },
+		{ "branch", T("git branch") },
+		{ "pr", T("the branch's pull request (gh)") },
+		{ "changes", T("number of changed files") },
+		{ "cost", T("session cost") },
+		{ "quota", T("subscription quota left") },
+		{ "tips", T("rotating usage tips") },
+	}
+end
 
 function M.invalidate_all(ctx)
 	for _, id in ipairs({ "left", "right" }) do
@@ -25,16 +28,17 @@ end
 
 function M.open_picker(ctx, hidden, shown)
 	ctx:spawn(function()
+		local list_segments = segments()
 		---@type mare.SelectItem[]
 		local items = {}
-		for i, sg in ipairs(SEGMENTS) do
+		for i, sg in ipairs(list_segments) do
 			items[i] = { label = sg[1], detail = sg[2], checked = shown(sg[1]) }
 		end
 		local indices = ui.select({
-			title = "Status bar segments",
+			title = T("Status bar segments"),
 			items = items,
 			multi = true,
-			accept_label = "apply",
+			accept_label = T("apply"),
 		})
 		if not indices then
 			return
@@ -45,7 +49,7 @@ function M.open_picker(ctx, hidden, shown)
 			selected[i] = true
 		end
 		local list = {}
-		for i, sg in ipairs(SEGMENTS) do
+		for i, sg in ipairs(list_segments) do
 			hidden[sg[1]] = not selected[i] or nil
 			if hidden[sg[1]] then
 				list[#list + 1] = sg[1]

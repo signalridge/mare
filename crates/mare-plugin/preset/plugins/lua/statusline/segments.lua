@@ -3,6 +3,7 @@
 -- state), `L` the look (statusline.looks). The llm data comes through the llm service's own API
 -- (`current()`, `effort()`); usage through the usage service.
 -- Cold helper modules (`statusline.hints`, `statusline.compact`, `statusline.tips`) are loaded on demand.
+local T = mare.i18n.bind("statusline")
 return function(ctx, P, L, label_cache_box)
 	local ui = mare.ui
 	local S = {}
@@ -121,16 +122,16 @@ return function(ctx, P, L, label_cache_box)
 			out[#out + 1] = { t, "MareWarning" }
 		end
 		if P.ephemeral() then
-			add("ephemeral")
+			add(T("ephemeral"))
 		end
 		if P.readonly() then
-			add("read-only")
+			add(T("read-only"))
 		end
 		local failed = mare.plugins.failures()
 		if #failed > 0 then
-			local text = #failed > 1 and (#failed .. " startup errors")
-				or failed[1].kind == "config" and "config error"
-				or ("plugin " .. failed[1].plugin .. " failed")
+			local text = #failed > 1 and T("{count} startup errors", { count = #failed })
+				or failed[1].kind == "config" and T("config error")
+				or T("plugin {plugin} failed", { plugin = failed[1].plugin })
 			add(text .. (ui.icon_set and ui.icon_set() == "ascii" and " - /reload" or " · /reload"))
 		end
 		return #out > 0 and { full = out } or nil
@@ -141,19 +142,24 @@ return function(ctx, P, L, label_cache_box)
 		local ellipsis = (ui.icon_set and ui.icon_set() == "ascii") and "..." or "…"
 		return n > 0
 				and {
-					full = { { "MCP connecting " .. n, L.model == "muted" and "MareStatus" or "MareDim" } },
-					short = { { "MCP " .. n .. ellipsis, "MareDim" } },
+					full = {
+						{
+							T("MCP connecting {count}", { count = n }),
+							L.model == "muted" and "MareStatus" or "MareDim",
+						},
+					},
+					short = { { T("MCP {count}{ellipsis}", { count = n, ellipsis = ellipsis }), "MareDim" } },
 				}
 			or nil
 	end
 
 	S.workflow = function()
-		return P.workflow() and one(ui.icon("workflow") .. " workflow", "MareAccent") or nil
+		return P.workflow() and one(ui.icon("workflow") .. " " .. T("workflow"), "MareAccent") or nil
 	end
 
 	S.peer_allow = function()
 		local a = P.peer_allow and P.peer_allow()
-		return a and one("peer: " .. table.concat(a, ","), "MareWarning") or nil
+		return a and one(T("peer: {list}", { list = table.concat(a, ",") }), "MareWarning") or nil
 	end
 
 	S.jobs = function()
@@ -162,8 +168,10 @@ return function(ctx, P, L, label_cache_box)
 			return nil
 		end
 		if L.jobs == "bracket" then
+			local label = n == 1 and T("[{count} job running]", { count = n })
+				or T("[{count} jobs running]", { count = n })
 			return {
-				full = { { ("[%d %s running]"):format(n, n == 1 and "job" or "jobs"), "MareAccent" } },
+				full = { { label, "MareAccent" } },
 				short = { { "[" .. n .. "]", "MareAccent" } },
 			}
 		end
@@ -174,7 +182,7 @@ return function(ctx, P, L, label_cache_box)
 		local m = ctx.llm:current()
 		if not m then
 			return one(
-				(ui.icon_set and ui.icon_set() == "ascii") and "no model - /login" or "no model · /login",
+				(ui.icon_set and ui.icon_set() == "ascii") and T("no model - /login") or T("no model · /login"),
 				"MareWarning"
 			)
 		end
@@ -186,7 +194,7 @@ return function(ctx, P, L, label_cache_box)
 			full[#full + 1] = { name, style }
 		end
 		if e then
-			local t = L.effort == "reasoning" and ("thinking: " .. e) or e
+			local t = L.effort == "reasoning" and T("thinking: {effort}", { effort = e }) or e
 			full[#full + 1] = { (name and " " or "") .. t, L.model == "dim" and "MareDim" or "MareMuted" }
 		end
 		local speed = P.shown("speed") and P.speed() or nil
@@ -291,7 +299,7 @@ return function(ctx, P, L, label_cache_box)
 			soon = limit and used > limit * 0.9 or false
 		end
 		local warning = style == "MareError" and "MareError" or "MareWarning"
-		local soon_msg = (ui.icon_set and ui.icon_set() == "ascii") and " - compacts soon" or " · compacts soon"
+		local soon_msg = (ui.icon_set and ui.icon_set() == "ascii") and T(" - compacts soon") or T(" · compacts soon")
 		local tail = soon and { { soon_msg, warning } } or {}
 		local function with(text)
 			local out = { { text, soon and warning or style } }
@@ -302,7 +310,7 @@ return function(ctx, P, L, label_cache_box)
 		end
 		local est = estimated and "~" or ""
 		if L.context == "left" then
-			return { full = with(("%s%d%% context left"):format(est, math.max(0, 100 - pct))) }
+			return { full = with(T("{est}{pct}% context left", { est = est, pct = math.max(0, 100 - pct) })) }
 		elseif L.context == "gauge" then
 			local gw = P.gauge_width or 6
 			return {
@@ -313,8 +321,13 @@ return function(ctx, P, L, label_cache_box)
 			}
 		end
 		return {
-			full = with(("context: %s%d%% (%s%s/%s)"):format(est, pct, est, P.fmt_k(used), P.fmt_k(m.context_window))),
-			short = with(("context: %s%d%%"):format(est, pct)),
+			full = with(T("context: {est}{pct}% ({est}{used}/{window})", {
+				est = est,
+				pct = pct,
+				used = P.fmt_k(used),
+				window = P.fmt_k(m.context_window),
+			})),
+			short = with(T("context: {est}{pct}%", { est = est, pct = pct })),
 		}
 	end
 

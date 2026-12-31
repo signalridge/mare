@@ -1,5 +1,6 @@
 -- permissions.approvals: the tool/before listener, approval results (caches, increments, rules)
 -- and hints after a denial; part of the `permissions` plugin (plugins/permissions.lua), loaded at the start of its apply.
+local T = mare.i18n.bind("permissions")
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	-- mare.Ctx still types `policy` as the transition layer's method
@@ -372,21 +373,21 @@ return function(D)
 			P.suggesting_preset = true
 			ctx:spawn(function()
 				local ok, choice = pcall(mare.ui.select, {
-					title = ("You approved %d similar requests — switch to a wider preset?"):format(
-						cfg.suggest_after
-					),
+					title = T("You approved {count} similar requests — switch to a wider preset?", {
+						count = cfg.suggest_after,
+					}),
 					items = {
 						{
-							label = "Switch to " .. target,
-							detail = D.presets.DESC[target] or "Use a wider permission preset",
+							label = T("Switch to {preset}", { preset = target }),
+							detail = D.presets.desc_ui(target) or T("Use a wider permission preset"),
 						},
 						{
-							label = "Keep " .. P.preset,
-							detail = "Ask again next time",
+							label = T("Keep {preset}", { preset = P.preset }),
+							detail = T("Ask again next time"),
 						},
 						{
-							label = "Not now — don't ask for 7 days",
-							detail = "Snooze this suggestion for 7 days",
+							label = T("Not now — don't ask for 7 days"),
+							detail = T("Snooze this suggestion for 7 days"),
 						},
 					},
 				})
@@ -397,7 +398,7 @@ return function(D)
 				if choice == 1 then
 					local switched, err = D.presets.set_preset(target, { source = "user", confirm = true })
 					if not switched and err ~= "cancelled" then
-						mare.ui.notify("permission: " .. tostring(err), "warning")
+						mare.ui.notify(T("permission: {err}", { err = D.presets.format_error_ui(err) }), "warning")
 					end
 				elseif choice == 3 then
 					D.lib.save_state(ctx, SNOOZE_KEY, os.time() + SNOOZE_SECONDS, true)

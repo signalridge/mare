@@ -40,6 +40,7 @@ return {
 		review_all = { type = "boolean", default = false, desc = "Require review of every request." },
 	},
 	apply = function(ctx, cfg)
+		local T = mare.i18n.bind("approvals")
 		-- the optional services, read on each call
 		local svc = require("mare_lib").followers(ctx, { "session", "agent" })
 		local copy = require("mare_lib").copy_deep
@@ -109,7 +110,12 @@ return {
 					policy = "never"
 					mare.log("warn", msg)
 					if mare.ui.connected() then
-						mare.ui.notify(msg, "error")
+						mare.ui.notify(
+							T("approval policy could not be restored from the session: {err}", {
+								err = tostring(rec_err),
+							}),
+							"error"
+						)
 					end
 					changed()
 					return
@@ -746,11 +752,11 @@ return {
 				run = function(args)
 					args = (args or ""):match("^%s*(.-)%s*$")
 					if args == "" then
-						mare.ui.notify("Approval policy: " .. mare.json.encode(policy), "info")
+						mare.ui.notify(T("Approval policy: {policy}", { policy = mare.json.encode(policy) }), "info")
 					else
 						local updated = set(args)
 						local label = type(updated) == "string" and updated or mare.json.encode(updated)
-						mare.ui.notify("Approval policy: " .. label, "info")
+						mare.ui.notify(T("Approval policy: {policy}", { policy = label }), "info")
 					end
 				end,
 			})

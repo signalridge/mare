@@ -372,6 +372,10 @@ return {
 		ctx:on("input/transform", function(msg, ev)
 			return ev.next(mentions.transform(msg))
 		end)
+		-- `$` completion in the TUI for mentionable skills
+		ctx:inject({ "ui" }, function(sub)
+			require("context.skill_completion")(D).register(sub)
+		end)
 		require("context.agent_layer")(D)
 		local function read_context_files()
 			return D.instructions.read_context_files()
