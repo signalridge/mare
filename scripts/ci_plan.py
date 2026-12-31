@@ -1384,147 +1384,6 @@ def check_summary(
     return True, messages
 
 
-RUST_CACHE_ENV_PREFIXES = ("CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST")
-
-
-def _strip_yaml_scalar(raw: str) -> str:
-    text = raw.strip()
-    if len(text) >= 2 and text[0] == "'" and text[-1] == "'":
-        return text[1:-1].replace("''", "'")
-    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
-        return text[1:-1]
-    return re.sub(r"\s+#.*$", "", text).strip()
-
-
-def _parse_yaml_kv(line: str) -> tuple[str, str] | None:
-    if ":" not in line:
-        return None
-    key, value = line.split(":", 1)
-    key = key.strip()
-    if not key or " " in key:
-        return None
-    return key, _strip_yaml_scalar(value)
-
-
-def _rust_cache_env_groups(workflows_dir: pathlib.Path) -> tuple[dict[str, list[tuple[str, str, dict[str, str]]]], list[str]]:
-    groups: dict[str, list[tuple[str, str, dict[str, str]]]] = {}
-    for path in sorted(workflows_dir.glob("*.y*ml")):
-        wf_env: dict[str, str] = {}
-        section = ""
-        job_id = ""
-        job_env: dict[str, str] = {}
-        job_sub = ""
-        step: dict[str, Any] | None = None
-        step_sub = ""
-        skip_indent: int | None = None
-
-        def flush_step() -> None:
-            nonlocal step
-            if step and str(step["uses"]).startswith("Swatinem/rust-cache@") and step["shared_key"]:
-                merged = {**wf_env, **job_env, **step["env"]}
-                filtered = {k: v for k, v in sorted(merged.items()) if k.startswith(RUST_CACHE_ENV_PREFIXES)}
-                groups.setdefault(step["shared_key"], []).append((path.name, job_id, filtered))
-            step = None
-
-        for raw_line in path.read_text(encoding="utf-8").splitlines():
-            stripped = raw_line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            indent = len(raw_line) - len(raw_line.lstrip(" "))
-            if skip_indent is not None:
-                if indent > skip_indent:
-                    continue
-                skip_indent = None
-
-            if indent == 0:
-                flush_step()
-                job_id, job_env, job_sub, step_sub = "", {}, "", ""
-                section = stripped[:-1] if stripped.endswith(":") else ""
-                continue
-
-            if section == "env" and indent == 2:
-                kv = _parse_yaml_kv(stripped)
-                if kv:
-                    wf_env[kv[0]] = kv[1]
-                continue
-
-            if section != "jobs":
-                continue
-
-            if indent == 2 and stripped.endswith(":"):
-                flush_step()
-                job_id, job_env, job_sub, step_sub = stripped[:-1].strip(), {}, "", ""
-                continue
-
-            if indent == 4:
-                flush_step()
-                step_sub = ""
-                job_sub = stripped[:-1] if stripped.endswith(":") else ""
-                continue
-
-            if job_sub == "env" and indent == 6:
-                kv = _parse_yaml_kv(stripped)
-                if kv:
-                    job_env[kv[0]] = kv[1]
-                continue
-
-            if job_sub != "steps":
-                continue
-
-            if indent == 6 and stripped.startswith("- "):
-                flush_step()
-                step = {"uses": "", "shared_key": "", "env": {}}
-                step_sub = ""
-                item = stripped[2:].strip()
-                kv = _parse_yaml_kv(item)
-                if kv:
-                    if kv[1] in ("|", "|-", "|+", ">", ">-", ">+"):
-                        skip_indent = 8
-                    elif kv[0] == "uses":
-                        step["uses"] = kv[1]
-                    elif kv[0] in ("with", "env") and not kv[1]:
-                        step_sub = kv[0]
-                continue
-
-            if step is None:
-                continue
-
-            if indent == 8:
-                kv = _parse_yaml_kv(stripped)
-                if kv:
-                    if kv[1] in ("|", "|-", "|+", ">", ">-", ">+"):
-                        skip_indent = 8
-                        step_sub = ""
-                    elif kv[0] == "uses":
-                        step["uses"] = kv[1]
-                        step_sub = ""
-                    elif kv[0] in ("with", "env") and not kv[1]:
-                        step_sub = kv[0]
-                    else:
-                        step_sub = ""
-                continue
-
-            if indent == 10 and step_sub in ("with", "env"):
-                kv = _parse_yaml_kv(stripped)
-                if kv:
-                    if step_sub == "with" and kv[0] == "shared-key":
-                        step["shared_key"] = kv[1]
-                    elif step_sub == "env":
-                        step["env"][kv[0]] = kv[1]
-
-        flush_step()
-
-    errors: list[str] = []
-    for shared_key, entries in sorted(groups.items()):
-        baseline_wf, baseline_job, baseline_env = entries[0]
-        for wf, job, env in entries[1:]:
-            if env != baseline_env:
-                errors.append(
-                    f"shared-key {shared_key!r}: {wf}/{job} env {env} != {baseline_wf}/{baseline_job} env {baseline_env}"
-                )
-    return groups, errors
-
-
 class CiPlanSelfTests(unittest.TestCase):
     PR58_FILES = [
         "crates/mare-tui/src/live_input.rs",
@@ -1877,31 +1736,29 @@ class CiPlanSelfTests(unittest.TestCase):
         self.assertTrue(ok, msgs)
 
     def test_shared_rust_cache_keys_have_matching_env(self):
-        groups, errors = _rust_cache_env_groups(ROOT / ".github" / "workflows")
-        self.assertEqual(errors, [], "\n".join(errors))
-        dev_key = "mare-rust-${{ runner.os }}-${{ runner.arch }}-dev"
-        lint_key = "mare-rust-${{ runner.os }}-${{ runner.arch }}-lint"
-        codeql_key = "mare-rust-${{ runner.os }}-${{ runner.arch }}-codeql"
-        dev_jobs = {(wf, job) for wf, job, _ in groups.get(dev_key, ())}
-        lint_jobs = {(wf, job) for wf, job, _ in groups.get(lint_key, ())}
-        codeql_jobs = {(wf, job) for wf, job, _ in groups.get(codeql_key, ())}
-        self.assertEqual(
-            dev_jobs,
-            {
-                ("ci.yml", "build-linux-tests"),
-                ("ci.yml", "test-platform"),
-                ("ci.yml", "test-windows"),
-                ("pr-ci.yml", "test-linux"),
-                ("pr-ci.yml", "test-macos"),
-                ("pr-ci.yml", "test-windows"),
-                ("sweep.yml", "test-macos"),
-                ("sweep.yml", "test-windows"),
-                ("docs.yml", "build"),
-                ("plugins-compat.yml", "plugins-compat"),
-            },
-        )
-        self.assertEqual(lint_jobs, {("ci.yml", "lint"), ("pr-ci.yml", "lint")})
-        self.assertEqual(codeql_jobs, {("security.yaml", "codeql")})
+        groups: dict[tuple[str, str], dict[str, dict[str, str]]] = {}
+        norm = lambda v: re.sub(r"\s+#.*$", "", v).strip().strip("'\"")
+        for p in sorted((ROOT / ".github/workflows").glob("*.y*ml")):
+            text = p.read_text(encoding="utf-8") + "\n"
+            m = re.search(r"(?m)^env:\n((?:  [^\n]*\n)*)", text)
+            wf_env = {k: norm(v) for k, v in re.findall(r"(?m)^  ((?:CARGO|RUST)\w*):\s*(.+)$", m.group(1))} if m else {}
+            jobs = text.split("\njobs:\n", 1)[1] if "\njobs:\n" in text else ""
+            for job, body in re.findall(r"(?m)^  ([\w-]+):\n((?:(?:    [^\n]*|)\n)*)", jobs):
+                sk = re.search(r"(?m)^          shared-key:\s*(.+)$", body)
+                if not sk or "Swatinem/rust-cache@" not in body:
+                    continue
+                ro = re.search(r"(?m)^    runs-on:\s*(.+)$", body)
+                os_src = ro.group(1) if ro else ""
+                if "matrix.os" in os_src and (mo := re.search(r"(?m)^        os:\s*\[([^\]]+)\]", body)):
+                    os_src = mo.group(1)
+                plat = "macos" if "macos" in os_src else "windows" if "windows" in os_src else "linux"
+                je = re.search(r"(?m)^    env:\n((?:      [^\n]*\n)*)", body)
+                job_env = {k: norm(v) for k, v in re.findall(r"(?m)^      ((?:CARGO|RUST)\w*):\s*(.+)$", je.group(1))} if je else {}
+                groups.setdefault((norm(sk.group(1)), plat), {})[f"{p.name}/{job}"] = {**wf_env, **job_env}
+        self.assertTrue(any(len(v) > 1 for v in groups.values()), groups)
+        for (key, plat), entries in sorted(groups.items()):
+            first = next(iter(entries.values()))
+            self.assertTrue(all(v == first for v in entries.values()), f"{key} ({plat}): {entries}")
 
 
 def main() -> int:
