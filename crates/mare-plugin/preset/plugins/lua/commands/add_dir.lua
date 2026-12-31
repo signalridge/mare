@@ -5,12 +5,7 @@ local T = mare.i18n.bind("environments")
 return function(ctx, args)
 	local envs = ctx:get("environments")
 	local binding = envs and envs.child_binding and envs:child_binding() or nil
-	if
-		type(binding) == "table"
-		and type(binding.env_id) == "string"
-		and binding.env_id ~= ""
-		and binding.env_id ~= "local"
-	then
+	if binding then
 		error(T("extra directories are local; not available on {env}", { env = binding.env_id }), 0)
 	end
 	if not mare.workspace then

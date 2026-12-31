@@ -5,14 +5,8 @@ local M = {}
 --- Return the active remote binding id if the session is bound remote, else nil.
 function M.remote_env_id(ctx)
 	local envs = ctx and ctx.get and ctx:get("environments") or nil
-	if not (envs and envs.child_binding) then
-		return nil
-	end
-	local b = envs:child_binding()
-	if type(b) == "table" and type(b.env_id) == "string" and b.env_id ~= "" and b.env_id ~= "local" then
-		return b.env_id
-	end
-	return nil
+	local b = envs and envs.child_binding and envs:child_binding() or nil
+	return b and b.env_id or nil
 end
 
 --- Build a `workspace-write` SandboxSpec with `added_dirs` appended to its writable roots.

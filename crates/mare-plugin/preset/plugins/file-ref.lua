@@ -28,14 +28,7 @@ return {
 		local T = mare.i18n.bind("file-ref")
 		local function active_binding()
 			local envs = svc.environments
-			if not (envs and envs.child_binding) then
-				return nil
-			end
-			local b = envs:child_binding()
-			if type(b) == "table" and type(b.env_id) == "string" and b.env_id ~= "" and b.env_id ~= "local" then
-				return b
-			end
-			return nil
+			return envs and envs.child_binding and envs:child_binding() or nil
 		end
 		local completion_notice_env = nil
 		ctx:on("environments/bound", function()

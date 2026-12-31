@@ -576,6 +576,7 @@ return function(deps)
 		LOOK_ORDER = M.LOOK_ORDER,
 		relative_time = relative_time,
 		day_group = day_group,
+		env_label = env_label,
 		session_preview = session_preview,
 		picker_rows = picker_rows,
 		picker_items = picker_items,

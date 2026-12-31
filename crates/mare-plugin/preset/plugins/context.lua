@@ -150,11 +150,7 @@ return {
 			require("mare_lib").followers(ctx, { "tools", "agent", "compact", "llm", "permissions", "environments" })
 		function D.is_remote_bound()
 			local envs = D.svc.environments
-			if not (envs and envs.child_binding) then
-				return false
-			end
-			local b = envs:child_binding()
-			return type(b) == "table" and type(b.env_id) == "string" and b.env_id ~= "" and b.env_id ~= "local"
+			return (envs and envs.child_binding and envs:child_binding()) ~= nil
 		end
 		D.tools = function()
 			return D.svc.tools
