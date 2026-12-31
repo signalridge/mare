@@ -107,12 +107,13 @@ return function(D)
 		end
 		local args = type(call.arguments) == "table" and call.arguments or {}
 		local cwd = type(call.cwd) == "string" and call.cwd or mare.cwd
+		local where = require("permissions.rule_env").where_of(info, cwd)
 		local repr = resolve_command(call, info)
 		local cmd_text = repr and repr.text or command_text(call, info)
 		local missing_repr = repr ~= nil and repr.kind == "unanalyzable"
 		local sv, argv
 		if repr then
-			sv = shell_verdict(call, repr, info.environment, info.environment_home)
+			sv = shell_verdict(call, repr, where)
 			-- the segment a new rule would cover: the only segment, or the only unmatched one
 			if sv.parsed.analyzable and not sv.parsed.script then
 				for _, sg in ipairs(sv.segs) do
@@ -124,7 +125,7 @@ return function(D)
 			end
 		end
 		local sr = sv and (sv.decision and sv.rule) or nil
-		local tr = tool_rule(call, info.environment)
+		local tr = tool_rule(call, where)
 		local pr = R.path_verdict(call, info)
 		if repr ~= nil and not (sv and sv.parsed.analyzable) and tr and tr.decision == "allow" then
 			tr = nil

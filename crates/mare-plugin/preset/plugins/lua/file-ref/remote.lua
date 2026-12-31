@@ -37,7 +37,7 @@ local function skip_note(env_id, p, why, with_read_hint)
 	return ("[@%s:%s not attached: %s — use the read tool if it is needed]"):format(env_id, p, why), 0
 end
 
-local function check_read_policy(ctx, has_permissions, env_id, env_home, cwd, logical, physical)
+local function check_read_policy(ctx, has_permissions, env_id, env_info, cwd, logical, physical)
 	local okp, verdict = pcall(function()
 		return ctx.policy:decide(
 			"tool/before",
@@ -51,7 +51,10 @@ local function check_read_policy(ctx, has_permissions, env_id, env_home, cwd, lo
 				read_only = true,
 				unconfined = false,
 				environment = env_id,
-				environment_home = env_home,
+				environment_home = env_info.home,
+				environment_real_home = env_info.real_home,
+				environment_cwd = env_info.cwd,
+				environment_real_cwd = env_info.real_cwd,
 				access_state = "declared",
 				access = {
 					{
@@ -334,7 +337,7 @@ local function attach_file(env_id, target, real, st, display_path, cfg, left, de
 	return require("mare_lib").data_block("file", { path = env_id .. ":" .. display_path }, data), #data
 end
 
-local function attach_one(ctx, has_permissions, env_id, target, binding, ref, cfg, left, deadline_ms)
+local function attach_one(ctx, has_permissions, env_id, env_info, target, binding, ref, cfg, left, deadline_ms)
 	local p = ref.path
 	local base_path, s, e, range_label = parse_line_range(p)
 	local explicit = ref.explicit
@@ -345,10 +348,8 @@ local function attach_one(ctx, has_permissions, env_id, target, binding, ref, cf
 		return skip_note(env_id, p, why, with_read_hint)
 	end
 
-	local tinfo = target.info and target:info() or nil
-	local env_home = (tinfo and type(tinfo.home) == "string" and tinfo.home ~= "") and tinfo.home or nil
 	local resolved = target.fs.resolve(p, binding.cwd)
-	local allowed, deny_why = check_read_policy(ctx, has_permissions, env_id, env_home, binding.cwd, resolved, nil)
+	local allowed, deny_why = check_read_policy(ctx, has_permissions, env_id, env_info, binding.cwd, resolved, nil)
 	if not allowed then
 		return skip(deny_why)
 	end
@@ -366,7 +367,7 @@ local function attach_one(ctx, has_permissions, env_id, target, binding, ref, cf
 	local use_range = false
 	if not st and base_path then
 		resolved = target.fs.resolve(base_path, binding.cwd)
-		local b_allowed, b_deny = check_read_policy(ctx, has_permissions, env_id, env_home, binding.cwd, resolved, nil)
+		local b_allowed, b_deny = check_read_policy(ctx, has_permissions, env_id, env_info, binding.cwd, resolved, nil)
 		if not b_allowed then
 			return skip(b_deny)
 		end
@@ -402,7 +403,7 @@ local function attach_one(ctx, has_permissions, env_id, target, binding, ref, cf
 		real = resolved
 	end
 	if real ~= resolved then
-		local r_allowed, r_deny = check_read_policy(ctx, has_permissions, env_id, env_home, binding.cwd, resolved, real)
+		local r_allowed, r_deny = check_read_policy(ctx, has_permissions, env_id, env_info, binding.cwd, resolved, real)
 		if not r_allowed then
 			-- Match local refusal behaviour even when a non-explicit base path resolved to a forbidden link target.
 			return skip_note(env_id, p, r_deny)
@@ -454,10 +455,32 @@ function M.attach_all(ctx, has_permissions, envs, binding, refs, cfg)
 		return attached, 0
 	end
 
+	local tinfo = target.info and target:info() or nil
+	local env_home = (tinfo and type(tinfo.home) == "string" and tinfo.home ~= "") and tinfo.home or nil
+	local function real_of(p)
+		if not (p and p ~= "") then
+			return nil
+		end
+		local ok_r, real = with_deadline(env_id, deadline_ms, function()
+			return target.fs.realpath(p)
+		end)
+		if ok_r and type(real) == "string" and real ~= "" then
+			return real
+		end
+		return nil
+	end
+	local env_info = {
+		home = env_home,
+		real_home = real_of(env_home),
+		cwd = binding.cwd,
+		real_cwd = real_of(binding.cwd),
+	}
+
 	for _, ref in ipairs(refs) do
 		local p = ref.path
 		if p ~= "" and not seen[p] then
-			local block, n = attach_one(ctx, has_permissions, env_id, target, binding, ref, cfg, left, deadline_ms)
+			local block, n =
+				attach_one(ctx, has_permissions, env_id, env_info, target, binding, ref, cfg, left, deadline_ms)
 			left = left - n
 			if block then
 				seen[p] = true

@@ -222,6 +222,40 @@ function M.is_env_code(tag)
 	return type(tag) == "string" and tag:sub(1, 4) == "ENV_"
 end
 
+local real_roots_cache = setmetatable({}, { __mode = "k" })
+
+local function resolve_real_root(target, p)
+	if not (p and p ~= "" and target.fs and target.fs.realpath) then
+		return nil
+	end
+	local ok, real = pcall(target.fs.realpath, p)
+	if ok and type(real) == "string" and real ~= "" then
+		return real
+	end
+	return nil
+end
+
+local function cached_real_roots(target, home, cwd)
+	local epoch = target.epoch and target:epoch() or 0
+	local entry = real_roots_cache[target]
+	if not entry or entry.epoch ~= epoch then
+		entry = { epoch = epoch, home = nil, real_home = nil, cwds = {} }
+		real_roots_cache[target] = entry
+	end
+	if home and entry.home ~= home then
+		entry.home = home
+		entry.real_home = resolve_real_root(target, home)
+	end
+	local real_cwd
+	if cwd and cwd ~= "" then
+		if entry.cwds[cwd] == nil then
+			entry.cwds[cwd] = resolve_real_root(target, cwd) or false
+		end
+		real_cwd = entry.cwds[cwd] or nil
+	end
+	return entry.real_home, real_cwd
+end
+
 --- Guard entry for tools.pipeline_guard: refuses local-machine tools in remote-bound sessions
 --- before approval, resolves the remote target for target-aware tools (except `read` of this
 --- session's local spill dir), and marks remote calls unconfined with `info.environment = binding.id`.
@@ -252,9 +286,14 @@ function M.prepare_guard(envs, def, call, info, cancel, session_id)
 		end
 		if type(info) == "table" then
 			local tinfo = target.info and target:info() or nil
+			local env_home = (tinfo and type(tinfo.home) == "string" and tinfo.home ~= "") and tinfo.home or nil
+			local real_home, real_cwd = cached_real_roots(target, env_home, binding.cwd)
 			info.unconfined = true
 			info.environment = binding.env_id
-			info.environment_home = (tinfo and type(tinfo.home) == "string" and tinfo.home ~= "") and tinfo.home or nil
+			info.environment_home = env_home
+			info.environment_real_home = real_home
+			info.environment_cwd = binding.cwd
+			info.environment_real_cwd = real_cwd
 		end
 		return nil, target, M.pin(binding, envs)
 	end
