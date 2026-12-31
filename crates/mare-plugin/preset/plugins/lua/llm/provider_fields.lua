@@ -42,26 +42,37 @@ local LOGIN_SCHEMA = {
 	},
 }
 
+local OAUTH_URL_PATTERN =
+	"^(?i)(https://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:]+\\])(:[0-9]+)?|http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[0-9]+)?)(/[!\"$%&'()*+,\\-./0-9:;<=>?@A-Z\\[\\\\\\]^_`a-z{|}~]*|\\?[!\"$%&'()*+,\\-./0-9:;<=>?@A-Z\\[\\\\\\]^_`a-z{|}~]*)?$"
+
+local OAUTH_URL_SCHEMA = {
+	type = "string",
+	minLength = 1,
+	pattern = OAUTH_URL_PATTERN,
+}
+
+local OAUTH_OBJECT_SCHEMA = {
+	type = "object",
+	additionalProperties = false,
+	required = { "device_url", "token_url", "client_id" },
+	properties = {
+		device_url = OAUTH_URL_SCHEMA,
+		token_url = OAUTH_URL_SCHEMA,
+		client_id = NONEMPTY_STRING,
+		scope = NONEMPTY_STRING,
+		params = {
+			type = "object",
+			additionalProperties = STRING,
+		},
+		revoke_url = OAUTH_URL_SCHEMA,
+		label = NONEMPTY_STRING,
+	},
+}
+
 local OAUTH_SCHEMA = {
 	oneOf = {
 		{ type = "boolean", enum = { false } },
-		{
-			type = "object",
-			additionalProperties = false,
-			required = { "device_url", "token_url", "client_id" },
-			properties = {
-				device_url = NONEMPTY_STRING,
-				token_url = NONEMPTY_STRING,
-				client_id = NONEMPTY_STRING,
-				scope = NONEMPTY_STRING,
-				params = {
-					type = "object",
-					additionalProperties = STRING,
-				},
-				revoke_url = NONEMPTY_STRING,
-				label = NONEMPTY_STRING,
-			},
-		},
+		OAUTH_OBJECT_SCHEMA,
 	},
 }
 
@@ -255,6 +266,7 @@ return {
 	TABLE = TABLE,
 	ANY = ANY,
 	LOGIN_SCHEMA = LOGIN_SCHEMA,
+	OAUTH_OBJECT_SCHEMA = OAUTH_OBJECT_SCHEMA,
 	OAUTH_SCHEMA = OAUTH_SCHEMA,
 	MODEL_PROPS = MODEL_PROPS,
 	PROVIDER_FUNC_FIELDS = PROVIDER_FUNC_FIELDS,

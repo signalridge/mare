@@ -1,6 +1,5 @@
--- mare_lib.internal.oauth_device: internal RFC 8628 device-code login, refresh and RFC 7009
--- revoke helpers, plus shared device-code polling and prompt formatting used by both
--- provider_oauth and provider-openai. Not public API; do not install into mare_lib.
+-- mare_lib.internal.oauth_device: internal RFC 8628 device-code login, token refresh, and
+-- RFC 7009 revoke helper used only by mare_lib.internal.provider_oauth. Not public API.
 local lib = require("mare_lib")
 
 local M = {}
@@ -13,12 +12,11 @@ local SLOW_DOWN_STEP_S = 5
 local DEFAULT_DEVICE_EXPIRES_S = 15 * 60
 local MIN_DEVICE_EXPIRES_S = 1
 local MAX_DEVICE_EXPIRES_S = 30 * 60
-local DEFAULT_TOKEN_EXPIRES_S = 3600
 local MAX_TOKEN_EXPIRES_S = 365 * 24 * 3600
 local HTTP_TIMEOUT_MS = 30000
 local REVOKE_TIMEOUT_MS = 5000
 
-M.DEVICE_WARNING =
+local DEVICE_WARNING =
 	"Continue only if you started this login in mare. If a website or another person gave you this code, cancel."
 
 local PERMANENT_REFRESH_ERRORS = {
@@ -53,14 +51,15 @@ local function clamp_device_expires_s(v)
 	return math.max(MIN_DEVICE_EXPIRES_S, math.min(MAX_DEVICE_EXPIRES_S, math.floor(n)))
 end
 
-local function compute_token_expires_ms(v)
+--- Compute `(expires_at_ms, expires_in_ms)` from a server `expires_in` field.
+--- Returns `(nil, nil)` when absent, non-finite, or non-positive so no expiry is invented.
+local function compute_token_expiry(v)
 	local n = finite_number(v)
 	if not n or n <= 0 then
-		n = DEFAULT_TOKEN_EXPIRES_S
-	else
-		n = math.max(1, math.min(MAX_TOKEN_EXPIRES_S, n))
+		return nil, nil
 	end
-	return math.floor(mare.task.now() + n * 1000)
+	local life_ms = math.floor(math.max(1, math.min(MAX_TOKEN_EXPIRES_S, n)) * 1000)
+	return math.floor(mare.task.now() + life_ms), life_ms
 end
 
 local function redact_secret(text, secret)
@@ -148,18 +147,15 @@ local function check_not_cancelled(cancel)
 	end
 end
 
---- Validate an OAuth URL: https:// anywhere, or http:// only on loopback (127.0.0.1, localhost,
---- ::1). Rejects whitespace, control characters, and userinfo. Fragments are allowed only when
---- `allow_fragment` is true (for browser verification URIs).
----@param url any
----@param allow_fragment? boolean
----@return boolean, string?
-function M.validate_url(url, allow_fragment)
+--- Validate a server-supplied verification URL: printable ASCII only (`!`..`~`), https://
+--- anywhere or http:// on loopback (`127.0.0.1`, `localhost`, `::1`), and no userinfo.
+--- Configured endpoint URLs are validated at registration time by `OAUTH_SCHEMA` in `llm.validate`.
+local function validate_verification_url(url)
 	if type(url) ~= "string" or url == "" then
 		return false, "must be a non-empty URL string"
 	end
-	if url:find("[%c%s]") then
-		return false, "must not contain whitespace or control characters"
+	if url:find("[^!-~]") then
+		return false, "must contain only printable ASCII characters"
 	end
 	local scheme, rest = url:match("^([%a][%w+.-]*)://(.*)$")
 	if not scheme or not rest then
@@ -172,9 +168,6 @@ function M.validate_url(url, allow_fragment)
 	end
 	if authority:find("@", 1, true) then
 		return false, "must not contain userinfo"
-	end
-	if not allow_fragment and rest:find("#", 1, true) then
-		return false, "must not contain a URL fragment"
 	end
 	local host
 	if authority:sub(1, 1) == "[" then
@@ -191,48 +184,28 @@ function M.validate_url(url, allow_fragment)
 		host = h
 	end
 	host = host:lower()
-	if scheme == "https" then
-		return true
-	end
-	if scheme == "http" and (host == "127.0.0.1" or host == "localhost" or host == "::1") then
+	if scheme == "https" or (scheme == "http" and (host == "127.0.0.1" or host == "localhost" or host == "::1")) then
 		return true
 	end
 	return false, "must use https:// (http:// is allowed only for loopback hosts)"
 end
 
---- Shared anti-phishing device-code prompt text.
----@param opts { heading: string, url: string, user_code: string, expires_minutes: integer }
----@return string
-function M.format_device_prompt(opts)
-	local mins = math.max(1, math.floor(finite_number(opts.expires_minutes) or 15))
+local function format_device_prompt(label, url, user_code, expires_minutes)
+	local mins = math.max(1, math.floor(finite_number(expires_minutes) or 15))
 	local expiry = mins == 1 and "1 minute" or (mins .. " minutes")
-	return opts.heading
-		.. "\n  1. Open "
-		.. opts.url
-		.. " in a browser and sign in"
-		.. "\n  2. Enter this one-time code (expires in "
-		.. expiry
-		.. "): "
-		.. opts.user_code
-		.. "\n"
-		.. M.DEVICE_WARNING
+	return ("Sign in to %s with a device code:\n  1. Open %s in a browser and sign in\n  2. Enter this one-time code (expires in %s): %s\n%s"):format(
+		label,
+		url,
+		expiry,
+		user_code,
+		DEVICE_WARNING
+	)
 end
 
---- Shared device-code polling loop used by both RFC 8628 flows and ChatGPT device sign-in.
---- `opts.poll()` returns:
----   - `{ status = "complete", value = any }`
----   - `{ status = "pending" }`
----   - `{ status = "slow_down", interval? = number }`
----   - `{ status = "failed", err = any }`
----@param opts { deadline: number, interval_s?: number, wait_first?: boolean, cancel?: mare.Token, poll: (fun(): table), on_timeout: (fun(): any), on_cancel?: (fun(): any) }
-function M.poll_device(opts)
+---@param opts { deadline: number, interval_s?: number, cancel?: mare.Token, poll: (fun(): table), on_timeout: (fun(last_err?: string): any) }
+local function poll_device(opts)
 	local interval_s = clamp_interval_s(opts.interval_s, DEFAULT_INTERVAL_S)
-	local function cancel_now()
-		if opts.on_cancel then
-			opts.on_cancel()
-		end
-		lib.fail("cancelled", "login cancelled")
-	end
+	local last_err = nil
 	local function sleep_remaining()
 		local remaining = opts.deadline - mare.task.clock()
 		if remaining <= 0 then
@@ -243,23 +216,21 @@ function M.poll_device(opts)
 			return false
 		end
 		if not mare.task.sleep(wait_ms, opts.cancel) then
-			cancel_now()
+			lib.fail("cancelled", "login cancelled")
 		end
 		return true
 	end
-	if opts.wait_first then
-		if opts.cancel and opts.cancel:is_cancelled() then
-			cancel_now()
-		end
-		if not sleep_remaining() then
-			error(opts.on_timeout(), 0)
-		end
+	-- RFC 8628 §3.5: wait `interval` before the first poll.
+	check_not_cancelled(opts.cancel)
+	if not sleep_remaining() then
+		error(opts.on_timeout(last_err), 0)
 	end
 	while true do
-		if opts.cancel and opts.cancel:is_cancelled() then
-			cancel_now()
-		end
+		check_not_cancelled(opts.cancel)
 		local res = opts.poll()
+		if res.last_err then
+			last_err = res.last_err
+		end
 		if res.status == "complete" then
 			return res.value
 		elseif res.status == "failed" then
@@ -272,11 +243,8 @@ function M.poll_device(opts)
 				interval_s = math.min(MAX_INTERVAL_S, interval_s + SLOW_DOWN_STEP_S)
 			end
 		end
-		if mare.task.clock() >= opts.deadline then
-			error(opts.on_timeout(), 0)
-		end
-		if not sleep_remaining() then
-			error(opts.on_timeout(), 0)
+		if mare.task.clock() >= opts.deadline or not sleep_remaining() then
+			error(opts.on_timeout(last_err), 0)
 		end
 	end
 end
@@ -288,10 +256,6 @@ end
 ---@param timeout_ms? integer
 local function http_post_form(url, form, cancel, http_opts, timeout_ms)
 	http_opts = type(http_opts) == "table" and http_opts or {}
-	local ok_url, why = M.validate_url(url, false)
-	if not ok_url then
-		lib.fail("llm.login_failed", ("invalid OAuth endpoint URL: %s"):format(why))
-	end
 	check_not_cancelled(cancel)
 	local ok, res = pcall(mare.http.request, {
 		method = "POST",
@@ -310,7 +274,7 @@ local function http_post_form(url, form, cancel, http_opts, timeout_ms)
 	return res
 end
 
---- Run an RFC 8628 device-code login and return `{ type = "oauth", access, refresh?, expires }`.
+--- Run an RFC 8628 device-code login and return `{ type = "oauth", access, refresh?, expires?, expires_in_ms? }`.
 ---@param oauth table
 ---@param lio table
 ---@param opts? { label?: string, http_opts?: table, cancel?: mare.Token }
@@ -339,8 +303,7 @@ function M.login(oauth, lio, opts)
 	if not r then
 		lib.fail("llm.login_failed", "device code request failed: " .. sanitize_err_text(req_err))
 	end
-	local dc_text = r:text()
-	local dc = decode_json_object(dc_text)
+	local dc = decode_json_object(r:text())
 	if not r.ok then
 		lib.fail("llm.login_failed", format_http_error("device code request failed", r.status, dc))
 	end
@@ -364,7 +327,7 @@ function M.login(oauth, lio, opts)
 	else
 		uri = dc.verification_uri
 	end
-	local ok_uri, uri_why = M.validate_url(uri, true)
+	local ok_uri, uri_why = validate_verification_url(uri)
 	if not ok_uri then
 		lib.fail("llm.login_failed", ("refusing device code verification URL (%s)"):format(uri_why))
 	end
@@ -374,12 +337,7 @@ function M.login(oauth, lio, opts)
 	local expires_minutes = math.max(1, math.ceil(expires_s / 60))
 
 	if lio.say then
-		lio.say(M.format_device_prompt({
-			heading = ("Sign in to %s with a device code:"):format(label),
-			url = uri,
-			user_code = user_code,
-			expires_minutes = expires_minutes,
-		}))
+		lio.say(format_device_prompt(label, uri, user_code, expires_minutes))
 	end
 
 	local deadline = mare.task.clock() + expires_s * 1000
@@ -387,12 +345,14 @@ function M.login(oauth, lio, opts)
 		return { code = "llm.login_failed", message = msg }
 	end
 
-	return M.poll_device({
+	return poll_device({
 		deadline = deadline,
 		interval_s = interval_s,
-		wait_first = true,
 		cancel = cancel,
-		on_timeout = function()
+		on_timeout = function(last_err)
+			if last_err then
+				return fail_login("device code login timed out (last error: " .. last_err .. ")")
+			end
 			return fail_login("device code login timed out")
 		end,
 		poll = function()
@@ -403,8 +363,8 @@ function M.login(oauth, lio, opts)
 			}, cancel, http_opts, HTTP_TIMEOUT_MS)
 			if not t then
 				return {
-					status = "failed",
-					err = fail_login("device code login failed: " .. sanitize_err_text(t_err, { device_code })),
+					status = "slow_down",
+					last_err = "device code login failed: " .. sanitize_err_text(t_err, { device_code }),
 				}
 			end
 			local body = decode_json_object(t:text())
@@ -417,6 +377,14 @@ function M.login(oauth, lio, opts)
 				return { status = "failed", err = fail_login("device code expired — start the login again") }
 			elseif code == "access_denied" or code == "authorization_denied" then
 				return { status = "failed", err = fail_login("device code login was denied") }
+			elseif t.status == 408 or t.status == 429 or t.status >= 500 then
+				local retry_after_ms = (t.status == 429 or t.status == 503) and mare.http.retry_after(t.headers or {})
+					or nil
+				return {
+					status = "slow_down",
+					interval = retry_after_ms and (retry_after_ms / 1000) or nil,
+					last_err = format_http_error("device code login failed", t.status, body, { device_code }),
+				}
 			elseif not t.ok or code then
 				return {
 					status = "failed",
@@ -437,13 +405,15 @@ function M.login(oauth, lio, opts)
 			end
 			local refresh = (type(body.refresh_token) == "string" and body.refresh_token ~= "") and body.refresh_token
 				or nil
+			local expires, expires_in_ms = compute_token_expiry(body.expires_in)
 			return {
 				status = "complete",
 				value = {
 					type = "oauth",
 					access = body.access_token,
 					refresh = refresh,
-					expires = compute_token_expires_ms(body.expires_in),
+					expires = expires,
+					expires_in_ms = expires_in_ms,
 				},
 			}
 		end,
@@ -466,10 +436,6 @@ function M.refresh(oauth, current, opts)
 		}, 0)
 	end
 	local secrets = { refresh_token, current.access }
-	local ok_url, why = M.validate_url(oauth.token_url, false)
-	if not ok_url then
-		error({ message = ("invalid OAuth token URL: %s"):format(why), kind = "auth" }, 0)
-	end
 	local http_opts = type(opts.http_opts) == "table" and opts.http_opts or {}
 	local ok_req, r = pcall(mare.http.request, {
 		method = "POST",
@@ -531,11 +497,13 @@ function M.refresh(oauth, current, opts)
 	end
 	local next_refresh = (type(body.refresh_token) == "string" and body.refresh_token ~= "") and body.refresh_token
 		or refresh_token
+	local expires, expires_in_ms = compute_token_expiry(body.expires_in)
 	return {
 		type = "oauth",
 		access = body.access_token,
 		refresh = next_refresh,
-		expires = compute_token_expires_ms(body.expires_in),
+		expires = expires,
+		expires_in_ms = expires_in_ms,
 	}
 end
 
@@ -553,10 +521,6 @@ function M.revoke(oauth, record, http_opts)
 	end
 	if type(tok) ~= "string" or tok == "" then
 		return
-	end
-	local ok_url, why = M.validate_url(oauth.revoke_url, false)
-	if not ok_url then
-		error(("invalid OAuth revoke URL: %s"):format(why), 0)
 	end
 	http_opts = type(http_opts) == "table" and http_opts or {}
 	local r = mare.http.request({

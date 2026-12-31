@@ -6,6 +6,18 @@ local oauth_device = require("mare_lib.internal.oauth_device")
 
 local EARLY_REFRESH_MS = 5 * 60 * 1000
 
+local function has_refresh(t)
+	return type(t) == "table" and type(t.refresh) == "string" and t.refresh ~= ""
+end
+
+local function early_refresh_ms(t)
+	local life_ms = type(t) == "table" and tonumber(t.expires_in_ms) or nil
+	if life_ms and life_ms > 0 then
+		return math.min(EARLY_REFRESH_MS, math.floor(life_ms / 2))
+	end
+	return EARLY_REFRESH_MS
+end
+
 local function extract_sent_token(headers)
 	if type(headers) ~= "table" then
 		return nil
@@ -61,9 +73,13 @@ return function(auth, llm, name, entry)
 			force = force,
 			cancel = cancel,
 			valid = function(t)
-				return type(t) == "table"
-					and type(t.expires) == "number"
-					and t.expires - EARLY_REFRESH_MS > mare.task.now()
+				if type(t) ~= "table" then
+					return false
+				end
+				if not has_refresh(t) or type(t.expires) ~= "number" then
+					return true
+				end
+				return t.expires - early_refresh_ms(t) > mare.task.now()
 			end,
 			refreshed = function(a, b)
 				return type(a) == "table" and type(b) == "table" and a.access ~= b.access
@@ -177,6 +193,12 @@ return function(auth, llm, name, entry)
 		end
 		if disk.access ~= used then
 			return true
+		end
+		if not has_refresh(disk) then
+			error({
+				message = "Your access token was rejected and no refresh token is stored. Please sign in again.",
+				kind = "auth",
+			}, 0)
 		end
 		local okr, rerr = pcall(fresh_oauth, true)
 		if not okr then
