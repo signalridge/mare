@@ -910,3 +910,325 @@ async fn local_at_path_rule_declares_access_and_refuses_only_matching_paths() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn remote_home_rules_read_symlinks_bash_and_sensitive_use_target_home() {
+    local(async {
+        let env = TestEnv::new().await;
+        let remote_home = tempfile::tempdir().unwrap();
+        let remote_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(remote_home.path().join(".ssh")).unwrap();
+        std::fs::create_dir_all(remote_home.path().join(".config/mare")).unwrap();
+        std::fs::write(remote_home.path().join(".ssh/id_test"), "REMOTE_SSH_KEY_SECRET\n").unwrap();
+        std::fs::write(remote_home.path().join(".config/mare/auth.json"), "{\"token\":\"REMOTE_MARE_AUTH\"}\n")
+            .unwrap();
+        std::fs::write(remote_home.path().join("safe.txt"), "REMOTE_HOME_SAFE\n").unwrap();
+        std::fs::write(remote_dir.path().join("ok.txt"), "REMOTE_DIR_OK\n").unwrap();
+        std::os::unix::fs::symlink(remote_home.path().join(".ssh/id_test"), remote_dir.path().join("link_to_ssh"))
+            .unwrap();
+        std::os::unix::fs::symlink(
+            remote_home.path().join(".config/mare/auth.json"),
+            remote_dir.path().join("link_to_auth"),
+        )
+        .unwrap();
+
+        let bin = mare_bin();
+        let launcher = json!([
+            "sh",
+            "-c",
+            "HOME=\"$1\" exec \"$2\" exec-server --stdio",
+            "launcher",
+            remote_home.path(),
+            bin
+        ]);
+        let abs_ssh = remote_home.path().join(".ssh/id_test");
+        let local_ssh = env.home.path().join(".ssh/id_local");
+        let rh = remote_home.path().to_string_lossy().into_owned();
+        let lh = env.home.path().to_string_lossy().into_owned();
+        let rd = remote_dir.path().to_string_lossy().into_owned();
+
+        // Case A: `~/.ssh/**` forbidden rule with full-access (`--yolo`) for `read`, plus `allow`
+        // rule without `env`, unknown-home fail-closed, and local-home non-match.
+        let h_rule = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "plugins": {
+                    "permissions": {
+                        "enabled": true,
+                        "preset": "full-access",
+                        "rules": [
+                            { "path": "~/.ssh/**", "decision": "forbidden" },
+                            { "path": "~/safe.txt", "decision": "allow" }
+                        ]
+                    },
+                    "environments": {
+                        "default": "dev-box",
+                        "list": {
+                            "dev-box": { "command": launcher.clone(), "cwd": remote_dir.path() }
+                        }
+                    }
+                }
+            }),
+            json!({ "no_session": true }),
+            true,
+        )
+        .await;
+
+        let res_rule = eval_json(
+            &h_rule,
+            &format!(
+                r#"
+                local E = C.cordis:get("environments")
+                local T = C.cordis:get("tools")
+                local P = C.cordis:get("policy")
+                assert(E:resolve())
+                local msg = {{
+                    role = "user",
+                    content = {{ {{ type = "text", text = "check @~/.ssh/id_test @{abs_ssh} @link_to_ssh @~/safe.txt @ok.txt" }} }},
+                }}
+                local out = C.cordis:get("bus"):waterfall("input/transform", msg) or msg
+                local at_text = ""
+                for _, b in ipairs(out.content or {{}}) do
+                    if b.type == "text" then at_text = at_text .. "\n" .. b.text end
+                end
+                local r_tilde = T:execute({{ id = "r1", name = "read", arguments = {{ path = "~/.ssh/id_test" }} }})
+                local r_abs = T:execute({{ id = "r2", name = "read", arguments = {{ path = {abs_ssh_q:?} }} }})
+                local r_link = T:execute({{ id = "r3", name = "read", arguments = {{ path = "link_to_ssh" }} }})
+                local r_safe = T:execute({{ id = "r4", name = "read", arguments = {{ path = "~/safe.txt" }} }})
+                -- Unknown remote home must fail closed (never allow).
+                local v_unknown = P:decide("tool/before", {{
+                    {{ id = "u1", name = "read", arguments = {{ path = "~/.ssh/id_test" }}, cwd = {rd:?} }},
+                    {{
+                        side_effect = "read",
+                        read_only = true,
+                        unconfined = false,
+                        environment = "dev-box",
+                        access_state = "declared",
+                        access = {{ {{ kind = "file", op = "read", path = "~/.ssh/id_test", logical = "~/.ssh/id_test", target = "dev-box", recursive = false }} }},
+                    }},
+                }})
+                -- Local home path must NOT match `~/.ssh/**` on a remote call with a different home.
+                local v_local_home = P:decide("tool/before", {{
+                    {{ id = "l1", name = "read", arguments = {{ path = {local_ssh_q:?} }}, cwd = {rd:?} }},
+                    {{
+                        side_effect = "read",
+                        read_only = true,
+                        unconfined = false,
+                        environment = "dev-box",
+                        environment_home = {rh:?},
+                        access_state = "declared",
+                        access = {{ {{ kind = "file", op = "read", path = {local_ssh_q:?}, logical = {local_ssh_q:?}, physical = {local_ssh_q:?}, target = "dev-box", recursive = false }} }},
+                    }},
+                }})
+                return {{
+                    at_text = at_text,
+                    r_tilde_err = r_tilde.is_error == true,
+                    r_tilde_content = tostring(r_tilde.content or ""),
+                    r_abs_err = r_abs.is_error == true,
+                    r_abs_content = tostring(r_abs.content or ""),
+                    r_link_err = r_link.is_error == true,
+                    r_link_content = tostring(r_link.content or ""),
+                    r_safe_err = r_safe.is_error == true,
+                    r_safe_content = tostring(r_safe.content or ""),
+                    v_unknown_decision = v_unknown.decision,
+                    v_local_home_decision = v_local_home.decision,
+                }}
+                "#,
+                abs_ssh = abs_ssh.to_string_lossy(),
+                abs_ssh_q = abs_ssh.to_string_lossy(),
+                local_ssh_q = local_ssh.to_string_lossy(),
+                rd = rd,
+                rh = rh,
+            ),
+        )
+        .await;
+
+        let at_text = res_rule["at_text"].as_str().unwrap();
+        assert!(!at_text.contains("REMOTE_SSH_KEY_SECRET"), "@path must block target ~/.ssh/id_test (tilde/abs/link): {at_text}");
+        assert!(at_text.contains("REMOTE_HOME_SAFE"), "@~/safe.txt must attach: {at_text}");
+        assert!(at_text.contains("REMOTE_DIR_OK"), "@ok.txt must attach: {at_text}");
+        assert_eq!(res_rule["r_tilde_err"], true, "read ~/.ssh/id_test must be denied under full-access: {res_rule}");
+        assert!(!res_rule["r_tilde_content"].as_str().unwrap().contains("REMOTE_SSH_KEY_SECRET"), "{res_rule}");
+        assert!(res_rule["r_tilde_content"].as_str().unwrap().contains("forbidden by a permission rule"), "{res_rule}");
+        assert_eq!(res_rule["r_abs_err"], true, "read abs .ssh/id_test must be denied under full-access: {res_rule}");
+        assert!(!res_rule["r_abs_content"].as_str().unwrap().contains("REMOTE_SSH_KEY_SECRET"), "{res_rule}");
+        assert_eq!(res_rule["r_link_err"], true, "read link_to_ssh must be denied under full-access: {res_rule}");
+        assert!(!res_rule["r_link_content"].as_str().unwrap().contains("REMOTE_SSH_KEY_SECRET"), "{res_rule}");
+        assert_eq!(res_rule["r_safe_err"], false, "read ~/safe.txt must succeed: {res_rule}");
+        assert!(res_rule["r_safe_content"].as_str().unwrap().contains("REMOTE_HOME_SAFE"), "{res_rule}");
+        assert_eq!(res_rule["v_unknown_decision"], "deny", "unknown remote home must fail closed: {res_rule}");
+        assert_eq!(res_rule["v_local_home_decision"], "allow", "remote ~/.ssh/** must not match local home path: {res_rule}");
+        h_rule.shutdown().await;
+
+        // Case B: NO rules, preset `auto`: sensitive reminders use target home (including
+        // ~/.ssh, ~/.config/mare/auth.json, symlinks, and bash command words).
+        let h_sens = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "plugins": {
+                    "permissions": {
+                        "enabled": true,
+                        "preset": "auto",
+                        "rules": []
+                    },
+                    "environments": {
+                        "default": "dev-box",
+                        "list": {
+                            "dev-box": { "command": launcher, "cwd": remote_dir.path() }
+                        }
+                    }
+                }
+            }),
+            json!({ "no_session": true }),
+            true,
+        )
+        .await;
+
+        let res_sens = eval_json(
+            &h_sens,
+            &format!(
+                r#"
+                local E = C.cordis:get("environments")
+                local P = C.cordis:get("policy")
+                assert(E:resolve())
+                local msg = {{
+                    role = "user",
+                    content = {{ {{ type = "text", text = "check @~/.ssh/id_test @{abs_ssh} @link_to_ssh @~/.config/mare/auth.json @link_to_auth @~/safe.txt" }} }},
+                }}
+                local out = C.cordis:get("bus"):waterfall("input/transform", msg) or msg
+                local at_text = ""
+                for _, b in ipairs(out.content or {{}}) do
+                    if b.type == "text" then at_text = at_text .. "\n" .. b.text end
+                end
+                local v_bash = P:decide("tool/before", {{
+                    {{ id = "b1", name = "bash", arguments = {{ command = "cat ~/.ssh/id_test" }}, cwd = {rd:?} }},
+                    {{
+                        side_effect = "write",
+                        command_tool = true,
+                        command = {{ shell = "bash", arg = "command" }},
+                        unconfined = true,
+                        environment = "dev-box",
+                        environment_home = {rh:?},
+                        access_state = "unknown",
+                    }},
+                }})
+                local v_safe_bash = P:decide("tool/before", {{
+                    {{ id = "b2", name = "bash", arguments = {{ command = "cat ~/safe.txt" }}, cwd = {rd:?} }},
+                    {{
+                        side_effect = "write",
+                        command_tool = true,
+                        command = {{ shell = "bash", arg = "command" }},
+                        unconfined = true,
+                        environment = "dev-box",
+                        environment_home = {rh:?},
+                        access_state = "unknown",
+                    }},
+                }})
+                local v_allow_check = P:decide("tool/before", {{
+                    {{ id = "a1", name = "read", arguments = {{ path = "~/safe.txt" }}, cwd = {rd:?} }},
+                    {{
+                        side_effect = "read",
+                        read_only = true,
+                        unconfined = true,
+                        environment = "dev-box",
+                        environment_home = {rh:?},
+                        access_state = "declared",
+                        access = {{ {{ kind = "file", op = "read", path = {safe_q:?}, logical = {safe_q:?}, physical = {safe_q:?}, target = "dev-box", recursive = false }} }},
+                    }},
+                }})
+                return {{
+                    at_text = at_text,
+                    v_bash_decision = v_bash.decision,
+                    v_bash_reason = tostring(v_bash.reason or ""),
+                    v_safe_bash_reason = tostring(v_safe_bash.reason or ""),
+                    v_allow_decision = v_allow_check.decision,
+                }}
+                "#,
+                abs_ssh = abs_ssh.to_string_lossy(),
+                safe_q = remote_home.path().join("safe.txt").to_string_lossy(),
+                rd = rd,
+                rh = rh,
+            ),
+        )
+        .await;
+
+        let s_text = res_sens["at_text"].as_str().unwrap();
+        assert!(!s_text.contains("REMOTE_SSH_KEY_SECRET"), "sensitive reminder must block target .ssh (tilde/abs/link): {s_text}");
+        assert!(!s_text.contains("REMOTE_MARE_AUTH"), "sensitive reminder must block target ~/.config/mare/auth.json (tilde/link): {s_text}");
+        assert!(s_text.contains("REMOTE_HOME_SAFE"), "safe file under target home must attach: {s_text}");
+        assert_eq!(res_sens["v_bash_decision"], "ask", "remote bash cat ~/.ssh/id_test must ask: {res_sens}");
+        let bash_reason = res_sens["v_bash_reason"].as_str().unwrap();
+        assert!(bash_reason.contains("credential path reminder"), "remote bash must raise credential path reminder: {bash_reason}");
+        assert!(!bash_reason.contains(&lh), "remote bash reminder must NOT use local home: {bash_reason}");
+        assert!(!res_sens["v_safe_bash_reason"].as_str().unwrap().contains("credential path reminder"), "safe bash must not trigger reminder: {res_sens}");
+        assert_eq!(res_sens["v_allow_decision"], "ask", "unconfined remote read with no env-scoped allow must still ask: {res_sens}");
+
+        h_sens.shutdown().await;
+
+        // Case C: prove bash `~` expansion uses target home (not local home) via sensitive.patterns.
+        let remote_only_pat = remote_home.path().join("only_remote_secret.txt");
+        let local_only_pat = env.home.path().join("only_local_secret.txt");
+        let h_pat = new_host(
+            &env,
+            Mode::Print,
+            json!({
+                "plugins": {
+                    "permissions": {
+                        "enabled": true,
+                        "preset": "auto",
+                        "rules": [],
+                        "sensitive": {
+                            "enabled": true,
+                            "patterns": [remote_only_pat, local_only_pat]
+                        }
+                    },
+                    "environments": {
+                        "default": "dev-box",
+                        "list": {
+                            "dev-box": { "command": launcher, "cwd": remote_dir.path() }
+                        }
+                    }
+                }
+            }),
+            json!({ "no_session": true }),
+            true,
+        )
+        .await;
+        let res_pat = eval_json(
+            &h_pat,
+            &format!(
+                r#"
+                local P = C.cordis:get("policy")
+                local function ask_bash(cmd)
+                    local v = P:decide("tool/before", {{
+                        {{ id = "p", name = "bash", arguments = {{ command = cmd }}, cwd = {rd:?} }},
+                        {{
+                            side_effect = "write",
+                            command_tool = true,
+                            command = {{ shell = "bash", arg = "command" }},
+                            unconfined = true,
+                            environment = "dev-box",
+                            environment_home = {rh:?},
+                            access_state = "unknown",
+                        }},
+                    }})
+                    return tostring(v.reason or "")
+                end
+                return {{
+                    remote_hit = ask_bash("cat ~/only_remote_secret.txt"),
+                    local_miss = ask_bash("cat ~/only_local_secret.txt"),
+                }}
+                "#,
+                rd = rd,
+                rh = rh,
+            ),
+        )
+        .await;
+        assert!(res_pat["remote_hit"].as_str().unwrap().contains("credential path reminder"), "bash ~ must expand to target home: {res_pat}");
+        assert!(!res_pat["local_miss"].as_str().unwrap().contains("credential path reminder"), "bash ~ must NOT expand to local home: {res_pat}");
+        h_pat.shutdown().await;
+    })
+    .await;
+}
