@@ -18,9 +18,10 @@ local function cycle_model(ctx)
 	end
 	local cur = ctx:get("llm"):current()
 	local at = cur and table.find(list, cur.ref) or 0
-	local nxt = list[at % #list + 1]
+	local next_at = at % #list + 1
+	local nxt = list[next_at]
 	ctx:get("llm"):set_model(nxt)
-	ui.notify(T("Model: {model} ({index}/{total})", { model = nxt, index = table.find(list, nxt), total = #list }))
+	ui.notify(T("Model: {model} ({index}/{total})", { model = nxt, index = next_at, total = #list }))
 end
 
 ---@param key string

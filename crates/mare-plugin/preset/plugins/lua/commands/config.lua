@@ -318,7 +318,7 @@ return function(ctx, args)
 		local err
 		val, err = M_parse(def, text)
 		if val == nil then
-			ui.notify(T("{key}: {err} — not changed", { key = k, err = err }), "warning")
+			ui.notify(T("{key}: {err} — not changed", { key = k, err = tostring(err) }), "warning")
 			return
 		end
 	end
