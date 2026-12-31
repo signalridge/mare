@@ -29,6 +29,7 @@ return {
 		watch_ms = { type = "integer", default = 2000, desc = "Poll interval of the package watcher." },
 	},
 	apply = function(ctx, cfg)
+		local T = mare.i18n.bind("plugins")
 		local run_fn, panel_fn, choose_fn, news_mod, tool_fn, pending_mod
 		local function get_run()
 			if not run_fn then
@@ -151,7 +152,7 @@ return {
 					local news = get_news()
 					local all = news.all_news()
 					if #all == 0 then
-						ui.notify("No update notes for this version")
+						ui.notify(T("No update notes for this version"))
 						return
 					end
 					local lines = {}
@@ -160,7 +161,7 @@ return {
 							lines[#lines + 1] = l
 						end
 					end
-					mare.ui.overlay("News", ui.Lines(lines))
+					mare.ui.overlay(T("News"), ui.Lines(lines))
 				end,
 			})
 		end)

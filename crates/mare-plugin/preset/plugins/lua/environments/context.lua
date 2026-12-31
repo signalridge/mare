@@ -23,7 +23,13 @@ return function(state, ensure_declare, _ensure_binding)
 		local msg = require("mare_lib.env_error")(decl.id, err, code, { audience = "user", bin = decl.bin })
 		mare.log("warn", "environments: " .. msg)
 		if mare.ui and mare.ui.connected and mare.ui.connected() and mare.ui.notify then
-			pcall(mare.ui.notify, msg, "warning")
+			local ui_msg = require("mare_lib.env_error")(
+				decl.id,
+				err,
+				code,
+				{ audience = "user", bin = decl.bin, translate = true }
+			)
+			pcall(mare.ui.notify, ui_msg, "warning")
 		end
 	end
 

@@ -1,7 +1,9 @@
 -- ja: the text of the `copy` plugin. English source text = translation, one entry per line.
 return {
 	[" — use `Ctrl+W` in the /copy picker to write a file"] = " — /copy ピッカーで `Ctrl+W` を押してファイルに保存できます",
+	["Always copy the full text."] = "常に全文をコピーする。",
 	["Copied {target} ({size}) to the {how}"] = "{target}（{size}）を{how}にコピーしました",
+	["Copy the last response (/copy N: the Nth-last) — a code block or the whole Markdown"] = "最後の応答をコピー (/copy N: 後ろから N 番目) — コードブロックまたは Markdown 全体",
 	["Copy which part?"] = "どの部分をコピーしますか？",
 	["Could not copy {target}: {err}{hint}"] = "{target} をコピーできませんでした: {err}{hint}",
 	["Could not write {path}: {err}"] = "{path} に書き込めませんでした: {err}",
@@ -18,6 +20,7 @@ return {
 	["block {i} · {n} lines"] = "ブロック {i} · {n} 行",
 	["code"] = "コード",
 	["code block {n}"] = "コードブロック {n}",
+	["copy the last response"] = "最後の応答をコピー",
 	["system clipboard"] = "システムクリップボード",
 	["text"] = "テキスト",
 	["the code block"] = "コードブロック",

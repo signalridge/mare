@@ -4,6 +4,6 @@
 ---@param id string
 ---@param err any
 ---@param code? string
----@param opts? { audience?: "model"|"user", bin?: string }
+---@param opts? { audience?: "model"|"user", bin?: string, translate?: boolean }
 ---@return string
 return function(id, err, code, opts) end

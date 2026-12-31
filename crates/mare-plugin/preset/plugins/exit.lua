@@ -6,8 +6,6 @@
 --     background, stop and quit, stay), keeps the menu fresh if work finishes
 --     while it is open, and never traps the user on error or repeated quit.
 
-local DIALOG_TITLE = "Work is still running"
-
 local function is_terminal(st)
 	return st == "completed" or st == "failed" or st == "cancelled" or st == "interrupted"
 end
@@ -34,37 +32,6 @@ local function task_line(t)
 	)
 end
 
-local function confirm_question(jobs, tasks)
-	local n = #jobs + #tasks
-	if #tasks == 0 then
-		return ("%d background job%s still running — exit and stop %s?"):format(
-			n,
-			n == 1 and " is" or "s are",
-			n == 1 and "it" or "them"
-		)
-	end
-	local what = n == 1 and "task is" or (#jobs > 0 and "jobs and tasks are" or "tasks are")
-	return ("%d background %s still running — exit and stop %s?"):format(n, what, n == 1 and "it" or "them")
-end
-
-local function plural(n, singular, plur)
-	if n == 1 then
-		return "1 " .. singular
-	end
-	return tostring(n) .. " " .. (plur or (singular .. "s"))
-end
-
-local function join_list(parts)
-	if #parts == 0 then
-		return ""
-	elseif #parts == 1 then
-		return parts[1]
-	elseif #parts == 2 then
-		return parts[1] .. " and " .. parts[2]
-	end
-	return table.concat(parts, ", ", 1, #parts - 1) .. " and " .. parts[#parts]
-end
-
 local function wrap_display(text, width, indent)
 	local max_w = math.max(12, width)
 	local ind = indent or ""
@@ -73,31 +40,34 @@ local function wrap_display(text, width, indent)
 	local cur = ind
 	local cur_w = ind_w
 
+	local function push_hard(word)
+		local chunk = ind
+		local chunk_w = ind_w
+		for _, cp in utf8.codes(word) do
+			local ch = utf8.char(cp)
+			local cw = mare.text.width(ch)
+			if chunk_w > ind_w and chunk_w + cw > max_w then
+				out[#out + 1] = chunk
+				chunk = ind .. ch
+				chunk_w = ind_w + cw
+			else
+				chunk = chunk .. ch
+				chunk_w = chunk_w + cw
+			end
+		end
+		cur = chunk
+		cur_w = chunk_w
+	end
+
 	local function push_word(word)
 		local ww = mare.text.width(word)
 		if cur_w == ind_w then
 			if ind_w + ww <= max_w then
 				cur = cur .. word
 				cur_w = cur_w + ww
-				return
+			else
+				push_hard(word)
 			end
-			-- Hard-break a single token wider than the available columns by UTF-8 character.
-			local chunk = ind
-			local chunk_w = ind_w
-			for _, cp in utf8.codes(word) do
-				local ch = utf8.char(cp)
-				local cw = mare.text.width(ch)
-				if chunk_w > ind_w and chunk_w + cw > max_w then
-					out[#out + 1] = chunk
-					chunk = ind .. ch
-					chunk_w = ind_w + cw
-				else
-					chunk = chunk .. ch
-					chunk_w = chunk_w + cw
-				end
-			end
-			cur = chunk
-			cur_w = chunk_w
 		elseif cur_w + 1 + ww <= max_w then
 			cur = cur .. " " .. word
 			cur_w = cur_w + 1 + ww
@@ -131,42 +101,6 @@ local function item_lines(label, detail, inner_w)
 	return lines
 end
 
-local function stop_detail(snap)
-	local stops = {}
-	if snap.jobs > 0 then
-		stops[#stops + 1] = plural(snap.jobs, "job")
-	end
-	if snap.subagents > 0 then
-		stops[#stops + 1] = plural(snap.subagents, "subagent")
-	end
-	if snap.waiting > 0 then
-		stops[#stops + 1] = plural(snap.waiting, "waiting task")
-	end
-	if snap.workflow then
-		stops[#stops + 1] = "the active workflow"
-	end
-	if snap.turn then
-		stops[#stops + 1] = "the current turn"
-	elseif snap.compacting then
-		stops[#stops + 1] = "the running compaction"
-	end
-	local clauses = {}
-	if #stops > 0 then
-		clauses[#clauses + 1] = "Stops " .. join_list(stops)
-	end
-	if snap.approval then
-		clauses[#clauses + 1] = (#clauses == 0 and "Cancels " or "cancels ") .. "the pending approval"
-	end
-	if snap.queued > 0 then
-		local q = plural(snap.queued, "queued prompt")
-		clauses[#clauses + 1] = (#clauses == 0 and "Drops " or "drops ") .. q
-	end
-	if #clauses == 0 then
-		return "Quit mare"
-	end
-	return table.concat(clauses, "; ")
-end
-
 local function has_work(snap)
 	return snap.jobs > 0
 		or snap.subagents > 0
@@ -193,11 +127,77 @@ return {
 	tags = { "minimal" },
 	inject = { "bus", "task" },
 	apply = function(ctx, _cfg)
+		local T = mare.i18n.bind("exit")
+		local function confirm_question(jobs, tasks)
+			local n = #jobs + #tasks
+			if #tasks == 0 then
+				return n == 1 and T("{n} background job is still running — exit and stop it?", { n = n })
+					or T("{n} background jobs are still running — exit and stop them?", { n = n })
+			end
+			if n == 1 then
+				return T("{n} background task is still running — exit and stop it?", { n = n })
+			elseif #jobs > 0 then
+				return T("{n} background jobs and tasks are still running — exit and stop them?", { n = n })
+			end
+			return T("{n} background tasks are still running — exit and stop them?", { n = n })
+		end
+
+		local function join_list(parts)
+			if #parts == 0 then
+				return ""
+			elseif #parts == 1 then
+				return parts[1]
+			elseif #parts == 2 then
+				return T("{a} and {b}", { a = parts[1], b = parts[2] })
+			end
+			return T("{head} and {last}", { head = table.concat(parts, T(", "), 1, #parts - 1), last = parts[#parts] })
+		end
+
+		local function stop_detail(snap)
+			local stops = {}
+			if snap.jobs > 0 then
+				stops[#stops + 1] = snap.jobs == 1 and T("1 job") or T("{n} jobs", { n = snap.jobs })
+			end
+			if snap.subagents > 0 then
+				stops[#stops + 1] = snap.subagents == 1 and T("1 subagent")
+					or T("{n} subagents", { n = snap.subagents })
+			end
+			if snap.waiting > 0 then
+				stops[#stops + 1] = snap.waiting == 1 and T("1 waiting task")
+					or T("{n} waiting tasks", { n = snap.waiting })
+			end
+			if snap.workflow then
+				stops[#stops + 1] = T("the active workflow")
+			end
+			if snap.turn then
+				stops[#stops + 1] = T("the current turn")
+			elseif snap.compacting then
+				stops[#stops + 1] = T("the running compaction")
+			end
+			local clauses = {}
+			if #stops > 0 then
+				clauses[#clauses + 1] = T("Stops {items}", { items = join_list(stops) })
+			end
+			if snap.approval then
+				clauses[#clauses + 1] = #clauses == 0 and T("Cancels the pending approval")
+					or T("cancels the pending approval")
+			end
+			if snap.queued > 0 then
+				local q = snap.queued == 1 and T("1 queued prompt") or T("{n} queued prompts", { n = snap.queued })
+				clauses[#clauses + 1] = #clauses == 0 and T("Drops {items}", { items = q })
+					or T("drops {items}", { items = q })
+			end
+			if #clauses == 0 then
+				return T("Quit mare")
+			end
+			return table.concat(clauses, T("; "))
+		end
 		local lib = require("mare_lib")
 		local svc = lib.followers(ctx, { "jobs", "tasks", "status", "agent", "subagent", "compact" })
 		local outer_waits = {}
 		local pre_existing_blocked = false
 		local opening_self = false
+		local opening_title = nil
 		local self_wait_id = nil
 		local asking = false
 
@@ -215,9 +215,10 @@ return {
 		ctx:on("ui/wait-started", function(ev)
 			local wid = type(ev) == "table" and ev.wait_id or nil
 			local title = type(ev) == "table" and ev.title or nil
-			if opening_self and title == DIALOG_TITLE then
+			if opening_self and title == opening_title then
 				self_wait_id = wid
 				opening_self = false
+				opening_title = nil
 				return
 			end
 			if wid ~= nil then
@@ -382,7 +383,7 @@ return {
 				for i = #lines, 9, -1 do
 					lines[i] = nil
 				end
-				lines[9] = ("  … and %d more"):format(more)
+				lines[9] = T("  … and {n} more", { n = more })
 			end
 			local ok, yes = pcall(ui.confirm, confirm_question(jobs, tasks) .. "\n" .. table.concat(lines, "\n"), false)
 			if yes or not ok then
@@ -398,33 +399,36 @@ return {
 			end
 			pre_existing_blocked = snap.approval and next(outer_waits) == nil
 			local attach_cmd = mare.ui.attach_command and mare.ui.attach_command() or nil
-			local bg_detail = attach_cmd and ("Reattach with " .. attach_cmd) or "Detach this terminal"
+			local bg_detail = attach_cmd and T("Reattach with {cmd}", { cmd = attach_cmd }) or T("Detach this terminal")
 			local stop_desc = stop_detail(snap)
-			local stay_detail = "Return to this session"
+			local stay_detail = T("Return to this session")
 
 			local term_w = (ui.width and ui.width()) or 80
 			local inner_w = math.max(20, math.min(92, term_w - 8))
 			---@param cur_stop_desc string
 			---@return mare.SelectItem[]
 			local function build_items(cur_stop_desc)
+				local bg_label = T("Keep running in the background")
+				local stop_label = T("Stop and quit")
+				local stay_label = T("Stay")
 				return {
 					{
 						item_id = "background",
-						label = "Keep running in the background",
+						label = bg_label,
 						detail = bg_detail,
-						lines = item_lines("Keep running in the background", bg_detail, inner_w),
+						lines = item_lines(bg_label, bg_detail, inner_w),
 					},
 					{
 						item_id = "stop",
-						label = "Stop and quit",
+						label = stop_label,
 						detail = cur_stop_desc,
-						lines = item_lines("Stop and quit", cur_stop_desc, inner_w),
+						lines = item_lines(stop_label, cur_stop_desc, inner_w),
 					},
 					{
 						item_id = "stay",
-						label = "Stay",
+						label = stay_label,
 						detail = stay_detail,
-						lines = item_lines("Stay", stay_detail, inner_w),
+						lines = item_lines(stay_label, stay_detail, inner_w),
 					},
 				}
 			end
@@ -470,6 +474,7 @@ return {
 			end
 			local _unsub <close> = lib.guard(function()
 				opening_self = false
+				opening_title = nil
 				self_wait_id = nil
 				pre_existing_blocked = false
 				sel_handle = nil
@@ -478,9 +483,10 @@ return {
 				end
 			end)
 
+			opening_title = T("Work is still running")
 			opening_self = true
 			local ok, idx, second, _, _, item_id = pcall(ui.select, {
-				title = DIALOG_TITLE,
+				title = opening_title,
 				items = build_items(stop_desc),
 				selected = 1,
 				allow_search = false,
@@ -521,7 +527,7 @@ return {
 			if chosen == "background" then
 				local detached, derr = mare.ui.detach_terminal()
 				if not detached and ui and ui.notify then
-					pcall(ui.notify, "Could not detach: " .. tostring(derr), "warning")
+					pcall(ui.notify, T("Could not detach: {err}", { err = tostring(derr) }), "warning")
 				end
 			elseif chosen == "stop" then
 				stop_active_work()

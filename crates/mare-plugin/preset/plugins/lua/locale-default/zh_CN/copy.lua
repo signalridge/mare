@@ -1,7 +1,9 @@
 -- zh-CN: the text of the `copy` plugin. English source text = translation, one entry per line.
 return {
 	[" — use `Ctrl+W` in the /copy picker to write a file"] = " — 可在 /copy 选择器中按 `Ctrl+W` 写入文件",
+	["Always copy the full text."] = "始终复制完整文本。",
 	["Copied {target} ({size}) to the {how}"] = "已将{target}（{size}）复制到{how}",
+	["Copy the last response (/copy N: the Nth-last) — a code block or the whole Markdown"] = "复制上一次回复 (/copy N：倒数第 N 条) — 代码块或完整 Markdown",
 	["Copy which part?"] = "要复制哪部分？",
 	["Could not copy {target}: {err}{hint}"] = "无法复制{target}：{err}{hint}",
 	["Could not write {path}: {err}"] = "无法写入 {path}：{err}",
@@ -18,6 +20,7 @@ return {
 	["block {i} · {n} lines"] = "代码块 {i} · {n} 行",
 	["code"] = "代码",
 	["code block {n}"] = "代码块 {n}",
+	["copy the last response"] = "复制上一次回复",
 	["system clipboard"] = "系统剪贴板",
 	["text"] = "文本",
 	["the code block"] = "该代码块",

@@ -1,4 +1,5 @@
 -- Shared plugins recommendations and package operation runner.
+local T = mare.i18n.bind("plugins")
 local M = {}
 
 function M.show_log(title, r)
@@ -10,7 +11,7 @@ function M.show_log(title, r)
 		lines[#lines + 1] = ui.Line({ ui.Span(r.error):hl("MareError") })
 	end
 	if #lines == 0 then
-		lines[1] = ui.Line({ ui.Span("nothing to do"):hl("MareDim") })
+		lines[1] = ui.Line({ ui.Span(T("nothing to do")):hl("MareDim") })
 	end
 	mare.ui.overlay(title, ui.Lines(lines))
 end
@@ -19,22 +20,22 @@ end
 function M.detail(e)
 	local detail = e.description or ""
 	if #(e.required or {}) > 0 then
-		detail = detail .. " · installs " .. table.concat(e.required, ", ")
+		detail = detail .. T(" · installs {list}", { list = table.concat(e.required, ", ") })
 	end
 	if #(e.optional or {}) > 0 then
-		detail = detail .. " · optional " .. table.concat(e.optional, ", ")
+		detail = detail .. T(" · optional {list}", { list = table.concat(e.optional, ", ") })
 	end
 	if #(e.plugins or {}) > 0 then
-		detail = detail .. " · needs " .. table.concat(e.plugins, ", ")
+		detail = detail .. T(" · needs {list}", { list = table.concat(e.plugins, ", ") })
 	end
 	if #(e.needed_by or {}) > 0 then
-		detail = detail .. " · needed by " .. table.concat(e.needed_by, ", ")
+		detail = detail .. T(" · needed by {list}", { list = table.concat(e.needed_by, ", ") })
 	end
 	if #(e.conflicts or {}) > 0 then
-		detail = detail .. " · conflicts " .. table.concat(e.conflicts, ", ")
+		detail = detail .. T(" · conflicts {list}", { list = table.concat(e.conflicts, ", ") })
 	end
 	if e.source and e.source ~= mare.plugins.default_source then
-		detail = detail .. " · from " .. e.source
+		detail = detail .. T(" · from {source}", { source = e.source })
 	end
 	return detail
 end
@@ -53,19 +54,19 @@ function M.preview(e)
 			lines[#lines + 1] = ui.Line({ ui.Span(label .. ": "):hl("MareMuted"), ui.Span(value) })
 		end
 	end
-	add("Source", e.source)
-	add("Category", e.category)
-	add("Scope", e.scope)
-	add("Version", e.version)
-	add("Platforms", e.platforms)
+	add(T("Source"), e.source)
+	add(T("Category"), e.category)
+	add(T("Scope"), e.scope)
+	add(T("Version"), e.version)
+	add(T("Platforms"), e.platforms)
 	for _, kind in ipairs({ "tools", "commands", "hooks", "skills", "prompts", "themes", "services", "flags", "mcp" }) do
 		add(kind, (e.provides or {})[kind])
 	end
-	add("Required packages", e.required)
-	add("Optional packages", e.optional)
-	add("Plugins", e.plugins)
-	add("Needed by", e.needed_by)
-	add("Conflicts", e.conflicts)
+	add(T("Required packages"), e.required)
+	add(T("Optional packages"), e.optional)
+	add(T("Plugins"), e.plugins)
+	add(T("Needed by"), e.needed_by)
+	add(T("Conflicts"), e.conflicts)
 	return ui.Lines(lines)
 end
 
@@ -125,7 +126,7 @@ function M.runner(ctx)
 	---@param cancel_with? mare.Token
 	local function call(label, fn, cancel_with)
 		if running then
-			return { ok = false, log = {}, error = "Another plugin operation is already running" }
+			return { ok = false, log = {}, error = T("Another plugin operation is already running") }
 		end
 		-- the caller's token stops the operation too; an interrupt here stops only the operation
 		local token = cancel_with and cancel_with:child() or mare.task.token()
@@ -153,7 +154,7 @@ function M.runner(ctx)
 	---@param cancel_with? mare.Token cancelling it stops the operation
 	return function(action, name, quiet, cancel_with)
 		if action == "fetch_catalog" then
-			return call(name or "Fetching the plugins catalog", mare.plugins.fetch_catalog)
+			return call(name or T("Fetching the plugins catalog"), mare.plugins.fetch_catalog)
 		end
 		local what = action .. (name and (" " .. name) or "")
 		local r = call("plugins " .. what, function(opts)
@@ -172,10 +173,11 @@ function M.runner(ctx)
 		end, cancel_with)
 		ctx.bus:emit("plugins/completed", { action = action, name = name, status = r.ok and "completed" or "failed" })
 		if not quiet then
-			M.show_log(("plugins %s — %s"):format(what, r.ok and "done" or "failed"), r)
+			local status_label = r.ok and T("done") or T("failed")
+			M.show_log(T("plugins {what} — {status}", { what = what, status = status_label }), r)
 			if action == "sync" or action == "update" or action == "restore" or action == "clean" then
 				ui.notify(
-					"Package changes load on /reload (new packages are installed and loaded, removed ones unloaded)"
+					T("Package changes load on /reload (new packages are installed and loaded, removed ones unloaded)")
 				)
 			end
 		end

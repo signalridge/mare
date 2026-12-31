@@ -87,7 +87,7 @@ return function(ctx, args)
 			return ctx.kernel:reload_report(name)
 		end)
 		if ok then
-			local failure_lines, target_failed = reload_report.collect_failure_lines(res, name)
+			local failure_lines, target_failed = reload_report.collect_failure_lines(res, name, true)
 			local target_status = name and mare.plugins.status(name) or nil
 			if #failure_lines > 0 then
 				if name and not target_failed and target_status and target_status.active then
@@ -98,8 +98,8 @@ return function(ctx, args)
 				end
 			elseif name and target_status and not target_status.active then
 				local detail = (target_status.failure and target_status.failure.summary)
-					or "plugin is not active; see /plugins"
-				ui.notify(reload_report.format_plugin_failure(name, false, detail), "error")
+					or T("plugin is not active; see /plugins")
+				ui.notify(reload_report.format_plugin_failure(name, false, detail, true), "error")
 			else
 				ui.notify(T("Reloaded {n} plugin(s)", { n = #(res.applied or {}) }))
 			end

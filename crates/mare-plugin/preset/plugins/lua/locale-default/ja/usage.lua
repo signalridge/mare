@@ -12,6 +12,7 @@ return {
 	[" · resets in {m}m"] = " · {m} 分後にリセット",
 	[" · resets now"] = " · まもなくリセット",
 	["Quota"] = "クォータ",
+	["Token usage, cost and subscription quota for this session"] = "このセッションのトークン使用量、コスト、サブスクリプション枠",
 	["Usage"] = "使用量",
 	["Usage was not saved and will be lost"] = "使用量を保存できなかったため失われます",
 	["Usage was not saved and will be lost: {detail}"] = "使用量を保存できなかったため失われます: {detail}",

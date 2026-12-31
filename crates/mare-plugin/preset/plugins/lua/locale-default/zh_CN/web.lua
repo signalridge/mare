@@ -1,0 +1,21 @@
+-- zh-CN: the `web` plugin. English source text = translation, one entry per line.
+return {
+	["Approximate user location passed to the search backend (no built-in backend reads it)."] = "传递给搜索后端的大致用户位置（无内置后端读取）。",
+	["Characters kept of a result summary."] = "结果摘要保留的字符数。",
+	["Fetch provider name (overridden by MARE_WEB_FETCH_PROVIDER)."] = "网页抓取提供商名称（可被 MARE_WEB_FETCH_PROVIDER 覆盖）。",
+	["Fetch timeout."] = "网页抓取超时时间。",
+	["List or switch search and fetch backends (/web [mode|search|fetch <val>])"] = "列出或切换搜索与抓取后端 (/web [mode|search|fetch <val>])",
+	["Most characters one web_fetch call returns."] = "单次 web_fetch 调用返回的最大字符数。",
+	["Most native-search uses per request, passed to the search backend (no built-in backend reads it)."] = "每次请求允许的原生搜索最大次数，传递给搜索后端（无内置后端读取）。",
+	["Most queries in one search call."] = "单次搜索调用中的最大查询数。",
+	["Most results per query."] = "每次查询返回的最大结果数。",
+	["Native search tool version passed to the search backend (no built-in backend reads it)."] = "传递给搜索后端的原生搜索工具版本（无内置后端读取）。",
+	["Offer the web fetch tool."] = "提供网页抓取工具。",
+	["Offer the web search tool; it appears only when a search backend is registered."] = "提供网页搜索工具；仅在已注册搜索后端时显示。",
+	["Search backend: never these domains (exclusive with allowed_domains; no built-in backend reads it)."] = "搜索后端：绝不包含这些域名（与 allowed_domains 互斥；无内置后端读取）。",
+	["Search backend: only these domains (exclusive with blocked_domains; no built-in backend reads it)."] = "搜索后端：仅包含这些域名（与 blocked_domains 互斥；无内置后端读取）。",
+	["Search context size passed to the search backend (no built-in backend reads it)."] = "传递给搜索后端的搜索上下文大小（无内置后端读取）。",
+	["Search mode passed to the search backend (OpenAI hosted search is provider-openai web_search / web_search_config)."] = "传递给搜索后端的搜索模式（OpenAI 托管搜索见 provider-openai web_search / web_search_config）。",
+	["Search provider name (overridden by MARE_WEB_SEARCH_PROVIDER)."] = "搜索提供商名称（可被 MARE_WEB_SEARCH_PROVIDER 覆盖）。",
+	["Search timeout."] = "搜索超时时间。",
+}

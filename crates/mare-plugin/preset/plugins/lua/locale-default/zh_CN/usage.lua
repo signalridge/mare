@@ -12,6 +12,7 @@ return {
 	[" · resets in {m}m"] = " · {m} 分钟后重置",
 	[" · resets now"] = " · 即将重置",
 	["Quota"] = "配额",
+	["Token usage, cost and subscription quota for this session"] = "此会话的 Token 用量、费用与订阅配额",
 	["Usage"] = "用量",
 	["Usage was not saved and will be lost"] = "用量未能保存，将会丢失",
 	["Usage was not saved and will be lost: {detail}"] = "用量未能保存，将会丢失：{detail}",

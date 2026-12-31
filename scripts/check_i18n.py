@@ -35,6 +35,18 @@ LUA_CALL = re.compile(
 )
 RUST_CALL = re.compile(r"""\.trf?\(\s*"((?:[^"\\]|\\.)*)\"""", re.S)
 RUST_TESTS = re.compile(r"^#\[cfg\(test\)\]\s*\n(?:#\[.*\]\s*\n)*mod \w+ \{", re.M)
+RUST_CORE_ACTION = re.compile(
+    r"""(?:(?:declining_|essential_)?act\(\s*"[^"]+"\s*,\s*"((?:[^"\\]|\\.)*)"|\bdesc:\s*"((?:[^"\\]|\\.)*)")"""
+)
+LUA_DESC = re.compile(r"""\bdesc\s*=\s*(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)')""")
+LUA_CMD_DESC = re.compile(r"""\bdescription\s*=\s*(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)')""")
+LUA_CMD_DESC_ID = re.compile(r"""\bdescription\s*=\s*([A-Z_][A-Z0-9_]*)\b""")
+LUA_LOCAL_STR = re.compile(r"""\blocal\s+([A-Z_][A-Z0-9_]*)\s*=\s*(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)')""")
+LUA_PLUGIN_NAME = re.compile(r"""^\s*name\s*=\s*["']([\w-]+)["']""", re.M)
+LUA_CONFIG_SCHEMA = re.compile(r"""\bconfig_schema\s*=\s*\{""")
+LUA_CMD_REG = re.compile(r"""(?:commands:register|\breg)\(\s*(?:"[^"]+"|\w+)\s*,\s*\{""")
+LUA_KEYMAP_ACT = re.compile(r"""(?:keymap\.action|ui:action)\s*\(""")
+LUA_REG_ED_ACT = re.compile(r"""(?<!function\s)register_editor_action\s*\(""")
 ENTRY = re.compile(
     r"""^\t\[(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')\] = (?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'),$"""
 )
@@ -49,6 +61,42 @@ def unescape(text: str) -> str:
     return re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m[1], m[1]), text)
 
 
+def _balanced_slice(text: str, open_end: int, opener: str = "{", closer: str = "}") -> str:
+    """Return text inside a balanced delimiter starting right after the opening delimiter."""
+    i, depth = open_end, 1
+    in_str = None
+    while i < len(text) and depth > 0:
+        ch = text[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+        else:
+            if ch in ('"', "'"):
+                in_str = ch
+            elif ch == opener:
+                depth += 1
+            elif ch == closer:
+                depth -= 1
+        i += 1
+    return text[open_end : i - 1]
+
+
+def _plugin_ns(root: Path, path: Path, text: str) -> str | None:
+    rel = path.relative_to(root / PLUGINS)
+    parts = rel.parts
+    if len(parts) == 1:
+        m = LUA_PLUGIN_NAME.search(text)
+        return m[1] if m else path.stem
+    if parts[0] == "lua" and len(parts) >= 2:
+        if parts[1] in ("locale-default", "mare_lib"):
+            return None
+        return parts[1]
+    return None
+
+
 def source_keys(root: Path) -> dict[tuple[str, str], str]:
     """(namespace, English text) -> the first file that uses it."""
     keys: dict[tuple[str, str], str] = {}
@@ -57,11 +105,78 @@ def source_keys(root: Path) -> dict[tuple[str, str], str]:
     )
     for path in lua_files:
         text = path.read_text(encoding="utf-8")
+        rel = str(path.relative_to(root))
         bind = LUA_BIND.search(text)
         if bind:
             for m in LUA_CALL.finditer(text):
                 key = m[3] if m[3] is not None else unescape(m[1] if m[1] is not None else m[2])
-                keys.setdefault((bind[1], key), str(path.relative_to(root)))
+                keys.setdefault((bind[1], key), rel)
+        if not path.is_relative_to(root / PLUGINS):
+            continue
+        ns = _plugin_ns(root, path, text)
+        if not ns:
+            continue
+        # Command descriptions (translated on read by commands/registry.lua).
+        const_strs = {
+            cm[1]: unescape(cm[2] if cm[2] is not None else cm[3]) for cm in LUA_LOCAL_STR.finditer(text)
+        }
+        for m in LUA_CMD_REG.finditer(text):
+            body = _balanced_slice(text, m.end(), "{", "}")
+            for dm in LUA_CMD_DESC.finditer(body):
+                raw = dm[1] if dm[1] is not None else dm[2]
+                # Skip concatenated prefixes (e.g. `description = "foo " .. x`).
+                after = body[dm.end() :].lstrip()
+                if after.startswith(".."):
+                    continue
+                keys.setdefault((ns, unescape(raw)), rel)
+            for im in LUA_CMD_DESC_ID.finditer(body):
+                val = const_strs.get(im[1])
+                if val is not None:
+                    keys.setdefault((ns, val), rel)
+        # Plugin option descriptions in config_schema (translated on read in /config).
+        for m in LUA_CONFIG_SCHEMA.finditer(text):
+            body = _balanced_slice(text, m.end(), "{", "}")
+            for dm in LUA_DESC.finditer(body):
+                raw = dm[1] if dm[1] is not None else dm[2]
+                keys.setdefault((ns, unescape(raw)), rel)
+        # Lua keymap action descriptions (translated on read in key help / /hotkeys).
+        for m in LUA_KEYMAP_ACT.finditer(text):
+            body = _balanced_slice(text, m.end(), "(", ")")
+            for dm in LUA_DESC.finditer(body):
+                raw = dm[1] if dm[1] is not None else dm[2]
+                keys.setdefault((ns, unescape(raw)), rel)
+        for m in LUA_REG_ED_ACT.finditer(text):
+            body = _balanced_slice(text, m.end(), "(", ")")
+            lm = re.search(r""",\s*(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)')\s*$""", body.rstrip())
+            if lm:
+                raw = lm[1] if lm[1] is not None else lm[2]
+                keys.setdefault((ns, unescape(raw)), rel)
+        for m in re.finditer(r"""(?<!function\s)\breg_side\(\s*"[^"]+"\s*,\s*"((?:[^"\\\n]|\\.)*)"\s*\)""", text):
+            keys.setdefault((ns, unescape(m[1])), rel)
+    # Core option descriptions (translated on read in /config).
+    config_preset = root / "crates/mare-config/preset"
+    if config_preset.is_dir():
+        for path in sorted(config_preset.glob("config_api*.lua")):
+            text = path.read_text(encoding="utf-8")
+            rel = str(path.relative_to(root))
+            for m in LUA_DESC.finditer(text):
+                raw = m[1] if m[1] is not None else m[2]
+                keys.setdefault(("core", unescape(raw)), rel)
+        introspect = config_preset / "config_introspect.lua"
+        if introspect.is_file():
+            rel = str(introspect.relative_to(root))
+            text = introspect.read_text(encoding="utf-8")
+            if "Whether this plugin slot is active." in text:
+                keys.setdefault(("core", "Whether this plugin slot is active."), rel)
+    # Core keymap action descriptions (translated on read in key help / /hotkeys).
+    keymap_rs = root / "crates/mare-shared/src/keymap_contexts.rs"
+    if keymap_rs.is_file():
+        rel = str(keymap_rs.relative_to(root))
+        text = keymap_rs.read_text(encoding="utf-8")
+        tests = RUST_TESTS.search(text)
+        for m in RUST_CORE_ACTION.finditer(text[: tests.start()] if tests else text):
+            raw = m[1] if m[1] is not None else m[2]
+            keys.setdefault(("core", unescape(raw)), rel)
     for path in sorted((root / "crates").glob("*/src/**/*.rs")):
         if path.stem.endswith("tests"):
             continue
@@ -148,6 +263,46 @@ class SelfTest(unittest.TestCase):
 
     def test_unreadable_entry(self) -> None:
         self.assert_reports(self.errors('\t["a"] = "x",\n\tb = "y",\n', lua='T"a"'), *["one `"] * 2)
+
+    def test_registry_keys_are_checked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                PLUGINS / "demo.lua": (
+                    'return {\n'
+                    '\tname = "demo",\n'
+                    '\tconfig_schema = {\n'
+                    '\t\tfoo = { type = "boolean", desc = "Opt desc" },\n'
+                    '\t},\n'
+                    '\tapply = function(ctx)\n'
+                    '\t\tctx.commands:register("d", { description = "Cmd desc", run = function() end })\n'
+                    '\t\tctx.ui:action("demo.act", function() end, { desc = "Act desc" })\n'
+                    '\tend,\n'
+                    '}\n'
+                ),
+                Path("crates/mare-config/preset/config_api.lua"): 'return { x = { desc = "Core opt" } }\n',
+                Path("crates/mare-shared/src/keymap_contexts.rs"): 'act("a", "Core act", &["editor"]),\n',
+                CATALOGS / "zh_CN/demo.lua": (
+                    'return {\n'
+                    '\t["Act desc"] = "a",\n'
+                    '\t["Cmd desc"] = "c",\n'
+                    '\t["Opt desc"] = "o",\n'
+                    '}\n'
+                ),
+                CATALOGS / "ja/demo.lua": (
+                    'return {\n'
+                    '\t["Act desc"] = "a",\n'
+                    '\t["Cmd desc"] = "c",\n'
+                    '\t["Opt desc"] = "o",\n'
+                    '}\n'
+                ),
+                CATALOGS / "zh_CN/core.lua": 'return {\n\t["Core act"] = "ca",\n\t["Core opt"] = "co",\n}\n',
+                CATALOGS / "ja/core.lua": 'return {\n\t["Core act"] = "ca",\n}\n',
+            }
+            for path, text in files.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text, encoding="utf-8")
+            self.assert_reports(check(root), "no ja translation of 'Core opt'")
 
 
 if __name__ == "__main__":
