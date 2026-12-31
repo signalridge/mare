@@ -50,14 +50,23 @@ return function(D)
 		if rule.scope then
 			text = text .. " · scope " .. rule.scope
 		end
+		if rule.env then
+			text = text .. " · env " .. rule.env
+		end
 		if rule.cwd then
-			text = text .. " · cwd " .. mare.ui.display_path(rule.cwd)
+			text = text
+				.. " · cwd "
+				.. (rule.env and rule.env ~= "local" and rule.cwd or mare.ui.display_path(rule.cwd))
 		end
 		return line(text)
 	end
 
 	--- how long and where a remembered rule applies
 	function M.rule_lifetime(rule)
+		if type(rule) == "table" and rule.env then
+			return rule.cwd and ("every session on " .. rule.env .. ", this cwd only")
+				or ("every session on " .. rule.env)
+		end
 		return type(rule) == "table" and rule.cwd and "every session, this cwd only" or "every session, every project"
 	end
 
@@ -66,7 +75,9 @@ return function(D)
 		if approval.scope then
 			text = text .. " · scope " .. approval.scope
 		end
-		return text .. " · cwd " .. line(mare.ui.display_path(approval.cwd))
+		local where = approval.env and (approval.env .. ":" .. tostring(approval.cwd))
+			or mare.ui.display_path(approval.cwd)
+		return text .. " · cwd " .. line(where)
 	end
 
 	--- the rights an approved store holds, one per read path, write path and network value

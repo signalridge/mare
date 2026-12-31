@@ -59,7 +59,7 @@ return function(D, projection)
 	end
 
 	local function call_cwd(d, arguments)
-		return target_mod.call_cwd(d, arguments, tools, D.svc.environments)
+		return target_mod.call_cwd(d, arguments, tools, D.svc.environments, D.svc.session)
 	end
 
 	local function definition_current(def)
@@ -133,7 +133,7 @@ return function(D, projection)
 			end
 		end
 		local env_refusal, remote_target, target_pin =
-			target_mod.prepare_guard(D.svc.environments, def, call.name, info, run_cancel)
+			target_mod.prepare_guard(D.svc.environments, def, call, info, run_cancel, session.session_id)
 		if env_refusal then
 			return env_refusal
 		end
@@ -204,6 +204,10 @@ return function(D, projection)
 					error({ [PROPAGATE] = true, err = rw_args }, 0)
 				end
 				local rewritten = mare.projection.project(rw_args)
+				local rw_block = target_mod.check_rewrite_target(rewritten, info, session.session_id)
+				if rw_block then
+					return rw_block
+				end
 				local protected = mare.projection.contains(rewritten)
 				local permitted, reason = projection.check(rewritten, def.sensitive_inputs)
 				if not permitted then
@@ -389,7 +393,7 @@ return function(D, projection)
 						schema = schema_fingerprint,
 						access = access.evaluate(def, frozen.arguments, call_cwd(def, frozen.arguments), remote_target),
 						command = current_command,
-						target = target_pin and target_mod.pin(target_mod.active_binding(D.svc.environments)) or nil,
+						target = target_pin and target_mod.active_pin(D.svc.environments) or nil,
 					}
 					return snapshot_hash(cur) == snap.hash
 						and registry[call.name] == def
@@ -789,22 +793,17 @@ return function(D, projection)
 						then
 							a.decision, a.amendment = "allow", nil
 						end
-						-- No reusable approval or persistent rule is recorded for a snapshot whose
-						-- path identity, declaration or policy changed during the answer.
 						if
 							granted(a.decision)
 							and not snapshot_current(a.decision == "allow_amend" and a.amendment or nil)
 						then
 							req_opts.resolved = true
-							emit_approval_resolved(
-								approval_id,
-								frozen,
-								{ call = frozen, decision = "deny", source = "policy" }
-							)
-							ctx.bus:emit("tool/snapshot-void", {
-								call = { id = frozen.id, name = frozen.name },
-								reason = "the call changed before it ran",
-							})
+							local ev = { call = frozen, decision = "deny", source = "policy" }
+							emit_approval_resolved(approval_id, frozen, ev)
+							local ref = target_mod.env_changed_or_void(ctx, frozen, target_pin, D.svc.environments)
+							if ref then
+								return "return", ref, frozen
+							end
 							return "retry"
 						end
 						local approval_event = {
@@ -980,11 +979,10 @@ return function(D, projection)
 					},
 						frozen
 				end
-				-- something changed while voting / waiting for approval: start over from the rewrite
-				ctx.bus:emit(
-					"tool/snapshot-void",
-					{ call = { id = frozen.id, name = frozen.name }, reason = "the call changed before it ran" }
-				)
+				local ref = target_mod.env_changed_or_void(ctx, frozen, target_pin, D.svc.environments)
+				if ref then
+					return ref, frozen
+				end
 			end
 			::retry::
 		end

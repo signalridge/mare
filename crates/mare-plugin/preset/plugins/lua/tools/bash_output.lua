@@ -176,11 +176,32 @@ return function(D)
 				)
 			else
 				spill = persist_bash_spill(spill)
-				trailer[#trailer + 1] = ("[full output (%d lines in memory%s): %s]"):format(
-					line_count,
-					(r.dropped or 0) > 0 and (", first %d bytes only in the file"):format(r.dropped) or "",
-					spill
-				)
+				local envs = D.svc and D.svc.environments
+				local is_remote = envs and envs.child_binding and envs:child_binding() ~= nil
+				local extra = (r.dropped or 0) > 0 and (", first %d bytes only in the file"):format(r.dropped) or ""
+				if is_remote then
+					local sess = D.svc and D.svc.session
+					local sid = sess and sess.info and sess:info().session_id or nil
+					if require("mare_lib.local_spill").is_local_spill_path(spill, sid) then
+						trailer[#trailer + 1] = ("[full output (%d lines in memory, saved locally — readable with read%s): %s]"):format(
+							line_count,
+							extra,
+							spill
+						)
+					else
+						trailer[#trailer + 1] = ("[full output (%d lines in memory, saved locally outside the session spill store; not readable in this remote session%s): %s]"):format(
+							line_count,
+							extra,
+							spill
+						)
+					end
+				else
+					trailer[#trailer + 1] = ("[full output (%d lines in memory%s): %s]"):format(
+						line_count,
+						extra,
+						spill
+					)
+				end
 			end
 		elseif not r.keep_spill then
 			-- mare's own file: never removed as a (sandbox-checked) tool write that would

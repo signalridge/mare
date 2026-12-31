@@ -193,11 +193,14 @@ return function(D)
 							is_error = true,
 						}
 					end
+					local envs = ctx and ctx.get and ctx:get("environments") or nil
+					local is_remote = envs and envs.child_binding and envs:child_binding() ~= nil
 					parts[#parts + 1] = {
 						type = "text",
-						text = ("[binary resource %s (%s) saved to %s]"):format(
+						text = ("[binary resource %s (%s) saved%s to %s]"):format(
 							tostring(c.uri),
 							tostring(c.mimeType or "?"),
+							is_remote and " locally" or "",
 							path
 						),
 					}

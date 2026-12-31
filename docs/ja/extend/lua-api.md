@@ -994,6 +994,7 @@
 |---|---|
 | `mare.env.get(name)` |  |
 | `mare.env.hostname()` |  |
+| `mare.env.languages()` | The user's preferred UI languages from the OS, most preferred first, as BCP 47 tags (e.g. { "ja-JP", "en-US" }). Windows: the user's preferred UI languages; macOS: the preferred-languages list. Empty elsewhere, where LC_ALL / LC_MESSAGES / LANG are the source. Queried at most once per process; a failing OS call returns an empty table. |
 
 ## mare.exec
 

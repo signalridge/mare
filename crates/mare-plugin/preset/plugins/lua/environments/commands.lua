@@ -73,7 +73,7 @@ local function format_table(rows, current_id, max_width)
 	end
 	if current_id then
 		lines[#lines + 1] = ""
-		lines[#lines + 1] = ("Bound to %s. Still local today: web, MCP, @path, /add-dir, instructions, skills. !cmd is disabled."):format(
+		lines[#lines + 1] = ("Bound to %s. Still local today: web, MCP, @path, /add-dir, instructions, skills. Remote bash and !cmd run without a sandbox (foreground only)."):format(
 			current_id
 		)
 	end

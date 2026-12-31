@@ -4,6 +4,7 @@ return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local copy, all_rules = D.copy, D.all_rules
 	local norm_argv, argv_match, exe_key, cwd_ok = D.argv.norm_argv, D.argv.argv_match, D.argv.exe_key, D.argv.cwd_ok
+	local rule_env = require("permissions.rule_env")
 	local function bin_name(tok)
 		if type(tok) ~= "string" then
 			return nil
@@ -64,6 +65,7 @@ return function(D)
 		expires = true,
 		path = true,
 		op = true,
+		env = true,
 	}
 	local SEVERITY = { forbidden = 3, prompt = 2, allow = 1 }
 	local OP = { read = true, write = true, create = true, delete = true }
@@ -220,6 +222,10 @@ return function(D)
 		if r.expires and r.expires ~= "session" and r.expires ~= "never" then
 			return "invalid rule expiry"
 		end
+		local env_err = rule_env.validate_env(r.env)
+		if env_err then
+			return env_err
+		end
 		if r.cwd then
 			local globs, err = path_globs(r.cwd)
 			if not globs then
@@ -287,41 +293,19 @@ return function(D)
 		end
 	end
 
-	--- the first argv rule matching one segment's argv
-	-- several rules can match one command: the strictest wins, whatever their order or
-	-- specificity — forbidden > prompt > allow
-	local function strictest(pred)
-		local best
-		for _, r in ipairs(all_rules()) do
-			local err, ignored = validate_rule(r)
-			if not err and not ignored and pred(r) and (not best or SEVERITY[r.decision] > SEVERITY[best.decision]) then
-				best = r
-			end
-		end
-		return best
-	end
+	local rule_env_deps = {
+		all_rules = all_rules,
+		validate_rule = validate_rule,
+		severity = SEVERITY,
+		argv_match = argv_match,
+		cwd_ok = cwd_ok,
+	}
 	local tighten_parse
-	local function rule_for(seg, nested_shell, cwd, shell)
-		return strictest(function(r)
-			if not r.argv or r.path or r.op or (nested_shell and r.decision == "allow") then
-				return false
-			end
-			if r.decision == "allow" then
-				return argv_match(r, seg.argv, seg.argv, cwd, shell)
-			end
-			return argv_match(r, seg.argv, seg.argv, cwd, shell)
-				or argv_match(r, seg.argv, seg.unwrapped or seg.argv, cwd, shell)
-		end)
+	local function rule_for(seg, nested_shell, cwd, shell, env)
+		return rule_env.rule_for(rule_env_deps, seg, nested_shell, cwd, shell, env)
 	end
-	--- tool-level rule (unconfined tools allow-listed by name)
-	local function tool_rule(call)
-		return strictest(function(r)
-			return r.tool
-				and not r.path
-				and not r.op
-				and r.tool == call.name
-				and cwd_ok(r.cwd, call.cwd, r.decision ~= "allow")
-		end)
+	local function tool_rule(call, env)
+		return rule_env.tool_rule(rule_env_deps, call, env)
 	end
 	local function operation_matches(rule, op)
 		return rule.op == nil or rule.op == op or (rule.op == "write" and (op == "create" or op == "delete"))
@@ -347,6 +331,7 @@ return function(D)
 				and r.tool == call.name
 				and r.path
 				and not r.argv
+				and rule_env.env_matches(r, nil)
 				and operation_matches(r, item.op)
 				and scope_covers(r, item)
 				and cwd_ok(r.cwd, call.cwd, false)
@@ -378,6 +363,7 @@ return function(D)
 				and (r.path or r.op)
 				and not r.argv
 				and (not r.tool or r.tool == call.name)
+				and rule_env.env_matches(r, info.environment)
 				and cwd_ok(r.cwd, call.cwd, r.decision ~= "allow")
 			then
 				candidates[#candidates + 1] = r
@@ -581,7 +567,7 @@ return function(D)
 	--- Evaluate shell rules on the parsed command. Returns
 	--- { parsed, segs = {{argv, op, rule}}, decision = "forbidden"|"prompt"|"allow"|nil,
 	---   rule = the deciding rule, unmatched = n }
-	local function shell_verdict(call, repr)
+	local function shell_verdict(call, repr, env)
 		local shell = repr.shell or (mare.os == "windows" and "powershell" or "bash")
 		local command = repr.text
 		local parse_cwd = call.cwd or mare.cwd
@@ -615,7 +601,7 @@ return function(D)
 			-- `forbidden` rule as `deny` instead of downgrading it to a word-scan `ask`
 			local seg_prompt
 			for _, seg in ipairs(parsed.segments or {}) do
-				local r = rule_for(seg, parsed.script ~= nil, call.cwd, shell)
+				local r = rule_for(seg, parsed.script ~= nil, call.cwd, shell, env)
 				if r and r.decision == "forbidden" then
 					v.decision, v.rule = "forbidden", r
 					return v
@@ -669,6 +655,7 @@ return function(D)
 					and r.argv
 					and r.argv[1]
 					and r.decision ~= "allow"
+					and rule_env.env_matches(r, env)
 					and cwd_ok(r.cwd, call.cwd, true)
 				then
 					local decision = (r.decision == "forbidden" and seen[exe_key(r.argv[1], shell)]) and "forbidden"
@@ -697,7 +684,7 @@ return function(D)
 		local all_allow, scope_ok, scope = true, true, nil
 		for i, seg in ipairs(parsed.segments) do
 			-- a segment a plugin marked not analyzable never matches an allow rule
-			local r = rule_for(seg, parsed.script ~= nil, call.cwd, shell)
+			local r = rule_for(seg, parsed.script ~= nil, call.cwd, shell, env)
 			if seg.unanalyzable and r and r.decision == "allow" then
 				r = nil
 			end

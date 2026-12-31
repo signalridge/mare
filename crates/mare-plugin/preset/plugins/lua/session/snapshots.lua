@@ -50,7 +50,14 @@ return function(D)
 		return out
 	end
 	local function on_tool_before(call)
-		if not S.turn_id or not call or call.name == "read" or call.name == "grep" or call.name == "ls" then
+		if
+			not S.turn_id
+			or not call
+			or call.target ~= nil
+			or call.name == "read"
+			or call.name == "grep"
+			or call.name == "ls"
+		then
 			return nil
 		end
 		for _, p in ipairs(touched_paths(call)) do
