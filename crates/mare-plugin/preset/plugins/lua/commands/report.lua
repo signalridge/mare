@@ -83,7 +83,18 @@ local function clean_err(err)
 	return msg ~= "" and msg or tostring(err)
 end
 
-local function format_option_value(v)
+local REDACTED_OPTION_KEYS = {
+	["webserver.token"] = true,
+	["webserver.host"] = true,
+	["webserver.port"] = true,
+	["webserver.trusted_hosts"] = true,
+	["webserver.allowed_origins"] = true,
+}
+
+local function format_option_value(v, key)
+	if key and REDACTED_OPTION_KEYS[key] then
+		return "[REDACTED]"
+	end
 	if v == nil then
 		return "nil"
 	end
@@ -231,7 +242,7 @@ local function collect_report(ctx, include_session)
 			local d = described[k]
 			local s = sources[k]
 			local where = s and s.where and (s.layer .. " " .. s.where) or (s and s.layer or "unknown")
-			out[#out + 1] = ("- %s = %s (%s)"):format(k, format_option_value(d and d.effective), where)
+			out[#out + 1] = ("- %s = %s (%s)"):format(k, format_option_value(d and d.effective, k), where)
 		end
 	end
 

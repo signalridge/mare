@@ -403,7 +403,8 @@ impl<W: Write> Plain<'_, W> {
             | UiCmd::ExitGuard { .. }
             | UiCmd::DetachTerminal
             | UiCmd::Layout(_)
-            | UiCmd::ColorMode(_) => {}
+            | UiCmd::ColorMode(_)
+            | UiCmd::WebControl { .. } => {}
         }
     }
 

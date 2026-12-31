@@ -71,6 +71,8 @@ mare bg stop <TARGET>   # 通过套接字请求会话优雅退出
 
 从输入框启动的 `$EDITOR` 也会继续运行，重新接入后终端仍归它使用。
 
+通过 `--web`、`webserver.enabled = true` 或 `/web on` 启动的只读 [Web 监听](web.md)运行在会话进程内，终端分离期间会继续保持运行。
+
 ## 要求与限制
 
 - 能连接这个套接字，就能向会话输入内容。该目录只有你的用户可以访问，mare 也会对沙箱中的命令隐藏它（`fs_host_protect`），与 [Web 监听](web.md)的令牌相同。如果沙箱后端做不到，例如 Linux 上没有 `bubblewrap`，会话会作为普通会话启动并给出提示。

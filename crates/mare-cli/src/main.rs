@@ -219,7 +219,7 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
     if cli.fork_session && !cli.continue_ && cli.resume.is_none() {
         return Ok(report_usage_for_mode("--fork-session goes with -c or --resume"));
     }
-    if (cli.web || cli.web_listen.is_some()) && mode != Mode::Rpc {
+    if (cli.web || cli.web_listen.is_some()) && !matches!(mode, Mode::Rpc | Mode::Tui) {
         return Ok(crate::headless::usage_error(
             mode == Mode::Json,
             "--web / --web-listen cannot be used with --mode text or --mode json",
@@ -304,8 +304,9 @@ fn resolve_mode(cli: &Cli) -> Mode {
         _ if cli.rpc => Mode::Rpc,
         (Some("json"), _, _) | (_, true, _) => Mode::Json,
         (Some("text"), _, _) | (_, _, true) => Mode::Print,
-        _ if cli.web || cli.web_listen.is_some() => Mode::Rpc,
-        _ if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() => Mode::Print,
+        _ if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() => {
+            if cli.web || cli.web_listen.is_some() { Mode::Rpc } else { Mode::Print }
+        }
         _ => Mode::Tui,
     }
 }
@@ -503,6 +504,12 @@ pub(crate) fn build_host_options(
     if cli.no_alt_screen {
         cli_flag_paths.push("terminal.alternate_screen");
     }
+    if cli.web {
+        args["web"] = serde_json::Value::Bool(true);
+    }
+    if let Some(listen) = &cli.web_listen {
+        args["web_listen"] = serde_json::Value::String(listen.clone());
+    }
     if !cli_flag_paths.is_empty() {
         args["cli_flag_paths"] = serde_json::json!(cli_flag_paths);
     }
@@ -656,7 +663,7 @@ async fn run_mode(
             let mut web_server = if crate::web::should_start_webserver(&cfg, cli.web, cli.web_listen.as_deref()) {
                 match crate::web::start_host_webserver(&rpc, &cfg, cli.web_listen.as_deref()).await {
                     Ok(srv) => {
-                        tracing::info!(addr = %srv.addr, tls = srv.tls, "host webserver started");
+                        tracing::info!(tls = srv.tls, "host webserver started");
                         Some(srv)
                     }
                     Err(msg) => {
@@ -940,31 +947,7 @@ pub(crate) fn report_plugin_warnings(host: &Host) {
     }
 }
 
-/// Serve the peer socket and register; a failure doesn't stop the session, but is
-/// never silent — other sessions can't reach this one (on Windows, e.g., when another local user
-/// holds its pipe's name): a notice in the TUI, stderr otherwise (stdout carries the protocol).
-pub(crate) fn start_peer(host: &std::sync::Arc<Host>) {
-    report_peer_start(host, crate::peer::start(host));
-}
-
-pub(crate) fn start_peer_manager(rpc: &std::rc::Rc<crate::rpc::RpcRuntime>, host: &std::sync::Arc<Host>) {
-    report_peer_start(host, crate::peer::start_manager(rpc.clone(), host));
-}
-
-fn report_peer_start(host: &std::sync::Arc<Host>, result: Result<bool>) {
-    let Err(e) = result else { return };
-    let msg = format!("peer socket unavailable, other sessions can't reach this one: {e:#}");
-    tracing::warn!("{msg}");
-    let notify = || -> mlua::Result<()> {
-        let ui = host.lua().globals().get::<mlua::Table>("mare")?.get::<mlua::Table>("ui")?;
-        ui.get::<mlua::Function>("notify")?.call::<()>((msg.as_str(), "warning"))
-    };
-    if host.mode != Mode::Tui {
-        eprintln!("mare: warning: {msg}");
-    } else if let Err(e) = notify() {
-        tracing::warn!("peer socket notice: {e}");
-    }
-}
+pub(crate) use peer::{start_peer, start_peer_manager};
 
 #[cfg(test)]
 mod tests {

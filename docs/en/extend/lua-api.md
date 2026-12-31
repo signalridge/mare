@@ -801,6 +801,7 @@ Defined in `types/mare/services/ui.gen.lua`.
 | `ctx.ui:transcript_title()` | Return the title of the currently open transcript view, or nil. |
 | `ctx.ui:transform_markdown(text, opts)` | Run registered Markdown transformers for a message surface. |
 | `ctx.ui:update_editor(text, opts)` | Synchronize the external editor draft state and broadcast updated state to attached frontends. |
+| `ctx.ui:web(action)` | Start, stop, or inspect the TUI's view-only browser listener (`/web`). |
 | `ctx.ui:widget(widget_id, def)` | Register a named widget rendered above or below the editor; withdrawn when the caller is disposed. |
 | `ctx.ui:width()` | Return the current frontend viewport width in columns. |
 | `ctx.ui:working(label, detail, opts)` | Set or clear the active working indicator (`label = nil` clears it). |
@@ -1739,6 +1740,7 @@ Defined in `types/mare/ui.lua`. Also reachable as `mare.ui.*` (`mare.ui = ui`).
 | `ui.detachable()` | The name `mare bg attach` uses for this session in a detachable worker, or nil otherwise. |
 | `ui.attach_command()` | The exact shell-quoted `mare bg attach` command for this session in a detachable worker, or nil otherwise. |
 | `ui.detach_terminal()` | Release the terminal of a detachable session; the session keeps running. Returns `true`, or `false` and `"not detachable"` / `"not attached"`. |
+| `ui.web(action)` | Start, stop, or inspect the TUI's view-only browser listener (`/web`). |
 | `ui.render_text(node, width)` |  |
 | `ui.style(name, spec)` | Set (or with one argument, read) a named style. |
 | `ui.styles()` |  |

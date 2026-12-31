@@ -71,6 +71,8 @@ Everything the process does: the current turn, tool commands, background jobs an
 
 `$EDITOR` started from the input box keeps running too, and has the terminal again after an attach.
 
+A view-only [web listener](web.md) started with `--web`, `webserver.enabled = true`, or `/web on` runs inside the session process and stays up while the terminal is detached.
+
 ## Requirements and limits
 
 - Whoever can connect to the socket can type into the session. The directory is only accessible to your user, and mare hides it from sandboxed commands (`fs_host_protect`), as it does the [web listener's](web.md) token. When the sandbox backend cannot do that, for example on Linux without `bubblewrap`, the session starts as an ordinary one and says so.

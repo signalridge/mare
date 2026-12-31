@@ -5,14 +5,22 @@
 //! `mare_binding::blocking::spawn`, and `rpc::serve::serve_with_io`) are dispatched via bounded
 //! channels onto the `HostManager` / `RpcRuntime` `LocalSet`.
 
+mod registry;
 mod tls;
 mod ws_rpc;
+#[cfg(test)]
+use registry::parse_listener_url;
+pub(crate) use registry::web_url_cli;
+use registry::{
+    WebListenerRecord, WebTokenKind, display_addr, remove_listener_record, web_listener_record_path,
+    write_listener_record,
+};
 #[cfg(test)]
 pub(crate) use ws_rpc::{OVERLOAD_CLOSE_TIMEOUT, WS_SEND_TIMEOUT, WS_SHUTDOWN_TIMEOUT};
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -31,7 +39,6 @@ use mare_binding::http_serve::host_transport::{
     validate_request_origin,
 };
 use mare_host::{AssetResolve, WebListenerInfo, WebRouteRequest};
-use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
@@ -50,144 +57,12 @@ const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 static NEXT_LISTENER_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum WebTokenKind {
-    RuntimeFile,
-    Static,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct WebListenerRecord {
-    pid: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    start_time: Option<u64>,
-    instance_id: u64,
-    url: String,
-    ws_url: String,
-    tls: bool,
-    token_source: WebTokenKind,
-}
-
-fn display_ip(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V4(v4) if v4.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-        IpAddr::V6(v6) if v6.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
-        IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some_and(|v4| v4.is_unspecified()) => IpAddr::V4(Ipv4Addr::LOCALHOST),
-        other => other,
-    }
-}
-
-fn display_addr(addr: SocketAddr) -> SocketAddr {
-    SocketAddr::new(display_ip(addr.ip()), addr.port())
-}
-
-fn parse_listener_url(raw: &str) -> Option<String> {
-    let parsed = url::Url::parse(raw.trim()).ok()?;
-    let scheme = parsed.scheme();
-    if !matches!(scheme, "http" | "https") {
-        return None;
-    }
-    if !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-        || (parsed.path() != "/" && !parsed.path().is_empty())
-    {
-        return None;
-    }
-    let port = parsed.port_or_known_default().filter(|p| *p != 0)?;
-    match parsed.host()? {
-        url::Host::Ipv4(v4) => Some(format!("{scheme}://{}", SocketAddr::new(display_ip(IpAddr::V4(v4)), port))),
-        url::Host::Ipv6(v6) => Some(format!("{scheme}://{}", SocketAddr::new(display_ip(IpAddr::V6(v6)), port))),
-        url::Host::Domain(host) => Some(format!("{scheme}://{host}:{port}")),
-    }
-}
-
-fn ensure_private_web_dir(dir: &Path) -> std::io::Result<()> {
-    match std::fs::symlink_metadata(dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => mare_shared::private::create_dir_all(dir)?,
-        Ok(_) => {}
-        Err(e) => return Err(e),
-    }
-    let meta = std::fs::symlink_metadata(dir)?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("{} is not a real directory", dir.display()),
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    #[cfg(windows)]
-    if mare_shared::private::check(dir).is_err() {
-        mare_shared::private::restrict(dir)?;
-    }
-    Ok(())
-}
-
-fn web_listener_record_path(pid: u32, instance_id: u64) -> PathBuf {
-    mare_shared::paths::web_listeners_dir().join(format!("{pid}-{instance_id}.json"))
-}
-
-fn write_listener_record(path: &Path, record: &WebListenerRecord) -> std::io::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        ensure_private_web_dir(parent)?;
-    }
-    let bytes = serde_json::to_vec(record).map_err(std::io::Error::other)?;
-    mare_shared::paths::write_atomic(path, &bytes, mare_shared::paths::WriteMode::Private)
-}
-
-fn remove_listener_record(path: &Path, expected_instance_id: u64) {
-    let Ok(raw) = std::fs::read_to_string(path) else { return };
-    let Ok(rec) = serde_json::from_str::<WebListenerRecord>(&raw) else { return };
-    if rec.pid == std::process::id() && rec.instance_id == expected_instance_id {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
-fn scan_live_listener_records() -> Result<Vec<(PathBuf, WebListenerRecord)>, String> {
-    let dir = mare_shared::paths::web_listeners_dir();
-    match std::fs::symlink_metadata(&dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err(format!("listener directory {} is not a real directory", dir.display()));
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("cannot stat listener directory {}: {e}", dir.display())),
-    }
-    let rd = std::fs::read_dir(&dir).map_err(|e| format!("cannot read listener directory {}: {e}", dir.display()))?;
-    let mut live = Vec::new();
-    for entry in rd.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-        let Ok(raw) = std::fs::read_to_string(&path) else { continue };
-        let Ok(rec) = serde_json::from_str::<WebListenerRecord>(&raw) else {
-            let _ = std::fs::remove_file(&path);
-            continue;
-        };
-        if !mare_binding::peers::alive_with_start_time(rec.pid, rec.start_time) {
-            let _ = std::fs::remove_file(&path);
-            continue;
-        }
-        live.push((path, rec));
-    }
-    live.sort_by_key(|(_, rec)| (rec.pid, rec.instance_id));
-    Ok(live)
-}
-
 /// Handle to the running host-level webserver listener.
 pub(crate) struct HostWebServer {
+    #[cfg(test)]
     pub addr: SocketAddr,
     pub tls: bool,
+    url: String,
     ready: Arc<AtomicBool>,
     shutdown: CancellationToken,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -197,6 +72,10 @@ pub(crate) struct HostWebServer {
 }
 
 impl HostWebServer {
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
     pub(crate) fn mark_shutting_down(&self) {
         self.ready.store(false, Ordering::Release);
     }
@@ -225,75 +104,6 @@ impl Drop for HostWebServer {
             remove_listener_record(&path, instance_id);
         }
     }
-}
-
-/// Print the authenticated `?token=` login URL(s) for currently running host webserver listener(s),
-/// or exit non-zero when no valid live listener is active.
-pub(crate) async fn web_url_cli() -> anyhow::Result<i32> {
-    let live = match scan_live_listener_records() {
-        Ok(v) => v,
-        Err(msg) => {
-            eprintln!("mare web url: {msg}");
-            return Ok(1);
-        }
-    };
-    if live.is_empty() {
-        eprintln!("mare web url: no running host webserver found");
-        return Ok(1);
-    }
-
-    let needs_runtime_token = live.iter().any(|(_, rec)| rec.token_source == WebTokenKind::RuntimeFile);
-    let runtime_token = if needs_runtime_token {
-        let token_path = mare_shared::paths::host_token_file();
-        match std::fs::read_to_string(&token_path) {
-            Ok(raw_tok) if !raw_tok.trim().is_empty() => Some(raw_tok.trim().to_string()),
-            Ok(_) => {
-                eprintln!("mare web url: host token file {} is empty", token_path.display());
-                return Ok(1);
-            }
-            Err(e) => {
-                eprintln!("mare web url: cannot read host token file {}: {e}", token_path.display());
-                return Ok(1);
-            }
-        }
-    } else {
-        None
-    };
-
-    let mut urls = Vec::new();
-    let mut static_urls = Vec::new();
-    for (path, rec) in live {
-        let Some(base) = parse_listener_url(&rec.url) else {
-            eprintln!("mare web url: ignoring invalid listener URL in {}", path.display());
-            continue;
-        };
-        match rec.token_source {
-            WebTokenKind::Static => {
-                static_urls.push(format!("{base}/ui/"));
-            }
-            WebTokenKind::RuntimeFile => {
-                let Some(token) = runtime_token.as_deref() else { continue };
-                urls.push(format!("{base}/ui/?token={token}"));
-            }
-        }
-    }
-
-    if !urls.is_empty() {
-        for url in urls {
-            crate::signals::write_stdout_line(&url)?;
-        }
-        return Ok(0);
-    }
-    if !static_urls.is_empty() {
-        for url in static_urls {
-            eprintln!(
-                "mare web url: listener at {url} uses a static webserver.token not stored in the host token file; append ?token=<token>"
-            );
-        }
-        return Ok(1);
-    }
-    eprintln!("mare web url: no valid running host webserver found");
-    Ok(1)
 }
 
 #[cfg(test)]
@@ -369,6 +179,7 @@ fn spawn_local_web_dispatcher(
     rpc: Rc<RpcRuntime>,
     mut rx: mpsc::Receiver<LocalWebCmd>,
     shutdown: CancellationToken,
+    principal: crate::rpc::Principal,
 ) -> tokio::task::JoinHandle<()> {
     mare_shared::txn_scope::spawn_local(async move {
         loop {
@@ -392,7 +203,7 @@ fn spawn_local_web_dispatcher(
                             out_tx,
                             writer,
                             Some(close_code_hint),
-                            crate::rpc::Principal::Owner,
+                            principal,
                             false,
                             true,
                             None,
@@ -487,7 +298,7 @@ fn append_bound_host_trust(
 }
 
 fn format_authority(host: &str, port: u16) -> String {
-    if host.parse::<Ipv6Addr>().is_ok() { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
+    if host.parse::<std::net::Ipv6Addr>().is_ok() { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
 }
 
 fn advertised_endpoint(
@@ -620,7 +431,17 @@ pub(crate) async fn start_host_webserver(
     cli_listen: Option<&str>,
 ) -> Result<HostWebServer, String> {
     let cfg = build_web_config(config, cli_listen)?;
-    start_host_webserver_with_config(rpc, cfg).await
+    start_host_webserver_with_config(rpc, cfg, false, crate::rpc::Principal::Owner).await
+}
+
+/// Start the view-only HTTP/WebSocket listener for a TUI session without writing to stderr.
+pub(crate) async fn start_tui_webserver(
+    rpc: &Rc<RpcRuntime>,
+    config: &serde_json::Value,
+    cli_listen: Option<&str>,
+) -> Result<HostWebServer, String> {
+    let cfg = build_web_config(config, cli_listen)?;
+    start_host_webserver_with_config(rpc, cfg, true, crate::rpc::Principal::Viewer).await
 }
 
 #[cfg(test)]
@@ -632,10 +453,15 @@ pub(crate) async fn start_host_webserver_with_overrides(
 ) -> Result<HostWebServer, String> {
     let mut cfg = build_web_config(config, cli_listen)?;
     cfg.apply_overrides(overrides);
-    start_host_webserver_with_config(rpc, cfg).await
+    start_host_webserver_with_config(rpc, cfg, false, crate::rpc::Principal::Owner).await
 }
 
-async fn start_host_webserver_with_config(rpc: &Rc<RpcRuntime>, mut cfg: WebConfig) -> Result<HostWebServer, String> {
+async fn start_host_webserver_with_config(
+    rpc: &Rc<RpcRuntime>,
+    mut cfg: WebConfig,
+    quiet: bool,
+    principal: crate::rpc::Principal,
+) -> Result<HostWebServer, String> {
     mare_binding::ossandbox::protected::producer_gate(cfg.accept_partial_host_protect)?;
     let tls_acceptor = match (&cfg.tls_cert, &cfg.tls_key) {
         (Some(cert), Some(key)) => Some(tls::load_tls_acceptor(cert, key)?),
@@ -652,7 +478,6 @@ async fn start_host_webserver_with_config(rpc: &Rc<RpcRuntime>, mut cfg: WebConf
     if !is_loopback_bind && tls_acceptor.is_none() {
         tracing::warn!(
             target: "mare::web_audit",
-            addr = %local_addr,
             "host webserver listening over plain HTTP on a non-loopback address"
         );
     }
@@ -705,32 +530,34 @@ async fn start_host_webserver_with_config(rpc: &Rc<RpcRuntime>, mut cfg: WebConf
         }
     };
 
-    eprintln!("mare webserver listening on {url}");
-    let web_reg = rpc.manager.web();
-    if web_reg.has_ui_path_mount() {
-        eprintln!("  web ui: {url}/ui/");
-    } else if web_reg.has_root_mount() {
-        eprintln!("  web ui: {url}/");
-    } else if web_reg.has_ui_mount() {
-        eprintln!("  web ui: {url}/ui/");
-    } else {
-        eprintln!("  web ui: not installed ({url}/ui/ shows setup instructions)");
-    }
-    eprintln!("  readyz: {url}/readyz");
-    eprintln!("  ws rpc: {ws_url}");
-    match &banner_token_path {
-        Some(path) => {
-            eprintln!("  auth: token file {} (run `mare web url` for login URL)", path.display());
+    if !quiet {
+        eprintln!("mare webserver listening on {url}");
+        let web_reg = rpc.manager.web();
+        if web_reg.has_ui_path_mount() {
+            eprintln!("  web ui: {url}/ui/");
+        } else if web_reg.has_root_mount() {
+            eprintln!("  web ui: {url}/");
+        } else if web_reg.has_ui_mount() {
+            eprintln!("  web ui: {url}/ui/");
+        } else {
+            eprintln!("  web ui: not installed ({url}/ui/ shows setup instructions)");
         }
-        None => {
-            eprintln!("  auth: configured static token");
+        eprintln!("  readyz: {url}/readyz");
+        eprintln!("  ws rpc: {ws_url}");
+        match &banner_token_path {
+            Some(path) => {
+                eprintln!("  auth: token file {} (run `mare web url` for login URL)", path.display());
+            }
+            None => {
+                eprintln!("  auth: configured static token");
+            }
         }
     }
 
     let shutdown = CancellationToken::new();
     let ready = Arc::new(AtomicBool::new(true));
     let (owner_tx, local_rx) = mpsc::channel(cfg.max_connections.max(64));
-    let local_task = spawn_local_web_dispatcher(rpc.clone(), local_rx, shutdown.clone());
+    let local_task = spawn_local_web_dispatcher(rpc.clone(), local_rx, shutdown.clone(), principal);
     let ctx = ServerCtx {
         owner_tx,
         auth,
@@ -792,8 +619,10 @@ async fn start_host_webserver_with_config(rpc: &Rc<RpcRuntime>, mut cfg: WebConf
     });
 
     Ok(HostWebServer {
+        #[cfg(test)]
         addr: local_addr,
         tls: has_tls,
+        url,
         ready,
         shutdown,
         task: Some(task),
@@ -857,7 +686,7 @@ pub(crate) async fn serve_test_http_with_transport<S>(
     append_bound_host_trust(&mut trusted, &bind_addr.ip().to_string(), bind_addr, is_loopback_bind, has_tls);
     let shutdown = CancellationToken::new();
     let (owner_tx, local_rx) = mpsc::channel(16);
-    let local_task = spawn_local_web_dispatcher(rpc, local_rx, shutdown.clone());
+    let local_task = spawn_local_web_dispatcher(rpc, local_rx, shutdown.clone(), crate::rpc::Principal::Owner);
     let ctx = ServerCtx {
         owner_tx,
         auth: Arc::new(auth),
