@@ -866,7 +866,10 @@ return function(prims)
 						failedIds[id] = true
 						failures[#failures + 1] = "plugin " .. id .. " failed" .. (err and (": " .. err) or "")
 						pcall(function()
-							loader():replace(id, prev[id]):await()
+							local prior = old[id]
+							loader()
+								:replace(id, prev[id], prior and { use_config = true, config = prior.config })
+								:await()
 						end)
 						loader():await():await()
 						now, itemErrors = states()
@@ -908,13 +911,10 @@ return function(prims)
 		-- applied: every plugin that applied again during this reload and runs now (a restarted
 		-- dependent included), in row order; a plugin put back on a definition it already ran
 		-- counts only when it was re-enabled (`restored`)
-		local keptSet = {}
+		local keptSet, applied, started, final = {}, {}, {}, states(dump)
 		for _, id in ipairs(kept) do
 			keptSet[id] = true
 		end
-		local applied = {}
-		local started = {}
-		local final = states(dump)
 		for _, row in ipairs(list) do
 			local id = row.id
 			-- a row in the tree that never applied and was not waiting (it failed its first apply,

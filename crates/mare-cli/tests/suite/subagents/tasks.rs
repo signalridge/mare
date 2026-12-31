@@ -90,6 +90,8 @@ async fn pre_spawn_failure_failed_and_cancelled_tasks_reach_terminal_status() {
             .build()
             .await;
         expose(&h);
+        let wait_budget = mare_cli::testkit::scaled_test_timeout(std::time::Duration::from_secs(15));
+        global(&h, "WAIT_TIMEOUT_MS", wait_budget.as_millis() as u64);
 
         let (pre_ok, err_wait_status): (bool, String) = eval(
             &h,
@@ -106,7 +108,7 @@ async fn pre_spawn_failure_failed_and_cancelled_tasks_reach_terminal_status() {
 
             -- 2. Runtime provider failure reaches terminal status "failed".
             local err_c = svc:start({ prompt = "fail me", name = "err-worker" })
-            local r_err = svc:wait(err_c.subagent_id, { timeout_ms = 5000 })
+            local r_err = svc:wait(err_c.subagent_id, { timeout_ms = WAIT_TIMEOUT_MS })
 
             -- 3. Active child cancelled via mare.subagent.cancel reaches "cancelled".
             local can_c = svc:start({ prompt = "cancel me", name = "cancel-worker" })
@@ -117,7 +119,7 @@ async fn pre_spawn_failure_failed_and_cancelled_tasks_reach_terminal_status() {
         .await;
         assert!(pre_ok && err_wait_status == "failed", "err_wait_status={err_wait_status}");
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + wait_budget;
         loop {
             let (active_n, statuses_json): (usize, String) = eval(
                 &h,
@@ -350,6 +352,8 @@ async fn tasks_bridge_sanitization_manual_waiting_and_client_id_baseline_consume
             .build()
             .await;
         expose(&h);
+        let wait_timeout_ms = mare_cli::testkit::scaled_test_timeout(std::time::Duration::from_secs(15)).as_millis() as u64;
+        global(&h, "WAIT_TIMEOUT_MS", wait_timeout_ms);
         let ok: bool = eval(
             &h,
             r#"
@@ -404,7 +408,7 @@ async fn tasks_bridge_sanitization_manual_waiting_and_client_id_baseline_consume
             local ag = C.cordis:get("agent")
             ag:prompt("kick turn", {})
             local t0 = mare.task.clock()
-            while not ag:get().busy and (mare.task.clock() - t0) < 5000 do
+            while not ag:get().busy and (mare.task.clock() - t0) < WAIT_TIMEOUT_MS do
                 mare.task.sleep(10)
             end
             assert(ag:get().busy, "agent turn must be active before steer")

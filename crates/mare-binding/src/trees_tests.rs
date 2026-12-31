@@ -352,3 +352,28 @@ fn matches_identity_rejects_distinct_captures_without_pidfd() {
     assert!(!cap_a.matches_identity(&cap_b));
     assert!(!cap_b.matches_identity(&cap_a));
 }
+
+#[test]
+fn identity_for_registered_pid_keeps_unowned_root_gone_entry() {
+    let mut exited = std::process::Command::new("sh").arg("-c").arg("exit 0").spawn().unwrap();
+    let pid = exited.id();
+    let _ = exited.wait().unwrap();
+
+    // Simulate an unowned LIVE entry created during spawn_registered whose root exited and
+    // was reaped (so TreeIdentity::capture(pid) would yield start_time=None / Unknown) before
+    // Tree::new calls identity_for_registered_pid.
+    let registered = TreeIdentity::with_start_time_for_test(pid, Some(12345));
+    assert_eq!(registered.identity_status(), IdentityStatus::RootGone);
+    {
+        let mut g = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        g.get_or_insert_with(HashMap::new).insert(pid, LiveEntry { id: registered.clone(), owners: 0 });
+    }
+    let got = identity_for_registered_pid(pid);
+    unregister_if_unowned(Some(&registered));
+
+    assert!(
+        got.matches_identity(&registered),
+        "must reuse unowned RootGone identity captured at spawn instead of dropping to Unknown"
+    );
+    assert_eq!(got.identity_status(), IdentityStatus::RootGone);
+}

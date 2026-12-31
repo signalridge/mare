@@ -187,6 +187,15 @@ local DATA_ONLY_STATIC_PROPS = {
 	transport = STRING,
 }
 
+local MEDIA_SCHEMA = {
+	type = "object",
+	additionalProperties = false,
+	properties = {
+		audio = BOOLEAN,
+		video = BOOLEAN,
+	},
+}
+
 local WIRE_STATIC_PROPS = {
 	name = NONEMPTY_STRING,
 	route = STRING,
@@ -196,6 +205,7 @@ local WIRE_STATIC_PROPS = {
 	errors = TABLE,
 	hosted_tools = NONEMPTY_STR_ARRAY,
 	estimate_hints = ESTIMATE_HINTS_SCHEMA,
+	media = MEDIA_SCHEMA,
 }
 
 local WIRE_FUNC_FIELDS = {

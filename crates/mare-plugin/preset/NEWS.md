@@ -26,15 +26,18 @@ version, `## <version>`.
 - On Windows and macOS, mare starts in the language of the system when none of `LC_ALL`, `LC_MESSAGES` and `LANG` is set.
 - `\(…\)` and `\[…\]` are drawn as math, like `$…$` and `$$…$$`, and a `$$` inside a sentence stays as written.
 - ACP: when a login would fix a prompt or the opening of a session, editors get the authentication-required error (`-32000`) instead of an internal error.
+- A status line command that fails shows why: it could not start, ran into its timeout, or ended with an exit code. The last good output stays when a later run fails.
 - `/report` writes a file for a bug report with the version, the terminal, the settings and the end of the log. Secrets are removed, and the conversation is left out; `/report session` adds the last messages.
 - Fullscreen: `Ctrl+Up` and `Ctrl+Down` jump to the previous and the next prompt, and the scrollbar can be dragged.
 - With an OpenAI API key, Flex (half price, slower) is offered as a speed for the models that support it, never by default. Estimated costs follow the tier a request was served with.
 - When `reduce_motion` is not set, mare draws no moving spinners if the system reports a screen reader or asks for reduced motion.
 - A `COMPACT.md` in the config directory, or `plugins.compact.summary_prompt`, replaces the format of the compaction summary. RPC clients and plugins can queue a compaction with `when_busy = "queue"`.
 - ACP: editors that support it can open a terminal to log in (`mare acp --login`).
+- The agent can watch and listen: `read` gives audio and video files up to 8 MiB to models that accept them (Gemini). Other models get a short placeholder, and a file that the provider refuses is named and left out of later requests.
 - A provider declared with `mare.provider` can sign in with a device code: give it an `oauth` table with the addresses and the client id, then run `mare login <provider>`. mare refreshes the token and `mare logout` revokes it.
 - Plugins can generate and edit images with `ctx.llm:generate_image`. The OpenAI provider supports it with an API key and with a ChatGPT login.
 - For integrators: `sdk/typescript` holds a TypeScript client with types generated from `mare rpc schema`. It can stream, steer and cancel turns, manage sessions, answer approvals, add tools and hooks that run in your program, and connect to a running `mare --web`; it is not on npm yet.
+- The agent can reload plugins after you confirm it, and then sees the result or the error. When a new version of a plugin fails to load, the previous one keeps running with its own settings, and `/reload <name>` says so.
 
 ## 1.3.0
 

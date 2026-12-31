@@ -273,9 +273,10 @@ Defined in `types/mare/services/kernel.gen.lua`.
 | `ctx.kernel:plugins()` | the plugin rows: name, origin, active, overrides |
 | `ctx.kernel:problems()` | the current problem lines |
 | `ctx.kernel:provides(name)` | whether the caller's fiber provides `name` |
-| `ctx.kernel:reload(name)` | reload plugin `name`, or all plugins |
+| `ctx.kernel:reload(name)` | reload plugin `name`, or all plugins (returns applied names; use `reload_report` to inspect failures, restored, kept, and pending) |
 | `ctx.kernel:reload_barrier()` | wait until no reload is running |
 | `ctx.kernel:reload_generation()` | the running (or latest) reload's generation: one more per plugin reload and per config row update |
+| `ctx.kernel:reload_report(name)` | reload plugin `name`, or all plugins, returning `{applied, started, failures, failed_plugins, restored, kept, pending}` without throwing on per-plugin apply/dependent failures |
 | `ctx.kernel:request_lease(cancel)` | acquire the exclusive per-host request/reload lease bound to the caller owner lifetime |
 | `ctx.kernel:session_capacity()` | whether this host orchestrates a single session runtime ("single") or multiple concurrent runtimes ("multi") |
 | `ctx.kernel:session_epoch()` | the current event stream session epoch |
@@ -287,6 +288,7 @@ Defined in `types/mare/services/llm.gen.lua`.
 
 | | |
 |---|---|
+| `ctx.llm:accepts(kind, ref)` | Whether `model` (default: current) and its active wire accept `kind` (`"image"`, `"audio"`, or `"video"`). Returns `true` or `false, reason`. |
 | `ctx.llm:active_credential(provider, env_names)` | Return the winning credential descriptor for `provider` (`init.lua` &gt; `auth.json` &gt; env), or nil. |
 | `ctx.llm:active_scope()` | Return the currently active effort scope name, or nil. |
 | `ctx.llm:alias_target(name)` | Return what a model alias points to, or nil. |

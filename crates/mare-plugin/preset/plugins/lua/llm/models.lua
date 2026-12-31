@@ -1345,8 +1345,7 @@ return function(D)
 			}
 		end
 
-		-- The public descriptor (contract `llm` model): provider data enters only with the
-		-- declared type, so a result built here always matches the contract.
+		-- Public descriptor (contract `llm` model); fields are typed to match the contract.
 		return {
 			ref = tostring(m.ref),
 			model_id = tostring(m.id),
@@ -1358,6 +1357,7 @@ return function(D)
 			reasoning = m.reasoning == true,
 			tool_update = m.tool_update == "addition_only" and "addition_only" or nil,
 			images = lib.model_images(m) ~= false,
+			input = type(m.input) == "table" and mare.json.array(strings(m.input)) or nil,
 			edit_tool = (m.edit_tool == "apply_patch" or m.edit_tool == "replace") and m.edit_tool or nil,
 			cost = copy_cost(m.cost),
 			route = text(route),

@@ -73,11 +73,17 @@ async fn an_answer_image_takes_its_rows_or_shows_a_placeholder() {
         // no protocol: a one-line placeholder in its place (wait until async header probe settles & commits)
         let mut t = Term::new(json!([{ "text": md.clone() }]), 60, 20).await;
         mare_tui::image::set_protocol(mare_tui::image::Protocol::None);
+        t.vt.dismiss_notices();
         t.submit("img").await;
         t.until_vt("placeholder committed with dimensions", |t| {
+            t.vt.dismiss_notices();
             t.vt.turns_ended() > t.ended && !t.vt.busy() && t.vt.live_blocks() == 0
         })
         .await;
+        t.vt.dismiss_notices();
+        t.vt.frame().await;
+        let out = t.vt.output();
+        t.parser.process(&out);
         assert_eq!(rows_between(&t.screen(), "before", "after"), ["", "[image: pic.png 4×4]", ""]);
         drop(t);
 
@@ -95,6 +101,8 @@ async fn an_answer_image_takes_its_rows_or_shows_a_placeholder() {
         let end = Instant::now() + WAIT;
         let placed = "\x1b_Ga=T,f=100,q=2,C=1,c=2,r=2,";
         loop {
+            // the startup notice card would cover the answer on slow machines
+            t.vt.dismiss_notices();
             t.vt.frame().await;
             let out = t.vt.output();
             bytes.extend_from_slice(&out);

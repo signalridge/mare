@@ -181,6 +181,10 @@ mod fds {
     pub static TTY: AtomicI32 = AtomicI32::new(-1);
     /// write end of the capture pipe (kept to re-point fds 1/2 after a handoff)
     pub static PIPE_W: AtomicI32 = AtomicI32::new(-1);
+    /// Serializes switching fd 1 from the terminal to the capture pipe against writer-thread
+    /// output checks so early writes (like `modes::enter`) cannot see `tty_fd() == None` and then
+    /// land in the capture pipe after `dup2(pipe_w, 1)`.
+    pub static OUTPUT_ROUTE: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
     pub fn point(fd: i32) {
         // SAFETY: plain dup2 on fds we own; failure leaves the old target
@@ -211,9 +215,12 @@ mod fds {
             libc::fcntl(p[0], libc::F_SETFD, libc::FD_CLOEXEC);
             libc::fcntl(p[1], libc::F_SETFD, libc::FD_CLOEXEC);
             libc::fcntl(tty, libc::F_SETFD, libc::FD_CLOEXEC);
-            TTY.store(tty, Ordering::SeqCst);
-            PIPE_W.store(p[1], Ordering::SeqCst);
-            point(p[1]);
+            {
+                let _route = OUTPUT_ROUTE.write().unwrap_or_else(|e| e.into_inner());
+                TTY.store(tty, Ordering::SeqCst);
+                PIPE_W.store(p[1], Ordering::SeqCst);
+                point(p[1]);
+            }
             let r = p[0];
             std::thread::Builder::new().name("mare-capture".into()).spawn(move || {
                 read_loop(r, 100, super::push_lines);
@@ -313,6 +320,20 @@ pub fn tty_fd() -> Option<i32> {
     None
 }
 
+/// Run `f` with the current output fd while holding the route read lock so `start()` cannot
+/// redirect fd 1 into the capture pipe between checking `tty_fd()` and writing.
+pub fn with_tty_fd<R>(f: impl FnOnce(Option<i32>) -> R) -> R {
+    #[cfg(unix)]
+    {
+        let _route = fds::OUTPUT_ROUTE.read().unwrap_or_else(|e| e.into_inner());
+        f(tty_fd())
+    }
+    #[cfg(not(unix))]
+    {
+        f(None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,5 +406,36 @@ mod tests {
         unsafe { libc::close(w) };
         handle.join().unwrap();
         assert_eq!(got.ok(), Some(vec!["Password: ".to_string()]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_tty_fd_blocks_route_switch_until_write_completes() {
+        use std::sync::mpsc;
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (switched_tx, switched_rx) = mpsc::channel();
+
+        let writer = std::thread::spawn(move || {
+            with_tty_fd(|_| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            });
+        });
+        entered_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+
+        let switcher = std::thread::spawn(move || {
+            let _route = fds::OUTPUT_ROUTE.write().unwrap_or_else(|e| e.into_inner());
+            switched_tx.send(()).unwrap();
+        });
+
+        assert!(
+            switched_rx.recv_timeout(std::time::Duration::from_millis(100)).is_err(),
+            "route switch must wait until in-flight with_tty_fd finishes"
+        );
+        release_tx.send(()).unwrap();
+        switched_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        writer.join().unwrap();
+        switcher.join().unwrap();
     }
 }

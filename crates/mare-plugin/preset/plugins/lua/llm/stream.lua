@@ -176,7 +176,16 @@ return function(D)
 				describe = resolved and resolved.describe,
 				stream = resolved and resolved.stream,
 			}
+			-- every request of a session carries its id, auxiliary ones (summaries, titles)
+			-- included: providers key per-session headers on it (e.g. `x-opencode-session`)
+			if copy.session_id == nil then
+				local S = D.follow.session()
+				local info = S and S.info and S:info()
+				copy.session_id = info and info.session_id or nil
+			end
 			local wire_name = (resolved and resolved.config and resolved.config.wire) or p.wire or wire_route
+			local wire_media = (resolved and resolved.describe and resolved.describe.media)
+				or D.routes.wire_media_of(model)
 			copy.messages = transform_messages(
 				req.messages or {},
 				model,
@@ -185,15 +194,15 @@ return function(D)
 				route,
 				p.route,
 				wire_name,
-				req.no_images == true
+				req.no_images == true,
+				{
+					wire_media = wire_media,
+					purpose = req.purpose or "other",
+					media_omit = req.media_omit,
+					session_id = copy.session_id,
+					spill = D.follow.spill and D.follow.spill() or nil,
+				}
 			)
-			-- every request of a session carries its id, auxiliary ones (summaries, titles)
-			-- included: providers key per-session headers on it (e.g. `x-opencode-session`)
-			if copy.session_id == nil then
-				local S = D.follow.session()
-				local info = S and S.info and S:info()
-				copy.session_id = info and info.session_id or nil
-			end
 			req = copy
 		end
 		if req.output_schema ~= nil then

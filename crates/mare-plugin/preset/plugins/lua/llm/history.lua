@@ -4,6 +4,7 @@
 -- runs on a copy of the history for every request; the session keeps the original.
 
 local lib = require("mare_lib")
+local media = require("llm.media")
 
 --- ids valid and unused keep their value; invalid or repeated raw ids across/within turns are
 --- sanitized and made unique (`_2`, `_3`, …), pairing each `tool_result` with its call.
@@ -69,7 +70,7 @@ local function strip_native(b)
 	return c
 end
 
-local function transform_messages(messages, model, tools, id_policy, route, default_route, wire, force_no_images)
+local function transform_messages(messages, model, tools, id_policy, route, default_route, wire, force_no_images, opts)
 	local offered
 	if tools then
 		offered = {}
@@ -103,6 +104,22 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 				)
 			or "(image omitted: model does not support images)"
 		return { type = "text", text = text }
+	end
+	local function has_media(content)
+		for _, b in ipairs(content or {}) do
+			if type(b) == "table" and media.is_media_block(b) then
+				return true
+			end
+		end
+		return false
+	end
+	local function convert_block(b)
+		if no_images and b.type == "image" then
+			return image_text(b)
+		elseif media.is_media_block(b) then
+			return media.hydrate_block(b, model, opts)
+		end
+		return b
 	end
 	local out = {}
 	local deferred_text_results = {}
@@ -161,6 +178,9 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 					elseif lib.has_non_whitespace(b.text) then
 						content[#content + 1] = { type = "text", text = b.text }
 					end
+				elseif b.type == "image" or media.is_media_block(b) then
+					local cb = convert_block(b)
+					content[#content + 1] = same and cb or strip_native(cb)
 				else
 					content[#content + 1] = same and b or strip_native(b)
 				end
@@ -183,6 +203,10 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 						parts[#parts + 1] = b.text
 					elseif b.type == "image" then
 						parts[#parts + 1] = image_text(b).text
+					elseif media.is_media_block(b) then
+						local cb = media.hydrate_block(b, model, opts)
+						parts[#parts + 1] = cb.type == "text" and cb.text
+							or media.placeholder(b, "the tool call is no longer available")
 					end
 				end
 				deferred_text_results[#deferred_text_results + 1] = {
@@ -197,16 +221,20 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 					c[k] = v
 				end
 				c.tool_call_id = mapped_id
-				if no_images then
+				if no_images or has_media(m.content) then
 					local content = mare.json.array()
 					for _, b in ipairs(m.content or {}) do
-						content[#content + 1] = b.type == "image" and image_text(b) or b
+						content[#content + 1] = convert_block(b)
 					end
 					c.content = content
 				end
 				local has_content = false
 				for _, b in ipairs(c.content or {}) do
-					if (b.type == "text" and b.text and b.text:match("%S")) or b.type == "image" then
+					if
+						(b.type == "text" and b.text and b.text:match("%S"))
+						or b.type == "image"
+						or media.is_media_block(b)
+					then
 						has_content = true
 						break
 					end
@@ -222,23 +250,25 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 				content[1] = { type = "text", text = m.content }
 			else
 				for _, b in ipairs(m.content or {}) do
-					content[#content + 1] = (no_images and b.type == "image") and image_text(b) or b
+					content[#content + 1] = convert_block(b)
 				end
 			end
 			if #content == 0 then
 				content[1] = { type = "text", text = "" }
 			end
 			out[#out + 1] = { role = "user", content = content, timestamp = m.timestamp }
-		elseif m.role == "user" and no_images then
+		elseif m.role == "user" and (no_images or has_media(m.content)) then
 			local content = mare.json.array()
 			for _, b in ipairs(m.content or {}) do
-				content[#content + 1] = b.type == "image" and image_text(b) or b
+				content[#content + 1] = convert_block(b)
 			end
 			local c = {}
 			for k, v in pairs(m) do
 				c[k] = v
 			end
-			c.image_markers = nil
+			if no_images then
+				c.image_markers = nil
+			end
 			c.content = content
 			out[#out + 1] = c
 		else

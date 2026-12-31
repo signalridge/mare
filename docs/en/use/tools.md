@@ -6,7 +6,7 @@ Every built-in tool in mare is registered by Lua plugins (`tools`, `tools-apply-
 
 | Tool | Plugin | Purpose |
 |---|---|---|
-| `read` | `tools` | Read UTF-8 text files (with `offset`/`limit`), directory listings, or images (`png`, `jpg`, `jpeg`, `gif`, `webp`). Text comes back as `<line number>\t<content>` per line; the number and tab are not part of the file. |
+| `read` | `tools` | Read UTF-8 text files (with `offset`/`limit`), directory listings, images (`png`, `jpg`, `jpeg`, `gif`, `webp`), or audio/video clips (up to `8 MiB`) when the active model and wire accept them. Text comes back as `<line number>\t<content>` per line; the number and tab are not part of the file. |
 | `write` | `tools` | Create or overwrite files, capturing a snapshot before overwrite. Writes atomically for ordinary files, and in place (`atomic = false`) when the file has multiple hard links so the other links stay linked. |
 | `edit` | `tools` | Exact string replacement (`old_string`, `new_string`, `replace_all`). Active when `edit_mode = "replace"`, or under `"auto"` when neither the model's `edit_tool` nor the provider default selects `apply_patch`. |
 | `apply_patch` | `tools-apply-patch` | Multi-file patch format (`*** Begin Patch` / `*** End Patch`). Active when `edit_mode = "apply_patch"`, or under `"auto"` when selected by the model's `edit_tool` or provider default (built-in matching covers GPT and Codex). Explicit `edit_mode` always wins. |
@@ -19,7 +19,7 @@ Every built-in tool in mare is registered by Lua plugins (`tools`, `tools-apply-
 | `call_tool` | `tools` | Invoke a deferred tool by name and arguments on models without native mid-conversation tool updates (`tool_update = "addition_only"`), keeping `tools[]` fixed for prompt caching. |
 | `subagent`, `subagent_*` | `subagent` | Spawn and manage child agents (see [Subagents and side threads](subagents.md)). |
 | `request_permissions` | `permissions` | Request additional read/write paths or network hosts with a justification and `turn` or `session` scope (see [Permissions and sandbox](permissions.md#requesting-additional-permissions)). |
-| `plugins` | `plugins` | List the optional plugins of the catalog, or enable one after you confirm (see [Asking the agent](../configure/packages.md#asking-the-agent)). Not available to subagents. |
+| `plugins` | `plugins` | List the optional plugins of the catalog, enable one, or reload a plugin after you confirm (see [Asking the agent](../configure/packages.md#asking-the-agent)). Not available to subagents. |
 
 ### Read-before-edit and edit modes
 
@@ -111,7 +111,7 @@ mare.plugin("images", {
 ## Output spilling (`spill`)
 
 - Shell command logs: When `bash` output exceeds the `1 MiB` in-memory shell buffer or the truncation limit (`2000` lines / `50 KiB`), full output streams to `~/.local/state/mare/spill/bash-*.log` and the truncated tool result cites that path. Logs from exited processes are cleaned up automatically.
-- Session-scoped `spill` service: Tools, renderers, and RPC hosts store private text or binary blobs (up to `8 MiB` per object) via `spill.save` / `spill.read`, scoped to the owning `session_id` and pruned after `cleanup_period_days` (default `30`).
+- Session-scoped `spill` service: Tools, renderers, and RPC hosts store private text or binary blobs (up to `8 MiB` per object) via `spill.save` / `spill.read`, scoped to the owning `session_id` and pruned after `cleanup_period_days` (default `30`). Audio and video clips read with `read` are stored here so session files keep only a reference; if a stored clip expires or changes, later requests substitute a text placeholder naming the file.
 
 ## `!` shell mode and background jobs
 
