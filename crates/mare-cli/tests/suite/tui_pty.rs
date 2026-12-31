@@ -574,7 +574,7 @@ fn strict_config_catches_late_app_ready_plugin_warnings_in_tui_and_plain() {
         .args(["--strict-config", "--exclude-tools", "BogusTool"])
         .no_term_probe()
         .pty(100, 30);
-    let tui_code = p_tui.wait_exit_code(10);
+    let tui_code = p_tui.wait_exit_code(WAIT_SECS);
     let tui_out = p_tui.text();
     assert_eq!(tui_code, Some(2), "TUI --strict-config --exclude-tools BogusTool must exit 2; output: {tui_out:?}");
     assert!(
@@ -589,7 +589,7 @@ fn strict_config_catches_late_app_ready_plugin_warnings_in_tui_and_plain() {
         .env("TERM", "dumb")
         .no_term_probe()
         .pty(100, 30);
-    let dumb_code = p_dumb.wait_exit_code(10);
+    let dumb_code = p_dumb.wait_exit_code(WAIT_SECS);
     let dumb_out = p_dumb.text();
     assert_eq!(
         dumb_code,
@@ -609,7 +609,7 @@ fn strict_config_catches_late_app_ready_plugin_warnings_in_tui_and_plain() {
         .env("TERM", "dumb")
         .no_term_probe()
         .pty(100, 30);
-    let compact_code = p_compact.wait_exit_code(10);
+    let compact_code = p_compact.wait_exit_code(WAIT_SECS);
     let compact_out = p_compact.text();
     assert_eq!(
         compact_code,
