@@ -29,7 +29,11 @@ fn review_and_plugins_apply_defer_cold_ui_submodules() {
                     end
                     return real_require(name)
                 end
-                mare = {{ shared = function() return {{}} end, keymap = {{ set = function() return {{ remove = function() end }} end }} }}
+                mare = {{
+                    i18n = {{ bind = function() return function(s) return s end end }},
+                    shared = function() return {{}} end,
+                    keymap = {{ set = function() return {{ remove = function() end }} end }},
+                }}
                 local ctx = {{
                     ui = {{ action = function() end }},
                     on = function() end,
@@ -81,6 +85,7 @@ fn session_apply_defers_cold_submodules_until_first_use() {
         ) = lua
             .load(format!(
                 r###"
+                mare = {{ i18n = {{ bind = function() return function(s) return s end end }} }}
                 local real_mare_lib = load([===[{mare_lib_src}]===], "@mare_lib.lua")()
                 local commands_mod = load([===[{commands_src}]===], "@session/commands.lua")()
                 local startup_mod = load([===[{startup_src}]===], "@session/startup.lua")()
@@ -93,6 +98,7 @@ fn session_apply_defers_cold_submodules_until_first_use() {
                     local registered_service = nil
                     local captured_D = nil
                     mare = {{
+                        i18n = {{ bind = function() return function(s) return s end end }},
                         cwd = "/tmp",
                         mode = "tui",
                         args = {{}},

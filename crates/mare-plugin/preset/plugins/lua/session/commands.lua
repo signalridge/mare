@@ -2,7 +2,6 @@
 -- /fork /clone /label /archive /delete /continue /session);
 -- part of the `session` plugin (plugins/session.lua), loaded at the start of its apply.
 local T = mare.i18n.bind("session")
-local fmt = require("session.fmt")
 ---@param D { ctx: mare.Ctx, cfg: table, S: table, session: table, store: table, history: table, pickers: table, follow: table, metadata: table, lifecycle: table, move_leaf: function, set_name: function, rewind: { build_editor_prompt: (fun(e: any): (string, {keep_draft?: boolean, prepend?: boolean, images?: table[], image_markers?: {text:string,offset:integer}[]})), build_branch_summary: function, user_text: function, when: function, rewind_to: function, undoable: function } }
 return function(D)
 	local ctx, cfg, S, session = D.ctx, D.cfg, D.S, D.session
@@ -694,6 +693,7 @@ return function(D)
 			for _, kv in ipairs(rows) do
 				col_w = math.max(col_w, mare.text.width(kv[1]) + 1)
 			end
+			local fmt = require("session.fmt")
 			local lines = {}
 			for i, kv in ipairs(rows) do
 				lines[i] = ui.Line({ ui.Span(fmt.pad_col(kv[1], col_w, 1)):hl("MareMuted"), kv[2] })

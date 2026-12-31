@@ -31,7 +31,10 @@ fn review_get_runner_retries_cleanly_after_create_error() {
                     end
                     return real_require(name)
                 end
-                mare = {{ keymap = {{ set = function() return {{ remove = function() end }} end }} }}
+                mare = {{
+                    i18n = {{ bind = function() return function(s) return s end end }},
+                    keymap = {{ set = function() return {{ remove = function() end }} end }},
+                }}
                 local ctx = {{
                     ui = {{ action = function() end }},
                     on = function() end,
