@@ -11,14 +11,14 @@ return function(D)
 	local function result_codes()
 		return require("tools.result_codes")
 	end
-	local function abs(p)
-		return D.file_guard.abs(p)
+	local function abs(...)
+		return D.file_guard.abs(...)
 	end
 	local function rel(p)
 		return D.file_guard.rel(p)
 	end
-	local function short(p)
-		return D.file_guard.short(p)
+	local function short(...)
+		return D.file_guard.short(...)
 	end
 	local function record(...)
 		return D.file_guard.record(...)
@@ -93,23 +93,37 @@ return function(D)
 		return entries, nil
 	end
 
-	local function preview_read(path)
+	local function preview_read(path, target)
+		local cap = cfg.edit_max_bytes or cfg.max_bytes
+		if target and not target:is_local() then
+			local st, _, skind = target.fs.stat(path)
+			if is_env_err(skind) or not st or st.kind ~= "file" then
+				return nil, st ~= nil
+			end
+			if st.size and st.size > cap then
+				return nil, true
+			end
+			local data = target.fs.read(path, { max_bytes = cap })
+			return data, data ~= nil
+		end
 		local policy = mare.proc and mare.proc.sandbox and mare.proc.sandbox.current and mare.proc.sandbox.current()
 		local policies = policy and { policy } or nil
 		local st = mare.fs.stat(path, { policies = policies })
 		if not st or st.kind ~= "file" then
-			return nil
+			return nil, st ~= nil
 		end
-		local cap = cfg.edit_max_bytes or cfg.max_bytes
 		if st.size and st.size > cap then
-			return nil
+			return nil, true
 		end
-		return mare.fs.read(path, { policies = policies, max_bytes = cap })
+		return mare.fs.read(path, { policies = policies, max_bytes = cap }), true
 	end
 
-	local function resolve_preview_path(raw_path, call_cwd)
+	local function resolve_preview_path(raw_path, call_cwd, target)
 		if type(raw_path) ~= "string" or raw_path == "" then
 			return nil
+		end
+		if target and not target:is_local() then
+			return target.fs.resolve(raw_path, call_cwd)
 		end
 		if type(call_cwd) == "string" and call_cwd ~= "" and mare.fs.resolve_path then
 			local ok, resolved = pcall(mare.fs.resolve_path, raw_path, call_cwd)
@@ -118,6 +132,13 @@ return function(D)
 			end
 		end
 		return abs(raw_path)
+	end
+
+	local function display_rel(path, target, base_cwd)
+		if target and not target:is_local() then
+			return short(path, target, base_cwd)
+		end
+		return rel(path)
 	end
 
 	local function edit_result_display(path, old, new, extra)
@@ -162,10 +183,11 @@ return function(D)
 	-- text (3 lines of context — what the diff view shows), `lines` = the longer side's line
 	-- count (the gutter width).
 	-- Returns the details, added and removed line counts (one diff for all three).
-	local function stored_change(path, old, new)
+	local function stored_change(path, old, new, target, base_cwd)
+		local dpath = display_rel(path, target, base_cwd)
 		local diff, add, del, lines =
-			mare.text.diff(mare.projection.project(old), mare.projection.project(new), { path = rel(path) })
-		return { version = 2, path = path, diff = diff, lines = lines }, add, del
+			mare.text.diff(mare.projection.project(old), mare.projection.project(new), { path = dpath })
+		return { version = 2, path = path, diff = diff, lines = lines, env = target and target:id() or nil }, add, del
 	end
 	--- the diff view of a stored result
 	local function stored_display(path, d)
@@ -252,9 +274,7 @@ return function(D)
 				return env_error_result(target:id(), serr, skind)
 			end
 			if not st then
-				if not target then
-					record(path, { kind = "absent" }) -- a later write may create it
-				end
+				record(path, { kind = "absent" }, target, t and t.cwd or nil) -- a later write may create it
 				error("File not found: " .. a.path, 0)
 			end
 			if st.kind == "dir" then
@@ -300,6 +320,13 @@ return function(D)
 						end
 						return { content = "Cannot load image: " .. tostring(rerr), is_error = true }
 					end
+					record(
+						path,
+						version_of(path, raw, nil, target, t.cwd)
+							or { kind = "present", size = #raw, mtime = st.mtime, hash = mare.crypto.sha256(raw) },
+						target,
+						t.cwd
+					)
 					img, err = mare.image.to_png(mare.crypto.base64_encode(raw))
 				else
 					tools.observe(tools, ctx, path)
@@ -376,9 +403,12 @@ return function(D)
 				end
 				error(werr, 0)
 			end
-			if not target then
-				record(path, { kind = "present", size = w.size, mtime = st.mtime, hash = w.hash })
-			end
+			record(
+				path,
+				{ kind = "present", size = w.size, mtime = st.mtime, hash = w.hash },
+				target,
+				t and t.cwd or nil
+			)
 			local sel, total = w.lines, w.total
 			local streamed_truncated = w.truncated == true
 			if type(w.truncated_lines) == "table" then
@@ -445,6 +475,7 @@ return function(D)
 				{ kind = "file", op = "create", path = a.path, recursive = false },
 			}
 		end,
+		target = { "fs" },
 		sensitive_inputs = { "content" },
 		side_effect = "write",
 		idempotent = true, -- writing the same content twice leaves the same file
@@ -463,62 +494,91 @@ return function(D)
 			required = { "path", "content" },
 		},
 		summary = function(a)
-			return ("Write(%s)"):format(short(a.path))
+			return tool_summary("Write", a.path)
 		end,
-		execute = function(a)
-			local path = abs(a.path)
+		execute = function(a, t)
+			---@type mare.Target?
+			local target = (t and t.target and not t.target:is_local()) and t.target or nil
+			local base_cwd = t and t.cwd or nil
+			local path = abs(a.path, target, base_cwd)
+			local gopts = target and { target = target, cwd = base_cwd, preview_hashes = t.preview_hashes }
+				or (t and t.preview_hashes and { preview_hashes = t.preview_hashes } or nil)
 			return tools.with_file_lock(tools, ctx, { path }, function()
-				local cur, gerr = guard(path, "write", "write")
+				local cur, gerr, gcode = guard(path, "write", "write", gopts)
 				if not cur then
-					return { content = gerr, is_error = true, error_code = result_codes().FS_GUARD }
+					return {
+						content = gerr,
+						is_error = true,
+						error_code = is_env_err(gcode) and gcode or result_codes().FS_GUARD,
+					}
 				end
 				local old = cur.data
-				local ok, werr = commit(path, a.content, cur, "write")
+				local ok, werr, wcode = commit(path, a.content, cur, "write", gopts)
 				if not ok then
-					return { content = werr, is_error = true, error_code = result_codes().FS_GUARD }
+					return {
+						content = werr,
+						is_error = true,
+						error_code = is_env_err(wcode) and wcode or result_codes().FS_GUARD,
+					}
 				end
 				local lines = #mare.text.split_lines(a.content)
+				local dpath = display_rel(path, target, base_cwd)
 				-- a new file: its content is the call's own `content` argument, stored once; old
 				-- bytes that aren't UTF-8 have no text diff (`replaced`: the view shows the result text)
-				local details = { version = 2, path = path, replaced = old and true or nil }
+				local details =
+					{ version = 2, path = path, replaced = old and true or nil, env = target and target:id() or nil }
 				if old and mare.text.is_utf8(old) then
-					details = stored_change(path, old, a.content)
+					details = stored_change(path, old, a.content, target, base_cwd)
 					details.replaced = true
 				end
 				return {
 					content = (old and "Updated " or "Created ")
-						.. rel(path)
+						.. dpath
 						.. (" (%d line%s)"):format(lines, lines == 1 and "" or "s"),
 					details = details,
-					display = details.diff and stored_display(rel(path), details) or nil,
+					display = details.diff and stored_display(dpath, details) or nil,
 					changes = live_file_change(path, old, a.content, details.diff),
 				}
-			end)
+			end, gopts)
 		end,
 		-- the approval dialog's diff: the file as it is against the new content
-		preview = function(a, call_cwd)
-			local path = resolve_preview_path(a.path, call_cwd)
+		preview = function(a, call_cwd, target, preview_pins)
+			local is_rem = target ~= nil and not target:is_local()
+			local path = resolve_preview_path(a.path, call_cwd, target)
 			if not path then
 				return nil
 			end
-			local old = preview_read(path)
+			local old, existed = preview_read(path, target)
 			local is_new = false
 			if old == nil then
-				if mare.fs.exists(path) then
+				if existed then
+					return nil
+				end
+				if is_rem then
+					local ex, _, ekind = target.fs.exists(path)
+					if is_env_err(ekind) or ex then
+						return nil
+					end
+				elseif mare.fs.exists(path) then
 					return nil
 				end
 				old = ""
 				is_new = true
 			end
-			return edit_result_display(rel(path), old, a.content or "", { full_path = path, is_new = is_new })
+			if type(preview_pins) == "table" then
+				preview_pins[path] = is_new and false or mare.crypto.sha256(old)
+			end
+			local dpath = display_rel(path, target, call_cwd)
+			return edit_result_display(dpath, old, a.content or "", { full_path = dpath, is_new = is_new })
 		end,
 		render = function(a, res, expanded)
 			if res.is_error then
 				return nil
 			end
 			local d = res.details or {}
+			local dpath = d.env and (d.env .. ":" .. tostring(d.path or a.path or "")) or rel(d.path)
 			if d.diff then
-				return stored_display(rel(d.path), d)
+				return stored_display(dpath, d)
 			elseif d.replaced then
 				return nil
 			end
@@ -558,6 +618,7 @@ return function(D)
 				{ kind = "file", op = "write", path = a.path, recursive = false },
 			}
 		end,
+		target = { "fs" },
 		sensitive_inputs = { "old_string", "new_string" },
 		side_effect = "write",
 		idempotent = false,
@@ -569,17 +630,34 @@ return function(D)
 		description = "Replace exact text in a file you have read. old_string must match exactly once unless replace_all.",
 		parameters = replace_params,
 		summary = function(a)
-			return ("Edit(%s)"):format(short(a.path))
+			return tool_summary("Edit", a.path)
 		end,
-		execute = function(a)
-			local path = abs(a.path)
-			if not mare.fs.exists(path) then
+		execute = function(a, t)
+			---@type mare.Target?
+			local target = (t and t.target and not t.target:is_local()) and t.target or nil
+			local base_cwd = t and t.cwd or nil
+			local path = abs(a.path, target, base_cwd)
+			local gopts = target and { target = target, cwd = base_cwd, preview_hashes = t.preview_hashes }
+				or (t and t.preview_hashes and { preview_hashes = t.preview_hashes } or nil)
+			if target then
+				local ex, eerr, ekind = target.fs.exists(path)
+				if is_env_err(ekind) then
+					return env_error_result(target:id(), eerr, ekind)
+				end
+				if not ex then
+					return { content = "File not found: " .. a.path, is_error = true }
+				end
+			elseif not mare.fs.exists(path) then
 				return { content = "File not found: " .. a.path, is_error = true }
 			end
 			return tools.with_file_lock(tools, ctx, { path }, function()
-				local cur, gerr = guard(path, "edit", "edit")
+				local cur, gerr, gcode = guard(path, "edit", "edit", gopts)
 				if not cur then
-					return { content = gerr, is_error = true, error_code = result_codes().FS_GUARD }
+					return {
+						content = gerr,
+						is_error = true,
+						error_code = is_env_err(gcode) and gcode or result_codes().FS_GUARD,
+					}
 				end
 				local old = cur.data
 				local new, e, ecode = mare.text.replace(old, a.old_string or "", a.new_string or "", a.replace_all)
@@ -598,36 +676,51 @@ return function(D)
 						error_code = replace_codes[ecode] or codes.EDIT_NOT_FOUND,
 					}
 				end
-				local ok, werr = commit(path, new, cur, "edit")
+				local ok, werr, wcode = commit(path, new, cur, "edit", gopts)
 				if not ok then
-					return { content = werr, is_error = true, error_code = result_codes().FS_GUARD }
+					return {
+						content = werr,
+						is_error = true,
+						error_code = is_env_err(wcode) and wcode or result_codes().FS_GUARD,
+					}
 				end
-				local details, add, del = stored_change(path, old, new)
-				local out = ("Edited %s (+%d -%d)"):format(rel(path), add, del)
+				local details, add, del = stored_change(path, old, new, target, base_cwd)
+				local out = ("Edited %s (+%d -%d)"):format(display_rel(path, target, base_cwd), add, del)
 				return {
 					content = out,
 					details = details,
 					changes = live_file_change(path, old, new, details.diff),
 				}
-			end)
+			end, gopts)
 		end,
 		-- the approval dialog's diff: the replacement applied in memory (nothing when it
 		-- wouldn't apply — the call then fails with its own error)
-		preview = function(a, call_cwd)
-			local path = resolve_preview_path(a.path, call_cwd)
+		preview = function(a, call_cwd, target, preview_pins)
+			local path = resolve_preview_path(a.path, call_cwd, target)
 			if not path then
 				return nil
 			end
-			local old = preview_read(path)
-			local new = old and mare.text.replace(old, a.old_string or "", a.new_string or "", a.replace_all)
-			return new and edit_result_display(rel(path), old, new, { full_path = path }) or nil
+			local old = preview_read(path, target)
+			if not old then
+				return nil
+			end
+			local new = mare.text.replace(old, a.old_string or "", a.new_string or "", a.replace_all)
+			if not new then
+				return nil
+			end
+			if type(preview_pins) == "table" then
+				preview_pins[path] = mare.crypto.sha256(old)
+			end
+			local dpath = display_rel(path, target, call_cwd)
+			return edit_result_display(dpath, old, new, { full_path = dpath })
 		end,
 		render = function(a, res)
 			if res.is_error then
 				return nil
 			end
 			local d = res.details or {}
-			return stored_display(rel(d.path or a.path), d)
+			local dpath = d.env and (d.env .. ":" .. tostring(d.path or a.path or "")) or rel(d.path or a.path or "")
+			return stored_display(dpath, d)
 		end,
 	})
 

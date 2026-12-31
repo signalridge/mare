@@ -80,8 +80,9 @@ function M:executor(exposure) end
 ---@param content string
 ---@param cur? table<string, any>|nil
 ---@param tool string
----@param opts? table<string, any>
+---@param opts? table
 ---@return boolean|nil
+---@return string|nil
 ---@return string|nil
 function M:fs_commit(path, content, cur, tool, opts) end
 
@@ -89,9 +90,11 @@ function M:fs_commit(path, content, cur, tool, opts) end
 ---@param path string
 ---@param verb "edit"|"write"
 ---@param tool string
+---@param opts? table
 ---@return {version: table|nil, data: string|nil}|nil
 ---@return string|nil
-function M:fs_guard(path, verb, tool) end
+---@return string|nil
+function M:fs_guard(path, verb, tool, opts) end
 
 --- Return the registered tool definition for `name`, or nil.
 ---@param name string
@@ -117,14 +120,16 @@ function M:list() end
 
 --- Return the latest read-before-edit observation record for `path`, or nil.
 ---@param path string
+---@param opts? table
 ---@return ({hash?: string, kind: "present"|"absent", mtime?: number, size?: integer, [string]: any})|nil
-function M:observation(path) end
+function M:observation(path, opts) end
 
 --- Record that the agent has observed `path` (with optional read `data`).
 ---@param path string
 ---@param data? string
+---@param opts? table
 ---@return table
-function M:observe(path, data) end
+function M:observe(path, data, opts) end
 
 --- Open an optional streaming output channel owned by the tools service, or `nil, err`.
 ---@return {close: fun()}|nil
@@ -142,7 +147,7 @@ function M:readonly(name) end
 
 --- Register a tool owned by the caller; released on disposer/release or disconnect. Tool names must match `^[A-Za-z0-9_-]+$` (1-64 chars). Remote callers must pass `replace = true` to shadow the current definition on the tool's registration stack; releasing a registration exposes the most recent shadowed definition that is still registered, if any. Remote registrations force `unconfined = true` and dispatch `execute(args, ctx)` via `callback.call`.
 ---@param name string
----@param opts {access?: (fun(args: table, ctx?: table): table[]), concurrency_safe?: (boolean|fun(args: table): boolean), description: (string|fun(): string), exposure?: "direct"|"deferred"|"nested", guidelines?: (string[]|fun(): string[]), idempotent?: boolean, parameters: (table|fun(model?: mare.Model): table), replace?: boolean, side_effect?: "read"|"write"|"external", snippet?: string, target?: ("local"|("fs"|"proc"|"pty")[]), timeout_ms?: (number|boolean), admit?: (fun(): boolean|string|nil), allow_nested?: boolean, command?: (table|fun(args: table, ctx: {cwd: string}): table|nil), command_tool?: boolean, display?: table, enabled?: (boolean|fun(model?: mare.Model, edit_mode?: string): boolean), examples?: table[], execute?: (fun(args: table, ctx?: mare.ToolContext): mare.ToolResult|string), external_schema?: boolean, freeform?: table, is_current?: (fun(): boolean), output_schema?: table, param_order?: string[], permission_request?: boolean, preview?: (fun(args: table, cwd?: string): mare.Node|nil), render?: (fun(...): any), resolve_cwd?: (fun(args: table, base_cwd?: string): string), search?: table, sensitive_inputs?: string[], sort_key?: string, source?: string, summary?: (string|fun(args: table): string), terminate?: boolean, timeout_policy?: "managed", transcript?: table, unconfined?: boolean}
+---@param opts {access?: (fun(args: table, ctx?: table): table[]), concurrency_safe?: (boolean|fun(args: table): boolean), description: (string|fun(): string), exposure?: "direct"|"deferred"|"nested", guidelines?: (string[]|fun(): string[]), idempotent?: boolean, parameters: (table|fun(model?: mare.Model): table), replace?: boolean, side_effect?: "read"|"write"|"external", snippet?: string, target?: ("local"|("fs"|"proc"|"pty")[]), timeout_ms?: (number|boolean), admit?: (fun(): boolean|string|nil), allow_nested?: boolean, command?: (table|fun(args: table, ctx: {cwd: string}): table|nil), command_tool?: boolean, display?: table, enabled?: (boolean|fun(model?: mare.Model, edit_mode?: string): boolean), examples?: table[], execute?: (fun(args: table, ctx?: mare.ToolContext): mare.ToolResult|string), external_schema?: boolean, freeform?: table, is_current?: (fun(): boolean), output_schema?: table, param_order?: string[], permission_request?: boolean, preview?: (fun(args: table, cwd?: string, target?: mare.Target, preview_pins?: table<string, string|false>): mare.Node|nil), render?: (fun(...): any), resolve_cwd?: (fun(args: table, base_cwd?: string): string), search?: table, sensitive_inputs?: string[], sort_key?: string, source?: string, summary?: (string|fun(args: table): string), terminate?: boolean, timeout_policy?: "managed", transcript?: table, unconfined?: boolean}
 ---@return fun()
 ---@return fun(): boolean
 function M:register(name, opts) end
@@ -212,5 +217,6 @@ function M:touch() end
 --- Run `fn` while holding the in-process file mutation locks for `paths` in sorted realpath order.
 ---@param paths string[]
 ---@param fn fun(): any
+---@param opts? table
 ---@return any
-function M:with_file_lock(paths, fn) end
+function M:with_file_lock(paths, fn, opts) end

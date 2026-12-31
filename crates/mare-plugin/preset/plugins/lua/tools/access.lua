@@ -47,12 +47,25 @@ return function(D)
 			local entry
 			if is_remote then
 				local logical = target.fs.resolve(item.path, cwd)
-				local physical
-				if target.fs and target.fs.realpath then
-					local ok_r, real = pcall(target.fs.realpath, logical)
-					if ok_r and type(real) == "string" and real ~= "" then
-						physical = real
+				local physical = logical
+				local real, _, rkind = target.fs.realpath(logical)
+				if real then
+					physical = real
+				elseif rkind == "not_found" then
+					local dir, name = logical:match("^(.*)/([^/]+)$")
+					if dir and name then
+						if dir == "" then
+							dir = "/"
+						end
+						local rdir, _, dkind = target.fs.realpath(dir)
+						if rdir then
+							physical = (rdir == "/" and "" or rdir) .. "/" .. name
+						elseif type(dkind) == "string" and dkind:sub(1, 4) == "ENV_" then
+							error("ENV_ERROR:" .. dkind .. ":" .. tostring(target:id()), 0)
+						end
 					end
+				elseif type(rkind) == "string" and rkind:sub(1, 4) == "ENV_" then
+					error("ENV_ERROR:" .. rkind .. ":" .. tostring(target:id()), 0)
 				end
 				entry = {
 					kind = "file",

@@ -105,114 +105,21 @@ return {
 				end,
 			})
 		end)
-		-- Parent directory (lexical spelling, both separators) and last name of a path.
-		local function parent_and_name(path)
-			local ok, resolved = pcall(mare.fs.resolve_path, path)
-			local abs = ok and type(resolved) == "table" and resolved.logical or path
-			local dir, sep, name = abs:match("^(.*)([/\\])([^/\\]+)$")
-			if not dir or not name then
-				return nil, nil
+		local _case_move
+		local function case_move()
+			if not _case_move then
+				_case_move = require("tools-apply-patch.case_move")
 			end
-			if dir == "" then
-				dir = sep
-			elseif dir:match("^%a:$") then
-				dir = dir .. sep
-			end
-			return dir, name
+			return _case_move
 		end
-
-		-- Is `name` an entry of `dir`, spelled exactly like that? true | false | nil (the
-		-- directory could not be read, so the spelling cannot be confirmed)
-		local function lists_name(dir, name)
-			if not dir or not name then
-				return nil
-			end
-			local listed, entries = pcall(mare.fs.list, dir, { strict = true })
-			if not listed or type(entries) ~= "table" then
-				return nil
-			end
-			for _, e in ipairs(entries) do
-				if e.name == name then
-					return true
-				end
-			end
-			return false
+		local function parent_and_name(...)
+			return case_move().parent_and_name(...)
 		end
-
-		-- A move whose two names resolve to one directory entry on a case-insensitive volume
-		-- (macOS, Windows, casefold mounts). `identity` is the volume's own answer to "same file
-		-- however the name is spelled" (a case-insensitive open of the destination reaches the
-		-- source entry), and the listing gives the spelling the volume stores, so no case folding
-		-- (ASCII or otherwise) happens here. Returns true (alias), false (not an alias) or
-		-- nil, error when the two names reach one file but the entries cannot be told apart:
-		-- falling back to write-and-remove could then delete the file. Updating in place and
-		-- renaming handles case-only renames while keeping symlinks on the write-and-remove path.
-		local function case_only_move(from, to)
-			local a, b = mare.fs.resolve(from), mare.fs.resolve(to)
-			if a == b then
-				return false
-			end
-			local dir_a, name_a = parent_and_name(a)
-			local dir_b, name_b = parent_and_name(b)
-			if not dir_a or not dir_b or name_a == name_b then
-				return false
-			end
-			-- the destination name must reach the source file; a file of its own, or no file at
-			-- all (a case-sensitive volume), is not a case alias
-			local id = mare.fs.identity(a)
-			if not id or mare.fs.identity(b) ~= id or mare.fs.identity(dir_a) ~= mare.fs.identity(dir_b) then
-				return false
-			end
-			-- the two names reach one file: only the directory entries tell an alias from two
-			-- entries. Read the resolved parent (a project directory may itself be a symlink,
-			-- which a no-follow open of the spelling would refuse).
-			local real
-			local okr, rerr = pcall(function()
-				real = mare.fs.realpath(dir_a)
-			end)
-			local listed, entries, lerr = false, nil, nil
-			if okr then
-				listed, entries, lerr = pcall(mare.fs.list, real, { no_follow = true, strict = true })
-			end
-			if not listed or type(entries) ~= "table" then
-				return nil,
-					("apply_patch %s: cannot tell whether %s is the same directory entry (%s)"):format(
-						from,
-						to,
-						tostring(rerr or lerr)
-					)
-			end
-			local stored, dst_is_entry = nil, false
-			for _, e in ipairs(entries) do
-				if e.name == name_b then
-					dst_is_entry = true
-				elseif e.name == name_a then
-					-- the source entry itself must be a regular file: a symlink is a different
-					-- entry and must keep the write-and-remove path, or it would be renamed onto
-					-- the file it points at
-					if e.kind ~= "file" then
-						return false
-					end
-					stored = e.name
-				end
-			end
-			if not stored then
-				-- the source was spelled in another case: find the entry the volume stores
-				for _, e in ipairs(entries) do
-					if mare.fs.identity(real .. "/" .. e.name) == id then
-						if e.kind ~= "file" or (stored and stored ~= e.name) then
-							return false
-						end
-						stored = e.name
-					end
-				end
-			end
-			if not stored then
-				return nil, ("apply_patch %s: cannot find the entry that %s names"):format(from, to)
-			end
-			-- the destination spelling must not be an entry of its own (a separate file or a
-			-- symlink that names the same file is not the source entry)
-			return not dst_is_entry and stored ~= name_b
+		local function lists_name(...)
+			return case_move().lists_name(...)
+		end
+		local function case_only_move(...)
+			return case_move().case_only_move(...)
 		end
 
 		tools:register("apply_patch", {
@@ -241,6 +148,7 @@ return {
 				end
 				return out
 			end,
+			target = { "fs" },
 			side_effect = "write",
 			idempotent = false,
 			enabled = function(_, mode)
@@ -266,42 +174,67 @@ return {
 			},
 			summary = function(a)
 				local files = {}
+				local envs = root_ctx:get("environments")
+				local b = envs and envs.child_binding and envs:child_binding() or nil
+				local prefix = (type(b) == "table" and b.env_id and b.env_id ~= "local") and (b.env_id .. ":") or ""
 				for kind, path in string.gmatch(a.input or "", "%*%*%* (%a+) File: ([^\r\n]-)%s*\r?\n") do
-					files[#files + 1] = path
+					files[#files + 1] = prefix .. path
 				end
 				return ("Patch(%s)"):format(table.concat(files, ", "))
 			end,
-			preview = function(a)
+			preview = function(a, call_cwd, target, preview_pins)
 				if type(a) ~= "table" or type(a.input) ~= "string" or a.input == "" then
 					return nil
 				end
 				local project = mare.projection and mare.projection.project or function(s)
 					return s
 				end
-				local policy = mare.proc
-					and mare.proc.sandbox
-					and mare.proc.sandbox.current
-					and mare.proc.sandbox.current()
+				local is_remote = target ~= nil and not target:is_local()
 				local edit_max = tools.edit_max_bytes and tools:edit_max_bytes() or nil
-				local ok, sim = pcall(mare.text.apply_patch, a.input, {
-					max_bytes = edit_max,
-					preview_policies = policy and { policy } or nil,
-				})
+				local ok, sim
+				if is_remote then
+					ok, sim = pcall(mare.text.apply_patch, a.input, {
+						max_bytes = edit_max,
+						target = target,
+						cwd = call_cwd,
+					})
+				else
+					local policy = mare.proc
+						and mare.proc.sandbox
+						and mare.proc.sandbox.current
+						and mare.proc.sandbox.current()
+					ok, sim = pcall(mare.text.apply_patch, a.input, {
+						max_bytes = edit_max,
+						preview_policies = policy and { policy } or nil,
+					})
+				end
 				if ok and type(sim) == "table" and type(sim.changes) == "table" and #sim.changes > 0 then
+					local function disp(p)
+						if is_remote then
+							return target:id() .. ":" .. p
+						end
+						return mare.fs.relative(p)
+					end
 					local out = {}
 					for _, ch in ipairs(sim.changes) do
-						local target = ch.move_to or ch.path
-						local display_path = mare.fs.relative(target)
+						local dest_path = ch.move_to or ch.path
+						if type(preview_pins) == "table" then
+							local pkey = is_remote and target.fs.resolve(ch.path, call_cwd) or ch.path
+							if preview_pins[pkey] == nil then
+								preview_pins[pkey] = ch.old ~= nil and mare.crypto.sha256(ch.old) or false
+							end
+						end
+						local display_path = disp(dest_path)
 						if ch.kind == "delete" then
 							out[#out + 1] = ui.Line({ ui.Span("Delete " .. display_path):hl("MareToolName") })
 							out[#out + 1] = ui.Diff({
 								old = project(ch.old or ""),
 								new = "",
 								path = display_path,
-								full_path = target,
+								full_path = display_path,
 							})
 						elseif ch.move_to and ch.move_to ~= ch.path then
-							local src_display = mare.fs.relative(ch.path)
+							local src_display = disp(ch.path)
 							out[#out + 1] = ui.Line({
 								ui.Span("Move " .. src_display .. " → " .. display_path):hl("MareToolName"),
 							})
@@ -309,7 +242,7 @@ return {
 								old = project(ch.old or ""),
 								new = project(ch.new or ""),
 								path = display_path,
-								full_path = target,
+								full_path = display_path,
 							})
 						elseif ch.kind == "add" then
 							out[#out + 1] = ui.Line({ ui.Span("Add " .. display_path):hl("MareToolName") })
@@ -317,7 +250,7 @@ return {
 								old = project(ch.old or ""),
 								new = project(ch.new or ""),
 								path = display_path,
-								full_path = target,
+								full_path = display_path,
 								is_new = ch.old == nil or nil,
 							})
 						else
@@ -326,7 +259,7 @@ return {
 								old = project(ch.old or ""),
 								new = project(ch.new or ""),
 								path = display_path,
-								full_path = target,
+								full_path = display_path,
 							})
 						end
 					end
@@ -336,39 +269,64 @@ return {
 				end
 				return ui.Code(project(a.input), "diff")
 			end,
-			execute = function(a)
+			execute = function(a, t)
+				local target = (t and t.target and not t.target:is_local()) and t.target or nil
+				local base_cwd = t and t.cwd or nil
+				local is_remote = target ~= nil
+				local env_error_fmt = is_remote and require("mare_lib.env_error") or nil
+				local function is_env_code(code)
+					return type(code) == "string" and code:sub(1, 4) == "ENV_"
+				end
+				local gopts = is_remote and { target = target, cwd = base_cwd, preview_hashes = t.preview_hashes }
+					or (t and t.preview_hashes and { preview_hashes = t.preview_hashes } or nil)
 				-- (1) preflight — simulate the whole patch in memory and collect every refusal; any
 				-- refusal → nothing is written; (2) commit in order, stop at the first failure, no
 				-- rollback; every file gets a status: completed / failed / unknown (the write
 				-- errored and the file changed — re-read) / skipped (after the stop). Mutations of
 				-- the same file are queued.
-				local function rejected(err)
+				local function rejected(err, err_code)
 					local lib = require("mare_lib")
 					return {
 						content = "Patch rejected before any change: "
 							.. lib.clean_error(err)
 							.. "\nNo files were modified.",
 						is_error = true,
+						error_code = err_code,
 					}
 				end
-				-- first parse only names the files to lock (resolved literally like apply_patch); check read access before probing any identity
-				local parsed, perr = mare.text.patch_paths(a.input, { resolve = true })
+				-- first parse only names the files to lock; check read access before probing any identity (local only)
+				local parsed, perr = mare.text.patch_paths(a.input, { resolve = not is_remote })
 				if not parsed then
 					return rejected(perr)
 				end
 				local paths = {}
 				for _, ch in ipairs(parsed) do
-					mare.exec.check("read", ch.path)
-					paths[#paths + 1] = ch.path
-					if ch.move_to then
-						mare.exec.check("read", ch.move_to)
-						paths[#paths + 1] = ch.move_to
+					if is_remote then
+						paths[#paths + 1] = target.fs.resolve(ch.path, base_cwd)
+						if ch.move_to then
+							paths[#paths + 1] = target.fs.resolve(ch.move_to, base_cwd)
+						end
+					else
+						mare.exec.check("read", ch.path)
+						paths[#paths + 1] = ch.path
+						if ch.move_to then
+							mare.exec.check("read", ch.move_to)
+							paths[#paths + 1] = ch.move_to
+						end
 					end
 				end
 				return tools:with_file_lock(paths, function()
 					local edit_max = tools.edit_max_bytes and tools:edit_max_bytes() or nil
 					for _, p in ipairs(paths) do
-						local st = mare.fs.stat(p)
+						local st, serr, skind
+						if is_remote then
+							st, serr, skind = target.fs.stat(p)
+							if is_env_code(skind) then
+								return rejected(env_error_fmt(target:id(), serr, skind), skind)
+							end
+						else
+							st = mare.fs.stat(p)
+						end
 						if st then
 							if st.kind ~= "file" then
 								return rejected(("%s: not a regular file"):format(p))
@@ -380,12 +338,26 @@ return {
 					end
 					-- plan under the lock from what is on disk now, not from before another edit
 					-- of these files finished
-					local res, err = mare.text.apply_patch(a.input, { max_bytes = edit_max })
+					local res, err, ecode
+					if is_remote then
+						res, err, ecode =
+							mare.text.apply_patch(a.input, { max_bytes = edit_max, target = target, cwd = base_cwd })
+					else
+						res, err = mare.text.apply_patch(a.input, { max_bytes = edit_max })
+					end
 					if not res then
+						if is_remote and is_env_code(ecode) then
+							return rejected(env_error_fmt(target:id(), err, ecode), ecode)
+						end
 						return rejected(err)
 					end
 					local changes = res.changes
 					local function key(path)
+						if is_remote then
+							local rabs = target.fs.resolve(path, base_cwd)
+							local real = target.fs.realpath(rabs)
+							return target:id() .. ":" .. (real or rabs)
+						end
 						local abs = mare.fs.resolve(path)
 						local dir, name = parent_and_name(abs)
 						if dir and name then
@@ -417,12 +389,17 @@ return {
 					-- across chained sections of the same file so later sections get the right
 					-- `cur.version` presence flag at commit without running a second guard pass.
 					local plan, refusals, guarded, virtual_exists = {}, {}, {}, {}
+					local env_abort_code
 					for i, ch in ipairs(changes) do
 						local k = key(ch.path)
 						local cur = guarded[k]
 						if cur == nil then
-							local gcur, gerr = tools:fs_guard(ch.path, verb(ch), "apply_patch")
+							local gcur, gerr, gcode = tools:fs_guard(ch.path, verb(ch), "apply_patch", gopts)
 							if not gcur then
+								if is_remote and is_env_code(gcode) then
+									env_abort_code = gcode
+									return rejected(gerr, gcode)
+								end
 								refusals[#refusals + 1] = gerr
 								guarded[k] = false
 							else
@@ -437,11 +414,16 @@ return {
 						end
 						local dest, dk
 						if ch.move_to then
-							dk = case_only_move(ch.path, ch.move_to) == true and k or key(ch.move_to)
+							dk = (not is_remote and case_only_move(ch.path, ch.move_to) == true) and k
+								or key(ch.move_to)
 							dest = guarded[dk]
 							if dest == nil then
-								local gdest, derr = tools:fs_guard(ch.move_to, "write", "apply_patch")
+								local gdest, derr, dcode = tools:fs_guard(ch.move_to, "write", "apply_patch", gopts)
 								if not gdest then
+									if is_remote and is_env_code(dcode) then
+										env_abort_code = dcode
+										return rejected(derr, dcode)
+									end
 									refusals[#refusals + 1] = derr
 									guarded[dk] = false
 								else
@@ -481,7 +463,7 @@ return {
 								table.concat(refusals, "\n- ")
 							),
 							is_error = true,
-							error_code = tools:result_codes().FS_GUARD,
+							error_code = env_abort_code or tools:result_codes().FS_GUARD,
 						}
 					end
 
@@ -491,13 +473,26 @@ return {
 						outcomes[i] = { path = ch.move_to or ch.path, kind = ch.kind, status = "skipped" }
 					end
 					local function changed_since(path, before)
-						local st = mare.fs.stat(path)
+						local st = is_remote and target.fs.stat(path) or mare.fs.stat(path)
 						if before == nil then
 							return st ~= nil
 						end
 						return not st or st.size ~= before.size or st.mtime ~= before.mtime
 					end
-					local stop
+					local function commit_opts(mode)
+						if not is_remote and not mode then
+							return gopts
+						end
+						local o = {}
+						if gopts then
+							for k, v in pairs(gopts) do
+								o[k] = v
+							end
+						end
+						o.mode = mode
+						return o
+					end
+					local stop, stop_env_code
 					for i, ch in ipairs(changes) do
 						local o = outcomes[i]
 						local touched = { ch.path }
@@ -505,110 +500,134 @@ return {
 							touched[2] = ch.move_to
 						end
 						local before = {}
-						for _, t in ipairs(touched) do
-							before[t] = mare.fs.stat(t) or false
+						for _, tp in ipairs(touched) do
+							before[tp] = (is_remote and target.fs.stat(tp) or mare.fs.stat(tp)) or false
 						end
-						local ok, werr
+						local ok, werr, wcode
 						local cur, dest = plan[i].cur, plan[i].dest
 						if ch.kind == "delete" then
-							ok, werr = pcall(mare.fs.remove, ch.path)
-							tools:observe(ch.path)
+							if is_remote then
+								ok, werr, wcode = target.fs.remove(ch.path)
+								if is_env_code(wcode) then
+									werr = env_error_fmt(target:id(), werr, wcode)
+								end
+								tools:observe(ch.path, nil, gopts)
+							else
+								ok, werr = pcall(mare.fs.remove, ch.path)
+								tools:observe(ch.path)
+							end
 						elseif ch.move_to then
 							-- the moved file keeps its mode (an executable script stays executable)
-							local st = mare.fs.stat(ch.path)
-							local alias, aerr = case_only_move(ch.path, ch.move_to)
-							if alias == nil then
-								-- the two names reach one file but not the entries: write-and-remove
-								-- could delete it, so refuse rather than guess
-								ok, werr = nil, aerr
-							elseif alias then
-								-- a case-only move on a case-insensitive volume names one directory
-								-- entry: writing the destination would only rewrite that entry and
-								-- keep its spelling. Write where it is, then rename the entry.
-								ok, werr = tools:fs_commit(
-									ch.path,
-									ch.new or "",
-									cur,
-									"apply_patch",
-									{ mode = st and st.mode or nil }
-								)
-								if ok then
-									ok, werr = pcall(mare.fs.rename, ch.path, ch.move_to)
-								end
-								if ok then
-									-- the volume must now show the requested spelling, and a
-									-- directory that cannot be read cannot confirm it: neither
-									-- reports a move
-									local dir, name = parent_and_name(mare.fs.resolve(ch.move_to))
-									local moved = lists_name(dir, name)
-									if moved == nil then
-										ok, werr =
-											nil,
-											("apply_patch %s: cannot verify the directory entry %s"):format(
-												ch.path,
-												tostring(name or ch.move_to)
-											)
-									elseif not moved then
-										-- POSIX rename onto the same entry (an ext4 casefold
-										-- directory) reports success and keeps the spelling: move
-										-- through a free name in the same directory, and put the
-										-- entry back under its old name when the second rename fails
-										local tmp
-										for _ = 1, 4 do
-											tmp = dir and (dir .. "/.mare-case-" .. mare.crypto.random_hex(8))
-											if tmp and not mare.fs.exists(tmp) then
-												break
-											end
-											tmp = nil
-										end
-										ok, werr = tmp and pcall(mare.fs.rename, ch.path, tmp)
-										if ok then
-											ok, werr = pcall(mare.fs.rename, tmp, ch.move_to)
-											if not ok then
-												pcall(mare.fs.rename, tmp, ch.path)
-											end
-										else
-											ok, werr = nil, werr or "no free temporary name"
-										end
-										if ok and lists_name(dir, name) ~= true then
-											ok, werr =
-												nil,
-												("apply_patch %s: the directory entry is still not %s"):format(
-													ch.path,
-													tostring(name or ch.move_to)
-												)
-										end
-									end
-									if ok then
-										tools:observe(ch.move_to)
-									end
-								end
-							else
-								ok, werr = tools:fs_commit(
+							local st = is_remote and target.fs.stat(ch.path) or mare.fs.stat(ch.path)
+							if is_remote then
+								ok, werr, wcode = tools:fs_commit(
 									ch.move_to,
 									ch.new or "",
 									dest,
 									"apply_patch",
-									{ mode = st and st.mode or nil }
+									commit_opts(st and st.mode or nil)
 								)
-								-- the source goes unless it names the destination's own directory
-								-- entry (`a` → `./a`); a hard link to the destination is a different
-								-- entry and does go
-								if ok and mare.fs.realpath(ch.path) ~= mare.fs.realpath(ch.move_to) then
-									ok, werr = pcall(mare.fs.remove, ch.path)
-									tools:observe(ch.path)
+								if ok then
+									local rfrom, _, rfk = target.fs.realpath(ch.path)
+									local rto, _, rtk = target.fs.realpath(ch.move_to)
+									if is_env_code(rfk) then
+										ok, werr, wcode = nil, env_error_fmt(target:id(), rfrom, rfk), rfk
+									elseif is_env_code(rtk) then
+										ok, werr, wcode = nil, env_error_fmt(target:id(), rto, rtk), rtk
+									elseif (rfrom or ch.path) ~= (rto or ch.move_to) then
+										ok, werr, wcode = target.fs.remove(ch.path)
+										if is_env_code(wcode) then
+											werr = env_error_fmt(target:id(), werr, wcode)
+										end
+										tools:observe(ch.path, nil, gopts)
+									end
+								end
+							else
+								local alias, aerr = case_only_move(ch.path, ch.move_to)
+								if alias == nil then
+									ok, werr = nil, aerr
+								elseif alias then
+									ok, werr = tools:fs_commit(
+										ch.path,
+										ch.new or "",
+										cur,
+										"apply_patch",
+										{ mode = st and st.mode or nil }
+									)
+									if ok then
+										ok, werr = pcall(mare.fs.rename, ch.path, ch.move_to)
+									end
+									if ok then
+										local dir, name = parent_and_name(mare.fs.resolve(ch.move_to))
+										local moved = lists_name(dir, name)
+										if moved == nil then
+											ok, werr =
+												nil,
+												("apply_patch %s: cannot verify the directory entry %s"):format(
+													ch.path,
+													tostring(name or ch.move_to)
+												)
+										elseif not moved then
+											local tmp
+											for _ = 1, 4 do
+												tmp = dir and (dir .. "/.mare-case-" .. mare.crypto.random_hex(8))
+												if tmp and not mare.fs.exists(tmp) then
+													break
+												end
+												tmp = nil
+											end
+											ok, werr = tmp and pcall(mare.fs.rename, ch.path, tmp)
+											if ok then
+												ok, werr = pcall(mare.fs.rename, tmp, ch.move_to)
+												if not ok then
+													pcall(mare.fs.rename, tmp, ch.path)
+												end
+											else
+												ok, werr = nil, werr or "no free temporary name"
+											end
+											if ok and lists_name(dir, name) ~= true then
+												ok, werr =
+													nil,
+													("apply_patch %s: the directory entry is still not %s"):format(
+														ch.path,
+														tostring(name or ch.move_to)
+													)
+											end
+										end
+										if ok then
+											tools:observe(ch.move_to)
+										end
+									end
+								else
+									ok, werr = tools:fs_commit(
+										ch.move_to,
+										ch.new or "",
+										dest,
+										"apply_patch",
+										{ mode = st and st.mode or nil }
+									)
+									if ok and mare.fs.realpath(ch.path) ~= mare.fs.realpath(ch.move_to) then
+										ok, werr = pcall(mare.fs.remove, ch.path)
+										tools:observe(ch.path)
+									end
 								end
 							end
 						else
-							ok, werr = tools:fs_commit(ch.path, ch.new or "", cur, "apply_patch")
+							ok, werr, wcode = tools:fs_commit(ch.path, ch.new or "", cur, "apply_patch", gopts)
 						end
 						if ok then
 							o.status = "completed"
+						elseif is_remote and wcode == "ENV_LOST" then
+							o.status = "unknown"
+							o.error = tostring(werr)
+							stop = i
+							stop_env_code = wcode
+							break
 						else
 							-- unknown: the write errored but the file is no longer what it was
 							local uncertain = false
-							for _, t in ipairs(touched) do
-								if changed_since(t, before[t] or nil) then
+							for _, tp in ipairs(touched) do
+								if changed_since(tp, before[tp] or nil) then
 									uncertain = true
 								end
 							end
@@ -616,6 +635,9 @@ return {
 							o.error = tostring(werr)
 								.. (uncertain and " — the file changed; read it again before retrying" or "")
 							stop = i
+							if is_remote and is_env_code(wcode) then
+								stop_env_code = wcode
+							end
 							break
 						end
 					end
@@ -656,8 +678,8 @@ return {
 						if ch.kind ~= "delete" and outcomes[i].status == "completed" then
 							local proj_old = ch.kind ~= "add" and project(ch.old or "") or nil
 							local proj_new = project(ch.new or "")
-							local diff, _, _, lines =
-								mare.text.diff(proj_old or "", proj_new, { path = outcomes[i].path })
+							local diff_path = is_remote and (target:id() .. ":" .. outcomes[i].path) or outcomes[i].path
+							local diff, _, _, lines = mare.text.diff(proj_old or "", proj_new, { path = diff_path })
 							s.diff, s.lines = diff, lines
 							local sz = (proj_old and #proj_old or 0) + #proj_new
 							if live_bytes + sz <= LIVE_CHANGE_MAX_BYTES then
@@ -671,7 +693,13 @@ return {
 						stored[i] = s
 						live_changes[i] = lc
 					end
-					local details = { version = 2, changes = stored, outcomes = outcomes, exact = exact }
+					local details = {
+						version = 2,
+						changes = stored,
+						outcomes = outcomes,
+						exact = exact,
+						env = is_remote and target:id() or nil,
+					}
 					if not stop then
 						return {
 							content = res.summary,
@@ -687,15 +715,17 @@ return {
 						),
 					}
 					for _, o in ipairs(outcomes) do
-						lines[#lines + 1] = ("%s %s%s"):format(o.status, o.path, o.error and (": " .. o.error) or "")
+						local opath = is_remote and (target:id() .. ":" .. o.path) or o.path
+						lines[#lines + 1] = ("%s %s%s"):format(o.status, opath, o.error and (": " .. o.error) or "")
 					end
 					return {
 						content = table.concat(lines, "\n"),
 						is_error = true,
+						error_code = stop_env_code,
 						details = details,
 						changes = live_changes,
 					}
-				end)
+				end, gopts)
 			end,
 			render = function(a, res)
 				if not res.details or not res.details.changes then
@@ -703,11 +733,13 @@ return {
 				end
 				local changes = res.details.changes
 				local outcomes = res.details.outcomes or {}
+				local env = res.details.env
 				local multi = #changes > 1
 				local out = {}
 				for i, ch in ipairs(changes) do
 					local status = outcomes[i] and outcomes[i].status or "completed"
-					local path = mare.fs.relative(ch.move_to or ch.path)
+					local raw_path = ch.move_to or ch.path
+					local path = env and (env .. ":" .. raw_path) or mare.fs.relative(raw_path)
 					if status ~= "completed" then
 						-- a stopped patch: only what was actually written is shown as a diff
 						out[#out + 1] = ui.Line({

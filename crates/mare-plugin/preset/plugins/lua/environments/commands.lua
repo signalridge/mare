@@ -78,7 +78,7 @@ local function format_table(rows, current_id, max_width)
 	if current_id then
 		lines[#lines + 1] = ""
 		lines[#lines + 1] = T(
-			"Bound to {env}. Still local: web, MCP, hooks. @path and !cmd run on {env} (@ completion is off; /add-dir, local project instructions, and local skills are disabled). Remote bash and !cmd run without a sandbox (foreground only).",
+			"Bound to {env}. Still local: web, MCP, hooks. @path and !cmd run on {env} (@ completion is off; /add-dir, local project instructions, and local skills are disabled). Remote write, edit, apply_patch, bash and !cmd run without a sandbox (bash: foreground only).",
 			{ env = current_id }
 		)
 	end

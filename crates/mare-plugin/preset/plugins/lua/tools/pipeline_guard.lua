@@ -229,8 +229,7 @@ return function(D, projection)
 				end
 				local frozen_access = access.evaluate(def, rewritten, call_cwd(def, rewritten), remote_target)
 				if
-					not remote_target
-					and lock_slot
+					lock_slot
 					and frozen_access.state == "declared"
 					and D.file_guard
 					and D.file_guard.acquire_pipeline_lock
@@ -245,7 +244,9 @@ return function(D, projection)
 						end
 					end
 					if #write_paths > 0 then
-						local rel, lock_err = D.file_guard.acquire_pipeline_lock(write_paths, opts.cancel)
+						local lopts = remote_target and { target = remote_target, cwd = call_cwd(def, rewritten) }
+							or nil
+						local rel, lock_err = D.file_guard.acquire_pipeline_lock(write_paths, opts.cancel, lopts)
 						if not rel then
 							if
 								lock_err == "cancelled"
@@ -259,7 +260,7 @@ return function(D, projection)
 						lock_slot.release = rel
 						-- Re-evaluate once holding the per-file lock so frozen path identities
 						-- reflect any preceding queued mutation on the same file.
-						frozen_access = access.evaluate(def, rewritten, call_cwd(def, rewritten))
+						frozen_access = access.evaluate(def, rewritten, call_cwd(def, rewritten), remote_target)
 					end
 				end
 				local frozen_command = command_eval.evaluate(def, rewritten, call_cwd(def, rewritten))
@@ -432,6 +433,7 @@ return function(D, projection)
 				-- replacement of the same name (another provider's implementation)
 				before_info.tool_version = def._version
 				before_info.cwd = snap.cwd
+				before_info.environment_home = target_mod.env_home(remote_target)
 				before_info.route = route_desc and table.copy(route_desc) or nil
 				before_info.route_snapshot = route_snapshot
 				local verdict = D.policy:decide("tool/before", table.pack(frozen, before_info, opts.cancel))
@@ -486,9 +488,9 @@ return function(D, projection)
 				local effective_permissions
 				---@type mare.PermissionProfile[]?
 				local permission_constraints
-				local permission_scope, approval_constraints, projection_authorization, post_amendment
+				local permission_scope, approval_constraints, projection_authorization, post_amendment, preview_pins
 				if verdict.decision == "ask" then
-					local req_opts = { emit_resolved = false }
+					local req_opts = { emit_resolved = false, remote_target = remote_target }
 					-- Pair hard task cancellations (when pcall never resumes) with a fallback resolved.
 					local resolved_guard <close> = setmetatable({}, {
 						__close = function(_, err)
@@ -823,6 +825,7 @@ return function(D, projection)
 						}
 						ctx.bus:emit("pipeline/approval-decided", approval_event)
 						req_opts.resolved = true
+						preview_pins = req_opts.preview_pins
 						emit_approval_resolved(approval_id, frozen, approval_event)
 						return "done", a, nil, resolved_permissions
 					end
@@ -969,7 +972,8 @@ return function(D, projection)
 						accepted_rule_version,
 						sandbox_cap,
 						remote_target,
-						target_pin
+						target_pin,
+						preview_pins
 				end
 				if registry[call.name] ~= def or not definition_current(def) then
 					return {

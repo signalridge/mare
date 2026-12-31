@@ -388,7 +388,7 @@ return function(D)
 			end
 		end
 		-- These are advisory argv candidates, never an access declaration or a path-rule allow.
-		if info.command_tool and repr and (repr.text or repr.argv) then
+		if info.command_tool and not is_remote and repr and (repr.text or repr.argv) then
 			local initial_cwd = call.cwd or mare.cwd
 			if not (type(parsed) == "table" and parsed.literal_paths ~= nil) then
 				local input = repr.kind == "argv" and repr.argv or repr.text

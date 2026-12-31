@@ -268,7 +268,7 @@ return function(state, ensure_declare, _ensure_binding)
 			lines[#lines + 1] = ("These tools act on %s: %s."):format(b.id, table.concat(target_tools, ", "))
 		end
 		lines[#lines + 1] = "Local-machine tools are hidden in this session."
-		lines[#lines + 1] = ("Web and MCP run on the user's machine; @path resolves on %s (@ completion is off); /add-dir, local project instructions, and local skills are disabled in this session; bash and !cmd run on %s without a sandbox (foreground only)."):format(
+		lines[#lines + 1] = ("Web and MCP run on the user's machine; @path resolves on %s (@ completion is off); /add-dir, local project instructions, and local skills are disabled in this session; write, edit, apply_patch, bash and !cmd run on %s without a sandbox (bash: foreground only)."):format(
 			b.id,
 			b.id
 		)

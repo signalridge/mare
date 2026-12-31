@@ -35,7 +35,14 @@ return {
 			return
 		end
 		-- the optional services, read on each call
-		local svc = require("mare_lib").followers(ctx, { "session", "tools", "agent" })
+		local svc = require("mare_lib").followers(ctx, { "session", "tools", "agent", "environments" })
+		local _rchange
+		local function rchange()
+			if not _rchange then
+				_rchange = require("changes.remote")
+			end
+			return _rchange
+		end
 		local turns_meta = {} -- turn id -> {text, shell = bool, n}
 		local order = {} -- turn ids, oldest first
 		local current
@@ -285,7 +292,7 @@ return {
 			if body ~= nil then
 				return body
 			end
-			local now = mare.fs.read(f.path)
+			local now = rchange().read_local_only(f)
 			if now ~= nil and mare.crypto.sha256(now) == f.after then
 				return now
 			end
@@ -333,7 +340,7 @@ return {
 								local nxt
 								for j = i + 1, #list do
 									for _, g in ipairs(list[j].files) do
-										if g.path == f.path then
+										if rchange().file_key(g) == rchange().file_key(f) then
 											nxt = g
 											break
 										end
@@ -354,7 +361,12 @@ return {
 										f.new = ""
 									end
 								else
-									f.new = mare.fs.read(f.path) or ""
+									local cur_body = rchange().read_local_only(f)
+									if cur_body == nil and f.env then
+										f.unavailable = true
+									else
+										f.new = cur_body or ""
+									end
 								end
 							end
 						end
@@ -375,18 +387,16 @@ return {
 		---@param opts? mare.SnapshotRestoreOpts
 		function changes.rewind(_, _, turn, opts)
 			opts = opts or {}
-			local r = mare.snapshot.restore(turn, opts)
+			local raw_turns = mare.snapshot.turns() or {}
+			local targets = rchange().restore_targets(svc.environments)
+			local r = mare.snapshot.restore(turn, { force = opts.force, targets = targets })
 			-- When !force finds conflicts, snapshot.restore writes nothing (preflight only).
 			if not opts.force and #(r.conflicts or {}) > 0 then
 				return r
 			end
 			-- restored files changed under the agent: its read records are stale now (otherwise
 			-- read-before-edit would judge against content that no longer exists)
-			if svc.tools and svc.tools.observe then
-				for _, p in ipairs(r.restored or {}) do
-					pcall(svc.tools.observe, svc.tools, p)
-				end
-			end
+			rchange().invalidate_observations(svc.tools, r, raw_turns, targets)
 			ctx.bus:emit("changes/rewound", {
 				turn = turn,
 				restored = r.restored,
@@ -415,6 +425,7 @@ return {
 						return turns_meta
 					end,
 					journal_dir = journal_dir,
+					rchange = rchange,
 				})
 			end
 			return changes_ui
