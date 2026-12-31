@@ -98,10 +98,11 @@ pub fn is_compound(cmd: &str) -> bool {
 /// Flat byte estimate for an inline image regardless of the size of its base64 payload.
 pub const IMAGE_ESTIMATE_BYTES: usize = 4800;
 
-/// Wire-declared hints for token estimation: provider-specific image shapes and opaque fields
-/// capped at a flat byte budget. Core Rust only recognizes mare's canonical `{type="image", mime="image/...", data=...}`
-/// shape and standard RFC 2397 `data:image/...;base64,...` data URIs; wire plugins declare their
-/// own shapes via `mare.text.register_estimate_hint` (or `estimate_hints` in `llm:register_wire`).
+/// Wire-declared hints for token estimation: provider-specific image/media shapes and opaque fields
+/// capped at a flat byte budget. Core Rust recognizes mare's canonical `{type="image", mime="image/...", data=...}`,
+/// `{type="audio"|"video", mime="audio|video/...", size=..., data=...}` shapes, and standard RFC 2397
+/// `data:image|audio|video/...;base64,...` data URIs; wire plugins declare their own shapes via
+/// `mare.text.register_estimate_hint` (or `estimate_hints` in `llm:register_wire`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TokenEstimateHints {
     /// Additional object `type` values whose `data` string field holds an inline image payload.
@@ -157,38 +158,96 @@ pub fn approx_tokens(bytes: usize) -> usize {
     bytes.div_ceil(4)
 }
 
-fn is_image_mime(v: Option<&serde_json::Value>) -> bool {
-    v.and_then(|v| v.as_str()).is_some_and(|m| m.as_bytes().get(..6).is_some_and(|b| b.eq_ignore_ascii_case(b"image/")))
+#[derive(Clone, Copy)]
+enum MediaKind {
+    Image,
+    Audio,
+    Video,
 }
 
-/// Base64 bytes of inline images in `v` and how many there are: RFC 2397 `data:image/…;base64,`
-/// URLs, mare's canonical `{type = "image", mime = "image/…", data = …}` shape, and any
-/// additional shapes declared by registered wire plugins in `hints`.
-fn image_payloads(v: &serde_json::Value, hints: &TokenEstimateHints) -> (usize, usize) {
+fn media_mime_kind(v: Option<&serde_json::Value>) -> Option<MediaKind> {
+    let bytes = v.and_then(|v| v.as_str())?.as_bytes();
+    if bytes.get(..6).is_some_and(|b| b.eq_ignore_ascii_case(b"image/")) {
+        Some(MediaKind::Image)
+    } else if bytes.get(..6).is_some_and(|b| b.eq_ignore_ascii_case(b"audio/")) {
+        Some(MediaKind::Audio)
+    } else if bytes.get(..6).is_some_and(|b| b.eq_ignore_ascii_case(b"video/")) {
+        Some(MediaKind::Video)
+    } else {
+        None
+    }
+}
+
+fn media_estimate_bytes(kind: MediaKind, b64_len: usize) -> usize {
+    match kind {
+        MediaKind::Image => IMAGE_ESTIMATE_BYTES,
+        MediaKind::Video => b64_len.div_ceil(500).saturating_mul(4).max(IMAGE_ESTIMATE_BYTES),
+        MediaKind::Audio => b64_len.div_ceil(650).saturating_mul(4),
+    }
+}
+
+/// `(subtract, add)` byte adjustments for inline images and audio/video media in `v`:
+/// RFC 2397 `data:image|audio|video/…;base64,` URLs, canonical `{type = "image"|"audio"|"video", ...}`
+/// shapes, MIME-typed objects (including wire-hinted MIME keys), and `size`-backed spill blocks.
+/// When both `size` and `data` are present on an audio/video block, `data` is subtracted and the
+/// estimate comes from `size` alone (never double-counted).
+fn media_payload_adjustments(v: &serde_json::Value, hints: &TokenEstimateHints) -> (usize, usize) {
     use serde_json::Value as J;
     match v {
         J::String(s) => {
-            let lower = s.get(..11).map(|p| p.eq_ignore_ascii_case("data:image/")).unwrap_or(false);
-            match s.find(";base64,") {
-                Some(i) if lower => (s.len() - i - 8, 1),
+            let kind = if s.get(..11).is_some_and(|p| p.eq_ignore_ascii_case("data:image/")) {
+                Some(MediaKind::Image)
+            } else if s.get(..11).is_some_and(|p| p.eq_ignore_ascii_case("data:audio/")) {
+                Some(MediaKind::Audio)
+            } else if s.get(..11).is_some_and(|p| p.eq_ignore_ascii_case("data:video/")) {
+                Some(MediaKind::Video)
+            } else {
+                None
+            };
+            match (kind, s.find(";base64,")) {
+                (Some(k), Some(i)) => {
+                    let b64 = s.len() - i - 8;
+                    (b64, media_estimate_bytes(k, b64))
+                }
                 _ => (0, 0),
             }
         }
-        J::Array(a) => a.iter().map(|item| image_payloads(item, hints)).fold((0, 0), |x, y| (x.0 + y.0, x.1 + y.1)),
+        J::Array(a) => {
+            a.iter().map(|item| media_payload_adjustments(item, hints)).fold((0, 0), |x, y| (x.0 + y.0, x.1 + y.1))
+        }
         J::Object(o) => {
-            let image = o
-                .get("type")
-                .and_then(|t| t.as_str())
-                .is_some_and(|ty| ty == "image" || hints.image_types.contains(ty))
-                || is_image_mime(o.get("mime"))
-                || hints.image_mime_keys.iter().any(|k| is_image_mime(o.get(k)));
-            let mut acc = (0, 0);
+            let ty_kind = o.get("type").and_then(|t| t.as_str()).and_then(|ty| match ty {
+                "image" => Some(MediaKind::Image),
+                "audio" => Some(MediaKind::Audio),
+                "video" => Some(MediaKind::Video),
+                _ if hints.image_types.contains(ty) => Some(MediaKind::Image),
+                _ => None,
+            });
+            let kind = ty_kind
+                .or_else(|| media_mime_kind(o.get("mime")))
+                .or_else(|| hints.image_mime_keys.iter().find_map(|k| media_mime_kind(o.get(k))));
+            let mut acc = (0usize, 0usize);
+            let mut data_len = 0usize;
             for (k, val) in o {
-                let p = match val {
-                    J::String(s) if image && k == "data" => (s.len(), 1),
-                    other => image_payloads(other, hints),
+                let p = match (val, kind) {
+                    (J::String(s), Some(MediaKind::Image)) if k == "data" => (s.len(), IMAGE_ESTIMATE_BYTES),
+                    (J::String(s), Some(MediaKind::Audio | MediaKind::Video)) if k == "data" => {
+                        data_len = s.len();
+                        (s.len(), 0)
+                    }
+                    (other, _) => media_payload_adjustments(other, hints),
                 };
-                acc = (acc.0 + p.0, acc.1 + p.1);
+                acc = (acc.0.saturating_add(p.0), acc.1.saturating_add(p.1));
+            }
+            if let Some(k @ (MediaKind::Audio | MediaKind::Video)) = kind {
+                let size = o.get("size").and_then(|s| s.as_u64());
+                let b64 = match size {
+                    Some(n) => (n as usize).div_ceil(3).saturating_mul(4),
+                    None => data_len,
+                };
+                if size.is_some_and(|n| n > 0) || (size.is_none() && data_len > 0) {
+                    acc.1 = acc.1.saturating_add(media_estimate_bytes(k, b64));
+                }
             }
             acc
         }
@@ -218,12 +277,13 @@ fn capped_field_excess_bytes(v: &serde_json::Value, caps: &BTreeMap<String, usiz
 }
 
 /// Model-visible size of a JSON value in bytes using `hints`: its serialization, with inline
-/// images replaced by [`IMAGE_ESTIMATE_BYTES`] and any wire-declared capped fields bounded.
+/// images replaced by [`IMAGE_ESTIMATE_BYTES`], audio/video blocks estimated from their byte size
+/// (not their base64 payload), and any wire-declared capped fields bounded.
 pub fn estimate_bytes_with_hints(v: &serde_json::Value, hints: &TokenEstimateHints) -> usize {
     let raw = serde_json::to_string(v).map(|s| s.len()).unwrap_or(0);
-    let (payload, images) = image_payloads(v, hints);
+    let (subtract, add) = media_payload_adjustments(v, hints);
     let capped_excess = capped_field_excess_bytes(v, &hints.capped_fields);
-    raw.saturating_sub(payload + capped_excess) + images * IMAGE_ESTIMATE_BYTES
+    raw.saturating_sub(subtract.saturating_add(capped_excess)).saturating_add(add)
 }
 
 /// Model-visible size of a JSON value in bytes using core mare defaults (no wire hints).
