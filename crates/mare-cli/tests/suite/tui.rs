@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use crate::common::*;
 
 mod agents;
+mod block_focus;
 mod components;
 mod dialogs;
 mod disclosure;

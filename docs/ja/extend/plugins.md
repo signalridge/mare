@@ -128,6 +128,8 @@ return {
 
 データエントリのリクエストがサブスクリプションに含まれる場合は、`plan = true` を設定します。共通の `mare_lib.provider_auth` がプロバイダーの `stream` をラップして返されるメッセージに `subscription = true` を付けるため、`/usage`、ヘッドレス費用、`usage/changed` にはトークン単価ではなく `subscription, not billed` が表示されます。
 
+データエントリに `oauth = { device_url, token_url, client_id, scope?, params?, revoke_url?, label? }` を設定すると、RFC 8628 デバイスコードログイン (`mare login <provider>` / `--device-auth`)、トークン更新 (ローテーションされない refresh token を保持)、HTTP 401 時の 1 回の強制更新とリトライ、`revoke_url` 指定時のベストエフォート RFC 7009 失効が有効になります。すべての OAuth URL とサーバーが返す確認ページ URL は `https://` が必須です (ループバックホストのみ `http://` 可)。トークンは `auth.json` (モード `0600`) の `<provider>-oauth` に保存され、保存済み API キーや環境変数より優先され、更新失敗時に API キーへ暗黙フォールバックせず、OAuth 応答を `subscription = true` とマークします。`mare.provider` オーバーレイで `oauth = false` を指定すると無効化できます。
+
 ### リクエストの署名
 
 登録済みの wire (`ctx.llm:wire(name)`) を通して送信するプロバイダープラグインは、`url`、`key`、`auth`、`headers` などを持つ endpoint テーブル (またはそれを返す関数) を wire に渡します。リクエストごとに署名で認証するサービス (AWS SigV4、HMAC ゲートウェイ) では、もう 1 つのフィールド `sign = function(wire)` が必要です。mare は各リクエストを送る直前 (最初の送信、`on_unauthorized` による資格情報の更新後の再送、すべてのリトライ) に、`provider/request` リスナーの実行後の最終的な `wire` (`method`、`url`、`headers`、`body`) を渡して呼び出します。署名ヘッダーは `wire.headers` に直接追加してください。body は `mare.json.encode(wire.body)` のエンコード結果とまったく同じバイト列で送られるので、その文字列のハッシュを取ります。`sign` が発生させたエラーは他の送信エラーと同じくリクエストを失敗させ、何も送信されません。カスタムトランスポート (`provider/transport`) が引き受けたリクエストには署名されません。

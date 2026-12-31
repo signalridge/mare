@@ -93,6 +93,16 @@ impl App {
                 }
                 self.fullscreen_jump_prompt(1);
             }
+            "transcript.focus_blocks" => return self.focus_blocks(),
+            "blocks.prev" => return self.step_block_focus(-1),
+            "blocks.next" => return self.step_block_focus(1),
+            "blocks.toggle" => return self.toggle_focused_block(),
+            "blocks.leave" => {
+                if self.focused_block_index().is_none() {
+                    return false;
+                }
+                self.leave_block_focus();
+            }
             // all key bindings, searchable; `?`
             // runs it on an empty input (its default binding's `when`)
             "keymap-help" => self.open_keymap_help(),
@@ -403,6 +413,7 @@ impl App {
         }
         let cancel_action = match expected {
             KeyFocus::Editor => "interrupt",
+            KeyFocus::Blocks => "blocks.leave",
             KeyFocus::Transcript => "view.back",
             KeyFocus::Select => "select.back",
         };
@@ -490,6 +501,21 @@ impl App {
                 self.handle_transcript_key(key);
             }
             return;
+        }
+        if self.modal.is_none() && self.focused_block_index().is_some() {
+            let ks = key_to_string(&key);
+            if self.complete_prefix(KeyFocus::Blocks, &key, &ks, &["blocks", "global"]) {
+                return;
+            }
+            if self.try_prefix(&["blocks", "global"], &ks, KeyFocus::Blocks) {
+                return;
+            }
+            let printable_key = modified_text_char(&key).is_none() && mare_shared::bindings::is_printable_key_name(&ks);
+            let blocks_chain: &[&str] = if printable_key { &["blocks"] } else { &["blocks", "global"] };
+            if self.dispatch_bindings_stops(blocks_chain, &ks, printable_key) {
+                return;
+            }
+            self.leave_block_focus();
         }
         let is_modified_text = modified_text_char(&key).is_some();
         let editor_modified_text = self.modal.is_none() && is_modified_text;
@@ -627,6 +653,7 @@ impl App {
             self.disarm_quit();
             return;
         }
+        self.leave_block_focus();
         if self.transcript.is_open() {
             self.disarm_quit();
             if !self.transcript.cancel_typing_search() {

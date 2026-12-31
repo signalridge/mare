@@ -71,6 +71,7 @@ Keys are resolved along a context lookup chain determined by focus and state:
 | `input` | `input` → `text` | The `mare.ui.input` text dialog (falls back to `text` for line-editing keys). |
 | `transcript` | `transcript` → `global` | The transcript overlay (`Ctrl+T`) and views that plugins open, such as a sub-agent's view. |
 | `transcript.search` | `transcript.search` → `transcript` → `global` | Active while typing a `/` search in the transcript (printable keys append to the query before `transcript` and `global`). |
+| `blocks` | `blocks` → `global` | Active while a fullscreen transcript block has keyboard focus (`F4`). Any other key leaves focus and goes to the editor. |
 | `select` | `select` | Selection dialogs (`mare.ui.select`); sequences are allowed. Active search checks plugin extra `keys` first, then `select.search` → `text` → `select`. |
 | `select.vim` | `select.vim` → `select` | Active in a selection dialog opened with `vim = true` while not searching. |
 | `select.search` | `select.search` → `text` → `select` | Active while typing a `/` search filter in a selection dialog (runs after plugin extra `keys`; single-line `text` actions run before `select`). |
@@ -129,6 +130,7 @@ Core actions in the `editor` context:
 | `transcript` | Open the transcript overlay. |
 | `transcript.prev_prompt` | Jump to the previous prompt (fullscreen only). |
 | `transcript.next_prompt` | Jump to the next prompt (fullscreen only). |
+| `transcript.focus_blocks` | Focus expandable transcript blocks with the keyboard (fullscreen only). |
 | `toggle-expand` | Switch tool output between compact and expanded. |
 | `steer` | Send the input into the running turn. |
 | `follow-up` | Queue the input to run after the current turn. |
@@ -148,6 +150,8 @@ In the `text` context (shared by `editor`, `input`, and active `select`/`help` s
 In the `input` context, the dialog actions are `input.accept` (confirm the dialog text) and `input.cancel` (dismiss with `cancelled`).
 
 In the `transcript` context the actions are `view.close`, `view.back`, `view.up`, `view.down`, `view.page_up`, `view.page_down`, `view.top`, `view.bottom`, `view.search`, `view.copy`, `view.next_match`, `view.prev_match`, `view.prev_prompt` and `view.next_prompt`.
+
+In the `blocks` context (fullscreen only, no `transcript` parent), the actions are `blocks.prev` (`<Up>`, `<S-Tab>`), `blocks.next` (`<Down>`, `<Tab>`), `blocks.toggle` (`<CR>`, `<Space>`) and `blocks.leave` (`<Esc>`, `<F4>`). Any other key leaves focus and goes to the editor.
 
 In modal contexts the actions and their default keys (registered by `keymap-default`) are:
 - `select` (`select.vim` adds `k`/`j`/`g`/`<S-g>`/`l`/`h`; `select.approval` adds `select.transcript` on `<C-t>`): `select.up` (`<Up>`), `select.down` (`<Down>`), `select.page_up` (`<PageUp>`), `select.page_down` (`<PageDown>`), `select.top` (`<Home>`), `select.bottom` (`<End>`), `select.accept` (`<CR>`), `select.back` (`<Esc>`), `select.search` (`/`), `select.tab_next` (`<Tab>`, `<Right>`, `]`), `select.tab_prev` (`<S-Tab>`, `<Left>`, `[`), `select.help` (`?`), `select.preview_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<S-Up>`/`<S-Down>`/`<S-PageUp>`/`<S-PageDown>`/`<S-Home>`/`<S-End>`), `select.body_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<C-Up>`/`<C-Down>`/`<C-PageUp>`/`<C-PageDown>`/`<C-Home>`/`<C-End>`).
@@ -263,6 +267,7 @@ Note: `background` (`Ctrl+B`) moves the agent's running `bash` tool command to a
 | `editor` | `↓` | `tasks.focus_down` | `!completion_open` | enter below-editor task dock from bottom edge of editor |
 | `editor` | `Enter` | `editor.submit` |  | send the input |
 | `editor` | `Esc` | `interrupt` |  | interrupt the agent · twice when idle: rewind picker (/undo) |
+| `editor` | `F4` | `transcript.focus_blocks` |  | focus transcript blocks |
 | `editor` | `←` | `agents` | `editor_empty` | sub-agents and other sessions (/agents) |
 | `editor` | `PageDown` | `transcript.page_down` |  | scroll transcript down a page |
 | `editor` | `PageUp` | `transcript.page_up` |  | scroll transcript up a page |
@@ -451,6 +456,14 @@ Note: `background` (`Ctrl+B`) moves the agent's running `bash` tool command to a
 | `info` | `PageUp` | `info.page_up` |  | scroll page up |
 | `info` | `Space` | `info.page_down` |  | scroll page down |
 | `info` | `↑` | `info.up` |  | scroll up |
+| `blocks` | `↓` | `blocks.next` |  | focus the next expandable block |
+| `blocks` | `Enter` | `blocks.toggle` |  | open or close the focused block |
+| `blocks` | `Esc` | `blocks.leave` |  | leave block focus |
+| `blocks` | `F4` | `blocks.leave` |  | leave block focus |
+| `blocks` | `Shift+Tab` | `blocks.prev` |  | focus the previous expandable block |
+| `blocks` | `Space` | `blocks.toggle` |  | open or close the focused block |
+| `blocks` | `Tab` | `blocks.next` |  | focus the next expandable block |
+| `blocks` | `↑` | `blocks.prev` |  | focus the previous expandable block |
 | `editor.completion` | `PageDown` | `completion.page_down` |  | page down |
 | `editor.completion` | `PageUp` | `completion.page_up` |  | page up |
 | `editor.side` | `Ctrl+D` | `conversations.back` | `editor_empty`, `!completion_open` | close the side conversation and return |

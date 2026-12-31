@@ -33,6 +33,35 @@ impl App {
                 return truncate_line(&line, w);
             }
         }
+        if self.modal.is_none() && self.peek_focused_block_index().is_some() {
+            let entries: Vec<(String, String)> = [
+                ("blocks.prev", tx.tr("previous")),
+                ("blocks.next", tx.tr("next")),
+                ("blocks.toggle", tx.tr("toggle")),
+                ("blocks.leave", tx.tr("back")),
+            ]
+            .into_iter()
+            .filter_map(|(action, label)| {
+                self.keymap
+                    .hint(action, &["blocks"])
+                    .first()
+                    .map(|key| (mare_shared::bindings::key_label(key), label.into_owned()))
+            })
+            .collect();
+            if !entries.is_empty() {
+                if let Some(line) = self.hints_line(&entries, theme) {
+                    return truncate_line(&line, w);
+                }
+                let mut line = Line::empty();
+                for (key, label) in entries {
+                    if !line.spans.is_empty() {
+                        line.push(Span::styled(if ascii { " - " } else { " · " }, theme.fg("MareDim")));
+                    }
+                    line.push(Span::styled(format!("{key} {label}"), theme.fg("MareDim")));
+                }
+                return truncate_line(&line, w);
+            }
+        }
         // an overlay is open: the status bar becomes its key hints (lazygit options bar)
         let mut hints: Vec<(String, String)> = self.modal_hints();
         // a select's extra action keys (`mare.ui.select{keys=…}`), before "cancel"

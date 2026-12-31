@@ -18,6 +18,7 @@ return {
 			{ "editor", { "<C-End>", "<M-gt>" }, "transcript.bottom" },
 			{ "editor", { "<C-Up>", "<C-S-Up>" }, "transcript.prev_prompt" },
 			{ "editor", { "<C-Down>", "<C-S-Down>" }, "transcript.next_prompt" },
+			{ "editor", "<F4>", "transcript.focus_blocks" },
 			{ "editor", "<C-s>", "steer" },
 			-- Only bind Alt+Enter to follow-up when Kitty keyboard is active (so Shift+Enter
 			-- and Alt+Enter are distinct); otherwise Alt+Enter stays newline (Apple Terminal
@@ -146,6 +147,10 @@ return {
 			{ "info", { "<Home>" }, "info.top" },
 			{ "info", { "<End>" }, "info.bottom" },
 			{ "info", { "<Esc>", "<C-[>" }, "info.close" },
+			{ "blocks", { "<Up>", "<S-Tab>" }, "blocks.prev" },
+			{ "blocks", { "<Down>", "<Tab>" }, "blocks.next" },
+			{ "blocks", { "<CR>", "<Space>" }, "blocks.toggle" },
+			{ "blocks", { "<Esc>", "<F4>" }, "blocks.leave" },
 		}
 		if mare.ui.detachable() then
 			for _, c in ipairs({ "editor", "select", "select.search", "confirm", "help", "info", "input", "transcript" }) do
