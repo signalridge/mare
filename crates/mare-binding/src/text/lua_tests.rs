@@ -105,6 +105,11 @@ async fn apply_patch_literal_tilde_dir_and_lock_cleanup_on_rejected_patches() {
     let patch_src = include_str!("../../../mare-plugin/preset/plugins/tools-apply-patch.lua");
     let patch_def: mlua::Table = lua.load(patch_src).set_name("@preset/tools-apply-patch.lua").eval().unwrap();
     lua.globals().set("PATCH_DEF", patch_def).unwrap();
+    let case_move_src = include_str!("../../../mare-plugin/preset/plugins/lua/tools-apply-patch/case_move.lua");
+    let case_move: mlua::Table =
+        lua.load(case_move_src).set_name("@preset/tools-apply-patch/case_move.lua").eval().unwrap();
+    let loaded: mlua::Table = lua.globals().get::<mlua::Table>("package").unwrap().get("loaded").unwrap();
+    loaded.set("tools-apply-patch.case_move", case_move).unwrap();
 
     lua.globals().set("EXPECTED_TILDE_SRC", tilde_dir.join("src.txt").to_string_lossy().into_owned()).unwrap();
     lua.globals().set("EXPECTED_TILDE_DST", tilde_dir.join("dst.txt").to_string_lossy().into_owned()).unwrap();
@@ -164,7 +169,8 @@ async fn apply_patch_literal_tilde_dir_and_lock_cleanup_on_rejected_patches() {
                     -- Read ~/src.txt first (required by fs_guard) and record seen content.
                     local content = assert(mare.fs.read(EXPECTED_TILDE_SRC))
                     assert(content == "before\n")
-                    fg.record(EXPECTED_TILDE_SRC, fg.version_of(EXPECTED_TILDE_SRC, content))
+                    local ver = fg.version_of(EXPECTED_TILDE_SRC, content)
+                    fg.record(EXPECTED_TILDE_SRC, ver)
 
                     -- Verify literal ~/ paths are locked (not expanded $HOME).
                     local out = apply.execute({ input = patch })
