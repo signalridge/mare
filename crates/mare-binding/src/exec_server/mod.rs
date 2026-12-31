@@ -18,6 +18,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 mod fs;
 mod process;
 
+use fs::TempFiles;
 use process::Processes;
 
 /// File requests carried out at once; the rest wait their turn. A request keeps its place until
@@ -34,8 +35,10 @@ pub async fn serve(
     crate::pgroups::spawn_stale_sweep();
     let (queue, lines) = mpsc::unbounded_channel();
     let out = Outbound(queue);
+    let temps = TempFiles::default();
     let mut server = Server {
         processes: Processes::new(out.clone()),
+        temps: temps.clone(),
         out,
         file_slots: Arc::new(Semaphore::new(FILE_SLOTS)),
         initialized: false,
@@ -46,6 +49,7 @@ pub async fn serve(
         () = stop => Ok(()),
     };
     server.processes.end_all().await;
+    temps.cleanup_all();
     served
 }
 
@@ -86,6 +90,7 @@ async fn write_lines(mut output: impl AsyncWrite + Unpin, mut lines: mpsc::Unbou
 struct Server {
     out: Outbound,
     processes: Processes,
+    temps: TempFiles,
     file_slots: Arc<Semaphore>,
     initialized: bool,
 }
@@ -117,6 +122,19 @@ impl Server {
             protocol::FS_READ_WINDOW => self.file(id, params, fs::read_window),
             protocol::FS_SNIFF => self.file(id, params, fs::sniff),
             protocol::FS_REALPATH => self.file(id, params, fs::realpath),
+            protocol::FS_WRITE => {
+                let temps = self.temps.clone();
+                self.file_with(id, params, move |p| fs::write(p, &temps))
+            }
+            protocol::FS_MKDIR => self.file(id, params, fs::mkdir),
+            protocol::FS_REMOVE => {
+                let temps = self.temps.clone();
+                self.file_with(id, params, move |p| fs::remove(p, &temps))
+            }
+            protocol::FS_RENAME => {
+                let temps = self.temps.clone();
+                self.file_with(id, params, move |p| fs::rename(p, &temps))
+            }
             protocol::PROC_WHICH => self.file(id, params, process::which),
             // Carried out here, one after the other: a signal must find the process started just
             // before it, and must not wait behind slow file requests.
@@ -139,6 +157,15 @@ impl Server {
     where
         P: DeserializeOwned + Send + 'static,
         R: Serialize + Send + 'static,
+    {
+        self.file_with(id, params, run);
+    }
+
+    fn file_with<P, R, F>(&self, id: u64, params: Value, run: F)
+    where
+        P: DeserializeOwned + Send + 'static,
+        R: Serialize + Send + 'static,
+        F: FnOnce(P) -> Result<R, RpcError> + Send + 'static,
     {
         let params = match parse::<P>(params) {
             Ok(params) => params,

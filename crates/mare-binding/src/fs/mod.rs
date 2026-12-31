@@ -40,7 +40,8 @@ pub(crate) use write::open_beneath_fd;
 pub use write::{Beneath, WriteOptions, write_file};
 pub(crate) use write::{DirectorySyncPlan, capture_directory_sync_plan};
 #[cfg(unix)]
-pub(crate) use write::{open_parent_dir_from_root, openat_nofollow};
+pub(crate) use write::{open_parent_dir_from_root, openat_nofollow, process_umask};
+pub(crate) use write::{stale_missing_err, verify_file_sha256};
 
 pub fn resolve_path(cwd: &Path, p: &str) -> PathBuf {
     resolve(cwd, p)

@@ -6,7 +6,7 @@
 //! each other's executor. All connection I/O runs on one thread of its own (`mare-exec`), which
 //! no VM can stall.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
@@ -23,6 +23,11 @@ type Key = (String, String);
 type Attempt = watch::Receiver<Option<Result<Connection, ExecError>>>;
 
 static ENTRIES: LazyLock<Mutex<HashMap<Key, Arc<Entry>>>> = LazyLock::new(Mutex::default);
+
+/// Temp files staged on a `(id, generation)` environment whose rename/remove never finished
+/// (e.g. due to a dropped connection). Stored outside `Entry` so even a single-handle reconnect
+/// cleans up orphans left behind by a killed executor.
+static ORPHAN_TEMPS: LazyLock<Mutex<HashMap<Key, HashSet<String>>>> = LazyLock::new(Mutex::default);
 
 /// Counts executor processes over all entries: an entry closed and declared again must not
 /// reuse an epoch, or what belonged to its former executor would look current.
@@ -102,6 +107,7 @@ impl Entry {
             entry.settle(&opened);
             let _ = done.send(Some(opened.clone()));
             if let Ok(connection) = opened {
+                entry.cleanup_orphans(&connection);
                 let why = connection.ended().await;
                 entry.drop_link(epoch, why);
             }
@@ -135,6 +141,33 @@ impl Entry {
             state.link = Link::Down;
             self.status.send_replace(Status { kind: StatusKind::Lost, error: Some(why) });
         }
+    }
+
+    fn cleanup_orphans(self: &Arc<Self>, connection: &Connection) {
+        if !connection.has_method(crate::protocol::FS_REMOVE) {
+            return;
+        }
+        let paths: Vec<String> = {
+            let mut map = ORPHAN_TEMPS.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(set) = map.get_mut(&self.key) else { return };
+            let drained: Vec<String> = set.drain().collect();
+            if set.is_empty() {
+                map.remove(&self.key);
+            }
+            drained
+        };
+        if paths.is_empty() {
+            return;
+        }
+        let key = self.key.clone();
+        let conn = connection.clone();
+        RUNTIME.spawn(async move {
+            for path in paths {
+                if let Err(ExecError::Env { code: EnvCode::Lost, .. }) = conn.remove(&path, false, false).await {
+                    ORPHAN_TEMPS.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default().insert(path);
+                }
+            }
+        });
     }
 }
 
@@ -212,6 +245,41 @@ impl Handle {
             return StatusKind::Closed.into();
         }
         self.entry.status.borrow().clone()
+    }
+
+    pub fn record_orphan_temp(&self, path: String) {
+        ORPHAN_TEMPS.lock().unwrap_or_else(|e| e.into_inner()).entry(self.entry.key.clone()).or_default().insert(path);
+    }
+
+    pub fn clear_orphan_temp(&self, path: &str) {
+        let mut map = ORPHAN_TEMPS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(set) = map.get_mut(&self.entry.key) {
+            set.remove(path);
+            if set.is_empty() {
+                map.remove(&self.entry.key);
+            }
+        }
+    }
+
+    /// Best-effort cleanup of temp files staged on an earlier dropped connection.
+    pub async fn cleanup_orphans_now(&self, connection: &Connection) {
+        if !connection.has_method(crate::protocol::FS_REMOVE) {
+            return;
+        }
+        let paths: Vec<String> = {
+            let mut map = ORPHAN_TEMPS.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(set) = map.get_mut(&self.entry.key) else { return };
+            let drained: Vec<String> = set.drain().collect();
+            if set.is_empty() {
+                map.remove(&self.entry.key);
+            }
+            drained
+        };
+        for path in paths {
+            if let Err(ExecError::Env { code: EnvCode::Lost, .. }) = connection.remove(&path, false, false).await {
+                self.record_orphan_temp(path);
+            }
+        }
     }
 
     /// Follows the environment's status. A slow reader sees the latest one, not every one.

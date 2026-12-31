@@ -90,7 +90,7 @@ async fn a_request_with_something_unknown_in_it_is_refused() {
     assert_eq!(client.answer(2).await.unwrap_err().code, code::INVALID_PARAMS);
     client.send(3, "fs/stat", json!({ "path": "relative" })).await;
     assert_eq!(client.answer(3).await.unwrap_err().code, code::INVALID_PARAMS);
-    client.send(4, "fs/write", json!({})).await;
+    client.send(4, "fs/walk", json!({})).await;
     assert_eq!(client.answer(4).await.unwrap_err().code, code::METHOD_NOT_FOUND);
     assert_eq!(std::fs::read_dir(marker.path()).unwrap().count(), 0);
 }

@@ -2,7 +2,7 @@
 use super::*;
 
 #[cfg(unix)]
-fn process_umask() -> libc::mode_t {
+pub(crate) fn process_umask() -> libc::mode_t {
     #[cfg(target_os = "linux")]
     {
         if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
