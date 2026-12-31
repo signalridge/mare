@@ -23,6 +23,7 @@ mod debug_logging;
 mod deny_read;
 mod detach;
 mod detach_quit;
+mod detach_reattach_env;
 mod event_registry;
 mod exec_server;
 mod firstrun;

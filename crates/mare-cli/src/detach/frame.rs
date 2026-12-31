@@ -4,6 +4,7 @@
 //! for control frames (unknown fields are ignored), raw bytes for terminal data. A frame of an
 //! unknown type is skipped, so either side can be newer.
 
+use std::collections::BTreeMap;
 use std::io;
 
 use mare_binding::platform::self_pty::PtySize;
@@ -60,6 +61,13 @@ pub(super) struct Hello {
     /// When another relay is already attached, detach it with `taken_over` and take the terminal.
     #[serde(default)]
     pub(super) takeover: bool,
+    /// Allowlisted terminal-identity environment variables of the attaching client.
+    /// `None` when omitted by an older relay (the worker keeps its current overlay/env).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) term_env: Option<BTreeMap<String, String>>,
+    /// The attaching client's `SSH_AUTH_SOCK` path, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) ssh_auth_sock: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,8 +241,16 @@ mod tests {
     #[test]
     fn frames_round_trip_split_anywhere_and_unknown_types_are_skipped() {
         let size = Size { cols: 100, rows: 30, xpixel: 900, ypixel: 600 };
+        let term_env = BTreeMap::from([("TERM".into(), "xterm-kitty".into())]);
         let frames = [
-            Frame::Hello(Hello { v: VERSION, purpose: PURPOSE_ATTACH.into(), size, takeover: true }),
+            Frame::Hello(Hello {
+                v: VERSION,
+                purpose: PURPOSE_ATTACH.into(),
+                size,
+                takeover: true,
+                term_env: Some(term_env),
+                ssh_auth_sock: Some("/tmp/ssh-1/agent.1".into()),
+            }),
             Frame::Input(b"\x1b[A\x00\xff".to_vec()),
             Frame::Resize(size),
             Frame::Welcome(Welcome {
@@ -295,13 +311,27 @@ mod tests {
         let size = Size { cols: 80, rows: 24, xpixel: 0, ypixel: 0 };
         assert_eq!(
             decoder.next().unwrap(),
-            Some(Frame::Hello(Hello { v: 1, purpose: PURPOSE_ATTACH.into(), size, takeover: true }))
+            Some(Frame::Hello(Hello {
+                v: 1,
+                purpose: PURPOSE_ATTACH.into(),
+                size,
+                takeover: true,
+                term_env: None,
+                ssh_auth_sock: None,
+            }))
         );
-        // omitted takeover defaults to false for older relays
+        // omitted takeover and P3 fields default cleanly for older relays
         decoder.feed(&raw(HELLO, br#"{"v":1,"purpose":"attach","cols":80,"rows":24}"#));
         assert_eq!(
             decoder.next().unwrap(),
-            Some(Frame::Hello(Hello { v: 1, purpose: PURPOSE_ATTACH.into(), size, takeover: false }))
+            Some(Frame::Hello(Hello {
+                v: 1,
+                purpose: PURPOSE_ATTACH.into(),
+                size,
+                takeover: false,
+                term_env: None,
+                ssh_auth_sock: None,
+            }))
         );
     }
 

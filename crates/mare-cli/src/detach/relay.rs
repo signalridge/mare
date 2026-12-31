@@ -103,6 +103,8 @@ pub(super) fn query_socket(path: &Path, pid: u32) -> io::Result<Option<Info>> {
         purpose: PURPOSE_QUERY.into(),
         size: Size::default(),
         takeover: false,
+        term_env: None,
+        ssh_auth_sock: None,
     })
     .encode();
     stream.write_all(&hello)?;
@@ -147,6 +149,8 @@ pub(super) fn bg_status_socket(path: &Path, pid: u32) -> io::Result<Option<BgSta
         purpose: PURPOSE_BG_STATUS.into(),
         size: Size::default(),
         takeover: false,
+        term_env: None,
+        ssh_auth_sock: None,
     })
     .encode();
     stream.write_all(&hello)?;
@@ -180,9 +184,15 @@ pub(super) fn bg_status_socket(path: &Path, pid: u32) -> io::Result<Option<BgSta
 pub(super) fn stop_socket_quiet(pid: u32, timeout: std::time::Duration) -> bool {
     let Ok(mut stream) = connect(pid) else { return false };
     let deadline = std::time::Instant::now() + timeout;
-    let hello =
-        Frame::Hello(Hello { v: frame::VERSION, purpose: PURPOSE_STOP.into(), size: Size::default(), takeover: false })
-            .encode();
+    let hello = Frame::Hello(Hello {
+        v: frame::VERSION,
+        purpose: PURPOSE_STOP.into(),
+        size: Size::default(),
+        takeover: false,
+        term_env: None,
+        ssh_auth_sock: None,
+    })
+    .encode();
     if stream.set_write_timeout(Some(timeout)).and_then(|()| stream.write_all(&hello)).is_err() {
         return false;
     }
@@ -224,9 +234,15 @@ pub(super) fn stop_socket(pid: u32, label: &str) -> i32 {
         },
     };
     let deadline = std::time::Instant::now() + STOP_WAIT;
-    let hello =
-        Frame::Hello(Hello { v: frame::VERSION, purpose: PURPOSE_STOP.into(), size: Size::default(), takeover: false })
-            .encode();
+    let hello = Frame::Hello(Hello {
+        v: frame::VERSION,
+        purpose: PURPOSE_STOP.into(),
+        size: Size::default(),
+        takeover: false,
+        term_env: None,
+        ssh_auth_sock: None,
+    })
+    .encode();
     if let Err(e) = stream.set_write_timeout(Some(STOP_WAIT)).and_then(|()| stream.write_all(&hello)) {
         eprintln!("mare: cannot stop session {label} (pid {pid}): {e}");
         return 1;
@@ -403,13 +419,23 @@ pub(super) fn run(stream: UnixStream, pid: u32) -> i32 {
 /// Raw mode, `hello`, and the threads that send what this terminal types and how it is resized.
 fn start(stream: &UnixStream, released: &Arc<AtomicBool>) -> io::Result<()> {
     let size = terminal_size();
+    let term_env = Some(mare_shared::term_env::collect());
+    let ssh_auth_sock = std::env::var("SSH_AUTH_SOCK").ok().filter(|v| super::agent_link::is_valid_target(v));
     let to_worker = Arc::new(ToWorker { stream: stream.try_clone()?, writing: Mutex::new(()) });
     let signals = watch_signals()?;
     // before `hello`: the session asks the terminal questions at once, and the answers must not
     // be echoed
     tty::enter_raw()?;
     to_worker.send(
-        &Frame::Hello(Hello { v: frame::VERSION, purpose: PURPOSE_ATTACH.into(), size, takeover: true }).encode(),
+        &Frame::Hello(Hello {
+            v: frame::VERSION,
+            purpose: PURPOSE_ATTACH.into(),
+            size,
+            takeover: true,
+            term_env,
+            ssh_auth_sock,
+        })
+        .encode(),
     )?;
 
     let input = to_worker.clone();

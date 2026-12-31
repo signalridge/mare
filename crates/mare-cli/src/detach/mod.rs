@@ -13,6 +13,8 @@
 //! the sandbox can hide it from the commands it confines.
 
 #[cfg(unix)]
+mod agent_link;
+#[cfg(unix)]
 mod cli;
 #[cfg(unix)]
 mod connection;
