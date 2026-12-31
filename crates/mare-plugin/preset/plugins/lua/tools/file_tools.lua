@@ -736,11 +736,45 @@ return function(D)
 
 	return {
 		register_ls = function()
-			require("tools.ls")(D, {
-				tool_summary = tool_summary,
-				list_dir_checked = list_dir_checked,
-				env_error_result = env_error_result,
-				is_env_err = is_env_err,
+			local LS_LIMIT = 500
+			local run_ls = lib.lazy(function()
+				return require("tools.ls")(D, {
+					limit = LS_LIMIT,
+					list_dir_checked = list_dir_checked,
+					env_error_result = env_error_result,
+					is_env_err = is_env_err,
+				})
+			end)
+			tools.register(tools, ctx, "ls", {
+				access = function(a)
+					return { { kind = "file", op = "read", path = a.path or ".", recursive = false } }
+				end,
+				target = { "fs" },
+				side_effect = "read",
+				snippet = "List directory contents",
+				description = "List a directory (dirs end with /). Includes dotfiles; up to "
+					.. LS_LIMIT
+					.. " entries by default.",
+				parameters = {
+					type = "object",
+					additionalProperties = false,
+					properties = {
+						path = { type = "string", description = "Directory (default: cwd)" },
+						limit = { type = "integer", description = "Maximum entries (default " .. LS_LIMIT .. ")" },
+					},
+				},
+				summary = function(a)
+					return tool_summary("List", a.path or ".")
+				end,
+				execute = function(a, t)
+					return run_ls()(a, t)
+				end,
+				render = function(_, res)
+					local count = res.details and res.details.count or 0
+					return ui.Line({
+						ui.Span(("Listed %d entr%s"):format(count, count == 1 and "y" or "ies")):hl("MareMuted"),
+					})
+				end,
 			})
 		end,
 	}
