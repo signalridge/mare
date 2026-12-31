@@ -4,6 +4,7 @@ export {
   type ClientInfo,
   type ElicitationHandler,
   type ForkSessionOptions,
+  type MareConnectOptions,
   type MareOptions,
   type MareSpawnOptions,
   type ResumeSessionOptions,
@@ -13,6 +14,7 @@ export {
 export type { CallbackContext } from "./connection.js";
 export {
   AbortError,
+  AuthError,
   BusyError,
   IncompatibleServerError,
   MareError,
@@ -27,6 +29,24 @@ export {
 export { DEFAULT_MAX_BUFFER_SIZE, type LaggedEvent } from "./event-queue.js";
 export type { EventsFilter } from "./events.js";
 export {
+  DEFAULT_MAX_PROGRESS_UPDATES,
+  isHookStop,
+  shapeHookAnswer,
+  stop,
+  type HookContext,
+  type HookHandler,
+  type HookNonStopValue,
+  type HookOptions,
+  type HookReturnForMode,
+  type HookStop,
+  type Registration,
+  type ToolDefinition,
+  type ToolExecutionContext,
+  type ToolResult,
+  type ToolResultBlock,
+  type ToolSideEffect,
+} from "./registrations.js";
+export {
   Session,
   type ApprovalHandler,
   type CloseSessionOptions,
@@ -40,6 +60,18 @@ export {
 } from "./session.js";
 export { StdioTransport, type StdioLaunchOptions } from "./transport/stdio.js";
 export type { Transport, TransportCloseInfo } from "./transport/types.js";
+export {
+  DEFAULT_MAX_WS_BUFFERED_BYTES,
+  DEFAULT_MAX_WS_MESSAGE_BYTES,
+  DEFAULT_WS_CONNECT_TIMEOUT_MS,
+  WebSocketTransport,
+  redactToken,
+  type WebSocketAuthTransport,
+  type WebSocketFactory,
+  type WebSocketFactoryInit,
+  type WebSocketLike,
+  type WebSocketTransportOptions,
+} from "./transport/websocket.js";
 export {
   TurnHandle,
   isEvent,

@@ -15,6 +15,7 @@ import {
 import {
   PROTOCOL_VERSION,
   type ApprovalRequestParams,
+  type BuiltinHookModes,
   type InitializeParams,
   type InitializeResult,
   type MareLiveSession,
@@ -43,9 +44,23 @@ import {
   type UiSelectResult,
   type UiTextPromptResult,
 } from "./protocol.gen.js";
+import {
+  RegistrationRegistry,
+  type HookHandler,
+  type HookNonStopValue,
+  type HookOptions,
+  type HookReturnForMode,
+  type HookStop,
+  type Registration,
+  type ToolDefinition,
+} from "./registrations.js";
 import { Session, type ApprovalHandler, type SessionHost, type SessionOptions } from "./session.js";
 import { StdioTransport, type StdioLaunchOptions } from "./transport/stdio.js";
 import type { Transport } from "./transport/types.js";
+import {
+  WebSocketTransport,
+  type WebSocketTransportOptions,
+} from "./transport/websocket.js";
 
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 1000;
 
@@ -83,6 +98,7 @@ export interface MareOptions {
 }
 
 export type MareSpawnOptions = StdioLaunchOptions & MareOptions;
+export type MareConnectOptions = WebSocketTransportOptions & MareOptions;
 
 export interface StartSessionOptions extends SessionOptions {
   cwd?: string;
@@ -129,6 +145,7 @@ function capabilitiesEqual(a: StrictClientCapabilities, b: StrictClientCapabilit
 export class Mare implements AsyncDisposable {
   readonly connection: JsonRpcConnection;
   private readonly eventRouter: EventRouter;
+  private readonly registrations: RegistrationRegistry;
   private readonly sessions = new Map<string, Session>();
   private readonly shutdownTimeoutMs: number;
   private clientApprovalHandler: ApprovalHandler | undefined;
@@ -140,7 +157,6 @@ export class Mare implements AsyncDisposable {
     approvals: false,
     elicitation: false,
   };
-  private callbacksEnabled = false;
   private pendingSessionApprovals = 0;
 
   private _server: ServerInfo | undefined;
@@ -166,6 +182,11 @@ export class Mare implements AsyncDisposable {
 
     this.connection = new JsonRpcConnection(transport);
     this.eventRouter = new EventRouter(this.connection);
+    this.registrations = new RegistrationRegistry(this.connection, {
+      supports: (method) => this.supports(method),
+      flushCapabilities: () => this.flushCapabilities(),
+      scheduleCapabilitySync: () => this.scheduleCapabilitySync(),
+    });
     this.hostAdapter = {
       connection: this.connection,
       eventsFilter: options.events,
@@ -173,6 +194,8 @@ export class Mare implements AsyncDisposable {
       syncCapabilities: () => this.scheduleCapabilitySync(),
       awaitPendingCapabilities: () => this.awaitPendingCapabilities(),
       onSessionClosed: (sessionId) => this.handleSessionClosed(sessionId),
+      registerTool: (def) => this.tool(def),
+      registerHook: (event, handler, opts) => this.registrations.registerHook(event, handler, opts),
     };
 
     this.connection.setCallbackHandler("approval.request", async (params, ctx) => {
@@ -195,6 +218,11 @@ export class Mare implements AsyncDisposable {
 
   static async spawn(options: MareSpawnOptions = {}): Promise<Mare> {
     const transport = new StdioTransport(options);
+    return Mare.fromTransport(transport, options);
+  }
+
+  static async connect(options: MareConnectOptions): Promise<Mare> {
+    const transport = await WebSocketTransport.connect(options);
     return Mare.fromTransport(transport, options);
   }
 
@@ -270,6 +298,22 @@ export class Mare implements AsyncDisposable {
   ui(handlers: UiHandlers): void {
     this.applyUiHandlers(handlers);
     this.scheduleCapabilitySync();
+  }
+
+  tool(def: ToolDefinition): Promise<Registration> {
+    return this.registrations.registerTool(def);
+  }
+
+  hook<E extends string>(
+    event: E,
+    handler: HookHandler<
+      E extends keyof BuiltinHookModes
+        ? HookReturnForMode<BuiltinHookModes[E]>
+        : HookNonStopValue | HookStop<unknown> | PromiseLike<HookNonStopValue | HookStop<unknown>>
+    >,
+    options?: HookOptions,
+  ): Promise<Registration> {
+    return this.registrations.registerHook(event, handler, options);
   }
 
   async startSession(options: StartSessionOptions = {}): Promise<Session> {
@@ -470,7 +514,7 @@ export class Mare implements AsyncDisposable {
     }
     const hasUi = UI_KEYS.some((key) => this.uiHandlers[key] !== undefined);
     return {
-      callbacks: this.callbacksEnabled,
+      callbacks: this.registrations.wantsCallbacks,
       ui: hasUi,
       approvals: hasApproval,
       elicitation: this.elicitationHandler !== undefined,
@@ -547,6 +591,7 @@ export class Mare implements AsyncDisposable {
   private handleSessionClosed(sessionId: string): void {
     this.sessions.delete(sessionId);
     this.eventRouter.unregister(sessionId);
+    this.registrations.onSessionClosed(sessionId);
     this.scheduleCapabilitySync();
   }
 
@@ -642,6 +687,7 @@ export class Mare implements AsyncDisposable {
         if (timer !== undefined) clearTimeout(timer);
       }
     }
+    this.registrations.dispose();
     this.connection.dispose();
     this.eventRouter.dispose();
     this.sessions.clear();

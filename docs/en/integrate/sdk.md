@@ -2,7 +2,7 @@
 
 The official TypeScript SDK lives in [`sdk/typescript`](../../../sdk/typescript/README.md) inside the mare repository and wraps [mare RPC 3.3](rpc.md) with wire types generated directly from `mare rpc schema` (`scripts/gen_sdk.py`). It has **zero runtime dependencies** and requires **Node.js >= 22**.
 
-> **Status (v2):** The package is currently private (`"private": true`) in this repository and is not yet published to npm. It covers spawning mare over stdio, custom transports, typed and untyped `call()`, SDK-owned event subscription, `startSession`/`resumeSession`/`forkSession`, session lifecycle ops (`list`/`archive`/`unarchive`/`delete`/`close`/`setOptions`/`setPermission`), `Session.run`, streaming `TurnHandle` (`stream`/`turn`/`events`/`steer`/`cancel`/`wait`), and dynamic `approval`/`elicitation`/`ui.*` callbacks. Host tools, hooks, WebSocket attach, and the Python SDK are planned follow-up steps.
+> **Status (v3):** The package is currently private (`"private": true`) in this repository and is not yet published to npm. It covers spawning mare over stdio, connecting to `mare --web` over WebSocket, custom transports, typed and untyped `call()`, SDK-owned event subscription, `startSession`/`resumeSession`/`forkSession`, session lifecycle ops (`list`/`archive`/`unarchive`/`delete`/`close`/`setOptions`/`setPermission`), `Session.run`, streaming `TurnHandle` (`stream`/`turn`/`events`/`steer`/`cancel`/`wait`), dynamic `approval`/`elicitation`/`ui.*` callbacks, host tools (`tool()`), and runtime-mode hooks (`hook()`). The Python SDK is a planned follow-up step.
 
 ## Build and run locally
 
@@ -43,6 +43,32 @@ console.log(result.text ?? "");
 Binary lookup order is `mareBin`, then `$MARE_BIN`, then `mare` on `PATH`. Launch options map directly onto existing CLI flags (`cwd` → `-C`, `model` → `--model`, `permission` → `--permission`, `approvalPolicy` → `--approval-policy`, `trust` → `--trust` / `--no-trust`, `persist: false` → `--no-session`, `set` → `--set k=v`, plus extra `args`). `home` sets `MARE_HOME`. When `env` is supplied, it **replaces** the child environment instead of inheriting it.
 
 Use `Mare.fromTransport(transport, options)` to run the same handshake and RPC peer over any custom transport implementing `{ send, onMessage, onClose, close }`.
+
+## Connecting to `mare --web` over WebSocket
+
+Use `Mare.connect()` to attach to a running `mare --web` listener (`ws://` or `wss://` ending in `/rpc`):
+
+```ts
+import { Mare } from "@signalridge/mare-sdk";
+
+await using mare = await Mare.connect({
+  url: "ws://127.0.0.1:7432/rpc",
+  tokenFile: process.env.MARE_TOKEN_FILE,
+});
+
+const session = await mare.startSession();
+const result = await session.run("Summarize this repository.");
+console.log(result.text ?? "");
+```
+
+- **Runtime requirement:** Works without a custom `socketFactory` on **Node.js >= 22** (global `WebSocket` was unflagged in Node.js 22.0.0 and marked stable in 22.4.0, using Undici's `headers` option).
+- **Token handling:** Pass either `token` or `tokenFile` (never both). `tokenFile` is read at connect time; read errors name the file path and never its content. Tokens and URL userinfo (username and password) are stripped or redacted from error messages, close reasons, and `toString()`.
+- **Header vs query auth:** By default (`authTransport: "auto"`), the SDK sends `Authorization: Bearer <token>` whenever the runtime or `socketFactory` supports handshake headers (Node.js >= 22, Bun, or custom `socketFactory`), and falls back to `?token=` only otherwise. Passing `authTransport: "header"` fails with `UsageError` if handshake headers are unavailable. **Warning:** `?token=` query strings can be recorded in proxy and server access logs; prefer header auth whenever available.
+- **Auth failure & no reconnect:** Close code `4001` rejects or closes with `AuthError`. When the token file is rotated externally (for example via `mare token rotate`), an already-open WebSocket connection is closed with `4001` on the server's next revocation check — the next inbound frame (`Text`, `Ping`, or `Pong`), outbound frame, or server keepalive ping tick (default `15 s`); in-process rotation wakes the pump via its watch channel. Refused connections, wrong paths (HTTP 404), TLS errors, and servers that never answer fail within `connectTimeoutMs` (default `10000` ms) with a bounded error message. Note that Node's global `WebSocket` reports HTTP handshake rejections (including 401/404) as generic close code `1006` without exposing the HTTP status. There is **no automatic reconnect**: when the socket closes, all pending calls and active iterators end just as with stdio.
+- **Limits:** Matches stdio and server `MAX_LINE`: `64 MiB` max inbound/outbound UTF-8 message size (`maxMessageBytes`, close `1009`), binary frames rejected with close `1003`, and `64 MiB` outbound `bufferedAmount` cap (`maxBufferedBytes`, close `1013`).
+- **Closing:** `mare.close()` disconnects only that WebSocket client and never terminates the `mare --web` server or sessions owned by other clients.
+
+See [`examples/websocket-connect.ts`](../../../sdk/typescript/examples/websocket-connect.ts) for a complete example.
 
 ## Sessions and `run()`
 
@@ -97,6 +123,25 @@ Install client-level handlers via `Mare.spawn` / `Mare.fromTransport` (`onApprov
 - If any callback handler throws or rejects, the SDK answers with a bounded JSON-RPC error without stack traces or environment data; mare treats that error, timeouts, and disconnects as denial/cancellation rather than hanging.
 - If mare sends `$/cancel_request` for a pending callback, the handler's `ctx.signal` aborts and any late return value is dropped.
 
+## Host tools and hooks
+
+Register host tools with `mare.tool(def)` (`scope: "all"`) or `session.tool(def)` (`scope: "session"`), and subscribe to hooks with `mare.hook(event, handler, opts?)` or `session.hook(event, handler, opts?)`. Both return a `Registration` with an idempotent `release()` method (also `[Symbol.asyncDispose]`). The SDK enables `capabilities.callbacks` dynamically while any registration is active and withdraws it when the last one is released.
+
+> **Security warning:** Host tools run in **your** process with your process's permissions, completely **outside mare's sandbox**. Every RPC-registered host tool is forced to `unconfined = true` regardless of `sideEffect`. Under both `read-only` and `auto` permission presets, mare still asks for approval (`approval.request` with `unconfined: true`) before running a host tool unless a matching session/saved rule allows it ("Allow and remember" saves a permanent global tool-level allow rule) or the preset is `full-access`. Moreover, `mare.tool()` / `mare.hook()` (`scope: "all"`) registers on **every active session of that server**, including sessions started by other clients — your process will run calls from sessions you did not start. Use `session.tool()` / `session.hook()` (or `{ session }`) to keep a registration scoped to one session.
+
+- **Tool return values & errors:** `execute(args, ctx)` may return a string, an array of content blocks (`text`/`image`), a `{ content, is_error?, terminate?, details? }` object, `undefined` (sent as `{ content: "" }`), or any JSON-serializable value (JSON-encoded into `content`). If `execute` throws or rejects, the SDK returns `{ content: <bounded message>, is_error: true }` without stack traces. Each call ends exactly once.
+- **Progress updates:** `ctx.progress(partial)` sends `callback.update`. Updates after the call settles or is aborted are ignored, and each call is capped at `maxProgressUpdates` (default `1024`, matching the server's update channel capacity).
+- **Abort & timeout:** `ctx.signal` aborts on `$/cancel_request`, `reg.release()`, `session.close()`, connection loss, or `timeoutMs`. Late resolutions or rejections after abort or timeout are ignored without unhandled rejections. Note: `turn.cancel()` (`mode: "cancel"`) stops the turn and sends `$/cancel_request` immediately; `turn.cancel({ halt: true })` (`mode: "halt"`) is designed to let the running tool finish and then end the turn, so a host tool that never returns holds a halted turn until its timeout (`timeoutMs` or `callback_timeout_ms`).
+- **Scope & session reopen:** `mare.tool()` / `mare.hook()` (`scope: "all"`) remain on the connection, apply to every active session on the server (including sessions created by other clients), and are automatically re-injected onto newly created or resumed sessions on that server while the connection stays open. `session.tool()` / `session.hook()` (`scope: "session"`) are removed when that session closes and are **not** restored on `resumeSession()`; re-register them if needed. All registrations owned by a connection are released on disconnect. Duplicate names without `replace: true`, invalid names (must match `^[A-Za-z0-9_-]+$`, 1–64 chars), and invalid schemas fail with the server's `MareRpcError`.
+- **Hooks follow runtime `mode`:** mare sends the event's dispatch `mode` with each `callback.call` (`{ event, mode, args }`). The SDK shapes the handler's return value strictly from that runtime `mode` (`BuiltinHookModes` is a compile-time typing hint that also rejects `stop()` on non-waterfall built-in modes at compile time):
+  - `emit`: return value ignored (`null` sent). The producer waits until the callback returns or `timeout_ms` expires.
+  - `serial` / `parallel` / `policy`: `{ value }` (returning `undefined` sends `{}`, which abstains for `policy` or returns `nil`).
+  - `waterfall`: returning `undefined` sends `{ next: true }`, a plain value sends `{ next: true, value }`, and `stop(value)` sends `{ value }` to short-circuit remaining listeners (`stop()` requires a non-null value and throws `UsageError` on any mode other than `waterfall`).
+  - Unknown mode: the SDK does not guess and answers a JSON-RPC error naming the mode.
+- **Failure semantics:** `policy` hooks **fail closed** (errors, timeouts, disconnects, or invalid answers count as `deny`). `serial`, `parallel`, and `waterfall` propagate errors/timeouts/disconnects to the dispatch. Process-local events (such as `agent/queue`) are rejected by the server with `-32602` (`invalid_arguments`). Plugin-declared events outside the `--clean` catalog work identically as long as the plugin exposes them for remote participation.
+
+See [`examples/tools-and-hooks.ts`](../../../sdk/typescript/examples/tools-and-hooks.ts) for a complete example.
+
 ## Event subscription
 
 In mare, `events.subscribe` is connection-wide state: one explicit per-session `events.subscribe` narrows the whole connection and drops every other session's scope-all subscription.
@@ -128,6 +173,7 @@ All errors inherit from `MareError`:
 - `UnsupportedError`: thrown locally by typed wrappers when `supports(method)` is `false`.
 - `UsageError`: invalid SDK usage, such as calling the reserved `events.subscribe` method or steering a queued prompt before its turn starts.
 - `AbortError`: caller aborted via `AbortSignal` or queued prompt was cancelled/removed before starting.
+- `AuthError`: WebSocket authentication failed (close code `4001`, missing/empty `tokenFile`). Carries optional `closeCode` and `reason` and never includes the token.
 
 The SDK never retries requests automatically. For `agent.prompt`, `agent.steer`, `session.create`, and `session.fork`, a `request_id` is always sent (caller's `requestId` or a generated UUID). Errors outside mare's rejected-before-commit list (`isRejectedBeforeCommit(code)`) and `TransportClosedError` carry `requestId`. When retrying against the same host, resend with the same `requestId` so mare can deduplicate. After spawning a new stdio process (receipts are process-local), check `agent.list_messages` or `session.list` before resending.
 
