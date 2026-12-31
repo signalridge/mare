@@ -2146,3 +2146,118 @@ async fn aborted_queued_write_before_append_leaves_neither_disk_nor_memory() {
     })
     .await
 }
+
+/// Aborting the caller of `session:child(...).close()` while it is queued behind an in-flight
+/// append must still run the close: the closing state marker must reach disk and the file lock
+/// must be released.
+#[tokio::test]
+async fn aborted_child_close_behind_paused_append_writes_marker_and_closes_file() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "ok" }])).build().await;
+        expose(&h);
+        let child_path: String = eval(
+            &h,
+            r#"
+            local ch = assert(S:child({ run_id = "cancel-close", seq = 1, label = "c1" }))
+            mare._test_child_close = ch
+            return ch.path
+            "#,
+        )
+        .await;
+
+        let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        mare_binding::store::before_append_batch_async(move || {
+            let _ = paused_tx.send(());
+            let _ = resume_rx.recv();
+        });
+
+        let h_app = h.clone();
+        let app_task = tokio::task::spawn_local(async move {
+            eval::<bool>(
+                &h_app,
+                r#"
+                mare._test_child_close.append({
+                    type = "message",
+                    entry_id = "close-c1",
+                    message = { role = "user", content = { { type = "text", text = "c1" } } },
+                }, { sync = true })
+                return true
+                "#,
+            )
+            .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), paused_rx)
+            .await
+            .expect("child append must pause inside blocking append_batch_async")
+            .unwrap();
+
+        let h_cls = h.clone();
+        let cls_task = tokio::task::spawn_local(async move {
+            eval::<String>(
+                &h_cls,
+                r#"
+                local cancel_tx, cancel_rx = mare.task.channel()
+                mare._test_cancel_close = cancel_tx
+                local _, tag = mare.task.select(function()
+                    mare._test_child_close.close()
+                    return "closed"
+                end, function()
+                    cancel_rx:recv()
+                    return "cancelled"
+                end)
+                return tag
+                "#,
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+        let _: () = eval(&h, "mare._test_cancel_close:send(true)").await;
+        let tag = tokio::time::timeout(std::time::Duration::from_secs(5), cls_task)
+            .await
+            .expect("aborted child close select must return promptly")
+            .unwrap();
+        assert_eq!(tag, "cancelled");
+
+        // Release the paused append; commit_rx must still execute the queued child close.
+        let _ = resume_tx.send(());
+        let ok = tokio::time::timeout(std::time::Duration::from_secs(5), app_task)
+            .await
+            .expect("child append must complete after release")
+            .unwrap();
+        assert!(ok);
+
+        // A follow-up durable write on the commit queue proves the queued child close has finished.
+        let _: String = eval(
+            &h,
+            r#"
+            return S:persist_message({
+                message = { role = "user", content = { { type = "text", text = "drain" } } },
+                durable = true,
+                owner = S:identity(),
+            })
+            "#,
+        )
+        .await;
+
+        let path = std::path::Path::new(&child_path);
+        let disk_entries = mare_store::read_entries(path).unwrap();
+        assert!(
+            disk_entries.iter().any(|e| e["entry_id"] == "close-c1"),
+            "appended child message must be on disk: {disk_entries:?}"
+        );
+        let last_state =
+            disk_entries.iter().filter(|e| e["type"] == "state").filter_map(|e| e["state"].as_str()).next_back();
+        assert_eq!(last_state, Some("closed"), "child close marker must reach disk: {disk_entries:?}");
+
+        // The child file handle and lock must already be released BEFORE h.shutdown().
+        let reopened = mare_store::SessionFile::open_existing(path, None);
+        assert!(reopened.is_ok(), "child transcript file must be closed and unlocked: {:?}", reopened.err());
+        drop(reopened);
+
+        h.shutdown().await;
+    })
+    .await
+}

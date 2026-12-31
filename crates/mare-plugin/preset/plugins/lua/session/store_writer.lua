@@ -76,16 +76,17 @@ return function(opts)
 			and sw.completion_token() == nil
 	end
 
-	local function run_commit(fn)
+	local function run_commit(fn, opts)
+		local must_run = type(opts) == "table" and opts.must_run == true
 		if not should_dispatch_commit() then
 			return fn()
 		end
 		enter_write()
 		local tx, rx = mare.task.channel()
-		local req = { commit = fn, reply = tx }
+		local req = { commit = fn, reply = tx, must_run = must_run }
 		local guard <close> = setmetatable({}, {
 			__close = function()
-				if not req.delivered then
+				if not req.delivered and not must_run then
 					req.cancelled = true
 					commit_pending[req] = nil
 				end
@@ -215,9 +216,9 @@ return function(opts)
 							leave_write()
 						end,
 					})
-					if not writer_closed and commit_pending[req] and not req.cancelled then
+					if not writer_closed and (req.must_run or (commit_pending[req] and not req.cancelled)) then
 						local res = table.pack(pcall(req.commit, function()
-							return req.cancelled
+							return not req.must_run and req.cancelled
 						end))
 						commit_pending[req] = nil
 						req.reply:send(res)

@@ -808,7 +808,11 @@ return function(D)
 			end
 		end
 		local ok, err, needs_quarantine, err_code, commit_phase
-		local on_writer = (persisting or options.persist_if_open) and writer.should_dispatch_commit()
+		local on_writer = not disabled
+			and not S.readonly
+			and S.file ~= nil
+			and (persisting or options.persist_if_open)
+			and writer.should_dispatch_commit()
 		local function commit_in_lock(is_cancelled)
 			-- Serialize yieldable commits through the abort-safe channel mutex while offloading
 			-- disk write + fsync to the blocking pool so the UI animation thread never stalls.
@@ -889,6 +893,9 @@ return function(D)
 				if S.file ~= file or not current_in_lock() or (is_cancelled and is_cancelled()) then
 					return nil, "session transaction became stale", false, "stale_session"
 				end
+				if not on_writer and writer.should_dispatch_commit() then
+					return nil, nil, false, "retry_on_writer"
+				end
 				if not on_writer and ctx and ctx.kernel and ctx.kernel.mark_call_committed then
 					pcall(ctx.kernel.mark_call_committed, ctx.kernel)
 				end
@@ -936,17 +943,19 @@ return function(D)
 			end)
 		end
 		if on_writer then
-			if
-				(persisting or (options.persist_if_open and S.file))
-				and ctx
-				and ctx.kernel
-				and ctx.kernel.mark_call_committed
-			then
+			if ctx and ctx.kernel and ctx.kernel.mark_call_committed then
 				pcall(ctx.kernel.mark_call_committed, ctx.kernel)
 			end
 			ok, err, needs_quarantine, err_code, commit_phase = writer.run_commit(commit_in_lock)
 		else
 			ok, err, needs_quarantine, err_code, commit_phase = commit_in_lock()
+			if not ok and err_code == "retry_on_writer" then
+				on_writer = true
+				if ctx and ctx.kernel and ctx.kernel.mark_call_committed then
+					pcall(ctx.kernel.mark_call_committed, ctx.kernel)
+				end
+				ok, err, needs_quarantine, err_code, commit_phase = writer.run_commit(commit_in_lock)
+			end
 		end
 		if not ok and needs_quarantine and persisting and not options.skip_quarantine then
 			local qpath, qerr = quarantine_failed(entries, err)

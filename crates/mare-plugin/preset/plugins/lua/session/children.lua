@@ -285,7 +285,7 @@ return function(D)
 								pcall(f.close, f)
 							end
 						end
-					end)
+					end, { must_run = true })
 				end)
 			end
 			dispose_writer = ctx:effect(function()
