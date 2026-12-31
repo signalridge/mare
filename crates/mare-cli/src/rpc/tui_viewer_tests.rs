@@ -440,7 +440,7 @@ async fn tui_web_listener_port_taken_and_shutdown_closes_viewer_ws() {
 
             let blocker = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let busy_addr = blocker.local_addr().unwrap();
-            let cfg = json!({ "webserver": { "token": "test-viewer-token" } });
+            let cfg = json!({ "webserver": { "token": "test-viewer-token", "accept_partial": ["fs_host_protect"] } });
             let err = crate::web::start_tui_webserver(&rpc, &cfg, Some(&busy_addr.to_string()))
                 .await
                 .err()
@@ -591,7 +591,8 @@ async fn tui_web_listener_serves_plugin_assets_and_enforces_get_head_routes() {
                 std::rc::Rc::ptr_eq(&vt.host.web, rpc.manager.web()),
                 "single-host orchestrator must share host.web"
             );
-            let cfg = json!({ "webserver": { "token": "test-viewer-token" } });
+            let cfg =
+                json!({ "webserver": { "token": "test-viewer-token", "accept_partial": ["fs_host_protect"] } });
             let mut srv = crate::web::start_tui_webserver(&rpc, &cfg, Some("127.0.0.1:0")).await.unwrap();
             let addr = srv.addr;
             async fn raw_http(
