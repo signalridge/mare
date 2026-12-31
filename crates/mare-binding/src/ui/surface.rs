@@ -93,7 +93,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
     // print(node): write directly into scrollback (above the active area)
     let s = sh!();
     mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "print", move |lua, v: Value| {
-        let mirror_v = s.has_shell_mirror().then(|| v.clone());
+        let mirror_v = s.has_shell_viewers().then(|| v.clone());
         let theme = s.theme.read().unwrap().clone();
         let node = node_from(&theme, v)?;
         let sent = s.send(UiCmd::Print { node: node.clone() });
@@ -305,7 +305,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             };
             if !s.send(UiCmd::Notify { text: text.clone(), level: level.clone(), id: id.clone() }) {
                 eprintln!("[{level}] {text}");
-            } else if s.has_shell_mirror() {
+            } else if s.has_shell_viewers() {
                 s.emit_shell_mirror(mare_shared::ui::ShellMirrorEvent::Notify { text, level, id });
             }
             Ok(())
@@ -508,6 +508,9 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             let t = lua.create_table()?;
             t.set("running", r.running)?;
             t.set("viewers", r.viewers)?;
+            if let Some(ui_installed) = r.ui_installed {
+                t.set("ui_installed", ui_installed)?;
+            }
             if let Some(url) = r.url {
                 t.set("url", url)?;
             }

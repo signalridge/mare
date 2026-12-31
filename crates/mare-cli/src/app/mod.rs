@@ -362,6 +362,20 @@ impl App {
         }
         if synced.revision != self.last_editor_revision {
             self.last_editor_revision = synced.revision;
+            if self.ui.has_shell_viewers() {
+                let cursor = mare_shared::ui::cursor_byte_offset(&synced.text, synced.cursor);
+                let image_markers = self
+                    .ui
+                    .editor_bridge_snapshot()
+                    .map(|snap| snap.image_markers.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                    .unwrap_or_default();
+                self.ui.emit_shell_mirror(mare_shared::ui::ShellMirrorEvent::EditorState {
+                    text: synced.text.to_string(),
+                    cursor,
+                    shell_mode: synced.shell_level > 0,
+                    image_markers,
+                });
+            }
             if self.host.kernel.listener_count("editor/changed") > 0 {
                 let sel = synced.selection.map(|((sr, sc), (er, ec))| {
                     let (ar, ac) = synced.anchor.unwrap_or((sr, sc));

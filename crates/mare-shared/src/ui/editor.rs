@@ -51,3 +51,15 @@ pub trait EditorBridge: Send + Sync {
     fn apply(&self, op: EditorSyncOp) -> Result<EditorStateSnapshot, String>;
     fn take_changed(&self) -> bool;
 }
+
+/// Convert a `(row, col)` byte cursor position into a flat byte offset within `text`.
+pub fn cursor_byte_offset(text: &str, (row, col): (usize, usize)) -> usize {
+    let mut offset = 0usize;
+    for (idx, line) in text.split('\n').enumerate() {
+        if idx == row {
+            return offset + col.min(line.len());
+        }
+        offset += line.len() + 1;
+    }
+    text.len()
+}

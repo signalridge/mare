@@ -88,16 +88,16 @@ pub(super) struct Inner {
     overlay_incarnation: String,
     overlay_seq: u64,
     flags: BTreeMap<String, bool>,
-    editor_text: String,
-    editor_cursor: usize,
-    editor_shell_mode: bool,
-    editor_image_markers: Vec<String>,
+    pub(super) editor_text: String,
+    pub(super) editor_cursor: usize,
+    pub(super) editor_shell_mode: bool,
+    pub(super) editor_image_markers: Vec<String>,
     editor_attachments: Vec<UiEditorAttachment>,
     /// Per-submission draft snapshots keyed by [`DraftId`], scoped to the originating session
     /// identity (`session_id`, `session_epoch`) and transitioned atomically `offered -> claimed -> settled`.
     pending_submitted_drafts: HashMap<String, PendingDraft>,
     next_submit_seq: u64,
-    editor_revision: u64,
+    pub(super) editor_revision: u64,
     external_editor_owner: Option<ConnId>,
     callback_editor_active: bool,
     mirror_installed: bool,
@@ -142,7 +142,7 @@ impl Default for Inner {
 }
 
 impl Inner {
-    fn editor_state(&self, session_id: Option<&str>) -> UiEditorStateParams {
+    pub(super) fn editor_state(&self, session_id: Option<&str>) -> UiEditorStateParams {
         UiEditorStateParams {
             session_id: session_id.map(str::to_string),
             text: self.editor_text.clone(),

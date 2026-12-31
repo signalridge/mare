@@ -14,12 +14,12 @@ mod editor;
 mod mirror;
 mod web;
 pub use attach::{attach_command, shell_quote};
-pub use mirror::{ShellMirrorEvent, ShellMirrorSink};
+pub use mirror::{STATUS_COMPONENT, ShellMirrorEvent, ShellMirrorSink};
 pub use web::{WebControlAction, WebControlReply};
 
 pub use crate::clipboard::{ClipboardBackend, Osc52Status};
 use crate::style::{Line, Span, Theme};
-pub use editor::{EditorBridge, EditorStateSnapshot, EditorSyncOp, ShellStyle, suggestion_arg};
+pub use editor::{EditorBridge, EditorStateSnapshot, EditorSyncOp, ShellStyle, cursor_byte_offset, suggestion_arg};
 
 mod headless_editor;
 use headless_editor::*;
@@ -683,6 +683,8 @@ pub struct UiShared {
     clipboard_backend: std::sync::atomic::AtomicU8,
     /// Optional non-wrapping shell mirror sink installed on TUI hosts.
     shell_mirror: RwLock<Option<ShellMirrorSink>>,
+    shell_mirror_active: AtomicBool,
+    shell_viewers_active: AtomicBool,
 }
 
 /// The TUI layer's functions, installed once by the binary (or a test harness) that links the
@@ -732,13 +734,29 @@ impl UiShared {
             i18n: crate::i18n::Store::default(),
             clipboard_backend: std::sync::atomic::AtomicU8::new(ClipboardBackend::Auto as u8),
             shell_mirror: RwLock::new(None),
+            shell_mirror_active: AtomicBool::new(false),
+            shell_viewers_active: AtomicBool::new(false),
         })
     }
     pub fn set_shell_mirror(&self, sink: Option<ShellMirrorSink>) {
+        self.shell_mirror_active.store(sink.is_some(), std::sync::atomic::Ordering::Release);
         *self.shell_mirror.write().unwrap() = sink;
     }
     pub fn has_shell_mirror(&self) -> bool {
-        self.shell_mirror.read().unwrap().is_some()
+        self.shell_mirror_active.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn set_shell_viewers(&self, active: bool) {
+        self.shell_viewers_active.store(active, std::sync::atomic::Ordering::Release);
+    }
+    pub fn has_shell_viewers(&self) -> bool {
+        self.shell_viewers_active.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn has_editor_bridge(&self) -> bool {
+        self.editor_bridge.read().unwrap().is_some()
+    }
+    pub fn editor_bridge_snapshot(&self) -> Option<EditorStateSnapshot> {
+        let bridge = self.editor_bridge.read().unwrap().clone()?;
+        Some(bridge.snapshot())
     }
     pub fn emit_shell_mirror(&self, ev: ShellMirrorEvent) {
         let sink = self.shell_mirror.read().unwrap().clone();

@@ -111,7 +111,6 @@ return {
 			get_prompt = {
 				doc = "Expand a prompt on a configured MCP server.",
 				expose = "both",
-				viewer_read = true,
 				access = "peer",
 				params = object({ server = string, name = string, arguments = map(string) }, { "server", "name" }),
 				order = { "server", "name", "arguments" },

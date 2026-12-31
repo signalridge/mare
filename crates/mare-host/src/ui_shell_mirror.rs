@@ -15,6 +15,7 @@ use crate::Host;
 pub enum ShellBroadcast {
     Notify { session_id: Option<String>, text: String, level: String, id: Option<String> },
     SetEditor { session_id: Option<String>, text: String, keep_draft: bool, prepend: bool, state: UiEditorStateParams },
+    EditorState(UiEditorStateParams),
     EditorHint { session_id: Option<String>, text: String },
     EditorConfig(UiEditorConfigParams),
     Widget(UiWidgetParams),
@@ -66,6 +67,29 @@ impl crate::UiShellState {
 
     pub fn remove_broadcast_sink(&self, id: u64) {
         self.inner.borrow_mut().broadcast_sinks.retain(|(k, _)| *k != id);
+    }
+
+    pub fn sync_editor_state(
+        &self,
+        session_id: Option<&str>,
+        text: String,
+        cursor: usize,
+        shell_mode: bool,
+        image_markers: Vec<String>,
+    ) -> UiEditorStateParams {
+        let mut guard = self.inner.borrow_mut();
+        if guard.editor_text != text
+            || guard.editor_cursor != cursor
+            || guard.editor_shell_mode != shell_mode
+            || guard.editor_image_markers != image_markers
+        {
+            guard.editor_text = text;
+            guard.editor_cursor = cursor;
+            guard.editor_shell_mode = shell_mode;
+            guard.editor_image_markers = image_markers;
+            guard.editor_revision = guard.editor_revision.wrapping_add(1);
+        }
+        guard.editor_state(session_id)
     }
 
     pub(crate) fn notify_broadcast(&self, msg: ShellBroadcast) {
@@ -148,6 +172,10 @@ impl crate::UiShellState {
             }
             ShellMirrorEvent::Flag { name, value } => {
                 self.set_flag(&name, value);
+            }
+            ShellMirrorEvent::EditorState { text, cursor, shell_mode, image_markers } => {
+                let state = self.sync_editor_state(sid.as_deref(), text, cursor, shell_mode, image_markers);
+                self.notify_broadcast(ShellBroadcast::EditorState(state));
             }
         }
     }

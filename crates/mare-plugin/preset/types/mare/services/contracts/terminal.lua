@@ -136,7 +136,6 @@ return {
 			read = {
 				doc = "Read incremental `output_offset` or VT-paged output from an owned PTY, capped at `max_bytes` bytes.",
 				expose = "both",
-				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				params = object({

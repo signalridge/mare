@@ -115,6 +115,7 @@ pub(super) async fn detach_shell_and_restore_viewport(
     rt: &SessionRuntime,
 ) {
     let (removed, editor_changed) = rt.host.shell.detach(conn_id, Some(&rt.session_id));
+    rt.host.ui.set_shell_viewers(!rt.host.shell.attached_conns().is_empty());
     if let Some(ed) = editor_changed {
         rpc.broadcast_editor_state(&rt.session_id, &rt.host, &ed);
     }
@@ -251,7 +252,15 @@ pub(super) async fn handle_ui_attach(
         takeover: takeover_vec.into_iter().collect(),
         viewport: ap.viewport.clone(),
     };
+    if rt.host.mode == mare_plugin::Mode::Tui
+        && let Some(snap) = rt.host.ui.editor_bridge_snapshot()
+    {
+        let cursor = mare_shared::ui::cursor_byte_offset(&snap.text, snap.cursor);
+        let markers = snap.image_markers.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+        rt.host.shell.sync_editor_state(Some(&rt.session_id), snap.text, cursor, false, markers);
+    }
     let (accepted_takeover, snapshot) = rt.host.shell.attach(att, Some(&rt.session_id));
+    rt.host.ui.set_shell_viewers(!rt.host.shell.attached_conns().is_empty());
     conn.rpc.notify_viewers_changed();
     let snapshot = if rt.host.mode == mare_plugin::Mode::Tui {
         // Never mutate the TUI host's terminal size or emit `ui/resize` from a remote viewport.

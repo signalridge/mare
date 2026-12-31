@@ -74,6 +74,9 @@ pub(super) fn mirror_set_editor(
                 .map(str::to_owned)
         })
         .collect();
+    if !s.has_shell_viewers() && s.has_editor_bridge() {
+        return;
+    }
     s.emit_shell_mirror(mare_shared::ui::ShellMirrorEvent::SetEditor {
         text: text.to_owned(),
         keep_draft,
