@@ -1,7 +1,5 @@
 //! Files on the target, with the answers of the local `mare.fs`.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use super::conn::Connection;
 use super::error::{EnvCode, ExecError};
 use crate::protocol::{
@@ -25,9 +23,7 @@ pub struct WriteTargetOptions {
 }
 
 fn temp_sibling_path(path: &str, class: PathClass) -> String {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let name = format!(".mare-tmp-{}-{seq}", std::process::id());
+    let name = format!(".mare-tmp-{}", uuid::Uuid::new_v4().simple());
     match class {
         PathClass::Posix => {
             if let Some(idx) = path.rfind('/') {
@@ -42,6 +38,39 @@ fn temp_sibling_path(path: &str, class: PathClass) -> String {
             } else {
                 name
             }
+        }
+    }
+}
+
+fn rewrite_temp_error(err: ExecError, tmp: &str, target: &str) -> ExecError {
+    match err {
+        ExecError::Fs { kind, message } if message.contains(tmp) => {
+            ExecError::Fs { kind, message: message.replace(tmp, target) }
+        }
+        other => other,
+    }
+}
+
+struct TempCleanupGuard {
+    conn: Connection,
+    tmp: String,
+    armed: bool,
+}
+
+impl TempCleanupGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempCleanupGuard {
+    fn drop(&mut self) {
+        if self.armed && self.conn.is_live() {
+            let conn = self.conn.clone();
+            let tmp = self.tmp.clone();
+            super::registry::spawn(async move {
+                let _ = conn.remove(&tmp, false, false).await;
+            });
         }
     }
 }
@@ -167,13 +196,19 @@ impl Connection {
         if opts.atomic && !opts.append {
             let tmp = temp_sibling_path(path, self.info().path_class);
             on_temp_start(&tmp);
+            let mut guard = TempCleanupGuard { conn: self.clone(), tmp: tmp.clone(), armed: true };
             let write_res = self.write_chunks(&tmp, data, WriteMode::Exclusive, None, None, true).await;
             if let Err(err) = write_res {
-                if !matches!(err, ExecError::Env { code: EnvCode::Lost, .. }) {
+                let not_ours = matches!(&err, ExecError::Fs { kind, .. } if kind == "already_exists");
+                let is_lost = matches!(&err, ExecError::Env { code: EnvCode::Lost, .. });
+                guard.disarm();
+                if not_ours {
+                    on_temp_done(&tmp);
+                } else if !is_lost {
                     let _ = self.remove(&tmp, false, false).await;
                     on_temp_done(&tmp);
                 }
-                return Err(err);
+                return Err(rewrite_temp_error(err, &tmp, path));
             }
             let rename_params = RenameParams {
                 from: tmp.clone(),
@@ -187,15 +222,18 @@ impl Connection {
             };
             match self.call::<Empty>(protocol::FS_RENAME, rename_params).await {
                 Ok(_) => {
+                    guard.disarm();
                     on_temp_done(&tmp);
                     Ok(())
                 }
                 Err(err) => {
-                    if !matches!(err, ExecError::Env { code: EnvCode::Lost, .. }) {
+                    let is_lost = matches!(&err, ExecError::Env { code: EnvCode::Lost, .. });
+                    guard.disarm();
+                    if !is_lost {
                         let _ = self.remove(&tmp, false, false).await;
                         on_temp_done(&tmp);
                     }
-                    Err(err)
+                    Err(rewrite_temp_error(err, &tmp, path))
                 }
             }
         } else {
@@ -250,5 +288,22 @@ impl Connection {
                 .await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temp_sibling_names_are_random_and_error_rewrite_hides_temp_path() {
+        let a = temp_sibling_path("/dir/file.txt", PathClass::Posix);
+        let b = temp_sibling_path("/dir/file.txt", PathClass::Posix);
+        assert_ne!(a, b);
+        assert!(a.starts_with("/dir/.mare-tmp-"));
+        assert!(!a.contains(&format!("-{}-", std::process::id())));
+        let err = ExecError::fs("io_failed", format!("cannot write {a}: Not a directory"));
+        let rewritten = rewrite_temp_error(err, &a, "/dir/file.txt");
+        assert_eq!(rewritten.to_string(), "cannot write /dir/file.txt: Not a directory");
     }
 }

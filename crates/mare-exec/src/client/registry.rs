@@ -43,6 +43,11 @@ static RUNTIME: LazyLock<runtime::Handle> = LazyLock::new(|| {
     handle
 });
 
+/// Run a background task on the shared `mare-exec` runtime (e.g. best-effort temp cleanup).
+pub(super) fn spawn(fut: impl std::future::Future<Output = ()> + Send + 'static) {
+    RUNTIME.spawn(fut);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusKind {
     /// Never opened.
@@ -105,9 +110,17 @@ impl Entry {
             let epoch = EPOCHS.fetch_add(1, Ordering::Relaxed) + 1;
             let opened = Connection::open(&entry.key.0, &entry.launch, epoch).await;
             entry.settle(&opened);
+            // Drain orphans recorded before this connection settled BEFORE waking callers, so a
+            // write starting immediately on the new connection cannot have its live temp removed.
+            let orphan_paths = match &opened {
+                Ok(connection) => entry.take_orphans(connection),
+                Err(_) => Vec::new(),
+            };
             let _ = done.send(Some(opened.clone()));
             if let Ok(connection) = opened {
-                entry.cleanup_orphans(&connection);
+                if !orphan_paths.is_empty() {
+                    entry.spawn_orphan_cleanup(&connection, orphan_paths);
+                }
                 let why = connection.ended().await;
                 entry.drop_link(epoch, why);
             }
@@ -143,22 +156,20 @@ impl Entry {
         }
     }
 
-    fn cleanup_orphans(self: &Arc<Self>, connection: &Connection) {
+    fn take_orphans(&self, connection: &Connection) -> Vec<String> {
         if !connection.has_method(crate::protocol::FS_REMOVE) {
-            return;
+            return Vec::new();
         }
-        let paths: Vec<String> = {
-            let mut map = ORPHAN_TEMPS.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(set) = map.get_mut(&self.key) else { return };
-            let drained: Vec<String> = set.drain().collect();
-            if set.is_empty() {
-                map.remove(&self.key);
-            }
-            drained
-        };
-        if paths.is_empty() {
-            return;
+        let mut map = ORPHAN_TEMPS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(set) = map.get_mut(&self.key) else { return Vec::new() };
+        let drained: Vec<String> = set.drain().collect();
+        if set.is_empty() {
+            map.remove(&self.key);
         }
+        drained
+    }
+
+    fn spawn_orphan_cleanup(self: &Arc<Self>, connection: &Connection, paths: Vec<String>) {
         let key = self.key.clone();
         let conn = connection.clone();
         RUNTIME.spawn(async move {
@@ -257,27 +268,6 @@ impl Handle {
             set.remove(path);
             if set.is_empty() {
                 map.remove(&self.entry.key);
-            }
-        }
-    }
-
-    /// Best-effort cleanup of temp files staged on an earlier dropped connection.
-    pub async fn cleanup_orphans_now(&self, connection: &Connection) {
-        if !connection.has_method(crate::protocol::FS_REMOVE) {
-            return;
-        }
-        let paths: Vec<String> = {
-            let mut map = ORPHAN_TEMPS.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(set) = map.get_mut(&self.entry.key) else { return };
-            let drained: Vec<String> = set.drain().collect();
-            if set.is_empty() {
-                map.remove(&self.entry.key);
-            }
-            drained
-        };
-        for path in paths {
-            if let Err(ExecError::Env { code: EnvCode::Lost, .. }) = connection.remove(&path, false, false).await {
-                self.record_orphan_temp(path);
             }
         }
     }

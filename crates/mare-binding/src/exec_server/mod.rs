@@ -5,6 +5,8 @@
 //! same code `mare.fs` and `mare.proc` run, so an answer from here reads like a local one.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use mare_exec::codec::{CodecError, Message, MessageReader, encode_notification, encode_response};
 use mare_exec::protocol::{self, InitializeParams, InitializeResult, PROTOCOL, PathClass, RpcError, ShellInfo};
@@ -13,7 +15,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 mod fs;
 mod process;
@@ -24,6 +26,43 @@ use process::Processes;
 /// File requests carried out at once; the rest wait their turn. A request keeps its place until
 /// its answer is written, so a slow reader cannot make answers pile up here.
 const FILE_SLOTS: usize = 16;
+const SHUTDOWN_FILE_WAIT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Default)]
+struct InFlightFiles {
+    count: Arc<AtomicUsize>,
+    idle: Arc<Notify>,
+}
+
+impl InFlightFiles {
+    fn track(&self) -> InFlightGuard {
+        self.count.fetch_add(1, Ordering::AcqRel);
+        InFlightGuard(self.clone())
+    }
+
+    async fn wait_idle(&self, timeout: Duration) {
+        let _ = tokio::time::timeout(timeout, async {
+            loop {
+                let notified = self.idle.notified();
+                if self.count.load(Ordering::Acquire) == 0 {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await;
+    }
+}
+
+struct InFlightGuard(InFlightFiles);
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if self.0.count.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.idle.notify_waiters();
+        }
+    }
+}
 
 /// Serve one client until `input` ends, `output` breaks, the client breaks the protocol (the
 /// error) or `stop` resolves. Every process the client started is gone when this returns.
@@ -36,9 +75,11 @@ pub async fn serve(
     let (queue, lines) = mpsc::unbounded_channel();
     let out = Outbound(queue);
     let temps = TempFiles::default();
+    let in_flight = InFlightFiles::default();
     let mut server = Server {
         processes: Processes::new(out.clone()),
         temps: temps.clone(),
+        in_flight: in_flight.clone(),
         out,
         file_slots: Arc::new(Semaphore::new(FILE_SLOTS)),
         initialized: false,
@@ -49,6 +90,7 @@ pub async fn serve(
         () = stop => Ok(()),
     };
     server.processes.end_all().await;
+    in_flight.wait_idle(SHUTDOWN_FILE_WAIT).await;
     temps.cleanup_all();
     served
 }
@@ -91,6 +133,7 @@ struct Server {
     out: Outbound,
     processes: Processes,
     temps: TempFiles,
+    in_flight: InFlightFiles,
     file_slots: Arc<Semaphore>,
     initialized: bool,
 }
@@ -171,12 +214,16 @@ impl Server {
             Ok(params) => params,
             Err(error) => return self.out.respond::<()>(id, Err(error), None),
         };
-        let (out, slots) = (self.out.clone(), self.file_slots.clone());
+        let (out, slots, in_flight) = (self.out.clone(), self.file_slots.clone(), self.in_flight.clone());
+        let active = in_flight.track();
         tokio::spawn(async move {
             let slot = slots.acquire_owned().await.expect("the semaphore is never closed");
-            let result = tokio::task::spawn_blocking(move || run(params))
-                .await
-                .unwrap_or_else(|e| Err(RpcError::new(code::FAILED, e.to_string())));
+            let result = tokio::task::spawn_blocking(move || {
+                let _active = active;
+                run(params)
+            })
+            .await
+            .unwrap_or_else(|e| Err(RpcError::new(code::FAILED, e.to_string())));
             out.respond(id, result, Some(slot));
         });
     }
@@ -213,3 +260,28 @@ fn initialize() -> InitializeResult {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn wait_idle_waits_for_in_flight_guard_and_times_out() {
+        let flight = InFlightFiles::default();
+        let guard = flight.track();
+        let flight2 = flight.clone();
+        let releaser = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            drop(guard);
+        });
+        let start = std::time::Instant::now();
+        flight2.wait_idle(Duration::from_secs(2)).await;
+        assert!(start.elapsed() >= Duration::from_millis(30));
+        releaser.await.unwrap();
+
+        let _stuck = flight.track();
+        let start2 = std::time::Instant::now();
+        flight.wait_idle(Duration::from_millis(50)).await;
+        assert!(start2.elapsed() >= Duration::from_millis(40));
+    }
+}
