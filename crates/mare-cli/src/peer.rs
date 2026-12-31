@@ -88,13 +88,34 @@ struct ActiveHostState<'a> {
     projector: &'a mut Option<mare_shared::wire_projection::WireProjector>,
 }
 
+fn watched_peer_event(name: &str) -> bool {
+    matches!(name, "status/changed" | "session/started" | "session/changed" | "session/new" | "session/loaded")
+}
+
+/// Maintain core `session_id` and `detachable` fields on the peer registry entry.
+/// `detachable` carries only `{ attached }`; the attach socket path never appears here.
+fn set_core_dynamic_fields(entry: &mut J, host: &Host, include_detachable: bool) {
+    let Some(o) = entry.as_object_mut() else { return };
+    match peers::session_cell(host.lua()).get().filter(|s| !s.is_empty()) {
+        Some(sid) => {
+            o.insert("session_id".into(), J::String(sid));
+        }
+        None => {
+            o.remove("session_id");
+        }
+    }
+    if include_detachable {
+        o.insert("detachable".into(), json!({ "attached": crate::detach::is_attached() }));
+    }
+}
+
 fn switch_active_host(state: ActiveHostState<'_>, next: Option<Arc<Host>>, entry: &RefCell<J>) -> Option<J> {
     let next = next?;
     if Arc::ptr_eq(state.tracked_host, &next) {
         return None;
     }
     *state.tracked_host = next;
-    *state.cursor = state.tracked_host.kernel.open_cursor(Arc::new(|e| (e == "status/changed").then_some(true)));
+    *state.cursor = state.tracked_host.kernel.open_cursor(Arc::new(|e| watched_peer_event(e).then_some(true)));
     *state.cursor_open = true;
     *state.published = peers::published(state.tracked_host.lua());
     *state.published_open = true;
@@ -241,9 +262,14 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
             .unwrap_or(0),
         "status": current_status(host),
     })));
+    let include_detachable = rpc.is_none() && crate::detach::is_worker();
     let mut published = peers::published(host.lua());
     let mut projector = mare_shared::wire_projection::hook(host.lua());
-    set_plugins(&mut entry.borrow_mut(), &published.borrow_and_update());
+    {
+        let mut e = entry.borrow_mut();
+        set_core_dynamic_fields(&mut e, host, include_detachable);
+        set_plugins(&mut e, &published.borrow_and_update());
+    }
     write_projected_self(projector.as_ref(), &entry.borrow())?;
     sock_guard.disarm();
 
@@ -279,29 +305,33 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
         }
     });
 
-    // keep the registry's status and published fields current (throttled; the last change is
-    // always written); the cursor carries only `status/changed`, so no other event is converted.
-    // In multi-runtime RPC mode, follow the active default session host whenever sessions switch.
+    // keep the registry's status, session_id, detach state and published fields current
+    // (throttled; the last change is always written). In multi-runtime RPC mode, follow the active
+    // default session host whenever sessions switch.
     let mut tracked_host = host.clone();
-    let mut cursor = tracked_host.kernel.open_cursor(Arc::new(|e| (e == "status/changed").then_some(true)));
+    let mut cursor = tracked_host.kernel.open_cursor(Arc::new(|e| watched_peer_event(e).then_some(true)));
     let has_rpc_watch = rpc.is_some();
     let rpc_watch = rpc.as_ref().map(Rc::downgrade);
     let mut rpc_wake = rpc.as_ref().map(|r| r.subscribe_wake());
+    let mut detach_attached = include_detachable.then(crate::detach::subscribe_attached).flatten();
     let e2 = entry.clone();
     let status = tokio::task::spawn_local(async move {
         enum StatusUpdate {
             Closed,
             Ignore,
             Lagged,
+            Rewrite,
             Status(J),
         }
         let status_of = |rec: Option<mare_kernel::CursorRecord>| match rec {
             None => StatusUpdate::Closed,
             Some(mare_kernel::CursorRecord::Event { event, selected }) => {
-                if selected && event.name == "status/changed" {
+                if !selected {
+                    StatusUpdate::Ignore
+                } else if event.name == "status/changed" {
                     StatusUpdate::Status(event.payload)
                 } else {
-                    StatusUpdate::Ignore
+                    StatusUpdate::Rewrite
                 }
             }
             Some(mare_kernel::CursorRecord::Lagged { .. } | mare_kernel::CursorRecord::Dropped { .. }) => {
@@ -310,6 +340,7 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
         };
         let mut cursor_open = true;
         let mut published_open = true;
+        let mut detach_open = detach_attached.is_some();
         loop {
             let mut latest = tokio::select! {
                 rec = cursor.recv(), if cursor_open => match status_of(rec) {
@@ -322,6 +353,7 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
                     }
                     StatusUpdate::Ignore => continue,
                     StatusUpdate::Lagged => Some(current_status(&tracked_host)),
+                    StatusUpdate::Rewrite => None,
                     StatusUpdate::Status(s) => Some(s),
                 },
                 r = published.changed(), if published_open => match r {
@@ -332,6 +364,18 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
                             continue;
                         }
                         break;
+                    }
+                },
+                r = async {
+                    match detach_attached.as_mut() {
+                        Some(rx) => rx.changed().await,
+                        None => std::future::pending().await,
+                    }
+                }, if detach_open => match r {
+                    Ok(()) => None,
+                    Err(_) => {
+                        detach_open = false;
+                        continue;
                     }
                 },
                 r = async {
@@ -374,13 +418,21 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
                             cursor_open = false;
                             if !has_rpc_watch { break; }
                         }
-                        StatusUpdate::Ignore => {}
+                        StatusUpdate::Ignore | StatusUpdate::Rewrite => {}
                         StatusUpdate::Lagged => latest = Some(current_status(&tracked_host)),
                         StatusUpdate::Status(s) => latest = Some(s),
                     },
                     r = published.changed(), if published_open => if r.is_err() {
                         published_open = false;
                         if !has_rpc_watch { break; }
+                    },
+                    r = async {
+                        match detach_attached.as_mut() {
+                            Some(rx) => rx.changed().await,
+                            None => std::future::pending().await,
+                        }
+                    }, if detach_open => if r.is_err() {
+                        detach_open = false;
                     },
                     r = async {
                         match rpc_wake.as_mut() {
@@ -411,10 +463,14 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
                     },
                 }
             }
-            if let Some(s) = latest {
-                e2.borrow_mut()["status"] = s;
+            {
+                let mut e = e2.borrow_mut();
+                if let Some(s) = latest {
+                    e["status"] = s;
+                }
+                set_core_dynamic_fields(&mut e, &tracked_host, include_detachable);
+                set_plugins(&mut e, &published.borrow_and_update());
             }
-            set_plugins(&mut e2.borrow_mut(), &published.borrow_and_update());
             if peers::self_entry().is_none() {
                 break; // unregistered (shutting down)
             }
