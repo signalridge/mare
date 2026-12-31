@@ -1860,17 +1860,33 @@ async fn idle_reload_preserves_running_subagent_dock_timer_and_metrics() {
             local bus = C.cordis:get("bus")
             local ts = C.cordis:get("tasks")
             local sa = C.cordis:get("subagent")
+            local first_tx, first_rx = mare.task.channel()
+            local target_sid, seen, notified = nil, {}, false
+            local off_progress = C.cordis:on("subagent/progress", function(ev)
+                if type(ev) == "table" and ev.subagent_id then
+                    seen[ev.subagent_id] = true
+                    if target_sid and ev.subagent_id == target_sid and not notified then
+                        notified = true
+                        first_tx:send(true)
+                    end
+                end
+            end)
+            local _unsub <close> = setmetatable({}, { __close = function() pcall(off_progress) end })
             local started = sa:start({
                 prompt = "slow reload worker",
                 name = "reload-worker",
                 config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"slow","delay_ms":60000}]' } } },
             })
             local sid = started.subagent_id
-            for _ = 1, 50 do
-                local ok = pcall(ts.get, ts, "subagent:" .. sid)
-                if ok then break end
-                mare.task.sleep(10)
+            target_sid = sid
+            if not seen[sid] then
+                assert(
+                    mare.task.timeout(15000, function() return first_rx:recv() end),
+                    "timed out waiting for child's first subagent/progress"
+                )
             end
+            pcall(off_progress)
+            assert(pcall(ts.get, ts, "subagent:" .. sid), "subagent missing from tasks store after first progress")
             bus:emit("subagent/progress", {
                 subagent_id = sid,
                 progress = {
@@ -1898,7 +1914,6 @@ async fn idle_reload_preserves_running_subagent_dock_timer_and_metrics() {
             &format!(
                 r#"
                 local sid = {sid:?}
-                mare.task.sleep(25)
                 assert(mare.reload())
                 local ts = C.cordis:get("tasks")
                 local item = ts:get("subagent:" .. sid)
