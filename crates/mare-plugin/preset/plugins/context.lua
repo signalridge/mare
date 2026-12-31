@@ -543,10 +543,11 @@ return {
 		require("context.slash")(D)
 		-- /context: registered while the optional `commands` service is up (a child fiber on the
 		-- cordis tree); the report itself loads on the first run
+		local CONTEXT_DESC = "Show what the context is made of (/context all: per item)"
 		local function register_context_cmd(sub)
 			sub.commands:register("context", {
 				acp_args = false,
-				description = "Show what the context is made of (/context all: per item)",
+				description = CONTEXT_DESC,
 				args = "[all]",
 				auto_execute = true,
 				run = function(args)
@@ -562,7 +563,7 @@ return {
 				local current = sub.commands:get("context")
 				if
 					not current
-					or current.description ~= "Show what the context is made of (/context all: per item)"
+					or current.description ~= mare.i18n.t("context", CONTEXT_DESC)
 					or current.args ~= "[all]"
 				then
 					register_context_cmd(sub)

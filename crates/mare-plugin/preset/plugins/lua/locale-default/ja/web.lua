@@ -1,0 +1,21 @@
+-- ja: the `web` plugin. English source text = translation, one entry per line.
+return {
+	["Approximate user location passed to the search backend (no built-in backend reads it)."] = "検索バックエンドに渡すユーザーのおおよその位置（組み込みバックエンドは未使用）。",
+	["Characters kept of a result summary."] = "結果要約の保持文字数。",
+	["Fetch provider name (overridden by MARE_WEB_FETCH_PROVIDER)."] = "取得プロバイダー名（MARE_WEB_FETCH_PROVIDER で上書き）。",
+	["Fetch timeout."] = "取得タイムアウト。",
+	["List or switch search and fetch backends (/web [mode|search|fetch <val>])"] = "検索および取得バックエンドの一覧・切り替え (/web [mode|search|fetch <val>])",
+	["Most characters one web_fetch call returns."] = "1 回の web_fetch 呼び出しが返す最大文字数。",
+	["Most native-search uses per request, passed to the search backend (no built-in backend reads it)."] = "リクエストごとのネイティブ検索最大回数（検索バックエンドへ渡す、組み込みバックエンドは未使用）。",
+	["Most queries in one search call."] = "1 回の検索呼び出しあたりの最大クエリ数。",
+	["Most results per query."] = "クエリごとの最大結果数。",
+	["Native search tool version passed to the search backend (no built-in backend reads it)."] = "検索バックエンドに渡すネイティブ検索ツールバージョン（組み込みバックエンドは未使用）。",
+	["Offer the web fetch tool."] = "Web 取得ツールを提供。",
+	["Offer the web search tool; it appears only when a search backend is registered."] = "Web 検索ツールを提供（検索バックエンド登録時のみ表示）。",
+	["Search backend: never these domains (exclusive with allowed_domains; no built-in backend reads it)."] = "検索バックエンド: 常に除外するドメイン（allowed_domains と排他、組み込みバックエンドは未使用）。",
+	["Search backend: only these domains (exclusive with blocked_domains; no built-in backend reads it)."] = "検索バックエンド: 対象を限定するドメイン（blocked_domains と排他、組み込みバックエンドは未使用）。",
+	["Search context size passed to the search backend (no built-in backend reads it)."] = "検索バックエンドに渡す検索コンテキストサイズ（組み込みバックエンドは未使用）。",
+	["Search mode passed to the search backend (OpenAI hosted search is provider-openai web_search / web_search_config)."] = "検索バックエンドに渡す検索モード（OpenAI ホスト検索は provider-openai web_search / web_search_config）。",
+	["Search provider name (overridden by MARE_WEB_SEARCH_PROVIDER)."] = "検索プロバイダー名（MARE_WEB_SEARCH_PROVIDER で上書き）。",
+	["Search timeout."] = "検索タイムアウト。",
+}

@@ -3,16 +3,33 @@
 use crate::app::view::modal::HelpAct;
 use crate::app::*;
 
-pub(in crate::app) type BindingDescriptions =
-    (std::collections::HashMap<String, String>, std::collections::HashMap<(String, String, String), String>);
+pub(in crate::app) type BindingDescEntry = (String, Option<String>);
+pub(in crate::app) type BindingDescriptions = (
+    std::collections::HashMap<String, BindingDescEntry>,
+    std::collections::HashMap<(String, String, String), BindingDescEntry>,
+);
+
+fn owner_ns(owner: Option<&str>) -> Option<String> {
+    owner.and_then(|o| o.strip_prefix("plugin:")).filter(|ns| !ns.is_empty()).map(str::to_string)
+}
 
 impl App {
+    fn translate_desc(&self, raw: &str, ns: Option<&str>) -> (String, Option<String>) {
+        let Some(ns) = ns else {
+            return (raw.to_string(), None);
+        };
+        let tx = self.ui.i18n.bind(ns);
+        let tr = tx.tr(raw).into_owned();
+        let search = (tr != raw).then(|| raw.to_string());
+        (tr, search)
+    }
+
     pub(in crate::app) fn binding_descriptions(&self) -> BindingDescriptions {
-        let mut descriptions: std::collections::HashMap<String, String> = mare_shared::bindings::CORE_ACTIONS
+        let mut descriptions: std::collections::HashMap<String, BindingDescEntry> = mare_shared::bindings::CORE_ACTIONS
             .iter()
-            .map(|action| (action.name.to_string(), action.desc.to_string()))
+            .map(|action| (action.name.to_string(), (action.desc.to_string(), Some(mare_shared::i18n::CORE_NS.into()))))
             .collect();
-        let mut per_binding: std::collections::HashMap<(String, String, String), String> =
+        let mut per_binding: std::collections::HashMap<(String, String, String), BindingDescEntry> =
             std::collections::HashMap::new();
         let read = || -> mlua::Result<(mlua::Table, Option<mlua::Table>)> {
             let mare: mlua::Table = self.host.lua().globals().get("mare")?;
@@ -25,7 +42,13 @@ impl App {
             for action in actions.sequence_values::<mlua::Table>().flatten() {
                 if let (Ok(name), Ok(Some(desc))) = (action.get::<String>("name"), action.get::<Option<String>>("desc"))
                 {
-                    descriptions.insert(name, desc);
+                    let is_core = action.get::<bool>("core").unwrap_or(false);
+                    let ns = if is_core {
+                        Some(mare_shared::i18n::CORE_NS.to_string())
+                    } else {
+                        owner_ns(action.get::<Option<String>>("owner").ok().flatten().as_deref())
+                    };
+                    descriptions.insert(name, (desc, ns));
                 }
             }
             if let Some(maps) = maps {
@@ -37,8 +60,9 @@ impl App {
                             entry.get::<Option<String>>("desc"),
                         ) && !desc.is_empty()
                         {
-                            descriptions.entry(action.clone()).or_insert_with(|| desc.clone());
-                            per_binding.insert((ctx, key.clone(), action), desc);
+                            let ns = owner_ns(entry.get::<Option<String>>("owner").ok().flatten().as_deref());
+                            descriptions.entry(action.clone()).or_insert_with(|| (desc.clone(), ns.clone()));
+                            per_binding.insert((ctx, key.clone(), action), (desc, ns));
                         }
                     }
                 }
@@ -60,18 +84,25 @@ impl App {
         let mut acts: Vec<HelpAct> = Vec::new();
         let multi = matches!(&self.modal, Some(Modal::Select { multi: true, .. }));
         let mut seen = std::collections::HashSet::new();
-        let mut push_action = |action: &str, desc: String| {
+        let tx_core = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
+        let mut push_action = |action: &str, desc: String, search: Option<String>| {
             let keys = self.keymap.hint(action, chain);
             if keys.is_empty() {
                 return;
             }
             let label = keys.into_iter().map(mare_shared::bindings::key_label).collect::<Vec<_>>().join("/");
-            items.push(SelectItem { label, detail: Some(desc), ..Default::default() });
+            items.push(SelectItem { label, detail: Some(desc), search, ..Default::default() });
             acts.push(HelpAct::Action(action.to_string()));
+        };
+        let core_desc_pair = |raw: &str| {
+            let tr = tx_core.tr(raw).into_owned();
+            let search = (tr != raw).then(|| raw.to_string());
+            (tr, search)
         };
         if multi && let Some(action) = mare_shared::bindings::find_core_action("select.toggle") {
             seen.insert(action.name.to_string());
-            push_action(action.name, action.desc.to_string());
+            let (desc, search) = core_desc_pair(action.desc);
+            push_action(action.name, desc, search);
         }
         for a in mare_shared::bindings::CORE_ACTIONS {
             if a.name.starts_with("select.")
@@ -81,7 +112,8 @@ impl App {
                 && (!approval || a.name != "select.toggle_preview")
                 && seen.insert(a.name.to_string())
             {
-                push_action(a.name, a.desc.to_string());
+                let (desc, search) = core_desc_pair(a.desc);
+                push_action(a.name, desc, search);
             }
         }
         let (descriptions, per_binding) = self.binding_descriptions();
@@ -93,11 +125,12 @@ impl App {
                 && (!approval || action != "select.toggle_preview")
                 && seen.insert(action.clone())
             {
-                let desc = per_binding
+                let (raw, ns) = per_binding
                     .get(&(ctx.to_string(), key.to_string(), action.clone()))
                     .cloned()
-                    .unwrap_or_else(|| action_description(&descriptions, &action));
-                push_action(&action, desc);
+                    .unwrap_or_else(|| action_description_entry(&descriptions, &action));
+                let (desc, search) = self.translate_desc(&raw, ns.as_deref());
+                push_action(&action, desc, search);
             }
         }
         if let Some(m) = self.take_modal() {
@@ -162,11 +195,15 @@ impl App {
         let conflicts = self.key_conflicts();
         let reserved = mare_tui::keys::ctrl_c_event();
         let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
+        let reserved_raw = "interrupt / clear input · twice to exit (reserved)";
+        let reserved_tr = tx.tr("interrupt / clear input · twice to exit (reserved)").into_owned();
+        let reserved_search = (reserved_tr != reserved_raw).then(|| reserved_raw.to_string());
         let mut items = vec![
             SelectItem { label: tx.tr("Shortcuts").into_owned(), header: true, ..Default::default() },
             SelectItem {
                 label: mare_shared::bindings::key_label(&key_to_string(&reserved)),
-                detail: Some(tx.tr("interrupt / clear input · twice to exit (reserved)").into_owned()),
+                detail: Some(reserved_tr),
+                search: reserved_search,
                 ..Default::default()
             },
         ];
@@ -174,10 +211,11 @@ impl App {
         let mut entries = [Vec::new(), Vec::new()];
         for (ctx, key, entry) in binds {
             let action = entry.action.clone();
-            let mut detail = per_binding
+            let (raw, ns) = per_binding
                 .get(&(ctx.to_string(), key.to_string(), action.clone()))
                 .cloned()
-                .unwrap_or_else(|| action_description(&descriptions, &action));
+                .unwrap_or_else(|| action_description_entry(&descriptions, &action));
+            let (mut detail, search) = self.translate_desc(&raw, ns.as_deref());
             if !entry.when.always() {
                 let _ = std::fmt::Write::write_fmt(
                     &mut detail,
@@ -189,8 +227,10 @@ impl App {
             }
             let group = usize::from(action.starts_with("text.") || action == "editor.submit");
             let label = key.split_whitespace().map(mare_shared::bindings::key_label).collect::<Vec<_>>().join(" ");
-            entries[group]
-                .push((SelectItem { label, detail: Some(detail), ..Default::default() }, HelpAct::Action(action)));
+            entries[group].push((
+                SelectItem { label, detail: Some(detail), search, ..Default::default() },
+                HelpAct::Action(action),
+            ));
         }
         for (group, entries) in entries.into_iter().enumerate() {
             if group == 1 && !entries.is_empty() {
@@ -220,11 +260,15 @@ impl App {
     }
 }
 
-pub(in crate::app) fn action_description(
-    descriptions: &std::collections::HashMap<String, String>,
+pub(in crate::app) fn action_description_entry(
+    descriptions: &std::collections::HashMap<String, BindingDescEntry>,
     action: &str,
-) -> String {
+) -> BindingDescEntry {
     descriptions.get(action).cloned().unwrap_or_else(|| {
-        if action.starts_with("fn:") { "Lua function".to_string() } else { action.replace(['-', '_', '.'], " ") }
+        if action.starts_with("fn:") {
+            ("Lua function".to_string(), Some(mare_shared::i18n::CORE_NS.into()))
+        } else {
+            (action.replace(['-', '_', '.'], " "), None)
+        }
     })
 }

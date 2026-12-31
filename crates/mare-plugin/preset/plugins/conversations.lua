@@ -18,13 +18,7 @@ return {
 		local loop = require("conversations.side_loop")
 		local side_parent_mod = require("conversations.side_parent")
 
-		local SAFE_SIDE_COMMANDS = {
-			btw = true,
-			help = true,
-			session = true,
-			side = true,
-			status = true,
-		}
+		local SAFE_SIDE_COMMANDS = { btw = true, help = true, session = true, side = true, status = true }
 
 		local current
 		local live = true
@@ -966,19 +960,17 @@ return {
 		end
 
 		ctx:inject({ "commands" }, function(sub)
-			for _, cmd_name in ipairs({ "side", "btw" }) do
-				sub.commands:register(cmd_name, {
-					acp_args = false,
-					args = "[question]",
-					auto_execute = true,
-					description = "Open or control an ephemeral side conversation (/"
-						.. cmd_name
-						.. " [<question> | back | close])",
-					run = function(args)
-						run_side_command(cmd_name, args)
-					end,
-				})
+			local function reg_side(name, desc)
+				local function run(args)
+					run_side_command(name, args)
+				end
+				sub.commands:register(
+					name,
+					{ acp_args = false, args = "[question]", auto_execute = true, description = desc, run = run }
+				)
 			end
+			reg_side("side", "Open or control an ephemeral side conversation (/side [<question> | back | close])")
+			reg_side("btw", "Open or control an ephemeral side conversation (/btw [<question> | back | close])")
 		end)
 
 		lib.service(ctx, "conversations", service)

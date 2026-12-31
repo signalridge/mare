@@ -1,5 +1,10 @@
 -- ja: the text of the `update-check` plugin. English source text = translation, one entry per line.
 return {
+	["Also check declared git plugins for updates."] = "宣言済み git プラグインの更新も確認。",
+	["Check for a newer release."] = "新しいリリースを確認。",
+	["Hours between checks."] = "確認間隔（時間）。",
+	["Release API endpoint to query."] = "問い合わせるリリース API エンドポイント。",
+	["Request timeout in milliseconds."] = "リクエストタイムアウト（ミリ秒）。",
 	["mare {version} is available (download at {url})"] = "mare {version} が公開されました（ダウンロード: {url}）",
 	["mare {version} is available ({command})"] = "mare {version} が利用可能です（{command}）",
 	["mare {version} is available ({hint})"] = "mare {version} が利用可能です（{hint}）",

@@ -944,8 +944,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             let mut act_idx = 0usize;
             for item in lua_actions.sequence_values::<Table>() {
                 let row = item?;
-                let name = row.raw_get::<Option<mlua::LuaString>>("name")?;
-                let Some(name_s) = name else { continue };
+                let Some(name_s) = row.raw_get::<Option<mlua::LuaString>>("name")? else { continue };
                 let name_str = name_s.to_str()?;
                 if name_str.is_empty() {
                     continue;
@@ -953,6 +952,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 let keys = hints_by_action.get(name_str.as_ref()).map(Vec::as_slice).unwrap_or(&[]);
                 row.raw_set("keys", str_array(lua, &array_mt, keys)?)?;
                 row.raw_set("declines", Value::Nil)?;
+                row.raw_set("owner", Value::Nil)?;
                 if let Ok(Value::Table(ctxs)) = row.raw_get::<Value>("contexts")
                     && ctxs.is_empty()
                     && ctxs.metatable().is_none()

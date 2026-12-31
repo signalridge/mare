@@ -20,7 +20,7 @@ local function bind_alias(commands, n, target)
 	commands:register(n, { alias_of = target })
 end
 
-local function browse(commands, run_local, title, filter)
+local function browse(commands, registry, run_local, title, filter)
 	local list = {}
 	for _, d in ipairs(commands:list().data) do
 		if filter(d.name) then
@@ -34,7 +34,12 @@ local function browse(commands, run_local, title, filter)
 	---@type mare.SelectItem[]
 	local items = {}
 	for i, d in ipairs(list) do
-		items[i] = { label = "/" .. d.name, detail = d.description }
+		local raw = registry and registry[d.name] and registry[d.name].description or nil
+		items[i] = {
+			label = "/" .. d.name,
+			detail = d.description,
+			search = raw and raw ~= d.description and raw or nil,
+		}
 	end
 	local i = ui.select({ title = T("{title} (type to filter, Enter runs)", { title = title }), items = items })
 	if i then
@@ -135,6 +140,11 @@ local function register_core(ctx, commands, stacks, registry)
 			run = function()
 				local ok, err = mare.ui.detach_terminal()
 				if not ok then
+					local ui_msg = T("Could not detach: {err}", { err = tostring(err) })
+					if ui.connected and ui.connected() then
+						ui.notify(ui_msg, "error")
+						return { ok = false }
+					end
 					error("Could not detach: " .. tostring(err), 0)
 				end
 			end,
@@ -208,7 +218,7 @@ local function register_core(ctx, commands, stacks, registry)
 	})
 end
 
-local function register_browse_and_reasoning(ctx, commands, run_local)
+local function register_browse_and_reasoning(ctx, commands, registry, run_local)
 	local function reg(n, d)
 		commands:register(n, d)
 	end
@@ -218,7 +228,7 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 		availability = "tui",
 		acp_args = false,
 		run = function()
-			browse(commands, run_local, T("Commands"), function(n)
+			browse(commands, registry, run_local, T("Commands"), function(n)
 				return string.sub(n, 1, 6) ~= "skill:"
 			end)
 		end,
@@ -229,7 +239,7 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 		availability = "tui",
 		acp_args = false,
 		run = function()
-			browse(commands, run_local, T("Skills"), function(n)
+			browse(commands, registry, run_local, T("Skills"), function(n)
 				return string.sub(n, 1, 6) == "skill:"
 			end)
 		end,
@@ -439,7 +449,7 @@ end
 
 function M.register(ctx, commands, stacks, registry, run_local)
 	register_core(ctx, commands, stacks, registry)
-	register_browse_and_reasoning(ctx, commands, run_local)
+	register_browse_and_reasoning(ctx, commands, registry, run_local)
 	register_ops(ctx, commands)
 end
 

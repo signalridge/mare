@@ -55,7 +55,7 @@ pub(crate) fn skip_unselectable(items: &[SelectItem], visible: &[usize], at: usi
     if down { fwd.or(back) } else { back.or(fwd) }.unwrap_or(at)
 }
 
-fn fill_hay<'a>(buf: &'a mut String, it: &'a SelectItem) -> &'a str {
+fn visible_hay<'a>(buf: &'a mut String, it: &'a SelectItem) -> &'a str {
     match &it.detail {
         Some(d) => {
             buf.clear();
@@ -68,8 +68,28 @@ fn fill_hay<'a>(buf: &'a mut String, it: &'a SelectItem) -> &'a str {
     }
 }
 
-/// Popup filtering: fuzzy (nucleo, like fzf) over label + detail, best matches first; ties keep
-/// the original order. Friendly model names live in `detail`, so they match too.
+fn fill_hay<'a>(buf: &'a mut String, it: &'a SelectItem) -> &'a str {
+    match (&it.detail, &it.search) {
+        (None, None) => it.label.as_str(),
+        (detail, search) => {
+            buf.clear();
+            buf.push_str(&it.label);
+            if let Some(d) = detail {
+                buf.push(' ');
+                buf.push_str(d);
+            }
+            if let Some(s) = search {
+                buf.push(' ');
+                buf.push_str(s);
+            }
+            buf.as_str()
+        }
+    }
+}
+
+/// Popup filtering: fuzzy (nucleo, like fzf) over label + detail, falling back to `search`
+/// (extra untranslated text, never drawn). Visible matches always outrank `search`-only matches
+/// so exact names keep their ranking; ties keep the original order.
 /// Rows matching the search text. Fuzzy by default; `re:<regex>` is a case-insensitive regular
 /// expression and `"exact phrase"` a case-insensitive substring (the /resume and
 /// /tree searches). Group headings only show without a search.
@@ -102,17 +122,26 @@ pub(crate) fn filter_items(items: &[SelectItem], filter: &str) -> Vec<usize> {
     let pat = Pattern::parse(filter, CaseMatching::Smart, Normalization::Smart);
     let mut m = Matcher::new(Config::DEFAULT);
     let mut buf = Vec::new();
-    let mut scored: Vec<(u32, usize)> = items
+    let mut scored: Vec<(bool, u32, usize)> = items
         .iter()
         .enumerate()
         .filter(|(_, it)| !it.header)
         .filter_map(|(i, it)| {
-            let hay = fill_hay(&mut hay_buf, it);
-            pat.score(mare_tui::frame::fuzzy_utf32(hay, &mut buf), &mut m).map(|s| (s, i))
+            let vis = visible_hay(&mut hay_buf, it);
+            if let Some(s) = pat.score(mare_tui::frame::fuzzy_utf32(vis, &mut buf), &mut m) {
+                return Some((true, s, i));
+            }
+            if it.search.is_some() {
+                let hay = fill_hay(&mut hay_buf, it);
+                if let Some(s) = pat.score(mare_tui::frame::fuzzy_utf32(hay, &mut buf), &mut m) {
+                    return Some((false, s, i));
+                }
+            }
+            None
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    scored.into_iter().map(|(_, i)| i).collect()
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+    scored.into_iter().map(|(_, _, i)| i).collect()
 }
 
 #[cfg(test)]
@@ -200,5 +229,34 @@ mod tests {
         let highlighted_exact: Vec<&str> =
             exact_spans.iter().filter(|s| s.style.fg == Some(hl_color)).map(|s| s.text.as_str()).collect();
         assert_eq!(highlighted_exact, vec!["e\u{0301}x"], "{exact_spans:?}");
+    }
+
+    #[test]
+    fn filter_items_matches_hidden_search_text_and_preserves_exact_name_ranking() {
+        let items = vec![
+            SelectItem {
+                label: "/effort".into(),
+                detail: Some("推論レベルを設定".into()),
+                search: Some("Set reasoning effort (lists the model's levels)".into()),
+                ..Default::default()
+            },
+            SelectItem {
+                label: "/model".into(),
+                detail: Some("モデルを選択".into()),
+                search: Some("Select model".into()),
+                ..Default::default()
+            },
+            SelectItem { label: "other".into(), detail: Some("表示テキスト".into()), ..Default::default() },
+        ];
+        // Hidden `search` text matches fuzzy, regex, and quoted-phrase queries.
+        assert_eq!(filter_items(&items, "reasoning"), vec![0]);
+        assert_eq!(filter_items(&items, "re:select\\s+model"), vec![1]);
+        assert_eq!(filter_items(&items, "\"reasoning effort\""), vec![0]);
+        // Exact/name match still outranks a match inside another row's `search` tail.
+        assert_eq!(filter_items(&items, "model")[0], 1);
+        // Items without `search` continue matching label + detail only.
+        assert_eq!(filter_items(&items, "表示"), vec![2]);
+        // Chinese/IME query matches translated detail directly.
+        assert_eq!(filter_items(&items, "推論"), vec![0]);
     }
 }

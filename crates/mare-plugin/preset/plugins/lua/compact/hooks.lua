@@ -1,5 +1,6 @@
 -- compact.hooks: model admission, auto-compaction transform, UI progress and /compact;
 -- part of the `compact` plugin (plugins/compact.lua).
+local T = mare.i18n.bind("compact")
 local M = {}
 
 local function make_model_admission(ctx, S, metrics, run_compact)
@@ -164,7 +165,9 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact, start_bac
 			if not start then
 				ctx.bus:emit("host/notice", {
 					level = "warning",
-					text = "Queued compaction skipped: the prepared request cannot be mapped uniquely to the current history",
+					text = T(
+						"Queued compaction skipped: the prepared request cannot be mapped uniquely to the current history"
+					),
 				})
 				record_pending(local_used)
 				return { messages = msgs, compacted = false }
@@ -249,7 +252,9 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact, start_bac
 				if not start then
 					ctx.bus:emit("host/notice", {
 						level = "warning",
-						text = "Automatic compaction skipped: the prepared request cannot be mapped uniquely to the current history",
+						text = T(
+							"Automatic compaction skipped: the prepared request cannot be mapped uniquely to the current history"
+						),
 					})
 					record_pending(local_used)
 					return { messages = msgs, compacted = false }
@@ -289,7 +294,7 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact, start_bac
 					local msg = type(res) == "table" and res.message or "summary hit the token cap and is incomplete"
 					ctx.bus:emit("host/notice", {
 						level = "warning",
-						text = "Automatic compaction paused: " .. tostring(msg),
+						text = T("Automatic compaction paused: {msg}", { msg = tostring(msg) }),
 					})
 				elseif res_kind == "length_suppressed" then
 					S.fail_backoff, S.retry_at = nil, 0
@@ -316,7 +321,7 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact, start_bac
 				S.warned_near = true
 				ctx.bus:emit("compact/approaching", { tokens = used, threshold = limit })
 				if mare.ui.connected() then
-					ui.notify("Context is nearly full — it will be compacted soon", "info")
+					ui.notify(T("Context is nearly full — it will be compacted soon"), "info")
 				end
 			end
 			record_pending(local_used)
@@ -358,16 +363,16 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact, start_background)
 				local kind = type(res) == "table" and res.data and res.data.kind or nil
 				if kind ~= "cancelled" and not already_notified then
 					if pending_err then
-						ui.notify("Compaction failed: " .. pending_err, "error")
+						ui.notify(T("Compaction failed: {err}", { err = pending_err }), "error")
 					else
 						local msg = type(res) == "table" and res.message or res
-						ui.notify("Compaction skipped: " .. tostring(msg), "warning")
+						ui.notify(T("Compaction skipped: {err}", { err = tostring(msg) }), "warning")
 					end
 				end
 			elseif type(res) == "table" and res.status == "nothing_to_compact" then
-				ui.notify("Compaction skipped: nothing to compact", "warning")
+				ui.notify(T("Compaction skipped: nothing to compact"), "warning")
 			elseif pending_err and not already_notified then
-				ui.notify("Compaction failed: " .. pending_err, "error")
+				ui.notify(T("Compaction failed: {err}", { err = pending_err }), "error")
 			end
 		end
 		return ok, res
@@ -391,13 +396,13 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact, start_background)
 		mare.ui.working(nil)
 		if ev.cancelled then
 			-- the user's own cancel: a quiet line, never an error popup
-			ui.notify("Compaction cancelled", "info")
+			ui.notify(T("Compaction cancelled"), "info")
 			return
 		end
 		if ev.error then
 			local msg = require("mare_lib").error_message(ev.error) or tostring(ev.error)
 			if ev.changed then
-				ui.notify("Compaction incomplete: " .. msg, "warning")
+				ui.notify(T("Compaction incomplete: {err}", { err = msg }), "warning")
 				if manual_cmd_depth > 0 then
 					deferred_cmd_notified = true
 				end
@@ -408,7 +413,7 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact, start_background)
 					deferred_cmd_notified = true
 				end
 			elseif not suppressed then
-				ui.notify("Compaction failed: " .. msg, "error")
+				ui.notify(T("Compaction failed: {err}", { err = msg }), "error")
 			end
 			return
 		end
@@ -423,10 +428,10 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact, start_background)
 		local id = mare.ui.push("info", {
 			node = ui.Line({
 				ui.Span("◆ "):hl("MareMark"),
-				ui.Span(
-					("Compacted conversation (%s → %s tokens, incl. system/tools)"):format(before_str, after_str)
-				)
-					:hl("MareMuted"),
+				ui.Span(T("Compacted conversation ({before} → {after} tokens, incl. system/tools)", {
+					before = before_str,
+					after = after_str,
+				})):hl("MareMuted"),
 			}),
 			expanded = ev.summary and ui.Markdown(ev.summary) or nil,
 		})
@@ -439,19 +444,19 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact, start_background)
 			if S.pending_manual then
 				S.clear_pending_manual()
 				if mare.ui.connected() then
-					ui.notify("Queued compaction removed", "info")
+					ui.notify(T("Queued compaction removed"), "info")
 				end
-				return true, "Queued compaction removed"
+				return true, T("Queued compaction removed")
 			end
 			if mare.ui.connected() then
-				ui.notify("No queued compaction", "info")
+				ui.notify(T("No queued compaction"), "info")
 			end
-			return true, "No queued compaction"
+			return true, T("No queued compaction")
 		end
 		local focus = raw ~= "" and raw or nil
 		if S.busy then
 			if mare.ui.connected() then
-				ui.notify("Compaction already running", "warning")
+				ui.notify(T("Compaction already running"), "warning")
 			end
 			return false, "already compacting"
 		end

@@ -1,5 +1,6 @@
 -- context.slash: prompt templates and the /<template>, /skill:<name> and /skills commands;
 -- part of the `context` plugin (plugins/context.lua), loaded at the start of its apply.
+local T = mare.i18n.bind("context")
 return function(D)
 	local ctx, cfg, context = D.ctx, D.cfg, D.context
 	local frontmatter, one_line = D.frontmatter, D.one_line
@@ -443,7 +444,7 @@ return function(D)
 			local path = owned[name] and owned[name].path
 			local text = path and mare.fs.read(path)
 			if not text then
-				ui.notify(("prompt template /%s no longer exists"):format(name), "warning")
+				ui.notify(T("prompt template /{name} no longer exists", { name = name }), "warning")
 				return
 			end
 			local _, body = frontmatter(text)
@@ -455,7 +456,7 @@ return function(D)
 			local path = owned[name] and owned[name].path
 			local prompt = require("context.skill_block").read(skill, path)
 			if not prompt then
-				ui.notify(("skill %s was removed"):format(skill), "warning")
+				ui.notify(T("skill {skill} was removed", { skill = skill }), "warning")
 				return
 			end
 			if args and args ~= "" then
@@ -508,7 +509,9 @@ return function(D)
 				-- a changed menu entry is registered again, unless another plugin's definition is
 				-- stacked over ours (ours then stays underneath, its path updated)
 				local info = commands:get(name)
-				local ours_on_top = info and info.description == cur.description and info.args == cur.args
+				local ours_on_top = info
+					and info.description == mare.i18n.t("context", cur.description)
+					and info.args == cur.args
 				if ours_on_top and (want.description ~= cur.description or want.args ~= cur.args) then
 					local dispose = commands:register(name, {
 						submits_prompt = true,
@@ -562,7 +565,7 @@ return function(D)
 		local base = commands:get("skills")
 		if base then
 			commands:register("skills", {
-				description = base.description,
+				description = "Browse skills; Enter loads one",
 				availability = base.availability,
 				acp_args = false,
 				run = function()
@@ -570,7 +573,7 @@ return function(D)
 					local probs = context.skill_problems(context, ctx)
 					local note = D.skills.budget_note()
 					if #probs > 0 or note then
-						local lines = { ("Skill warnings (%d):"):format(#probs + (note and 1 or 0)) }
+						local lines = { T("Skill warnings ({n}):", { n = #probs + (note and 1 or 0) }) }
 						for _, pr in ipairs(probs) do
 							lines[#lines + 1] = ("%s %s: %s"):format(pr.skipped and "✗" or "!", pr.path, pr.message)
 						end
@@ -589,10 +592,10 @@ return function(D)
 						end
 					end
 					if #list == 0 then
-						ui.notify("Skills: nothing to show", "info")
+						ui.notify(T("Skills: nothing to show"), "info")
 						return
 					end
-					local i = ui.select({ title = "Skills (type to filter, Enter runs)", items = items })
+					local i = ui.select({ title = T("Skills (type to filter, Enter runs)"), items = items })
 					if i then
 						local ok, err = pcall(commands.run, commands, "/" .. list[i].name)
 						if

@@ -5,6 +5,8 @@ return {
 	["Default model"] = "默认模型",
 	["Login failed: {err} — try /login later"] = "登录失败：{err} — 稍后可运行 /login 重试",
 	["New plugins not loaded yet ({err}) — run /reload when ready"] = "新插件尚未加载（{err}）— 准备好后请运行 /reload",
+	["Offer optional plugins on first open (TUI)."] = "首次打开时推荐可选插件 (TUI)。",
+	["Offer the guided first-run login when no credentials exist."] = "没有凭据时提供首次运行登录引导。",
 	["Plugins selection saved — new plugins not loaded yet; run /plugins sync or /reload later"] = "插件选择已保存 — 新插件尚未加载；稍后请运行 /plugins sync 或 /reload",
 	["Provide a key without logging in:"] = "无需登录直接提供密钥：",
 	["Ready: {ref} — /model and /login change it later"] = "已就绪：{ref} — 之后可通过 /model 和 /login 更改",

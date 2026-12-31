@@ -210,10 +210,11 @@ impl App {
                 k.strip_prefix(&prefix).filter(|_| seen_wk.insert(k.to_string())).map(|rest| {
                     let key =
                         rest.split_whitespace().map(mare_shared::bindings::key_label).collect::<Vec<_>>().join(" ");
-                    let desc = per_binding
+                    let (raw, ns) = per_binding
                         .get(&(ctx.to_string(), k.to_string(), e.action.clone()))
                         .cloned()
-                        .unwrap_or_else(|| crate::app::input::action_description(&descriptions, &e.action));
+                        .unwrap_or_else(|| crate::app::input::action_description_entry(&descriptions, &e.action));
+                    let desc = ns.as_deref().map_or(raw.clone(), |ns| self.ui.i18n.bind(ns).tr(&raw).into_owned());
                     (key, desc)
                 })
             })

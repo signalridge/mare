@@ -20,9 +20,11 @@ return function(D)
 			if name == P.preset then
 				sel = i
 			end
+			local desc = Pr.desc_ui(name)
 			items[i] = {
 				label = ("%s  %s"):format(LABEL[name], name),
-				detail = Pr.desc_ui(name) .. (name == P.preset and T("  (current)") or ""),
+				detail = desc .. (name == P.preset and T("  (current)") or ""),
+				search = DESC[name] and DESC[name] ~= desc and DESC[name] or nil,
 			}
 		end
 		local title = P.preset == "custom" and T("Permissions — current: custom (not a preset)") or T("Permissions")

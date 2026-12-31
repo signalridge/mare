@@ -181,6 +181,16 @@ return function(ctx, args)
 		end
 		return ui.render_text(node, 120)
 	end
+	local function desc_tr(k, desc)
+		if type(desc) ~= "string" or desc == "" then
+			return desc
+		end
+		local plugin = k:match("^plugins%.([^%.]+)%.(.+)$")
+		if plugin and not k:match("^plugins%.[^%.]+%.enabled$") then
+			return mare.i18n.t(plugin, desc)
+		end
+		return mare.i18n.t("core", desc)
+	end
 	-- multi-pane overlay: Options │ Plugin opts │ Warnings, preview on the
 	-- right; Enter edits a string / number / boolean option for this session
 	local function preview(k, v, def, extra)
@@ -202,7 +212,7 @@ return function(ctx, args)
 		end
 		if def and def.desc then
 			pv[#pv + 1] = ui.Gap(1)
-			pv[#pv + 1] = ui.Paragraph(ui.Line({ ui.Span(def.desc):hl("MareMuted") }))
+			pv[#pv + 1] = ui.Paragraph(ui.Line({ ui.Span(desc_tr(k, def.desc)):hl("MareMuted") }))
 		end
 		if extra then
 			pv[#pv + 1] = ui.Gap(1)
@@ -220,9 +230,11 @@ return function(ctx, args)
 		end
 		local editable = not (def.sensitive or def.invocation_only or mare.config_is_sensitive(k))
 			and (def.type == "string" or def.type == "enum" or def.type == "number" or def.type == "boolean")
+		local tdesc = desc_tr(k, def.desc)
 		opt_items[#opt_items + 1] = {
 			label = ("%-14s"):format(k),
 			detail = show(k, v, def, true),
+			search = tdesc ~= def.desc and def.desc or nil,
 			preview = preview(k, v, def, editable and T("Enter: change (saved to state.json)") or nil),
 		}
 	end
@@ -232,7 +244,13 @@ return function(ctx, args)
 		local v = pvalue(k)
 		local d = described[k] or {}
 		local def = { default = d.default, type = d.type, desc = d.description, sensitive = d.sensitive }
-		plug_items[#plug_items + 1] = { label = k, detail = show(k, v, def, true), preview = preview(k, v, def) }
+		local tdesc = desc_tr(k, def.desc)
+		plug_items[#plug_items + 1] = {
+			label = k,
+			detail = show(k, v, def, true),
+			search = tdesc ~= def.desc and def.desc or nil,
+			preview = preview(k, v, def),
+		}
 	end
 	---@type mare.SelectItem[]
 	local warn_items = {}
@@ -302,7 +320,8 @@ return function(ctx, args)
 		val = j == 1
 	elseif choices then
 		local at = table.find(choices, cur) or 1
-		local j = ui.select({ title = k .. " — " .. (def.desc or ""), items = choices, selected = at })
+		local tdesc = desc_tr(k, def.desc)
+		local j = ui.select({ title = k .. (tdesc and (" — " .. tdesc) or ""), items = choices, selected = at })
 		if not j then
 			return
 		end
@@ -310,7 +329,7 @@ return function(ctx, args)
 	else
 		local text = ui.input({
 			title = T("{key} (now: {val})", { key = k, val = show(k, cur, def, false) }),
-			placeholder = def.desc or "",
+			placeholder = desc_tr(k, def.desc) or "",
 		})
 		if text == nil or text == "" then
 			return

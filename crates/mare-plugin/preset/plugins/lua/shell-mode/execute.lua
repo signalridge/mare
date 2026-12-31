@@ -161,7 +161,7 @@ return function(ctx, cfg, running, mark_end, retained)
 
 	local format_env_error = require("mare_lib.env_error")
 	local function format_remote_err(id, err, code)
-		return format_env_error(id, err, code, { audience = "user" })
+		return format_env_error(id, err, code, { audience = "user", translate = true })
 	end
 
 	-- `tok` is registered by the caller before "Running …" is shown: an Esc as soon as that
@@ -194,7 +194,10 @@ return function(ctx, cfg, running, mark_end, retained)
 				if type(scode) == "string" and scode:sub(1, 4) == "ENV_" then
 					return finish(format_remote_err(id, serr, scode), -1)
 				end
-				return finish(("No shell available on %s: %s"):format(id, tostring(serr or "unknown error")), -1)
+				return finish(
+					T("No shell available on {id}: {err}", { id = id, err = tostring(serr or T("unknown error")) }),
+					-1
+				)
 			end
 			local args = {}
 			for i, v in ipairs(sh.args or {}) do
@@ -228,7 +231,8 @@ return function(ctx, cfg, running, mark_end, retained)
 				if type(code) == "string" and code:sub(1, 4) == "ENV_" then
 					return format_remote_err(id, err, code), -1
 				end
-				return ("Could not run command on %s: %s"):format(id, tostring(err or "unknown error")), -1
+				return T("Could not run command on {id}: {err}", { id = id, err = tostring(err or T("unknown error")) }),
+					-1
 			end
 			local out = mare.text.sanitize(r.stdout or "")
 			if r.timed_out then

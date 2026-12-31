@@ -3,7 +3,7 @@
 pub(in crate::app) mod completion;
 pub(in crate::app) mod external_editor;
 mod key_help;
-pub(in crate::app) use key_help::action_description;
+pub(in crate::app) use key_help::action_description_entry;
 mod keymap;
 mod keys;
 pub(super) use keys::modified_text_char;

@@ -43,6 +43,7 @@ fn classify_ui_cmd(cmd: &UiCmd) -> RpcUiBoundary {
         | UiCmd::SyncEditorChanged
         | UiCmd::CompletionSourceRemoved { .. }
         | UiCmd::ThemeChanged
+        | UiCmd::LocaleChanged
         | UiCmd::Redraw
         | UiCmd::ColorMode(_)
         | UiCmd::NotifyOs { .. }

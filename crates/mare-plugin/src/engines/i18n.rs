@@ -41,7 +41,11 @@ pub fn install(lua: &Lua, mare: &Table, ui: &Arc<UiShared>) -> mlua::Result<()> 
     i18n.set(
         "set_chain",
         reg::internal_sync_fn(lua, move |_, chain: Vec<String>| {
+            let prev = s.i18n.locale();
             s.i18n.set_chain(chain);
+            if s.i18n.locale() != prev {
+                s.send(mare_shared::ui::UiCmd::LocaleChanged);
+            }
             Ok(())
         })?,
     )?;

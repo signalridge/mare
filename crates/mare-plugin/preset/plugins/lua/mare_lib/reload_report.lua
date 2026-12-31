@@ -1,4 +1,5 @@
 -- Shared formatting helpers for `ctx.kernel:reload_report` results and reload error messages.
+local T = mare.i18n.bind("commands")
 local M = {}
 
 function M.clean_error(err)
@@ -22,17 +23,31 @@ local function has_item(list, value)
 	return false
 end
 
-local function failure_for(report, id)
+local function failure_for(report, id, translate)
 	local prefix = "plugin " .. id .. " failed"
 	for _, line in ipairs(report and report.failures or {}) do
 		if type(line) == "string" and (line == prefix or line:sub(1, #prefix + 2) == prefix .. ": ") then
-			return line == prefix and "failed to apply" or M.clean_error(line:sub(#prefix + 3))
+			if line == prefix then
+				return translate and T("failed to apply") or "failed to apply"
+			end
+			return M.clean_error(line:sub(#prefix + 3))
 		end
 	end
 	return nil
 end
 
-function M.format_plugin_failure(name, active, detail)
+function M.format_plugin_failure(name, active, detail, translate)
+	if translate then
+		return active
+				and T(
+					"{name} reload failed (previous version stays active): {detail}",
+					{ name = name, detail = detail }
+				)
+			or T(
+				"{name} reload failed (previous version is no longer active): {detail}",
+				{ name = name, detail = detail }
+			)
+	end
 	local state = active and "previous version stays active" or "previous version is no longer active"
 	return ("%s reload failed (%s): %s"):format(name, state, detail)
 end
@@ -47,7 +62,7 @@ local function is_plugin_failure_line(line, failed_ids)
 	return false
 end
 
-function M.collect_failure_lines(report, target)
+function M.collect_failure_lines(report, target, translate)
 	local lines = {}
 	local failed_list = report and report.failed_plugins or {}
 	local failed_ids = {}
@@ -64,10 +79,10 @@ function M.collect_failure_lines(report, target)
 	end
 	for _, id in ipairs(ordered) do
 		local status = mare.plugins.status(id)
-		local detail = failure_for(report, id)
+		local detail = failure_for(report, id, translate)
 			or (status.failure and status.failure.summary)
-			or "plugin failed to apply; see /plugins"
-		lines[#lines + 1] = M.format_plugin_failure(id, status.active, detail)
+			or (translate and T("plugin failed to apply; see /plugins") or "plugin failed to apply; see /plugins")
+		lines[#lines + 1] = M.format_plugin_failure(id, status.active, detail, translate)
 	end
 	for _, line in ipairs(report and report.failures or {}) do
 		if type(line) == "string" and not is_plugin_failure_line(line, failed_ids) then

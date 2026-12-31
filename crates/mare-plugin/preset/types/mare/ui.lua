@@ -367,7 +367,8 @@ function ui.notification_history() end
 --- highlighted item plus that key (e.g. `w` = write to file in /copy's picker); `"ctrl+d"`
 --- keys also work while searching (so letters can always search). An item with `header = true`
 --- is a group heading: shown, never selected, hidden while searching. The search is fuzzy;
---- `re:<regex>` and `"exact phrase"` (case-insensitive) narrow it. `vim = true`: j/k (with a
+--- `re:<regex>` and `"exact phrase"` (case-insensitive) narrow it. An item's optional `search`
+--- string adds extra matched text that is never drawn (e.g. English text on translated rows). `vim = true`: j/k (with a
 --- count prefix), g/G and h/l (tabs) move when typed before a search; ←/→ switch tabs anyway.
 --- `on_highlight(index, tab) -> node|nil` builds the preview of the highlighted item lazily.
 --- `title_right` (a string, drawn muted, or a `ui.Line`) ends the top border, e.g. the current
@@ -426,8 +427,9 @@ function ui.approve(t) end
 
 --- `header` rows are hidden while filtering; `disabled` rows remain searchable but cannot be selected.
 --- `lines` (rows: `ui.Line`, spans or strings) are drawn instead of `label  detail`, so one item
---- can be a card of several rows; the search still matches `label` and `detail` only.
----@alias mare.SelectItem string|{label: string, detail?: string, preview?: mare.Node, header?: boolean, disabled?: boolean, checked?: boolean, item_id?: string|integer, lines?: (mare.Line|string)[]}
+--- can be a card of several rows; `search` adds extra text matched when filtering (never drawn), so
+--- translated rows can still be found by their English text.
+---@alias mare.SelectItem string|{label: string, detail?: string, preview?: mare.Node, header?: boolean, disabled?: boolean, checked?: boolean, item_id?: string|integer, lines?: (mare.Line|string)[], search?: string}
 
 --- The handle of an open `ui.select` (its `on_open`). Only the TUI updates in place; elsewhere
 --- (plain mode, RPC) `update` does nothing visible.

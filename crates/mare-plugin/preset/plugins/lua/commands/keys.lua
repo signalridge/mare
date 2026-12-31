@@ -94,15 +94,40 @@ end
 
 --- groups: { {title, entries = { {key, desc} }} }
 function M.groups()
+	local function owner_ns(owner)
+		if type(owner) == "string" and owner:sub(1, 7) == "plugin:" then
+			return owner:sub(8)
+		end
+		return nil
+	end
+	local action_ns = {}
+	local action_raw = {}
 	local missing = {}
 	for _, a in ipairs(mare.keymap.actions()) do
+		local ns = a.core and "core" or owner_ns(a.owner)
+		action_ns[a.name] = ns
+		action_raw[a.name] = a.desc
+		local desc = (ns and a.desc and mare.i18n.t(ns, a.desc)) or a.desc or ""
 		if a.essential then
 			for _, ctx_name in ipairs(a.contexts or { "editor" }) do
 				if #mare.keymap.hint(a.name, ctx_name) == 0 then
-					missing[#missing + 1] = { a.name, (a.desc or "") .. " (" .. ctx_name .. ")" }
+					missing[#missing + 1] = { a.name, desc .. " (" .. ctx_name .. ")" }
 				end
 			end
 		end
+	end
+	local function tr_binding_desc(k)
+		local desc = k.desc or k.action
+		if type(desc) ~= "string" then
+			return desc
+		end
+		local ns
+		if action_raw[k.action] ~= nil and desc == action_raw[k.action] then
+			ns = action_ns[k.action]
+		else
+			ns = owner_ns(k.owner)
+		end
+		return ns and mare.i18n.t(ns, desc) or desc
 	end
 	local bound = { { "Ctrl+C", T("interrupt / clear input · twice to exit (reserved)") } }
 	local hinted_editor = {}
@@ -167,11 +192,11 @@ function M.groups()
 							action = k.action,
 							entry = {
 								T("{key} (after ↑)", { key = M.pretty(k.key) }),
-								(k.desc or k.action) .. capability_suffix(k.when),
+								tr_binding_desc(k) .. capability_suffix(k.when),
 							},
 						}
 					else
-						bound[#bound + 1] = { M.pretty(k.key), (k.desc or k.action) .. capability_suffix(k.when) }
+						bound[#bound + 1] = { M.pretty(k.key), tr_binding_desc(k) .. capability_suffix(k.when) }
 					end
 				end
 			end
@@ -182,7 +207,7 @@ function M.groups()
 		if k.context == "text" or k.action == "editor.submit" then
 			local g = by_action[k.action]
 			if not g then
-				g = { keys = {}, desc = k.desc or k.action }
+				g = { keys = {}, desc = tr_binding_desc(k) }
 				by_action[k.action] = g
 				order[#order + 1] = k.action
 			end
@@ -216,7 +241,7 @@ function M.groups()
 		if not seen_editor[k.key .. "\0" .. k.action] then
 			editor[#editor + 1] = {
 				T("{key} (after ↑)", { key = M.pretty(k.key) }),
-				(k.desc or k.action) .. capability_suffix(k.when),
+				tr_binding_desc(k) .. capability_suffix(k.when),
 			}
 		end
 	end

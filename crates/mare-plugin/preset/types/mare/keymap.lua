@@ -113,8 +113,8 @@ function mare.keymap.hint(action, context) end
 ---@param context mare.KeyContext
 ---@return mare.KeymapReachableRow[]
 function mare.keymap.reachable(context) end
---- Registered core and Lua actions (`core = true` for core actions).
----@return {name: string, desc?: string, contexts?: string[], core: boolean, essential?: boolean, declines?: boolean}[]
+--- Registered core and Lua actions (`core = true` for core actions; `owner` is set on Lua actions).
+---@return {name: string, desc?: string, contexts?: string[], core: boolean, essential?: boolean, declines?: boolean, owner?: string}[]
 function mare.keymap.actions() end
 --- A named Lua action, bound by name: `mare.keymap.set("editor", "<M-c>", "copy.last")`.
 --- Built-in ones: "copy.last" (copy), "agents" (/agents; bound to ← with `when = "editor_empty"`),

@@ -1,5 +1,6 @@
 -- context.report: what /context and context:report() show; part of the `context` plugin
 -- (plugins/context.lua), loaded on the first report (the command is registered by its apply).
+local T = mare.i18n.bind("context")
 return function(D)
 	local ctx, context = D.ctx, D.context
 
@@ -58,21 +59,21 @@ return function(D)
 		b.free = window and math.max(0, window - b.total) or nil
 		b.over = window and b.total > window and (b.total - window) or nil
 		local rows = {
-			{ "System prompt", b.system },
-			{ "Instructions (AGENTS.md)", b.instructions },
-			{ "Skills", b.skills },
-			{ "Tool definitions", b.tools },
-			{ "Compaction summary", b.summary },
-			{ "Messages", b.conversation },
-			{ "Tool results", b.tool_results },
-			{ "Images (estimated)", b.images },
+			{ T("System prompt"), b.system },
+			{ T("Instructions (AGENTS.md)"), b.instructions },
+			{ T("Skills"), b.skills },
+			{ T("Tool definitions"), b.tools },
+			{ T("Compaction summary"), b.summary },
+			{ T("Messages"), b.conversation },
+			{ T("Tool results"), b.tool_results },
+			{ T("Images (estimated)"), b.images },
 		}
 		local detail
 		if all then
 			local files = {}
 			for _, f in ipairs(context.files(context, ctx)) do
 				files[#files + 1] = {
-					ui.display_path(f.path, 40) .. (f.omitted and " (over budget)" or ""),
+					ui.display_path(f.path, 40) .. (f.omitted and T(" (over budget)") or ""),
 					tk(f.content or ""),
 				}
 			end
@@ -131,13 +132,23 @@ return function(D)
 		return { breakdown = b, window = window, rows = rows, detail = detail }
 	end
 
+	local function pad_w(s, width)
+		local w = mare.text.width(s)
+		return s .. string.rep(" ", math.max(1, width - w))
+	end
+
 	local function build_ui_lines(report)
 		local b, window, rows, detail = report.breakdown, report.window, report.rows, report.detail
 		local lines = {}
+		local col_w = 26
+		for _, r in ipairs(rows) do
+			col_w = math.max(col_w, mare.text.width(r[1]) + 2)
+		end
+		col_w = math.max(col_w, mare.text.width(T("Total")) + 2, mare.text.width(T("Free space")) + 2)
 		local function out(label, n, style, pct_of)
 			local pct = (pct_of or 0) > 0 and math.floor(n * 100 / pct_of + 0.5) or nil
 			lines[#lines + 1] = ui.Line({
-				ui.Span(("%-26s"):format(label)):hl(style or "MareMuted"),
+				ui.Span(pad_w(label, col_w)):hl(style or "MareMuted"),
 				ui.Span(("%8s"):format(fmt_k(n))):hl(style or "MareText"),
 				ui.Span(pct and ("  %3d%%"):format(pct) or ""):hl("MareDim"),
 			})
@@ -147,17 +158,18 @@ return function(D)
 			out(r[1], r[2] or 0, nil, base)
 		end
 		lines[#lines + 1] = ui.Line({ ui.Span(string.rep("─", 40)):hl("MareSubtle") })
-		out("Total", b.total, "MareHeading", window)
+		out(T("Total"), b.total, "MareHeading", window)
 		if window then
-			out("Free space", b.free, b.free < window * 0.1 and "MareWarning" or "MareSuccess", window)
+			out(T("Free space"), b.free, b.free < window * 0.1 and "MareWarning" or "MareSuccess", window)
 			lines[#lines + 1] = ui.Line({
 				ui.Span(ui.Gauge(math.min(1, b.total / window), 40))
 					:hl(b.over and "MareError" or (b.total / window >= 0.85 and "MareWarning" or "MareAccent")),
 			})
 		end
 		if b.over then
-			local warn = ("Over the context window by %s tokens: the next request will fail or be cut — /compact now"):format(
-				fmt_k(b.over)
+			local warn = T(
+				"Over the context window by {tokens} tokens: the next request will fail or be cut — /compact now",
+				{ tokens = fmt_k(b.over) }
 			)
 			lines[#lines + 1] = ui.Gap()
 			lines[#lines + 1] = ui.Paragraph(ui.Line({ ui.Span("⚠ " .. warn):hl("MareError") }))
@@ -173,27 +185,28 @@ return function(D)
 					ui.Span(("  %s"):format(fmt_k(n))):hl("MareText"),
 				})
 			end
-			section_head("Instruction files")
+			section_head(T("Instruction files"))
 			for _, f in ipairs(detail.files) do
 				item(f[1], f[2])
 			end
-			section_head("Skills")
+			section_head(T("Skills"))
 			for _, sk in ipairs(detail.skills) do
 				item(sk[1], sk[2])
 			end
 			if detail.tools then
-				section_head("Tool definitions")
+				section_head(T("Tool definitions"))
 				for _, d in ipairs(detail.tools) do
 					item(d[1], d[2])
 				end
 			end
-			section_head("Largest messages")
+			section_head(T("Largest messages"))
 			for _, m in ipairs(detail.largest) do
 				item(m[1], m[2])
 			end
 		else
 			lines[#lines + 1] = ui.Gap()
-			lines[#lines + 1] = ui.Line({ ui.Span("/context all: per file, skill, tool and message"):hl("MareHint") })
+			lines[#lines + 1] =
+				ui.Line({ ui.Span(T("/context all: per file, skill, tool and message")):hl("MareHint") })
 		end
 		return ui.Lines(lines)
 	end
@@ -201,22 +214,37 @@ return function(D)
 	local function format_text_report(report)
 		local b, window, rows, detail = report.breakdown, report.window, report.rows, report.detail
 		local text_lines = {}
+		local col_w = 26
+		for _, r in ipairs(rows) do
+			col_w = math.max(col_w, mare.text.width(r[1]) + 2)
+		end
+		col_w = math.max(
+			col_w,
+			mare.text.width(T("Total")) + 2,
+			mare.text.width(T("Free space")) + 2,
+			mare.text.width(T("Window")) + 2
+		)
 		local function out(label, n, pct_of)
 			local pct = (pct_of or 0) > 0 and math.floor(n * 100 / pct_of + 0.5) or nil
-			text_lines[#text_lines + 1] = ("%-26s %8d%s"):format(label, n, pct and ("  %3d%%"):format(pct) or "")
+			text_lines[#text_lines + 1] = ("%s %8d%s"):format(
+				pad_w(label, col_w),
+				n,
+				pct and ("  %3d%%"):format(pct) or ""
+			)
 		end
 		local base = window or b.total
 		for _, r in ipairs(rows) do
 			out(r[1], r[2] or 0, base)
 		end
-		out("Total", b.total, window)
+		out(T("Total"), b.total, window)
 		if window then
-			out("Free space", b.free, window)
-			text_lines[#text_lines + 1] = ("%-26s %8d"):format("Window", window)
+			out(T("Free space"), b.free, window)
+			text_lines[#text_lines + 1] = ("%s %8d"):format(pad_w(T("Window"), col_w), window)
 		end
 		if b.over then
-			local warn = ("Over the context window by %s tokens: the next request will fail or be cut — /compact now"):format(
-				fmt_k(b.over)
+			local warn = T(
+				"Over the context window by {tokens} tokens: the next request will fail or be cut — /compact now",
+				{ tokens = fmt_k(b.over) }
 			)
 			text_lines[#text_lines + 1] = "! " .. warn
 		end
@@ -226,23 +254,23 @@ return function(D)
 				text_lines[#text_lines + 1] = t
 			end
 			local function item(label, n)
-				text_lines[#text_lines + 1] = ("  %-40s %8d"):format(label, n)
+				text_lines[#text_lines + 1] = ("  %s %8d"):format(pad_w(mare.text.trunc_width(label, 40), 40), n)
 			end
-			section_head("Instruction files")
+			section_head(T("Instruction files"))
 			for _, f in ipairs(detail.files) do
 				item(f[1], f[2])
 			end
-			section_head("Skills")
+			section_head(T("Skills"))
 			for _, sk in ipairs(detail.skills) do
 				item(sk[1], sk[2])
 			end
 			if detail.tools then
-				section_head("Tool definitions")
+				section_head(T("Tool definitions"))
 				for _, d in ipairs(detail.tools) do
 					item(d[1], d[2])
 				end
 			end
-			section_head("Largest messages")
+			section_head(T("Largest messages"))
 			for _, m in ipairs(detail.largest) do
 				item(m[1], m[2])
 			end
@@ -255,13 +283,14 @@ return function(D)
 		local b, window = report.breakdown, report.window
 		ctx.bus:emit("context/report", b)
 		if mare.ui.connected() then
-			ui.overlay(
-				("Context · %s%s"):format(
-					fmt_k(b.total),
-					window and (" of %s (%d%%)"):format(fmt_k(window), math.floor(b.total * 100 / window + 0.5)) or ""
-				),
-				build_ui_lines(report)
-			)
+			local title = window
+					and T("Context · {total} of {window} ({pct}%)", {
+						total = fmt_k(b.total),
+						window = fmt_k(window),
+						pct = math.floor(b.total * 100 / window + 0.5),
+					})
+				or T("Context · {total}", { total = fmt_k(b.total) })
+			ui.overlay(title, build_ui_lines(report))
 		elseif mare.mode == "print" or mare.mode == "tui" then
 			-- Never print() plain text when stdout carries a protocol stream (rpc/acp/json/child).
 			print(format_text_report(report))
