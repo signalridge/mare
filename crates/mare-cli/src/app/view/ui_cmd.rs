@@ -738,7 +738,7 @@ fn native_notification(protocol: &str) -> bool {
         "native" => true,
         "auto" | "" => {
             cfg!(windows)
-                && crate::terminal::detect(&|k| std::env::var(k).ok()) != crate::terminal::TermKind::WindowsTerminal
+                && crate::terminal::detect(&mare_shared::term_env::var) != crate::terminal::TermKind::WindowsTerminal
         }
         _ => false,
     }

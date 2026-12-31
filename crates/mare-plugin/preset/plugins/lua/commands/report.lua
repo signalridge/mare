@@ -1,6 +1,7 @@
 -- /report: implementation of the command registered by plugins/commands.lua (the entry
 -- layer); loaded on the first /report. Runs inline in the commands plugin's env and
 -- returns the receipt text. Writes one redacted Markdown file under <state>/reports/.
+local T = mare.i18n.bind("commands")
 local BUG_REPORT_URL = "https://github.com/signalridge/mare/issues/new?template=bug-report.yml"
 local MAX_LOG_LINES = 200
 local MAX_CRASH_LINES = 200
@@ -134,16 +135,16 @@ local function newest_crash_report()
 	return path, body.lines or {}
 end
 
-local function fail(msg)
+local function fail(msg, ui_msg)
 	if ui.connected and ui.connected() then
-		ui.notify(msg, "error")
+		ui.notify(ui_msg or msg, "error")
 	end
 	return false, msg
 end
 
 local function collect_report(ctx, include_session)
 	local checks = require("commands.doctor_checks").collect(ctx)
-	mare.ui.working("Collecting report")
+	mare.ui.working(T("Collecting report"))
 
 	local terminal = "unknown"
 	for _, c in ipairs(checks) do
@@ -294,14 +295,15 @@ end
 
 return function(ctx, args)
 	if args ~= "" and args ~= "session" then
-		return fail("Usage: /report [session]")
+		return fail("Usage: /report [session]", T("Usage: /report [session]"))
 	end
 	local include_session = args == "session"
-	mare.ui.working("Collecting report")
+	mare.ui.working(T("Collecting report"))
 	local okc, content = pcall(collect_report, ctx, include_session)
 	mare.ui.working(nil)
 	if not okc then
-		return fail("Report failed: " .. clean_err(content))
+		local err = clean_err(content)
+		return fail("Report failed: " .. err, T("Report failed: {err}", { err = err }))
 	end
 	local home = mare.env and mare.env.home or nil
 	content = collapse_home(mare.text.redact(content), home)
@@ -309,7 +311,8 @@ return function(ctx, args)
 	local dir = mare.paths.state .. "/reports"
 	local okd, derr = pcall(mare.fs.mkdir, dir)
 	if not okd then
-		return fail("Report failed: " .. clean_err(derr))
+		local err = clean_err(derr)
+		return fail("Report failed: " .. err, T("Report failed: {err}", { err = err }))
 	end
 	local stem = mare.date("%Y%m%d-%H%M%S")
 	local path, okw, werr, kind
@@ -322,19 +325,21 @@ return function(ctx, args)
 		end
 	end
 	if not okw then
-		return fail("Report failed: " .. clean_err(werr))
+		local err = clean_err(werr)
+		return fail("Report failed: " .. err, T("Report failed: {err}", { err = err }))
 	end
 	local shown_path = collapse_home(path, home)
 	local session_note = include_session and (" (includes the last %d messages)"):format(MAX_MESSAGES) or ""
+	local session_note_ui = include_session and T(" (includes the last {n} messages)", { n = MAX_MESSAGES }) or ""
 	local receipt = ("Report saved to %s%s — check it before sharing, then attach it to a bug report: %s"):format(
 		shown_path,
 		session_note,
 		BUG_REPORT_URL
 	)
 	if ui.connected and ui.connected() then
-		local toast = ("Report saved to %s%s — check it before sharing. Bug report form link is at the top of the file."):format(
-			shown_path,
-			session_note
+		local toast = T(
+			"Report saved to {path}{note} — check it before sharing. Bug report form link is at the top of the file.",
+			{ path = shown_path, note = session_note_ui }
 		)
 		ui.notify(toast, "success")
 	end

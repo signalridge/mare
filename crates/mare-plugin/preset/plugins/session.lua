@@ -74,6 +74,7 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
+		local T = mare.i18n.bind("session")
 		local S = {
 			file = nil, -- store handle (created lazily on first message)
 			path = nil,
@@ -95,8 +96,9 @@ return {
 			local new_warnings = mare.store.index_warn_unsupported(paths or {})
 			if #new_warnings > 0 then
 				ui.notify(
-					"Skipped sessions with an unsupported version (use /delete <path> to delete):\n"
-						.. table.concat(new_warnings, "\n"),
+					T("Skipped sessions with an unsupported version (use /delete <path> to delete):\n{paths}", {
+						paths = table.concat(new_warnings, "\n"),
+					}),
 					"warning"
 				)
 			end

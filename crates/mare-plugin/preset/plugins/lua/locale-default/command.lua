@@ -30,9 +30,18 @@ return function(ctx, preview, system, args)
 	---@type mare.SelectItem[]
 	local items = { { label = "auto", detail = T("system: {language}", { language = system().label }) } }
 	local selected = 1
+	local function origin_label(origin)
+		if origin == "builtin" then
+			return T("builtin")
+		elseif origin == "config" then
+			return T("config")
+		end
+		return origin
+	end
 	for _, language in ipairs(locale:list().data) do
 		codes[#codes + 1] = language.code
-		items[#items + 1] = { label = language.label, detail = language.code .. " · " .. language.origin }
+		items[#items + 1] =
+			{ label = language.label, detail = language.code .. " · " .. origin_label(language.origin) }
 		if before.source == "option" and language.code == before.locale then
 			selected = #codes
 		end

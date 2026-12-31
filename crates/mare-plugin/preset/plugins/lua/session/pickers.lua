@@ -1,6 +1,7 @@
 -- session.pickers: message text helpers and the lazy session browser / index refresher
 -- behind /resume and the startup picker;
 -- part of the `session` plugin (plugins/session.lua), loaded at the start of its apply.
+local T = mare.i18n.bind("session")
 return function(D)
 	local ctx, S, dir, session = D.ctx, D.S, D.dir, D.session
 	local load_file = D.lifecycle.load_file
@@ -104,7 +105,17 @@ return function(D)
 			if opts and opts.propagate_error then
 				error(err, 0)
 			end
-			ui.notify(type(err) == "table" and err.message or tostring(err), "warning")
+			local fmt = require("session.fmt")
+			local T = fmt.translator(ui.connected and ui.connected())
+			local msg = type(err) == "table" and err.message or tostring(err)
+			local translated, matched = fmt.translate_error(T, msg)
+			local shown = matched and translated
+				or (
+					fmt.active_translated(ui.connected and ui.connected())
+						and T("Could not resume session: {err}", { err = msg })
+					or msg
+				)
+			ui.notify(shown, "warning")
 			return
 		end
 		-- --fork-session: continue in a copy (a session that had to be forked anyway already is)

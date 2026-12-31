@@ -1,5 +1,6 @@
 -- Session index, resume picker and search. Constructed on first use after the entry has
 -- registered its services and commands. The session state remains owned by the entry.
+local T = mare.i18n.bind("session")
 ---@param deps { ctx: mare.Ctx, state: table, dir: string, cfg?: { picker_style?: string, picker_segments?: any }, msg_text: function, own_prompt: function, after_pick: function, delete_files: function, annotate: function, refresh: table, load_transcript: function, session: table, switching: function }
 return function(deps)
 	local ctx, S, dir = deps.ctx, deps.state, deps.dir
@@ -88,9 +89,11 @@ return function(deps)
 	--- list of the picker (Ctrl+A) unarchives with Enter.
 	local function refuse_archived(s)
 		if s.archived then
+			local T = require("session.fmt").translator(ui.connected and ui.connected())
 			return nil,
-				("session %s is archived — unarchive it first: /resume, Ctrl+A lists the archived sessions, Enter unarchives"):format(
-					short_id(s.session_id)
+				T(
+					"session {id} is archived — unarchive it first: /resume, Ctrl+A lists the archived sessions, Enter unarchives",
+					{ id = short_id(s.session_id) }
 				)
 		end
 		return s.path, s
@@ -103,20 +106,20 @@ return function(deps)
 	--- only a full id, `-N` or a file resumes at once; anything else comes back as
 	--- nil, nil, true — "search": the caller opens the picker with `arg` as the search text.
 	local function resolve_resume(arg, all, interactive)
+		local T = require("session.fmt").translator(ui.connected and ui.connected())
 		if arg == nil or arg == "" then
-			return nil, "no session given"
+			return nil, T("no session given")
 		end
 		local n = tonumber(arg)
 		if n and n < 0 and math.floor(n) == n then
 			local list = index_list(all)
 			local s = list[-n]
 			if not s then
+				local where = all and "" or T(" in this directory")
 				return nil,
-					("there %s only %d earlier session%s%s"):format(
-						#list == 1 and "is" or "are",
-						#list,
-						#list == 1 and "" or "s",
-						all and "" or " in this directory"
+					#list == 1 and T("there is only {n} earlier session{where}", { n = #list, where = where }) or T(
+						"there are only {n} earlier sessions{where}",
+						{ n = #list, where = where }
 					)
 			end
 			return s.path, s
@@ -159,21 +162,23 @@ return function(deps)
 				)
 			end
 			return nil,
-				("%q matches %d sessions: %s%s — give more of the id"):format(
-					arg,
-					#hits,
-					table.concat(names, ", "),
-					#hits > 5 and ", …" or ""
-				)
+				T("{arg} matches {n} sessions: {names}{more} — give more of the id", {
+					arg = ("%q"):format(arg),
+					n = #hits,
+					names = table.concat(names, ", "),
+					more = #hits > 5 and ", …" or "",
+				})
 		end
-		return nil, ("no session matches %q"):format(arg)
+		return nil, T("no session matches {arg}", { arg = ("%q"):format(arg) })
 	end
 
 	local function delete_session(s)
 		local choice = ui.select({
-			title = "Delete session?",
-			body = ("Delete session %q? This cannot be undone."):format(s.title or s.preview or s.session_id),
-			items = { "Cancel", "Delete session" },
+			title = T("Delete session?"),
+			body = T("Delete session {name}? This cannot be undone.", {
+				name = ("%q"):format(s.title or s.preview or s.session_id),
+			}),
+			items = { T("Cancel"), T("Delete session") },
 			selected = 1,
 			allow_search = false,
 		})
@@ -182,17 +187,20 @@ return function(deps)
 		end
 		local ok, err = delete_files(s.path, s.session_id)
 		if not ok then
-			ui.notify("Session not deleted: " .. tostring(type(err) == "table" and err.message or err), "warning")
+			ui.notify(
+				T("Session not deleted: {err}", { err = tostring(type(err) == "table" and err.message or err) }),
+				"warning"
+			)
 			return false
 		end
-		ui.notify("Deleted session " .. (short_id(s.session_id) or "?"))
+		ui.notify(T("Deleted session {id}", { id = short_id(s.session_id) or "?" }))
 		return true
 	end
 
 	local function rename_session(s, name)
 		local ok, err = annotate(s.path, { type = "name", name = name })
 		if not ok then
-			ui.notify("Not renamed: " .. err, "warning")
+			ui.notify(T("Not renamed: {err}", { err = err }), "warning")
 		end
 		return ok
 	end
@@ -340,16 +348,16 @@ return function(deps)
 		local function opt(name, on)
 			spans[#spans + 1] = on and ui.Span("[" .. name .. "]"):hl("MareAccent") or ui.Span(name):hl("MareDim")
 		end
-		opt("updated", st.sort ~= "created")
+		opt(T("updated"), st.sort ~= "created")
 		spans[#spans + 1] = ui.Span(" ")
-		opt("created", st.sort == "created")
+		opt(T("created"), st.sort == "created")
 		spans[#spans + 1] = ui.Span(" · "):hl("MareSubtle")
-		opt("all", not st.named)
+		opt(T("all"), not st.named)
 		spans[#spans + 1] = ui.Span(" ")
-		opt("named", st.named)
+		opt(T("named"), st.named)
 		if st.all_origins then
 			spans[#spans + 1] = ui.Span(" · "):hl("MareSubtle")
-			opt("non-interactive", true)
+			opt(T("non-interactive"), true)
 		end
 		return ui.Line(spans)
 	end
@@ -358,14 +366,14 @@ return function(deps)
 	--- same as /archive; refused while another process has it open), then its index row
 	local function archive_session(s)
 		if s.session_id == S.id then
-			ui.notify("This is the current session — /archive archives it and starts a new one")
+			ui.notify(T("This is the current session — /archive archives it and starts a new one"))
 			return false
 		end
 		if
 			not ui.confirm(
-				("Archive session %q? Ctrl+A lists archived sessions; Enter there brings it back."):format(
-					s.title or s.preview or s.session_id
-				),
+				T("Archive session {name}? Ctrl+A lists archived sessions; Enter there brings it back.", {
+					name = ("%q"):format(s.title or s.preview or s.session_id),
+				}),
 				true
 			)
 		then
@@ -373,20 +381,20 @@ return function(deps)
 		end
 		local sess = deps.session
 		if not sess then
-			ui.notify("Not archived: session service unavailable", "warning")
+			ui.notify(T("Not archived: session service unavailable"), "warning")
 			return false
 		end
 		local ok, err = pcall(sess.archive, sess, ctx, s.session_id or s.path)
 		local label = s.title or s.preview or short_id(s.session_id) or "?"
 		if ok then
-			ui.notify("Archived " .. label)
+			ui.notify(T("Archived {label}", { label = label }))
 			return true
 		end
 		if type(err) == "table" and err.code == "session.partial_failure" then
-			ui.notify("Archived " .. label .. " (" .. tostring(err.message or err) .. ")", "warning")
+			ui.notify(T("Archived {label} ({err})", { label = label, err = tostring(err.message or err) }), "warning")
 			return true
 		end
-		ui.notify("Not archived: " .. tostring(type(err) == "table" and err.message or err), "warning")
+		ui.notify(T("Not archived: {err}", { err = tostring(type(err) == "table" and err.message or err) }), "warning")
 		return false
 	end
 
@@ -407,26 +415,29 @@ return function(deps)
 	local function unarchive(s)
 		local sess = deps.session
 		if not sess then
-			ui.notify("Not unarchived: session service unavailable", "warning")
+			ui.notify(T("Not unarchived: session service unavailable"), "warning")
 			return
 		end
 		local ok, err = pcall(sess.unarchive, sess, ctx, s.session_id or s.path)
 		local label = s.title or s.preview or s.path
 		if ok then
-			ui.notify("Unarchived " .. label)
+			ui.notify(T("Unarchived {label}", { label = label }))
 			return
 		end
 		if type(err) == "table" and err.code == "session.partial_failure" then
-			ui.notify("Unarchived " .. label .. " (" .. tostring(err.message or err) .. ")", "warning")
+			ui.notify(T("Unarchived {label} ({err})", { label = label, err = tostring(err.message or err) }), "warning")
 			return
 		end
-		ui.notify("Not unarchived: " .. tostring(type(err) == "table" and err.message or err), "warning")
+		ui.notify(
+			T("Not unarchived: {err}", { err = tostring(type(err) == "table" and err.message or err) }),
+			"warning"
+		)
 	end
 
 	local function pick_archived(all)
 		local list = archived_list(all)
 		if #list == 0 then
-			ui.notify("No archived sessions")
+			ui.notify(T("No archived sessions"))
 			return
 		end
 		---@type mare.SelectItem[]
@@ -440,7 +451,7 @@ return function(deps)
 					.. (all and s.cwd and (" · " .. s.cwd) or ""),
 			}
 		end
-		local i = ui.select({ title = "Archived sessions — Enter unarchives", items = items })
+		local i = ui.select({ title = T("Archived sessions — Enter unarchives"), items = items })
 		if i then
 			unarchive(list[i])
 		end
@@ -451,11 +462,11 @@ return function(deps)
 	--- concurrent switch would fail inside `begin_switch` without surfacing a UI notice
 	local function refuse_busy(cmd)
 		if ctx.agent:activity().busy then
-			ui.notify(("%s isn't available while a turn is running (Esc stops it)"):format(cmd), "warning")
+			ui.notify(T("{cmd} isn't available while a turn is running (Esc stops it)", { cmd = cmd }), "warning")
 			return true
 		end
 		if deps.switching and deps.switching() then
-			ui.notify(("%s isn't available while a session switch is in progress"):format(cmd), "warning")
+			ui.notify(T("{cmd} isn't available while a session switch is in progress", { cmd = cmd }), "warning")
 			return true
 		end
 		return false
@@ -540,7 +551,7 @@ return function(deps)
 				spec, maps = picker_ui.build_spec(P, st, cur, opts, lists, more, unsupported)
 			end
 			if not spec then
-				ui.notify(opts.fixed and "No matching sessions" or "No sessions found")
+				ui.notify(opts.fixed and T("No matching sessions") or T("No sessions found"))
 				return
 			end
 			cur.lists = lists
@@ -577,15 +588,18 @@ return function(deps)
 				hits[#hits + 1] = h
 			end
 			mare.ui.working(
-				("Searching sessions for %q"):format(query),
-				("%d/%d · %d found · Esc to stop"):format(i, #list, #hits)
+				T("Searching sessions for {query}", { query = ("%q"):format(query) }),
+				T("{done}/{total} · {found} found · Esc to stop", { done = i, total = #list, found = #hits })
 			)
 		end
 		off()
 		mare.ui.working(nil)
 		pick_session(true, {
 			fixed = hits,
-			title = ("Sessions containing %q%s"):format(query, cancelled and " (stopped)" or ""),
+			title = T("Sessions containing {query}{stopped}", {
+				query = ("%q"):format(query),
+				stopped = cancelled and T(" (stopped)") or "",
+			}),
 		})
 	end
 

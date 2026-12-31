@@ -142,6 +142,11 @@ pub fn attach_dir() -> PathBuf {
     state_dir().join("attach")
 }
 
+/// Stable `SSH_AUTH_SOCK` symlinks of running detachable sessions (`0700` `<state>/agent/`).
+pub fn agent_dir() -> PathBuf {
+    state_dir().join("agent")
+}
+
 pub fn user_plugins_dir() -> PathBuf {
     config_dir().join("plugins")
 }

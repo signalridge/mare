@@ -15,7 +15,7 @@ return {
 	["always refuse {what}"] = "始终拒绝{what}",
 	["approval needed: "] = "等待审批：",
 	["commands that start with `{cmd}`"] = "以 `{cmd}` 开头的命令",
-	["don't ask again for {what}"] = "对{what}不再询问",
+	["don't ask again for {what}"] = "对 {what} 不再询问",
 	["e.g. use the staging database instead"] = "例如：改用预发布数据库",
 	["run {id}"] = "运行 {id}",
 	["sub-agent"] = "子代理",

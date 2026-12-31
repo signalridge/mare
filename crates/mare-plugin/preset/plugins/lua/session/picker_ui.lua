@@ -1,20 +1,23 @@
 -- Helper functions for the /resume session picker (used by session/browser.lua).
+local T = mare.i18n.bind("session")
 local M = {}
 
----@type (string|{key: string, label?: string, allow_empty?: boolean})[]
-local PICK_KEYS = {
-	{ key = "ctrl+d", label = "delete (asks first)" },
-	{ key = "ctrl+r", label = "rename" },
-	{ key = "ctrl+s", label = "sort by created / updated", allow_empty = true },
-	{ key = "ctrl+f", label = "named only", allow_empty = true },
-	{ key = "ctrl+a", label = "archived", allow_empty = true },
-	{ key = "ctrl+b", label = "non-interactive too (headless, ACP, RPC)", allow_empty = true },
-	{ key = "ctrl+x", label = "archive (asks first)" },
-	{ key = "ctrl+e", label = "expand" },
-	{ key = "ctrl+t", label = "transcript" },
-	{ key = "ctrl+l", label = "layout", allow_empty = true },
-	{ key = "ctrl+g", label = "agents", allow_empty = true },
-}
+---@return (string|{key: string, label?: string, allow_empty?: boolean})[]
+local function pick_keys()
+	return {
+		{ key = "ctrl+d", label = T("delete (asks first)") },
+		{ key = "ctrl+r", label = T("rename") },
+		{ key = "ctrl+s", label = T("sort by created / updated"), allow_empty = true },
+		{ key = "ctrl+f", label = T("named only"), allow_empty = true },
+		{ key = "ctrl+a", label = T("archived"), allow_empty = true },
+		{ key = "ctrl+b", label = T("non-interactive too (headless, ACP, RPC)"), allow_empty = true },
+		{ key = "ctrl+x", label = T("archive (asks first)") },
+		{ key = "ctrl+e", label = T("expand") },
+		{ key = "ctrl+t", label = T("transcript") },
+		{ key = "ctrl+l", label = T("layout"), allow_empty = true },
+		{ key = "ctrl+g", label = T("agents"), allow_empty = true },
+	}
+end
 
 local function remove_fixed(opts, target)
 	if not opts.fixed then
@@ -88,7 +91,7 @@ function M.build_spec(P, st, cur, opts, lists, more, unsupported)
 				sel = i
 			end
 		end
-		tabs[t] = { name = t == 1 and "This project" or "All", items = items, selected = sel }
+		tabs[t] = { name = t == 1 and T("This project") or T("All"), items = items, selected = sel }
 	end
 	if
 		#rowsets[1] == 0
@@ -111,7 +114,7 @@ function M.build_spec(P, st, cur, opts, lists, more, unsupported)
 	end
 	---@type mare.UiSelectOpts
 	local spec = {
-		title = opts.title or "Resume session",
+		title = opts.title or T("Resume session"),
 		title_right = P.options_line(st),
 		-- List and preview share a wide popup about evenly; the list never narrower than a
 		-- row's title, time and mark plus the border options.
@@ -119,7 +122,7 @@ function M.build_spec(P, st, cur, opts, lists, more, unsupported)
 		-- A search that starts filled in takes letters as text (j/k/h/l move once it's gone).
 		vim = not st.prefill,
 		filter = st.filter,
-		keys = PICK_KEYS,
+		keys = pick_keys(),
 		on_highlight = function(i, t)
 			local a = cur.maps[t] and cur.maps[t][i]
 			-- The row the user is on survives a refresh.
@@ -235,7 +238,7 @@ function M.handle_choice(P, st, cur, opts, i, tab, key, filter)
 		-- The other screen (agents-ui: two screens, cross-linked).
 		local commands = P.ctx:get("commands")
 		if not (commands and pcall(commands.run, commands, "/agents")) then
-			ui.notify("/agents needs the agents plugin", "warning")
+			ui.notify(T("/agents needs the agents plugin"), "warning")
 		end
 		return true
 	elseif key == "ctrl+x" and a and a.session then
@@ -252,12 +255,12 @@ function M.handle_choice(P, st, cur, opts, i, tab, key, filter)
 			remove_fixed(opts, a.session)
 		end
 	elseif key == "ctrl+r" and a and a.session then
-		local name = ui.input({ title = "Rename session", placeholder = a.session.title or "" })
+		local name = ui.input({ title = T("Rename session"), placeholder = a.session.title or "" })
 		if name and name ~= "" and P.rename_session(a.session, name) and opts.fixed then
 			a.session.title = name
 		end
 	elseif a and a.current then
-		ui.notify("Already in this session")
+		ui.notify(T("Already in this session"))
 		return true
 	elseif a and a.session then
 		if P.refuse_busy("/resume") then

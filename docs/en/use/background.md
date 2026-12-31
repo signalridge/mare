@@ -73,9 +73,24 @@ Everything the process does: the current turn, tool commands, background jobs an
 
 A view-only [web listener](web.md) started with `--web`, `webserver.enabled = true`, or `/web on` runs inside the session process and stays up while the terminal is detached.
 
+## Reattaching from another terminal or SSH session
+
+When you attach, the relay sends an allowlist of terminal-identity environment variables to the session:
+
+- `TERM`, `COLORTERM`, `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `KITTY_WINDOW_ID`, `WEZTERM_PANE`, `ALACRITTY_WINDOW_ID`, `VTE_VERSION`, `MARE_COLOR`, `NO_COLOR`, `MARE_NERD_FONT`, `MARE_WIDTH_METHOD`, `MARE_NO_TERM_PROBE`, `MARE_NO_OSC11`
+- Multiplexer markers: `TMUX`, `TMUX_PANE`, `STY`, `ZELLIJ`
+- Additional terminal markers: `GHOSTTY_RESOURCES_DIR`, `WEZTERM_EXECUTABLE`, `ALACRITTY_SOCKET`, `WT_SESSION`, `ITERM_SESSION_ID`, `WARP_SESSION_ID`, `KONSOLE_VERSION`, `VSCODE_INJECTION`, `LC_TERMINAL`, `TERMINAL_EMULATOR`, `NERD_FONT`
+- SSH session markers: `SSH_TTY`, `SSH_CONNECTION`
+
+Values are bounded in length (1024 bytes) and values containing control characters are ignored. Once sent, any allowlisted variable that is absent in the new terminal counts as unset instead of keeping the old terminal's value. mare re-detects color depth, `NO_COLOR`, image protocol, OSC 8 hyperlinks, notifications and bell, OSC 52 passthrough, clipboard copying (including `tmux` subprocesses using the attached client's `TMUX` and `TMUX_PANE`), browser sign-in (`/login` and MCP sign-in via `mare.env`), the tmux/screen line-end margin, width method, `bce`, paste guard and reflow row cap, and re-runs the in-band capability probe. An older relay that omits `term_env` still attaches and leaves the current settings unchanged.
+
+This overlay is used only for mare's terminal detection. Commands run by the `bash` tool keep the worker's startup environment (plus the `bash` tool's own non-interactive defaults such as `TERM=dumb` and `NO_COLOR=1`), not the newly attached terminal's variables, except for `SSH_AUTH_SOCK`.
+
+For SSH agent forwarding, the worker starts with `SSH_AUTH_SOCK` pointing to `<state>/agent/<pid>.sock` inside a `0700` directory owned by your user (if that directory check fails, the link is disabled with a warning). Each attach from a client that has `SSH_AUTH_SOCK` atomically retargets the symlink to that socket (refusing invalid paths and self-referential links). Attaching without `SSH_AUTH_SOCK` removes the symlink so a new client without an agent does not reuse the previous client's agent. Worker exit removes the symlink, and a stale symlink left by a killed worker with the same pid is removed at startup. The symlink sits outside `<state>/host/` and does not change what sandboxed commands can reach.
+
 ## Requirements and limits
 
 - Whoever can connect to the socket can type into the session. The directory is only accessible to your user, and mare hides it from sandboxed commands (`fs_host_protect`), as it does the [web listener's](web.md) token. When the sandbox backend cannot do that, for example on Linux without `bubblewrap`, the session starts as an ordinary one and says so.
 - A detachable session does not survive a restart of the machine. Continue it from its session file with `mare --resume` (see [Sessions](sessions.md)). With `KillUserProcesses=yes` in `logind.conf`, systemd also ends it when you log out.
-- Settings that come from the environment, such as `TERM` and `SSH_AUTH_SOCK`, stay those of the terminal the session was started in. Attach from the same kind of terminal.
+- Non-terminal environment variables (such as `PATH`, `LANG` and tool settings) stay those of the process the session was started in. Terminal-identity settings and `SSH_AUTH_SOCK` follow the attached terminal (see above).
 - Windows is not supported yet: the option is ignored with a notice.

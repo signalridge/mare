@@ -1,5 +1,6 @@
 -- review.viewer: Ctrl+R change viewer (per-turn journal and git scopes);
 -- part of the `review` plugin (plugins/review.lua).
+local T = mare.i18n.bind("review")
 local git = require("review.git")
 
 local M = {}
@@ -19,7 +20,31 @@ local LOCKFILES = {
 	["composer.lock"] = true,
 }
 
-local DETAIL = { unstaged = "git diff", staged = "git diff --cached", committed = "last commit (HEAD)" }
+local function scope_detail(scope)
+	if scope == "unstaged" then
+		return T("git diff")
+	elseif scope == "staged" then
+		return T("git diff --cached")
+	elseif scope == "committed" then
+		return T("last commit (HEAD)")
+	end
+	return nil
+end
+
+local function scope_label(scope)
+	if scope == "unstaged" then
+		return T("unstaged")
+	elseif scope == "staged" then
+		return T("staged")
+	elseif scope == "committed" then
+		return T("committed")
+	end
+	return scope
+end
+
+local function files_count(n)
+	return n == 1 and T("{n} file", { n = n }) or T("{n} files", { n = n })
+end
 
 local function collapsed(cfg, f, only)
 	if only then
@@ -38,19 +63,19 @@ local function file_node(cfg, f, only)
 	if f.missing then
 		return ui.Lines({
 			head,
-			ui.Line({ ui.Span("  (no backup: too large, a link, or trimmed)"):hl("MareDim") }),
+			ui.Line({ ui.Span(T("  (no backup: too large, a link, or trimmed)")):hl("MareDim") }),
 		})
 	end
 	if f.unavailable then
 		return ui.Lines({
 			head,
-			ui.Line({ ui.Span("  (result unavailable: its backup was trimmed)"):hl("MareDim") }),
+			ui.Line({ ui.Span(T("  (result unavailable: its backup was trimmed)")):hl("MareDim") }),
 		})
 	end
 	if collapsed(cfg, f, only) then
 		return ui.Lines({
 			head,
-			ui.Line({ ui.Span("  (collapsed — /review changes " .. f.path .. " to show)"):hl("MareDim") }),
+			ui.Line({ ui.Span(T("  (collapsed — /review changes {path} to show)", { path = f.path })):hl("MareDim") }),
 		})
 	end
 	local body = f.unified and ui.Diff({ unified = f.text })
@@ -106,7 +131,7 @@ local function show_files(cfg, title_scope, files, only, notes)
 		files = keep
 	end
 	if #files == 0 then
-		ui.notify(("No changes (%s)"):format(title_scope))
+		ui.notify(T("No changes ({scope})", { scope = title_scope }))
 		return
 	end
 	local nodes, ta, td = {}, 0, 0
@@ -117,13 +142,12 @@ local function show_files(cfg, title_scope, files, only, notes)
 		ta, td = ta + f.adds, td + f.dels
 		nodes[#nodes + 1] = file_node(cfg, f, only)
 	end
-	local title = ("Changes · %s · %d file%s +%d −%d"):format(
-		title_scope,
-		#files,
-		#files == 1 and "" or "s",
-		ta,
-		td
-	)
+	local title = T("Changes · {scope} · {files} +{adds} −{dels}", {
+		scope = title_scope,
+		files = files_count(#files),
+		adds = ta,
+		dels = td,
+	})
 	mare.ui.overlay(title, ui.Lines(nodes))
 end
 
@@ -131,10 +155,10 @@ local function show_turn(cfg, t, only)
 	local notes = {}
 	if t.shell then
 		notes[1] = ui.Line({
-			ui.Span("Shell commands ran in this turn: other changes may not be recorded"):hl("MareWarning"),
+			ui.Span(T("Shell commands ran in this turn: other changes may not be recorded")):hl("MareWarning"),
 		})
 	end
-	show_files(cfg, "turn “" .. t.label .. "”", t.files, only, notes)
+	show_files(cfg, T("turn “{label}”", { label = t.label }), t.files, only, notes)
 end
 
 local function show_all_turns(cfg, list, only)
@@ -146,7 +170,7 @@ local function show_all_turns(cfg, list, only)
 			files[#files + 1] = f2
 		end
 	end
-	show_files(cfg, "this session, per turn", files, only, notes)
+	show_files(cfg, T("this session, per turn"), files, only, notes)
 end
 
 function M.create(ctx, cfg, svc)
@@ -159,33 +183,33 @@ function M.create(ctx, cfg, svc)
 		if table.find(cfg.scopes, "turns") or table.find(cfg.scopes, "session") then
 			list = journal_turns(svc) or {}
 			if #list > 0 then
-				items[#items + 1] = { label = "mare's edits, per turn", header = true }
+				items[#items + 1] = { label = T("mare's edits, per turn"), header = true }
 				for i = #list, 1, -1 do
 					local t = list[i]
 					items[#items + 1] = {
-						label = "Turn: " .. t.label,
-						detail = ("%d file%s%s"):format(
-							#t.files,
-							#t.files == 1 and "" or "s",
-							t.shell and " · ran shell commands" or ""
-						),
+						label = T("Turn: {label}", { label = t.label }),
+						detail = files_count(#t.files) .. (t.shell and T(" · ran shell commands") or ""),
 					}
 					acts[#items] = { turn = t, key = "turn:" .. t.turn }
 				end
 				if #list > 1 then
-					items[#items + 1] = { label = "All turns", detail = #list .. " turns, newest first" }
+					items[#items + 1] = {
+						label = T("All turns"),
+						detail = T("{n} turns, newest first", { n = #list }),
+					}
 					acts[#items] = { all = true, key = "all" }
 				end
 			end
 		end
 		local git_header = false
 		for _, s in ipairs(cfg.scopes) do
-			if DETAIL[s] then
+			local det = scope_detail(s)
+			if det then
 				if not git_header then
 					items[#items + 1] = { label = "git", header = true }
 					git_header = true
 				end
-				items[#items + 1] = { label = s, detail = DETAIL[s] }
+				items[#items + 1] = { label = scope_label(s), detail = det }
 				acts[#items] = { scope = s, key = s }
 			end
 		end
@@ -203,7 +227,7 @@ function M.create(ctx, cfg, svc)
 				end
 			end
 		end
-		local i = ui.select({ title = "Review changes", items = items, selected = sel })
+		local i = ui.select({ title = T("Review changes"), items = items, selected = sel })
 		local a = i and acts[i]
 		if not a then
 			return
@@ -216,10 +240,10 @@ function M.create(ctx, cfg, svc)
 		else
 			local files, err = gather(a.scope)
 			if not files then
-				ui.notify("review: " .. tostring(err), "warning")
+				ui.notify(T("review: {err}", { err = tostring(err) }), "warning")
 				return
 			end
-			show_files(cfg, a.scope, files, only)
+			show_files(cfg, scope_label(a.scope), files, only)
 		end
 	end
 end

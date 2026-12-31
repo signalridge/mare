@@ -778,8 +778,289 @@ async fn subagent_remember_rule_line_follows_locale_in_zh_cn() {
             screen.contains("不再询问") && !screen.contains("don't ask again") && !screen.contains("SPOOFED"),
             "subagent remember-rule line must be localized from the verified rule:\n{screen}"
         );
+        assert!(
+            screen.contains("对 `write` 调用 不再询问"),
+            "zh-CN approval rule must keep spaces around the backticked code word:\n{screen}"
+        );
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("dialog closed", |s| !s.contains("允许并记住 (A):")).await;
+    })
+    .await
+}
+
+/// Non-interactive `/status` (Q5) and `/report`'s written Markdown file stay English even when
+/// `locale = "zh-CN"`.
+#[tokio::test]
+async fn headless_status_and_report_stay_english_under_zh_cn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["locale-default", "commands", "session", "llm", "usage", "permissions"])
+            .config(json!({ "locale": "zh-CN" }))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+        let status: String = eval(&h, r#"return CM:run("/status").result"#).await;
+        assert!(
+            status.contains("version") && status.contains("model") && status.contains("Usage"),
+            "headless /status must stay English:\n{status}"
+        );
+        assert!(
+            !status.contains("版本") && !status.contains("用量") && !status.contains("登录状态"),
+            "headless /status must not translate labels under zh-CN:\n{status}"
+        );
+
+        let doctor: String = eval(&h, r#"return CM:run("/doctor").result"#).await;
+        assert!(
+            doctor.contains("version")
+                && doctor.contains("model")
+                && doctor.contains("plugins")
+                && doctor.contains("credential sources")
+                && doctor.contains("1 loaded, 0 skipped, 0 warning(s)"),
+            "headless /doctor must stay English:\n{doctor}"
+        );
+        assert!(
+            !doctor.contains("诊断")
+                && !doctor.contains("凭据来源")
+                && !doctor.contains("包锁")
+                && !doctor.contains("插件名称"),
+            "headless /doctor must not translate checks under zh-CN:\n{doctor}"
+        );
+
+        let receipt: String = eval(&h, r#"return CM:run("/report").result"#).await;
+        assert!(receipt.contains("Report saved to "), "unexpected receipt: {receipt}");
+        let reports_dir = env.home.path().join("state").join("reports");
+        let report_file = std::fs::read_dir(&reports_dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().and_then(|s| s.to_str()) == Some("md"))
+            .expect("report file written");
+        let body = std::fs::read_to_string(&report_file).unwrap();
+        assert!(
+            body.contains("# mare report")
+                && body.contains("## Checks")
+                && body.contains("## Plugins")
+                && body.contains("## Options set"),
+            "report file must stay English:\n{body}"
+        );
+        assert!(
+            !body.contains("全部检查通过") && !body.contains("诊断"),
+            "report file must not contain translated UI text:\n{body}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Selecting the translated "View read-only" option in the resume-cwd picker must dispatch by
+/// action id rather than comparing `items[i].label` against English text.
+#[tokio::test]
+async fn resume_cwd_picker_selects_readonly_under_zh_cn() {
+    crate::suite::tui::local(async {
+        let config = json!({
+            "locale": "zh-CN",
+            "terminal": { "alternate_screen": "always" },
+            "plugins": {
+                "locale-default": { "enabled": true },
+                "session": { "enabled": true, "resume_cwd": "ask" },
+            },
+        });
+        let mut t = Term::build(json!([]), config, json!({}), 100, 30, |env| {
+            let other_dir = env.home.path().join("other-project");
+            std::fs::create_dir_all(&other_dir).unwrap();
+            let store_dir = env.home.path().join("state").join("sessions").join(mare_store::cwd_slug(&env.cwd));
+            std::fs::create_dir_all(&store_dir).unwrap();
+            let sid = "01950000-0000-7000-8000-000000000099";
+            let path = store_dir.join(format!("{sid}.jsonl"));
+            let header = json!({
+                "type": "session",
+                "version": mare_store::CURRENT_VERSION,
+                "session_id": sid,
+                "cwd": other_dir.to_string_lossy(),
+                "created_at_ms": 1_700_000_000_000u64,
+            });
+            let msg = json!({
+                "type": "message",
+                "entry_id": "e1",
+                "message": { "role": "user", "content": [{ "type": "text", "text": "hello from other" }] },
+            });
+            std::fs::write(&path, format!("{header}\n{msg}\n")).unwrap();
+        })
+        .await;
+        let path = t
+            ._env
+            .home
+            .path()
+            .join("state")
+            .join("sessions")
+            .join(mare_store::cwd_slug(&t._env.cwd))
+            .join("01950000-0000-7000-8000-000000000099.jsonl");
+        global(&t.vt.host, "SESS", t.vt.host.service_table("session").unwrap());
+        t.submit(&format!("/resume {}", path.to_string_lossy())).await;
+        t.until("resume cwd picker", |s| s.contains("只读查看")).await;
+        // Move down to the last row ("View read-only" / "只读查看") and confirm.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("opened read-only", |s| s.contains("只读视图") || s.contains("hello from other")).await;
+        let readonly: bool = eval(&t.vt.host, r#"return SESS:info().readonly == true"#).await;
+        assert!(readonly, "choosing translated View read-only must open the session read-only");
+    })
+    .await
+}
+
+/// `/model` keeps its picker chrome translated while filtering and selection still match the
+/// untranslated model ref/id.
+#[tokio::test]
+async fn model_picker_filters_by_id_under_zh_cn() {
+    crate::suite::tui::local(async {
+        let config = json!({
+            "locale": "zh-CN",
+            "terminal": { "alternate_screen": "always" },
+            "plugins": {
+                "locale-default": { "enabled": true },
+            },
+        });
+        let mut t = Term::with(json!([]), config, 100, 30).await;
+        global(&t.vt.host, "LLM", t.vt.host.service_table("llm").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+            LLM:register_provider({
+                provider = "picktest",
+                label = "Picktest",
+                no_key = true,
+                models = {
+                    { model_id = "alpha-one", name = "Alpha One" },
+                    { model_id = "beta-two", name = "Beta Two" },
+                },
+                stream = function() end,
+            })
+            "#,
+        )
+        .await;
+        t.submit("/model").await;
+        t.until("model picker in zh-CN", |s| s.contains("选择模型")).await;
+        for ch in "beta-two".chars() {
+            t.key(KeyCode::Char(ch), Modifiers::NONE);
+        }
+        t.until("filtered to beta-two", |s| s.contains("picktest/beta-two") && !s.contains("alpha-one")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("model picker closed", |s| !s.contains("选择模型")).await;
+        wait_until(5, "model switched", || async {
+            eval::<String>(&t.vt.host, r#"return LLM:current() and LLM:current().ref or """#).await
+                == "picktest/beta-two"
+        })
+        .await;
+    })
+    .await
+}
+
+/// Round-2 built-in command i18n checks under `zh-CN`: `/status` login hints and bare
+/// `configured`, `/doctor` plugin check names and fixed sentences (TUI translated, headless
+/// English), `/clone` refusal, `/model nope/x` toast wrapper, `/theme` and `/language` `builtin`
+/// origin label, and `usage` 1h cache-write wording.
+#[tokio::test]
+async fn built_in_command_details_translate_in_tui_under_zh_cn() {
+    crate::suite::tui::local(async {
+        let config = json!({
+            "locale": "zh-CN",
+            "terminal": { "alternate_screen": "always" },
+            "plugins": {
+                "locale-default": { "enabled": true },
+            },
+        });
+        let mut t = Term::with(json!([]), config, 110, 50).await;
+        global(&t.vt.host, "LLM", t.vt.host.service_table("llm").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+            LLM:register_provider({
+                provider = "barecfg",
+                label = "BareCfg",
+                is_configured = function() return true end,
+                models = { { model_id = "m1", name = "M1" } },
+                stream = function() end,
+            })
+            LLM:register_provider({
+                provider = "needlogin",
+                label = "NeedLogin",
+                api_key_env = "MARE_TEST_NEED_LOGIN_KEY",
+                is_configured = function() return false end,
+                models = { { model_id = "m2", name = "M2" } },
+                stream = function() end,
+            })
+            "#,
+        )
+        .await;
+
+        // 6. usage 1h cache write wording
+        let usage_1h: String = eval(&t.vt.host, r#"return mare.i18n.t("usage", " ({n} 1h)", { n = "12" })"#).await;
+        assert_eq!(usage_1h, "（其中 1 小时 12）");
+
+        // 1. /status logins: bare `configured` and login hint
+        t.submit("/status").await;
+        t.until("status overlay", |s| s.contains("登录状态") && s.contains("barecfg")).await;
+        let status_screen = t.screen();
+        assert!(
+            status_screen.contains("barecfg：已配置") && !status_screen.contains("barecfg: configured"),
+            "bare configured line must be translated:\n{status_screen}"
+        );
+        assert!(
+            status_screen.contains("anthropic：未登录 — 运行 /login anthropic 或设置 ANTHROPIC_API_KEY")
+                && status_screen.contains("needlogin：未登录 — 运行 /login needlogin"),
+            "login hint must be translated:\n{status_screen}"
+        );
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("status closed", |s| !s.contains("登录状态")).await;
+
+        // 2. /doctor TUI check names and fixed sentences
+        t.submit("/doctor").await;
+        t.until("doctor overlay", |s| s.contains("诊断") && s.contains("插件名称")).await;
+        let doc_screen = t.screen();
+        assert!(
+            doc_screen.contains("凭据来源")
+                && doc_screen.contains("技能")
+                && doc_screen.contains("包锁")
+                && doc_screen.contains("无重名"),
+            "doctor plugin checks must be translated:\n{doc_screen}"
+        );
+        assert!(
+            !doc_screen.contains("credential sources")
+                && !doc_screen.contains("package lock")
+                && !doc_screen.contains("plugin names")
+                && !doc_screen.contains("no duplicate names"),
+            "doctor TUI must not leak English check labels:\n{doc_screen}"
+        );
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("doctor closed", |s| !s.contains("插件名称")).await;
+
+        // 3. /clone in an empty session translates the fixed fork refusal
+        t.submit("/clone").await;
+        t.until("clone refusal", |s| s.contains("无法分叉：源会话没有已记录的完成回合")).await;
+        assert!(
+            !t.screen().contains("Cannot fork: source has no recorded completed turn"),
+            "clone refusal must not leak raw English:\n{}",
+            t.screen()
+        );
+
+        // 4. /model nope/x wraps service error in a translated sentence
+        t.submit("/model nope/x").await;
+        t.until("model error toast", |s| s.contains("模型选择失败：")).await;
+
+        // 5. /theme and /language translate `builtin` origin label
+        t.submit("/theme").await;
+        t.until("theme picker", |s| s.contains("主题") && s.contains("内置")).await;
+        assert!(!t.screen().contains("· builtin"), "theme origin must be translated:\n{}", t.screen());
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("theme closed", |s| !s.contains("跟随终端背景")).await;
+
+        t.submit("/language").await;
+        t.until("language picker", |s| s.contains("语言") && s.contains("内置")).await;
+        assert!(!t.screen().contains("· builtin"), "language origin must be translated:\n{}", t.screen());
+        t.key(KeyCode::Escape, Modifiers::NONE);
     })
     .await
 }

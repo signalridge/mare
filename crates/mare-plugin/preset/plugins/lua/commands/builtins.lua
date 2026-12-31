@@ -1,5 +1,6 @@
 -- commands.builtins: built-in slash command registrations;
 -- part of the `commands` plugin (plugins/commands.lua).
+local T = mare.i18n.bind("commands")
 local M = {}
 
 local function aliases_of(stacks, name)
@@ -27,7 +28,7 @@ local function browse(commands, run_local, title, filter)
 		end
 	end
 	if #list == 0 then
-		ui.notify(title .. ": nothing to show", "info")
+		ui.notify(T("{title}: nothing to show", { title = title }), "info")
 		return
 	end
 	---@type mare.SelectItem[]
@@ -35,7 +36,7 @@ local function browse(commands, run_local, title, filter)
 	for i, d in ipairs(list) do
 		items[i] = { label = "/" .. d.name, detail = d.description }
 	end
-	local i = ui.select({ title = title .. " (type to filter, Enter runs)", items = items })
+	local i = ui.select({ title = T("{title} (type to filter, Enter runs)", { title = title }), items = items })
 	if i then
 		local line = "/" .. list[i].name
 		if mare.mode == "tui" and run_local then
@@ -69,7 +70,7 @@ local function register_core(ctx, commands, stacks, registry)
 			end
 			local text_lines = { "Commands" }
 			---@type mare.Node[]
-			local lines = { ui.Line({ ui.Span("Commands"):hl("MareHeading") }) }
+			local lines = { ui.Line({ ui.Span(T("Commands")):hl("MareHeading") }) }
 			local rows = {}
 			local max_text_w, max_tui_w = 0, 0
 			for _, d in ipairs(entries) do
@@ -108,7 +109,7 @@ local function register_core(ctx, commands, stacks, registry)
 				for _, l in ipairs(require("commands.keys").lines(16)) do
 					lines[#lines + 1] = l
 				end
-				ui.overlay("Help", ui.Lines(lines))
+				ui.overlay(T("Help"), ui.Lines(lines))
 			end
 			return table.concat(text_lines, "\n")
 		end,
@@ -217,7 +218,7 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 		availability = "tui",
 		acp_args = false,
 		run = function()
-			browse(commands, run_local, "Commands", function(n)
+			browse(commands, run_local, T("Commands"), function(n)
 				return string.sub(n, 1, 6) ~= "skill:"
 			end)
 		end,
@@ -228,7 +229,7 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 		availability = "tui",
 		acp_args = false,
 		run = function()
-			browse(commands, run_local, "Skills", function(n)
+			browse(commands, run_local, T("Skills"), function(n)
 				return string.sub(n, 1, 6) == "skill:"
 			end)
 		end,
@@ -250,7 +251,7 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 				show_reasoning = not show_reasoning
 			end
 			ui.flag("show_reasoning", show_reasoning)
-			ui.notify("Reasoning: " .. (show_reasoning and "shown" or "folded"))
+			ui.notify(T("Reasoning: {state}", { state = show_reasoning and T("shown") or T("folded") }))
 		end,
 	})
 
@@ -366,12 +367,12 @@ local function register_ops(ctx, commands)
 	})
 
 	ctx:on("reload/completed", function(r)
-		local parts = { ("Reloaded %d plugin(s)"):format(#(r.reloaded or {})) }
+		local parts = { T("Reloaded {n} plugin(s)", { n = #(r.reloaded or {}) }) }
 		if #(r.added or {}) > 0 then
-			parts[#parts + 1] = "started " .. table.concat(r.added, ", ")
+			parts[#parts + 1] = T("started {plugins}", { plugins = table.concat(r.added, ", ") })
 		end
 		if #(r.removed or {}) > 0 then
-			parts[#parts + 1] = "unloaded " .. table.concat(r.removed, ", ")
+			parts[#parts + 1] = T("unloaded {plugins}", { plugins = table.concat(r.removed, ", ") })
 		end
 		ui.notify(table.concat(parts, " · "), "success")
 		for _, n in ipairs(r.notices or {}) do

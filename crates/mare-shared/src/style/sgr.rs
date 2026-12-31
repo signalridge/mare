@@ -93,7 +93,7 @@ impl ColorMode {
     }
 
     pub fn detect() -> Self {
-        Self::resolve(None, &|k| std::env::var(k).ok(), None)
+        Self::resolve(None, &crate::term_env::var, None)
     }
 }
 

@@ -76,7 +76,7 @@ fn read_mare_option(lua: &Lua, path: &[&str]) -> Option<String> {
 
 fn resolve_color_mode(lua: &Lua, shared: &UiShared, option: Option<&str>) -> ColorMode {
     let opt = option.map(str::to_owned).or_else(|| read_mare_option(lua, &["terminal", "color"]));
-    let env = |k: &str| std::env::var(k).ok();
+    let env = mare_shared::term_env::var;
     let caps = shared.caps.read().unwrap();
     let probed_tc = caps.get("probed_truecolor").and_then(|v| v.as_bool());
     if option.and_then(ColorMode::parse).is_none()
@@ -217,7 +217,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         let emoji_wide = caps
             .and_then(|t| t.get::<Option<bool>>("emoji_wide").ok().flatten())
             .or_else(|| s_caps.caps.read().unwrap().get("emoji_wide").and_then(|v| v.as_bool()));
-        let env = |k: &str| std::env::var(k).ok();
+        let env = mare_shared::term_env::var;
         Ok(mare_shared::style::resolve_icons(opt.as_deref(), &env, emoji_wide).to_string())
     })?;
     let s = sh!();

@@ -1,10 +1,16 @@
 -- /tui [fullscreen|inline]: implementation of the command registered by plugins/commands.lua;
 -- loaded on first use. Switches the running TUI; the choice is not saved.
-local BLOCKED = {
-	["transcript-open"] = "Close the transcript first, then switch the TUI mode",
-	["handed-off"] = "Another program has the terminal; switch the TUI mode when it is done",
-	["no-tui"] = "There is no TUI to switch",
-}
+local T = mare.i18n.bind("commands")
+local function blocked_reason(reason)
+	if reason == "transcript-open" then
+		return T("Close the transcript first, then switch the TUI mode")
+	elseif reason == "handed-off" then
+		return T("Another program has the terminal; switch the TUI mode when it is done")
+	elseif reason == "no-tui" then
+		return T("There is no TUI to switch")
+	end
+	return tostring(reason)
+end
 
 return function(args)
 	local function refuse(err)
@@ -15,16 +21,19 @@ return function(args)
 	if want == "" then
 		want = ui.caps().alternate_screen and "inline" or "fullscreen"
 	elseif want ~= "fullscreen" and want ~= "inline" then
-		return refuse("usage: /tui [fullscreen|inline]")
+		return refuse(T("usage: /tui [fullscreen|inline]"))
 	end
 	local r = ui.set_fullscreen(want == "fullscreen")
 	if r.status == "blocked" then
-		return refuse(BLOCKED[r.reason])
+		return refuse(blocked_reason(r.reason))
 	end
-	local msg = r.status == "unchanged" and ("Already in %s mode"):format(want)
-		or ('%s mode for this session. To keep it, set `mare.o.terminal.alternate_screen = "%s"` in init.lua.'):format(
-			want == "inline" and "Inline" or "Fullscreen",
-			want == "inline" and "never" or "always"
+	local msg = r.status == "unchanged" and T("Already in {mode} mode", { mode = want })
+		or T(
+			'{mode} mode for this session. To keep it, set `mare.o.terminal.alternate_screen = "{setting}"` in init.lua.',
+			{
+				mode = want == "inline" and T("Inline") or T("Fullscreen"),
+				setting = want == "inline" and "never" or "always",
+			}
 		)
 	ui.notify(msg)
 	return msg

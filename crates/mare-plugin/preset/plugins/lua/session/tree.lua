@@ -1,6 +1,8 @@
 -- /tree: the session tree view, for the command registered by plugins/session.lua (the
 -- entry layer); loaded on the first /tree. `D` carries the session state and
 -- helpers it uses (shared with the entry, never copies).
+local T = mare.i18n.bind("session")
+local fmt = require("session.fmt")
 return function(D)
 	local ctx = D.ctx
 	local S = D.S
@@ -20,13 +22,20 @@ return function(D)
 	local tool_names = D.tool_names
 
 	local TREE_FILTERS = { "default", "no-tools", "user", "labeled", "all" }
-	local FILTER_TITLE = {
-		default = "default",
-		["no-tools"] = "no tools",
-		user = "your messages",
-		labeled = "labeled",
-		all = "everything",
-	}
+	local function filter_title(name)
+		if name == "default" then
+			return T("default")
+		elseif name == "no-tools" then
+			return T("no tools")
+		elseif name == "user" then
+			return T("your messages")
+		elseif name == "labeled" then
+			return T("labeled")
+		elseif name == "all" then
+			return T("everything")
+		end
+		return name
+	end
 	local function shown(e, filter)
 		local m = e.type == "message" and e.message
 		if filter == "labeled" then
@@ -56,38 +65,42 @@ return function(D)
 		end
 		if e.type == "compaction" then
 			if not e.tokens_before then
-				return "▣ compacted"
+				return T("▣ compacted")
 			end
 			if e.token_basis == "context_estimated" then
 				if e.tokens_after then
-					return ("▣ compacted (~%d → ~%d est. tokens, incl. system/tools)"):format(
-						e.tokens_before,
-						e.tokens_after
-					)
+					return T("▣ compacted (~{before} → ~{after} est. tokens, incl. system/tools)", {
+						before = e.tokens_before,
+						after = e.tokens_after,
+					})
 				end
-				return ("▣ compacted (~%d est. tokens before, incl. system/tools)"):format(e.tokens_before)
+				return T("▣ compacted (~{before} est. tokens before, incl. system/tools)", {
+					before = e.tokens_before,
+				})
 			elseif e.token_basis == "context_measured_before" then
 				if e.tokens_after then
-					return ("▣ compacted (%d measured → ~%d est. tokens, incl. system/tools)"):format(
-						e.tokens_before,
-						e.tokens_after
-					)
+					return T("▣ compacted ({before} measured → ~{after} est. tokens, incl. system/tools)", {
+						before = e.tokens_before,
+						after = e.tokens_after,
+					})
 				end
-				return ("▣ compacted (%d measured tokens before, incl. system/tools)"):format(e.tokens_before)
+				return T("▣ compacted ({before} measured tokens before, incl. system/tools)", {
+					before = e.tokens_before,
+				})
 			end
 			-- Legacy compaction records without `token_basis` recorded a message-only estimate.
-			return ("▣ compacted (~%d est. message tokens before)"):format(e.tokens_before)
+			return T("▣ compacted (~{before} est. message tokens before)", { before = e.tokens_before })
 		elseif e.type == "branch_summary" then
-			return "◇ branch summary: " .. one(e.summary)
+			return T("◇ branch summary: {summary}", { summary = one(e.summary) })
 		elseif not m then
 			return e.type
 		elseif m.role == "user" and m.turn_aborted then
 			-- the model-only interrupt marker: never its raw `<turn_aborted>` text
-			return "· interrupted"
+			return T("· interrupted")
 		elseif m.role == "user" and m.context_disclosure then
-			return "· context ("
-				.. tostring(m.context_disclosure.namespace or m.context_disclosure.source or "disclosure")
-				.. ")"
+			return T("· context ({source})", {
+				source = tostring(m.context_disclosure.namespace or m.context_disclosure.source or "disclosure"),
+			})
 		elseif m.role == "user" then
 			return (own_prompt(m) and "› " or "· ") .. one(user_text(m))
 		elseif m.role == "assistant" then
@@ -96,9 +109,9 @@ return function(D)
 			if #tools > 0 then
 				t = (t ~= "" and (t .. "  ") or "") .. "⚙ " .. table.concat(tools, ", ")
 			end
-			return t ~= "" and t or "(empty answer)"
+			return t ~= "" and t or T("(empty answer)")
 		elseif m.role == "tool_result" then
-			return "  ↳ " .. (m.is_error and "error: " or "") .. one(user_text(m))
+			return "  ↳ " .. (m.is_error and T("error: ") or "") .. one(user_text(m))
 		elseif m.role == "custom" then
 			return ("[%s] %s"):format(tostring(m.custom_type or "custom"), one(user_text(m)))
 		end
@@ -199,25 +212,24 @@ return function(D)
 		local summarize, instructions = false, nil
 		if #abandoned > 0 and cfg.branch_summary ~= false and D.follow.llm() then
 			local c = ui.select({
-				title = ("Leaving a branch of %d message%s — summarize it for the new one?"):format(
-					#abandoned,
-					#abandoned == 1 and "" or "s"
-				),
+				title = #abandoned == 1
+						and T("Leaving a branch of {n} message — summarize it for the new one?", { n = 1 })
+					or T("Leaving a branch of {n} messages — summarize it for the new one?", { n = #abandoned }),
 				items = {
-					{ label = "No summary" },
-					{ label = "Summarize", detail = "what was tried, learned and failed" },
-					{ label = "Summarize with my own instructions" },
+					{ label = T("No summary") },
+					{ label = T("Summarize"), detail = T("what was tried, learned and failed") },
+					{ label = T("Summarize with my own instructions") },
 				},
 			})
 			if not c then
-				ui.notify("Navigation cancelled")
+				ui.notify(T("Navigation cancelled"))
 				return false
 			end
 			summarize = c >= 2
 			if c == 3 then
-				instructions = ui.input({ title = "Instructions for the branch summary" })
+				instructions = ui.input({ title = T("Instructions for the branch summary") })
 				if not instructions then
-					ui.notify("Navigation cancelled")
+					ui.notify(T("Navigation cancelled"))
 					return false
 				end
 			end
@@ -229,14 +241,16 @@ return function(D)
 		local owner = S.id
 		if summarize then
 			if target ~= nil and not S.entries[target] then
-				ui.notify("Not moved: no such session entry: " .. tostring(target), "warning")
+				ui.notify(T("Not moved: no such session entry: {id}", { id = tostring(target) }), "warning")
 				return false
 			end
 			local before =
 				ctx.policy:decide("session/before-tree", table.pack({ target_id = target, current_leaf = S.leaf }))
 			if not before or before.decision ~= "allow" then
 				ui.notify(
-					"Not moved: " .. tostring((before and before.reason) or "tree navigation cancelled"),
+					T("Not moved: {reason}", {
+						reason = tostring((before and before.reason) or T("tree navigation cancelled")),
+					}),
 					"warning"
 				)
 				return false
@@ -290,16 +304,16 @@ return function(D)
 			end
 			if without_summary then
 				mare.ui.working(nil)
-				ui.notify("Branch summary cancelled (Esc) — moved without one", "info")
+				ui.notify(T("Branch summary cancelled (Esc) — moved without one"), "info")
 			end
 			if not moved[2] then
-				ui.notify("Not moved: " .. tostring(moved[3]), "warning")
+				ui.notify(T("Not moved: {err}", { err = tostring(moved[3]) }), "warning")
 				return false
 			end
 		else
 			local ok, err = session.set_leaf(session, ctx, target)
 			if not ok then
-				ui.notify("Not moved: " .. tostring(err), "warning")
+				ui.notify(T("Not moved: {err}", { err = tostring(err) }), "warning")
 				return false
 			end
 		end
@@ -318,7 +332,7 @@ return function(D)
 		local fname = TREE_FILTERS[st.filter]
 		local rows, vis = tree_rows(fname, st.folded)
 		if #rows == 0 and fname == "default" then
-			ui.notify("Nothing to navigate yet")
+			ui.notify(T("Nothing to navigate yet"))
 			return
 		end
 		local on_path = {}
@@ -341,29 +355,26 @@ return function(D)
 			local fold = r.hidden and ("  ▸ +" .. r.hidden) or ""
 			items[i] = {
 				label = r.prefix .. mark .. mare.text.trunc_width(node_text(e), 70) .. lab .. fold,
-				detail = (e.entry_id == S.leaf and "here · " or "") .. when(e),
+				detail = (e.entry_id == S.leaf and T("here · ") or "") .. when(e),
 			}
 			if e.entry_id == want then
 				sel = i
 			end
 		end
 		if #items == 0 then
-			items[1] = { label = "(nothing matches this filter)", header = true }
+			items[1] = { label = T("(nothing matches this filter)"), header = true }
 		end
 		local i, _, key, filter = ui.select({
 			-- Enter goes there; a message of yours also goes to the input
-			title = ("Session tree · %s"):format(FILTER_TITLE[fname]),
+			title = T("Session tree · {filter}", { filter = filter_title(fname) }),
 			items = items,
 			selected = sel,
 			filter = st.filter_text,
 			keys = {
-				{
-					key = "ctrl+f",
-					label = "filter",
-				},
-				{ key = "ctrl+e", label = "fold" },
-				{ key = "ctrl+t", label = "label" },
-				{ key = "ctrl+y", label = "copy" },
+				{ key = "ctrl+f", label = T("filter") },
+				{ key = "ctrl+e", label = T("fold") },
+				{ key = "ctrl+t", label = T("label") },
+				{ key = "ctrl+y", label = T("copy") },
 			},
 		})
 		if not i or not rows[i] then
@@ -378,7 +389,7 @@ return function(D)
 			st.folded[e.entry_id] = not st.folded[e.entry_id] or nil
 		elseif key == "ctrl+t" then
 			local text = ui.input({
-				title = "Label for this point (empty clears)",
+				title = T("Label for this point (empty clears)"),
 				placeholder = S.labels[e.entry_id] or "",
 			})
 			if text then
@@ -392,7 +403,7 @@ return function(D)
 					S.labels[e.entry_id] = text ~= "" and text or nil
 					index_update()
 				else
-					ui.notify("Label not saved: " .. tostring(err), "warning")
+					ui.notify(T("Label not saved: {err}", { err = tostring(err) }), "warning")
 				end
 			end
 		elseif key == "ctrl+y" then
@@ -426,7 +437,7 @@ return function(D)
 				if user then
 					ui.set_editor(user_text(m), { keep_draft = true })
 				else
-					ui.notify("Already here")
+					ui.notify(T("Already here"))
 				end
 				return
 			end

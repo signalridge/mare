@@ -24,7 +24,7 @@ impl App {
     /// Terminal capabilities: static table + probe answers + the user's `terminal_caps` entries,
     /// stored for `mare.ui.caps()` and passed through the `ui/caps` waterfall.
     pub(in crate::app) fn publish_caps(&mut self, probe: &mare_tui::term_input::Probe) {
-        let env = |k: &str| std::env::var(k).ok();
+        let env = mare_shared::term_env::var;
         let mux = mare_shared::ansi::detect_multiplexer_name(env).unwrap_or("");
         let cfg = self.host.kernel.config();
         let term_color_opt = cfg.pointer("/terminal/color").and_then(|v| v.as_str()).map(str::to_string);
@@ -129,7 +129,7 @@ impl App {
     }
 
     pub(in crate::app) fn apply_caps(&mut self, mut caps: serde_json::Value) {
-        let env = |k: &str| std::env::var(k).ok();
+        let env = mare_shared::term_env::var;
         let cfg = self.host.kernel.config();
         let term_color_opt = cfg.pointer("/terminal/color").and_then(|v| v.as_str()).map(str::to_string);
         let icons_opt = cfg.get("icons").and_then(|v| v.as_str()).map(str::to_string);
@@ -345,7 +345,6 @@ pub(in crate::app) fn hyperlinks(var: &dyn Fn(&str) -> Option<String>, xtversion
 }
 
 /// OSC 8 hyperlinks by environment alone (delegates to [`hyperlinks`] without probe data).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(in crate::app) fn hyperlinks_by_env(var: &dyn Fn(&str) -> Option<String>) -> bool {
     hyperlinks(var, None)
 }

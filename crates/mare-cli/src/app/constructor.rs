@@ -26,11 +26,11 @@ impl App {
             .and_then(|v| v.as_str())
             .unwrap_or("auto")
             .to_string();
-        let fullscreen = mare_tui::termcaps::resolve_alt_screen(&alt_screen_mode, &|k| std::env::var(k).ok())
+        let fullscreen = mare_tui::termcaps::resolve_alt_screen(&alt_screen_mode, &mare_shared::term_env::var)
             .then(FullscreenState::new);
         let mut renderer = Renderer::new(w as usize);
         renderer.color =
-            mare_shared::style::ColorMode::resolve(term_color.as_deref(), &|k| std::env::var(k).ok(), None);
+            mare_shared::style::ColorMode::resolve(term_color.as_deref(), &mare_shared::term_env::var, None);
         if ui.theme.read().unwrap().color_mode != renderer.color {
             ui.theme.write().unwrap().color_mode = renderer.color;
             mare_shared::style::theme_changed();
@@ -70,7 +70,7 @@ impl App {
             height: h as usize,
             quit_armed: None,
             interrupted: None,
-            in_tmux: mare_shared::ansi::is_tmux_env(|k| std::env::var(k).ok()),
+            in_tmux: mare_shared::ansi::is_tmux_env(mare_shared::term_env::var),
             quit: false,
             exit_guard: false,
             suspend_requested: false,
@@ -106,8 +106,8 @@ impl App {
             burst: Default::default(),
             burst_enabled: cfg!(windows),
             conflict_table: mare_tui::keyconflict::builtin(),
-            paste_guard: mare_tui::paste::PasteGuard::for_env(&|k| std::env::var(k).ok()),
-            reflow_cap: mare_tui::reflow::max_rows(&|k| std::env::var(k).ok()),
+            paste_guard: mare_tui::paste::PasteGuard::for_env(&mare_shared::term_env::var),
+            reflow_cap: mare_tui::reflow::max_rows(&mare_shared::term_env::var),
             held: Default::default(),
             held_seq: 0,
             image_hold: Default::default(),
