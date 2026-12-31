@@ -448,6 +448,7 @@ class _LlmListModelsResultDataItem(TypedDict):
     edit_tool: NotRequired[Literal["apply_patch", "replace"]]
     efforts: list[str]
     images: bool
+    input: NotRequired[list[str]]
     max_output: NotRequired[int]
     model_id: str
     name: NotRequired[str]
@@ -2573,6 +2574,7 @@ class LlmGetModelResult(TypedDict):
     edit_tool: NotRequired[Literal["apply_patch", "replace"]]
     efforts: list[str]
     images: bool
+    input: NotRequired[list[str]]
     max_output: NotRequired[int]
     model_id: str
     name: NotRequired[str]
@@ -2662,6 +2664,7 @@ class LlmSetModelResult(TypedDict):
     edit_tool: NotRequired[Literal["apply_patch", "replace"]]
     efforts: list[str]
     images: bool
+    input: NotRequired[list[str]]
     max_output: NotRequired[int]
     model_id: str
     name: NotRequired[str]
