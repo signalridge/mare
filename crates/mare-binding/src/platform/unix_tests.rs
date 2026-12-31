@@ -133,8 +133,8 @@ fn gone(process: ProcessIdentity) -> bool {
         return true;
     }
     match proc_stat(pid) {
-        // An orphan nobody has reaped yet is dead too.
-        Ok((state, start_ticks)) => state == 'Z' || start_ticks != process.start_ticks,
+        // An orphan nobody has reaped yet (Z or EXIT_DEAD X/x during reaping) is dead too.
+        Ok((state, start_ticks)) => super::is_dead_proc_state(state) || start_ticks != process.start_ticks,
         // It can be reaped between kill(pid, 0) and reading /proc. Confirm it no longer exists;
         // a different start time means this PID now names a new process. Other read errors are
         // not evidence that the original process has ended.

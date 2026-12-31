@@ -106,11 +106,13 @@ fn pid_terminated(pid: u32) -> bool {
     if !std::process::Command::new("kill").args(["-0", &pid.to_string()]).status().unwrap().success() {
         return true;
     }
-    // Killed but not yet reaped by PID 1 in containers: treat zombie state as terminated.
+    // Killed but not yet reaped by PID 1 in containers: treat zombie or EXIT_DEAD state as terminated.
     #[cfg(target_os = "linux")]
-    if std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
-    {
+    if std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+        s.rsplit_once(')')
+            .and_then(|(_, rest)| rest.trim_start().chars().next())
+            .is_some_and(|c| matches!(c, 'Z' | 'X' | 'x'))
+    }) {
         return true;
     }
     // macOS too: `kill -0` succeeds on a killed child until launchd reaps it.

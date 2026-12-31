@@ -526,7 +526,7 @@ async fn a_startup_refusal_is_not_the_retried_config_refusal() {
         vt.key(KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL));
         vt.key(KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL));
         vt.key(KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL));
-        assert!(vt.quit_requested(), "the original three presses did not quit");
+        pump_until(&mut vt, &mut parser, "the original three presses did not quit", |vt, _| vt.quit_requested()).await;
         drop(Term::from_vt(vt, parser));
     })
     .await;

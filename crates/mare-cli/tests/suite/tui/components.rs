@@ -1809,7 +1809,7 @@ async fn select_row_nil_empty_and_yield_fall_back_without_blocking() {
             t.key(KeyCode::Enter, Modifiers::NONE);
             t.until("fallback closed", |s| !s.contains(title)).await;
             assert_eq!(eval::<Option<i64>>(&t.vt.host, "return _G.__fallback_choice").await, Some(2), "{title}");
-            for _ in 0..3 { t.step().await; }
+            t.until("SelectRow:render failure notice", |s| s.contains("SelectRow:render")).await;
             let screen = t.screen();
             assert_eq!(screen.matches("SelectRow:render").count(), 1, "{title}: expected one failure notice: {screen}");
             t.vt.dismiss_notices();

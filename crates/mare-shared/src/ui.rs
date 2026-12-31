@@ -9,7 +9,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use unicode_segmentation::UnicodeSegmentation;
 
+mod attach;
 mod editor;
+pub use attach::{attach_command, shell_quote};
 
 pub use crate::clipboard::{ClipboardBackend, Osc52Status};
 use crate::style::{Line, Span, Theme};
@@ -605,11 +607,13 @@ pub enum UiCmd {
     Exit,
     /// leave now, past any exit guard (the guard's owner confirmed)
     ExitForce,
-    /// on: user-initiated exits go through `app/exit-requested` (the jobs plugin sets it while
-    /// background jobs, subagents or workflow runs are running)
+    /// on: user-initiated exits go through `app/exit-requested` (the exit plugin sets it while
+    /// active)
     ExitGuard {
         on: bool,
     },
+    /// Release the terminal of a detachable session; the session keeps running.
+    DetachTerminal,
     /// Updated stacked region layout configuration (`ui.layout`).
     Layout(crate::layout::LayoutConfig),
 }
@@ -695,6 +699,8 @@ pub struct UiShared {
     pub layout: RwLock<crate::layout::LayoutConfig>,
     /// `mare bg attach` name when running as a detachable worker (`mare.ui.detachable`)
     pub detach_name: RwLock<Option<String>>,
+    /// Whether a terminal relay is currently attached to this detachable worker.
+    pub detach_attached: AtomicBool,
     /// translations of the interface text (`mare.i18n`); empty means English
     pub i18n: crate::i18n::Store,
     /// clipboard backend preference (`terminal.clipboard`): 0 = auto, 1 = terminal
@@ -744,9 +750,14 @@ impl UiShared {
             caps: RwLock::new(serde_json::Value::Object(Default::default())),
             layout: RwLock::new(crate::layout::LayoutConfig::default()),
             detach_name: RwLock::new(None),
+            detach_attached: AtomicBool::new(false),
             i18n: crate::i18n::Store::default(),
             clipboard_backend: std::sync::atomic::AtomicU8::new(ClipboardBackend::Auto as u8),
         })
+    }
+    /// The exact quoted `mare bg attach …` command for this detachable session, or `None`.
+    pub fn detach_command(&self) -> Option<String> {
+        self.detach_name.read().unwrap().as_deref().map(attach_command)
     }
     pub fn send(&self, cmd: UiCmd) -> bool {
         match self.tx.read().unwrap().as_ref() {
