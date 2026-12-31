@@ -27,11 +27,16 @@ return function(D)
 	end
 
 	-- OS and shell, so commands follow the platform's conventions
+	local function is_local_session()
+		local envs = D.svc and D.svc.environments
+		return not (envs and envs.child_binding and envs:child_binding() ~= nil)
+	end
 	context.section(context, ctx, {
 		name = "environment",
 		runtime = true, -- a runtime fact: context:suppress_runtime hides it
 		order = 10001,
 		interpolate = false,
+		when = is_local_session,
 		text = function()
 			local lines = { "OS: " .. (OS_NAMES[mare.os] or mare.os) }
 			local sh = shell()
@@ -58,6 +63,7 @@ return function(D)
 		runtime = true, -- a runtime fact: context:suppress_runtime hides it
 		order = 10000,
 		interpolate = false,
+		when = is_local_session,
 		text = function()
 			local extra = {}
 			for _, d in ipairs(mare.workspace and mare.workspace.dirs() or {}) do

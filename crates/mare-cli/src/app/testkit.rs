@@ -509,9 +509,9 @@ impl Vt {
         self.drain();
     }
 
-    /// Invoke post-handoff terminal reacquisition (used by handoff regression tests).
+    /// Invoke post-handoff terminal reacquisition without reading the host controlling terminal.
     pub fn reacquire_terminal(&mut self) {
-        self.app.reacquire_terminal(app_now());
+        self.app.reacquire_terminal_with_size(None, app_now());
     }
 
     /// Send an OS accessibility probe result through the app channel (same path as the real probe).

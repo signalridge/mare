@@ -92,6 +92,14 @@ fn stat_truncated_after_the_needed_fields_is_not_trusted() {
 }
 
 #[test]
+fn exit_dead_states_are_treated_like_zombies() {
+    for state in ["Z", "X", "x"] {
+        let fake = Fake::new().stat(105, stat(105, "reaping", state, 42, 42));
+        assert!(!fake.alive(42), "state {state} must be treated as dead");
+    }
+}
+
+#[test]
 fn an_unreadable_unrelated_process_does_not_keep_an_exited_tree_alive() {
     // hidepid=1: another user's entry is listed but its stat is EACCES. The target tree
     // (session 42) has already exited; only a zombie of it remains.

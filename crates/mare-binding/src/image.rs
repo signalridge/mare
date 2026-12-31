@@ -1028,12 +1028,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: std::path::PathBuf) -> mlua::Result
             Err(e) => return nil_err(&lua, e),
         };
         match tokio::task::spawn_blocking(move || load_bytes(&bytes, DEFAULT_MAX_DIM)).await {
-            Ok(Ok(enc)) => {
-                let out = lua.create_table()?;
-                out.set("mime", enc.mime)?;
-                out.set("data", enc.data)?;
-                Ok(MultiValue::from_vec(vec![Value::Table(out)]))
-            }
+            Ok(Ok(enc)) => Ok(MultiValue::from_vec(vec![Value::Table(to_table(&lua, enc)?)])),
             Ok(Err(e)) => nil_err(&lua, e),
             Err(e) => nil_err(&lua, e),
         }

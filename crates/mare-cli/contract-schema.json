@@ -10096,6 +10096,27 @@
         "snippet": {
           "type": "string"
         },
+        "target": {
+          "oneOf": [
+            {
+              "enum": [
+                "local"
+              ],
+              "type": "string"
+            },
+            {
+              "items": {
+                "enum": [
+                  "fs",
+                  "proc",
+                  "pty"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ]
+        },
         "timeout_ms": {
           "minimum": 1,
           "type": "integer"

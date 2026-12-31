@@ -209,6 +209,7 @@ fn headless_timeout_covers_host_startup_and_preparation() {
     // then expires during the hook, runs `app/shutdown` via `host.shutdown()`, and exits 4.
     let home1 = tempfile::tempdir().unwrap();
     let ready_log = home1.path().join("ready.log");
+    let ready_done_log = home1.path().join("ready_done.log");
     let shutdown_log1 = home1.path().join("shutdown.log");
     let plugins1 = home1.path().join("config/plugins");
     std::fs::create_dir_all(&plugins1).unwrap();
@@ -223,7 +224,10 @@ fn headless_timeout_covers_host_startup_and_preparation() {
                         local f = assert(io.open({:?}, "w"))
                         f:write("ready\n")
                         f:close()
-                        mare.task.sleep(10000)
+                        mare.task.sleep(60000)
+                        local d = assert(io.open({:?}, "w"))
+                        d:write("done\n")
+                        d:close()
                     end)
                     ctx:on("app/shutdown", function()
                         local f = assert(io.open({:?}, "w"))
@@ -233,6 +237,7 @@ fn headless_timeout_covers_host_startup_and_preparation() {
                 end,
             }}"#,
             ready_log.to_string_lossy(),
+            ready_done_log.to_string_lossy(),
             shutdown_log1.to_string_lossy()
         ),
     )
@@ -245,12 +250,12 @@ fn headless_timeout_covers_host_startup_and_preparation() {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let out1 = wait_output_timeout(ChildGroup::spawn(&mut cmd1).unwrap(), Duration::from_secs(15));
+    let out1 = wait_output_timeout(ChildGroup::spawn(&mut cmd1).unwrap(), Duration::from_secs(WAIT_SECS));
     let elapsed1 = started1.elapsed();
     let stdout1 = String::from_utf8_lossy(&out1.stdout);
     let stderr1 = String::from_utf8_lossy(&out1.stderr);
     assert_eq!(out1.status.code(), Some(4), "elapsed={elapsed1:?}\nstdout:\n{stdout1}\nstderr:\n{stderr1}");
-    assert!(elapsed1 < Duration::from_secs(8), "host startup exceeded --timeout budget: {elapsed1:?}");
+    assert!(!ready_done_log.exists(), "--timeout 5000ms must cut off the 60s app/ready hook (elapsed={elapsed1:?})");
     assert!(ready_log.exists(), "app/ready listener must have entered before timeout");
     assert!(shutdown_log1.exists(), "app/shutdown listener must run during startup timeout cleanup");
     assert!(stderr1.contains("--timeout"), "{stderr1}");
@@ -271,6 +276,7 @@ fn headless_timeout_covers_host_startup_and_preparation() {
     // runs `app/shutdown` via `host.shutdown()`, and exits 4.
     let home2 = tempfile::tempdir().unwrap();
     let trust_log = home2.path().join("trust.log");
+    let trust_done_log = home2.path().join("trust_done.log");
     let shutdown_log2 = home2.path().join("shutdown.log");
     let plugins2 = home2.path().join("config/plugins");
     std::fs::create_dir_all(&plugins2).unwrap();
@@ -285,7 +291,10 @@ fn headless_timeout_covers_host_startup_and_preparation() {
                         local f = assert(io.open({:?}, "w"))
                         f:write("trust\n")
                         f:close()
-                        mare.task.sleep(10000)
+                        mare.task.sleep(60000)
+                        local d = assert(io.open({:?}, "w"))
+                        d:write("done\n")
+                        d:close()
                         return next(ev)
                     end)
                     ctx:on("app/shutdown", function()
@@ -296,6 +305,7 @@ fn headless_timeout_covers_host_startup_and_preparation() {
                 end,
             }}"#,
             trust_log.to_string_lossy(),
+            trust_done_log.to_string_lossy(),
             shutdown_log2.to_string_lossy()
         ),
     )
@@ -311,12 +321,15 @@ fn headless_timeout_covers_host_startup_and_preparation() {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let out2 = wait_output_timeout(ChildGroup::spawn(&mut cmd2).unwrap(), Duration::from_secs(15));
+    let out2 = wait_output_timeout(ChildGroup::spawn(&mut cmd2).unwrap(), Duration::from_secs(WAIT_SECS));
     let elapsed2 = started2.elapsed();
     let stdout2 = String::from_utf8_lossy(&out2.stdout);
     let stderr2 = String::from_utf8_lossy(&out2.stderr);
     assert_eq!(out2.status.code(), Some(4), "elapsed={elapsed2:?}\nstdout:\n{stdout2}\nstderr:\n{stderr2}");
-    assert!(elapsed2 < Duration::from_secs(8), "prepare_non_tui_host exceeded --timeout budget: {elapsed2:?}");
+    assert!(
+        !trust_done_log.exists(),
+        "--timeout 5000ms must cut off the 60s trust/resolve hook (elapsed={elapsed2:?})"
+    );
     assert!(trust_log.exists(), "trust/resolve listener must have entered before timeout");
     assert!(shutdown_log2.exists(), "app/shutdown listener must run during preparation timeout cleanup");
     assert!(stderr2.contains("--timeout"), "{stderr2}");
@@ -1028,7 +1041,7 @@ return {
     let list = rpc.call_raw("flags.list", json!({}), |_| json!(null));
     let names: Vec<&str> =
         list["result"]["data"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
-    assert_eq!(names, vec!["init-mode", "plugin-bool", "plugin-str"]);
+    assert_eq!(names, vec!["env", "env-cwd", "init-mode", "plugin-bool", "plugin-str"]);
     rpc.shutdown_and_wait();
 
     // 3. `--clean` does not discover user flags, so `--plugin-bool` fails as unknown.

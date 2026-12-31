@@ -427,6 +427,23 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
     mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "detachable", move |_, ()| {
         Ok(s.detach_name.read().unwrap().clone())
     })?;
+    // attach_command() -> the exact shell-quoted `mare bg attach …` command, else nil
+    let s = sh!();
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "attach_command", move |_, ()| Ok(s.detach_command()))?;
+    // detach_terminal() -> true | false, reason: release the terminal of a detachable worker
+    let s = sh!();
+    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "detach_terminal", move |_, ()| {
+        if s.detach_name.read().unwrap().is_none() {
+            return Ok((false, Some("not detachable")));
+        }
+        if !s.detach_attached.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok((false, Some("not attached")));
+        }
+        if !s.send(UiCmd::DetachTerminal) {
+            return Ok((false, Some("not attached")));
+        }
+        Ok((true, None))
+    })?;
     // render(node, width) -> plain text lines (handy for headless/export)
     let s = sh!();
     mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "render_text", move |_, (v, w): (Value, Option<usize>)| {

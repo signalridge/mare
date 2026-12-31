@@ -1765,8 +1765,28 @@ async fn reload_preserves_running_background_subagents_and_delivers_result() {
             assert(not r0.error and S:info().path ~= nil, "session must exist before reload")
 
             local orig_start = mare.subagent.start
+            local child_started = mare.cwd .. "/.child_started"
+            local release_child = mare.cwd .. "/.release_child"
+            local child_script = mare.json.encode({
+                {
+                    tool_calls = {
+                        {
+                            name = "bash",
+                            arguments = {
+                                description = "hold child open across reload",
+                                command = string.format(
+                                    "touch '%s'; i=0; while [ ! -f '%s' ] && [ \"$i\" -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; echo RELEASED",
+                                    child_started,
+                                    release_child
+                                ),
+                            },
+                        },
+                    },
+                },
+                { text = "RELOAD_SURVIVED_CHILD_REPLY" },
+            })
             mare.subagent.start = function(opts)
-                opts.config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"RELOAD_SURVIVED_CHILD_REPLY","delay_ms":900}]' } } }
+                opts.config = { plugins = { ["provider-faux"] = { script_json = child_script } } }
                 return orig_start(opts)
             end
             local r_bg = A:wait(A:prompt("launch bg subagent").turn_id)
@@ -1776,6 +1796,12 @@ async fn reload_preserves_running_background_subagents_and_delivers_result() {
             local list0 = SA0:list()
             local id = list0 and list0.data and list0.data[1] and list0.data[1].subagent_id
             assert(id, "subagent must start")
+            -- Wait until the child is blocked on the release gate before reloading.
+            local start_deadline = mare.task.now() + 60000
+            while not mare.fs.exists(child_started) and mare.task.now() < start_deadline do
+                mare.task.sleep(20)
+            end
+            assert(mare.fs.exists(child_started), "child bash gate never started")
             assert(mare.subagent.get(id).status == "running")
 
             -- Trigger a plugin reload (`/reload`) while the background subagent is still running.
@@ -1787,10 +1813,12 @@ async fn reload_preserves_running_background_subagents_and_delivers_result() {
             local S1 = C.cordis:get("session")
             local immediate_native = mare.subagent.get(id)
             local immediate_svc = SA:get(id)
+            mare.fs.write(release_child, "go")
 
             -- Wait for completion & re-attached watcher delivery after reload.
-            local waited = SA:wait(id, { timeout_ms = 5000 })
-            for _ = 1, 50 do
+            local waited = SA:wait(id, { timeout_ms = 60000 })
+            local end_deadline = mare.task.now() + 60000
+            while mare.task.now() < end_deadline do
                 local done_rec = false
                 for _, r in ipairs(require("mare_lib").all_records(S1, "subagent") or {}) do
                     if r.subagent_id == id and r.event == "end" then

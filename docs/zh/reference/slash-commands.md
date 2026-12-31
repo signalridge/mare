@@ -20,10 +20,12 @@
 | `/copy [N]` | Copy the last response (/copy N: the Nth-last) — a code block or the whole Markdown |  |
 | `/debug` | Show recent log lines and the latest crash report |  |
 | `/delete [path]` | Delete this session, or delete a session file by path |  |
+| `/detach` | Move this session to the background (reattach with mare bg attach) (TUI only) |  |
 | `/diff` | File changes by turn |  |
 | `/doctor` | Check the installation, credentials, plugins and MCP servers |  |
 | `/earlier` | Show earlier messages of a resumed conversation (TUI only) |  |
 | `/effort [level]` | Set reasoning effort (/effort [level] [--session]; lists the model's levels) |  |
+| `/env [list\|status\|use <id> [cwd]\|reconnect]` | Show or switch the remote execution environment |  |
 | `/exit` | Exit mare | `/q`, `/quit` |
 | `/export [path]` | Export the conversation as Markdown (/export [path]) | `/export-md` |
 | `/fast [on\|off]` | Switch the model's Fast speed (/fast [on\|off] [--session]) |  |

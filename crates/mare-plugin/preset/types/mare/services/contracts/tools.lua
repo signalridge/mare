@@ -60,6 +60,12 @@ return {
 					guidelines = { type = "array", items = string },
 					exposure = { type = "string", enum = { "direct", "deferred", "nested" } },
 					replace = boolean,
+					target = {
+						oneOf = {
+							{ type = "string", enum = { "local" } },
+							{ type = "array", items = { type = "string", enum = { "fs", "proc", "pty" } } },
+						},
+					},
 					access = {
 						type = "array",
 						items = object({
@@ -112,6 +118,7 @@ return {
 					display = "table",
 					unconfined = "boolean",
 					command_tool = "boolean",
+					target = '"local"|("fs"|"proc"|"pty")[]',
 					permission_request = "boolean",
 					terminate = "boolean",
 					search = "table",

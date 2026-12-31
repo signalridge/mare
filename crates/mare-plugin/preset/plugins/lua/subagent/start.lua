@@ -82,27 +82,59 @@ return function(ctx, lib, svc, state, types, discovery, cli_type, READ_ONLY_SAND
 		if fork ~= "none" and opts.messages ~= nil then
 			lib.fail("invalid_arguments", "messages and a non-none fork cannot be combined")
 		end
+		local env_svc = ctx:get("environments")
+		local child_env = env_svc and env_svc.child_binding and env_svc:child_binding() or nil
 		local resolved_cwd = nil
 		if opts.cwd ~= nil then
 			local candidate = opts.cwd --[[@as string]]
-			local is_abs = candidate:sub(1, 1) == "/"
-				or candidate:match("^%a:[/\\]") ~= nil
-				or candidate:sub(1, 2) == "\\\\"
-			if not is_abs then
+			if child_env then
+				local target, rerr, rcode = env_svc:resolve()
+				if not target then
+					lib.fail(rcode or "unavailable", tostring(rerr or ("Could not reach " .. child_env.env_id)))
+				end
 				local base = (
 					tool_context
 					and type(tool_context.cwd) == "string"
 					and tool_context.cwd ~= ""
 					and tool_context.cwd
-				) or mare.cwd
-				if type(base) == "string" and base ~= "" then
-					candidate = base:gsub("[/\\]+$", "") .. "/" .. candidate
+				) or child_env.cwd
+				resolved_cwd = target.fs.resolve(candidate, base)
+				local st, serr, skind = target.fs.stat(resolved_cwd)
+				if type(skind) == "string" and skind:sub(1, 4) == "ENV_" then
+					lib.fail(skind, tostring(serr or ("Could not reach " .. child_env.env_id)))
 				end
-			end
-			resolved_cwd = mare.fs.resolve(candidate)
-			local st = resolved_cwd and mare.fs.stat(resolved_cwd) or nil
-			if not st or st.kind ~= "dir" then
-				lib.fail("invalid_arguments", "invalid subagent cwd: directory does not exist: " .. tostring(opts.cwd))
+				if not st or st.kind ~= "dir" then
+					lib.fail(
+						"invalid_arguments",
+						("invalid subagent cwd on %s: directory does not exist: %s"):format(
+							child_env.env_id,
+							tostring(opts.cwd)
+						)
+					)
+				end
+			else
+				local is_abs = candidate:sub(1, 1) == "/"
+					or candidate:match("^%a:[/\\]") ~= nil
+					or candidate:sub(1, 2) == "\\\\"
+				if not is_abs then
+					local base = (
+						tool_context
+						and type(tool_context.cwd) == "string"
+						and tool_context.cwd ~= ""
+						and tool_context.cwd
+					) or mare.cwd
+					if type(base) == "string" and base ~= "" then
+						candidate = base:gsub("[/\\]+$", "") .. "/" .. candidate
+					end
+				end
+				resolved_cwd = mare.fs.resolve(candidate)
+				local st = resolved_cwd and mare.fs.stat(resolved_cwd) or nil
+				if not st or st.kind ~= "dir" then
+					lib.fail(
+						"invalid_arguments",
+						"invalid subagent cwd: directory does not exist: " .. tostring(opts.cwd)
+					)
+				end
 			end
 		end
 		local type_name = opts.type or "general"
@@ -165,6 +197,21 @@ return function(ctx, lib, svc, state, types, discovery, cli_type, READ_ONLY_SAND
 		if resolved.effort == nil then
 			resolved.effort = def.effort
 		end
+		if child_env then
+			resolved.config = type(resolved.config) == "table" and resolved.config or {}
+			resolved.config.plugins = type(resolved.config.plugins) == "table" and resolved.config.plugins or {}
+			resolved.config.plugins.environments = type(resolved.config.plugins.environments) == "table"
+					and resolved.config.plugins.environments
+				or {}
+			resolved.config.plugins.environments.bound = {
+				id = child_env.env_id,
+				cwd = resolved_cwd or child_env.cwd,
+				generation = child_env.fingerprint,
+			}
+			-- Keep the child VM's local launch cwd anchored to the parent's; the remote cwd lives
+			-- exclusively in `bound.cwd`.
+			resolved.cwd = nil
+		end
 		if types.is_read_only(type_name) then
 			if type(resolved.system) == "string" and resolved.system ~= "" then
 				resolved.system = resolved.system .. " " .. READ_ONLY_SANDBOX_NOTE
@@ -207,6 +254,7 @@ return function(ctx, lib, svc, state, types, discovery, cli_type, READ_ONLY_SAND
 				and tool_context.cwd
 			) or mare.cwd
 			local own_plugins = (opts.config and opts.config.plugins)
+				or (child_env ~= nil)
 				or (resolved_cwd ~= nil and resolved_cwd ~= mare.fs.resolve(parent_cwd))
 			if llm and llm.resolve and not own_plugins and not llm:resolve(resolved.model) then
 				lib.fail("invalid_arguments", "unknown subagent model: " .. tostring(resolved.model))

@@ -5,6 +5,7 @@ pub const CONTRACT_FILES: &[&str] = &[
     "approvals.lua",
     "changes.lua",
     "copy.lua",
+    "environments.lua",
     "images.lua",
     "permissions.lua",
     "review.lua",

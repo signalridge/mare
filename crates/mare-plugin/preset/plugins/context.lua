@@ -146,7 +146,8 @@ return {
 		local D = { ctx = ctx, cfg = cfg, context = context }
 		-- the optional services, read on each call: D.svc.<name> is the
 		-- service while it is up, nil otherwise
-		D.svc = require("mare_lib").followers(ctx, { "tools", "agent", "compact", "llm", "permissions" })
+		D.svc =
+			require("mare_lib").followers(ctx, { "tools", "agent", "compact", "llm", "permissions", "environments" })
 		D.tools = function()
 			return D.svc.tools
 		end
@@ -578,7 +579,10 @@ return {
 		end)
 		-- tool/after is a bus waterfall: the around form passes `{ result, call, operation }` on to later listeners
 		ctx:on("tool/after", function(data, ev)
-			data.result = D.instructions.subdir_instructions(data.result, data.call)
+			local envs = D.svc.environments
+			if not (envs and envs.child_binding and envs:child_binding() ~= nil) then
+				data.result = D.instructions.subdir_instructions(data.result, data.call)
+			end
 			return ev.next(data)
 		end)
 	end,

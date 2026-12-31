@@ -30,7 +30,7 @@ return {
 	apply = function(ctx, cfg)
 		local T = mare.i18n.bind("shell-mode")
 		-- the optional services, read on each call
-		local svc = require("mare_lib").followers(ctx, { "agent", "session" })
+		local svc = require("mare_lib").followers(ctx, { "agent", "session", "environments" })
 		local U = mare.ui
 
 		local session_identity = require("mare_lib").session_identity
@@ -96,6 +96,19 @@ return {
 			end
 			if not cmd then
 				return false
+			end
+			local env_svc = svc.environments
+			local env_binding = env_svc and env_svc.child_binding and env_svc:child_binding() or nil
+			if env_binding then
+				local msg = ("!cmd is disabled while bound to remote environment %s (not supported remotely yet)."):format(
+					env_binding.env_id
+				)
+				if U.connected() and U.notify then
+					pcall(U.notify, msg, "warning")
+				else
+					io.stderr:write(msg, "\n")
+				end
+				return true
 			end
 			local tok = mare.task.token()
 			local start_sid, start_epoch
