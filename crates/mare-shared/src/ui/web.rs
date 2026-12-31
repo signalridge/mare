@@ -14,6 +14,7 @@ pub struct WebControlReply {
     pub running: bool,
     pub url: Option<String>,
     pub viewers: usize,
+    pub ui_installed: Option<bool>,
     pub message: Option<String>,
     pub error: Option<String>,
 }
@@ -24,6 +25,7 @@ impl WebControlReply {
             running: false,
             url: None,
             viewers: 0,
+            ui_installed: None,
             message: None,
             error: Some("web viewer control is only available in the terminal UI".into()),
         }

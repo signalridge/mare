@@ -59,7 +59,6 @@ static NEXT_LISTENER_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Handle to the running host-level webserver listener.
 pub(crate) struct HostWebServer {
-    #[cfg(test)]
     pub addr: SocketAddr,
     pub tls: bool,
     url: String,
@@ -219,7 +218,7 @@ fn spawn_local_web_dispatcher(
                             _ = reply.closed() => {
                                 tracing::debug!("http client disconnected before local route handler completed");
                             }
-                            resp = handle_local_http_request(&rpc, *req, query, header_read_timeout) => {
+                            resp = handle_local_http_request(&rpc, principal, *req, query, header_read_timeout) => {
                                 let _ = reply.send(resp);
                             }
                         }
@@ -476,10 +475,18 @@ async fn start_host_webserver_with_config(
     let is_loopback_bind = is_loopback_ip(local_addr.ip());
     ensure_non_loopback_transport(is_loopback_bind, &local_addr, tls_acceptor.is_some(), cfg.plain_http)?;
     if !is_loopback_bind && tls_acceptor.is_none() {
-        tracing::warn!(
-            target: "mare::web_audit",
-            "host webserver listening over plain HTTP on a non-loopback address"
-        );
+        if quiet {
+            tracing::warn!(
+                target: "mare::web_audit",
+                "host webserver listening over plain HTTP on a non-loopback address"
+            );
+        } else {
+            tracing::warn!(
+                target: "mare::web_audit",
+                addr = %local_addr,
+                "host webserver listening over plain HTTP on a non-loopback address"
+            );
+        }
     }
 
     let (token_source_kind, banner_token_path) = match &cfg.token_source {
@@ -619,7 +626,6 @@ async fn start_host_webserver_with_config(
     });
 
     Ok(HostWebServer {
-        #[cfg(test)]
         addr: local_addr,
         tls: has_tls,
         url,
@@ -1120,6 +1126,7 @@ async fn resolve_static_asset(
 
 async fn handle_local_http_request(
     rpc: &Rc<RpcRuntime>,
+    principal: crate::rpc::Principal,
     req: hyper::Request<Incoming>,
     query: Vec<(String, String)>,
     header_read_timeout: Duration,
@@ -1129,6 +1136,13 @@ async fn handle_local_http_request(
     let is_reserved_mare = path == mare_shared::web_panel::MARE_RESERVED_NAMESPACE
         || path.starts_with(&format!("{}/", mare_shared::web_panel::MARE_RESERVED_NAMESPACE));
     if !is_reserved_mare && let Some(handler) = rpc.manager.web().match_route(&method, &path) {
+        if principal.is_viewer() && !matches!(method.as_str(), "GET" | "HEAD") {
+            return no_store_error_response(
+                StatusCode::FORBIDDEN,
+                "view-only mode (this session is controlled by the terminal)",
+                req.method() == Method::HEAD,
+            );
+        }
         let headers_map = collect_headers_map(req.headers());
         let query_map: BTreeMap<String, String> = query.into_iter().collect();
         let total_timeout = header_read_timeout.saturating_mul(4);

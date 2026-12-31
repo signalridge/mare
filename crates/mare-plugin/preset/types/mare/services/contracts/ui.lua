@@ -245,7 +245,6 @@ return {
 			render_markdown = {
 				doc = "Render fenced blocks in a caller-scoped Markdown document asynchronously via registered presenters.",
 				expose = "both",
-				viewer_read = true,
 				callbacks = {
 					on_update = "fun(node: mare.Node, revision: integer, snapshot: mare.MarkdownSnapshot)",
 				},
@@ -263,7 +262,6 @@ return {
 			get_markdown = {
 				doc = "Latest rendered snapshot for a caller-owned Markdown document.",
 				expose = "both",
-				viewer_read = true,
 				scope = "session",
 				params = object({ document_id = string }, { "document_id" }),
 				order = { "document_id" },
@@ -1168,6 +1166,7 @@ return {
 				result = object({
 					running = boolean,
 					viewers = integer,
+					ui_installed = boolean,
 					url = string,
 					message = string,
 					error = string,

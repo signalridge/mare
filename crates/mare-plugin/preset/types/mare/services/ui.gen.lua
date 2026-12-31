@@ -380,7 +380,7 @@ function M:update_editor(text, opts) end
 
 --- Start, stop, or inspect the TUI's view-only browser listener (`/web`).
 ---@param action? "on"|"off"|"status"
----@return {error?: string, message?: string, running: boolean, url?: string, viewers: integer, [string]: any}
+---@return {error?: string, message?: string, running: boolean, ui_installed?: boolean, url?: string, viewers: integer, [string]: any}
 ---@async
 function M:web(action) end
 

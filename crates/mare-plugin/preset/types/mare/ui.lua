@@ -675,6 +675,7 @@ function ui.detach_terminal() end
 ---@class mare.WebControlReply
 ---@field running boolean
 ---@field viewers integer
+---@field ui_installed? boolean
 ---@field url? string
 ---@field message? string
 ---@field error? string

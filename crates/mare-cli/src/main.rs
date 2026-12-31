@@ -510,6 +510,9 @@ pub(crate) fn build_host_options(
     if let Some(listen) = &cli.web_listen {
         args["web_listen"] = serde_json::Value::String(listen.clone());
     }
+    if (cli.web || cli.web_listen.is_some()) && mode == Mode::Tui && !cli.clean && !cli.no_web_ui {
+        args["auto_web_ui"] = serde_json::Value::Bool(true);
+    }
     if !cli_flag_paths.is_empty() {
         args["cli_flag_paths"] = serde_json::json!(cli_flag_paths);
     }
@@ -663,7 +666,7 @@ async fn run_mode(
             let mut web_server = if crate::web::should_start_webserver(&cfg, cli.web, cli.web_listen.as_deref()) {
                 match crate::web::start_host_webserver(&rpc, &cfg, cli.web_listen.as_deref()).await {
                     Ok(srv) => {
-                        tracing::info!(tls = srv.tls, "host webserver started");
+                        tracing::info!(addr = %srv.addr, tls = srv.tls, "host webserver started");
                         Some(srv)
                     }
                     Err(msg) => {
