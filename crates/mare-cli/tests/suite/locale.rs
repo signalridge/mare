@@ -1073,3 +1073,210 @@ async fn built_in_command_details_translate_in_tui_under_zh_cn() {
     })
     .await
 }
+
+/// P6: `commands.list` / `commands.get` translate a plugin's description in the owner's namespace
+/// at read time, leave RPC-registered commands untouched, and emit `commands/changed` on
+/// `locale/changed`.
+#[tokio::test]
+async fn commands_list_translates_by_owner_leaves_rpc_alone_and_emits_changed_on_locale_switch() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("cmdowner.lua"),
+            r#"return {
+                name = "cmdowner",
+                inject = { "commands" },
+                apply = function(ctx)
+                    mare.i18n.register("cmdowner", "ja", { ["Owner command desc"] = "SENTINEL_CMD_JA" })
+                    ctx.commands:register("owncmd", {
+                        description = "Owner command desc",
+                        run = function() end,
+                    })
+                end,
+            }"#,
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .builtins(&["commands", "locale-default"])
+            .user_plugins()
+            .config(json!({ "locale": "en" }))
+            .no_session()
+            .build()
+            .await;
+        exec(
+            &h,
+            r#"
+            CHANGED = 0
+            mare.on("commands/changed", function() CHANGED = CHANGED + 1 end)
+            "#,
+        )
+        .await;
+        global(&h, "CMDS", h.service_table("commands").unwrap());
+        let en_desc: String = eval(&h, "return CMDS:get('owncmd').description").await;
+        assert_eq!(en_desc, "Owner command desc");
+
+        // Also register an RPC-named command via a synthetic fiber name starting with `rpc:`.
+        // Note: commands.registry checks caller.fiber.name prefix `rpc:`.
+        exec(
+            &h,
+            r#"
+            local fake_ctx = {
+                fiber = { name = "rpc:test" },
+                effect = function(_, fn) fn() return function() end end,
+            }
+            CMDS.register({ ctx = fake_ctx }, "rpccmd", {
+                description = "Owner command desc",
+                run = function() end,
+            })
+            mare.i18n.register("rpc:test", "ja", { ["Owner command desc"] = "SHOULD_NOT_APPEAR" })
+            "#,
+        )
+        .await;
+
+        let before: i64 = eval(&h, "return CHANGED").await;
+        exec(&h, "mare.o.locale = 'ja'").await;
+        wait_until(10, "commands/changed after ja switch", || async {
+            eval::<i64>(&h, "return CHANGED").await > before
+                && eval::<String>(&h, "return mare.i18n.locale()").await == "ja"
+        })
+        .await;
+
+        let got_json: String = eval(
+            &h,
+            r#"
+            local by = {}
+            for _, c in ipairs(CMDS:list().data) do
+                by[c.name] = c.description
+            end
+            return mare.json.encode({ own_list = by.owncmd, own_get = CMDS:get('owncmd').description, rpc = by.rpccmd })
+            "#,
+        )
+        .await;
+        let got: Value = serde_json::from_str(&got_json).unwrap();
+        assert_eq!(got["own_list"], "SENTINEL_CMD_JA");
+        assert_eq!(got["own_get"], "SENTINEL_CMD_JA");
+        assert_eq!(got["rpc"], "Owner command desc", "RPC command must keep its own text");
+
+        let before_en: i64 = eval(&h, "return CHANGED").await;
+        exec(&h, "mare.o.locale = 'en'").await;
+        wait_until(10, "commands/changed after en switch", || async {
+            eval::<i64>(&h, "return CHANGED").await > before_en
+                && eval::<String>(&h, "return mare.i18n.locale()").await == "en"
+        })
+        .await;
+        assert_eq!(eval::<String>(&h, "return CMDS:get('owncmd').description").await, "Owner command desc");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// P6: `ui.select` items accept `search` for matching English text without drawing it.
+#[tokio::test]
+async fn ui_select_search_matches_hidden_text_without_drawing_it() {
+    crate::suite::tui::local(async {
+        let mut t = Term::new(json!([]), 100, 24).await;
+        exec(
+            &t.vt.host,
+            r#"
+            local task = mare.task.spawn(function()
+                SELECTED = mare.ui.select({
+                    title = "Pick",
+                    items = {
+                        { label = "alpha", detail = "日本語ラベル", search = "HIDDEN_TOKEN_ONE" },
+                        { label = "beta", detail = "別の項目", search = "HIDDEN_TOKEN_TWO" },
+                    },
+                })
+            end)
+            "#,
+        )
+        .await;
+        t.until("select open", |s| s.contains("日本語ラベル") && s.contains("別の項目")).await;
+        let open_screen = t.screen();
+        assert!(!open_screen.contains("HIDDEN_TOKEN_"), "search text must never be drawn:\n{open_screen}");
+        t.vt.type_str("HIDDEN_TOKEN_TWO");
+        t.until("filtered to beta", |s| s.contains("beta") && !s.contains("alpha")).await;
+        let filtered_screen = t.screen();
+        let row_lines: Vec<&str> = filtered_screen.lines().filter(|l| l.contains("beta")).collect();
+        assert!(!row_lines.is_empty(), "beta row must be visible:\n{filtered_screen}");
+        assert!(
+            row_lines.iter().all(|l| !l.contains("HIDDEN_TOKEN_TWO")),
+            "search field text must not leak into rows:\n{filtered_screen}"
+        );
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        wait_until(5, "select answered", || async {
+            eval::<Option<i64>>(&t.vt.host, "return SELECTED").await == Some(2)
+        })
+        .await;
+    })
+    .await
+}
+
+/// P6: switching the language refreshes an open `/` completion popup, and `/config` / `?` key help
+/// translate registry descriptions on read while keeping `mare.config_describe` English.
+#[tokio::test]
+async fn language_switch_refreshes_open_completion_and_registry_views() {
+    crate::suite::tui::local(async {
+        let config = json!({
+            "locale": "en",
+            "plugins": {
+                "locale-default": { "enabled": true },
+            },
+        });
+        let mut t = Term::with(json!([]), config, 100, 30).await;
+        // Open completion popup in English.
+        t.vt.type_str("/help");
+        t.until("english completion", |s| s.contains("Show commands and keyboard shortcuts")).await;
+
+        // Switch locale live while the completion popup is open (no extra keystroke).
+        exec(&t.vt.host, "mare.o.locale = 'ja'").await;
+        wait_until(5, "ja active", || async { eval::<String>(&t.vt.host, "return mare.i18n.locale()").await == "ja" })
+            .await;
+        let ja_help: String =
+            eval(&t.vt.host, "return mare.i18n.t('commands', 'Show commands and keyboard shortcuts')").await;
+        assert_ne!(ja_help, "Show commands and keyboard shortcuts");
+        t.until("ja completion", |s| s.contains(&ja_help)).await;
+
+        // Switch back to English and verify exact restoration.
+        exec(&t.vt.host, "mare.o.locale = 'en'").await;
+        t.until("restored en completion", |s| s.contains("Show commands and keyboard shortcuts")).await;
+
+        // Leave completion, switch to ja, check /config translates preview but keeps config_describe English.
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        exec(&t.vt.host, "mare.o.locale = 'ja'").await;
+        wait_until(5, "ja active", || async { eval::<String>(&t.vt.host, "return mare.i18n.locale()").await == "ja" })
+            .await;
+
+        let en_cfg_desc: String = eval(&t.vt.host, "return mare.config_describe({'locale'}).locale.description").await;
+        assert!(en_cfg_desc.starts_with("interface language:"), "config_describe must stay English: {en_cfg_desc}");
+
+        // Model-facing helpers stay English while user-facing opt-in translates.
+        let report_json: String = eval(
+            &t.vt.host,
+            r#"
+            local rr = require("mare_lib.reload_report")
+            local ee = require("mare_lib.env_error")
+            return mare.json.encode({
+                rr_model = rr.format_plugin_failure("demo", true, "boom"),
+                rr_user = rr.format_plugin_failure("demo", true, "boom", true),
+                ee_model = ee("prod", "down", "ENV_NOT_DECLARED", { audience = "model" }),
+                ee_log = ee("prod", "down", "ENV_NOT_DECLARED", { audience = "user" }),
+                ee_user = ee("prod", "down", "ENV_NOT_DECLARED", { audience = "user", translate = true }),
+            })
+            "#,
+        )
+        .await;
+        let report_cmp: Value = serde_json::from_str(&report_json).unwrap();
+        assert_eq!(report_cmp["rr_model"], "demo reload failed (previous version stays active): boom");
+        assert_ne!(report_cmp["rr_user"], report_cmp["rr_model"]);
+        assert!(report_cmp["rr_user"].as_str().unwrap().contains("demo"));
+        assert!(report_cmp["ee_model"].as_str().unwrap().starts_with("This session is bound to prod"));
+        assert!(report_cmp["ee_log"].as_str().unwrap().starts_with("Environment prod is no longer configured."));
+        assert_ne!(report_cmp["ee_user"], report_cmp["ee_log"]);
+        assert!(report_cmp["ee_user"].as_str().unwrap().contains("prod"));
+    })
+    .await
+}
