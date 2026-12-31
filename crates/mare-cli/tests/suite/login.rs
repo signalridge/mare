@@ -2225,8 +2225,9 @@ async fn data_oauth_device_login_polls_stores_and_uses_bearer_then_logout_revoke
             "tokens never appear in status: {status}"
         );
         assert!(sub_flag, "OAuth request must emit subscription = true");
-        #[cfg(unix)]
-        assert_eq!(file_mode & 0o777, 0o600, "auth.json must keep mode 0600");
+        if cfg!(unix) {
+            assert_eq!(file_mode & 0o777, 0o600, "auth.json must keep mode 0600");
+        }
         assert!(auth_json.contains("sk-other-keep-0000"), "other entries preserved: {auth_json}");
 
         let dev_req = server.requests().into_iter().find(|r| r.path == "/oauth/device").unwrap();
