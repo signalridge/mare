@@ -208,42 +208,46 @@ return function(D)
 		return wires[name]
 	end
 
-	--- Resolve the active wire's declared `media` table for `model` (single-route or multi-route),
-	--- intersected with any provider-level `media` restriction/opt-in.
-	function R.wire_media_of(model)
+	--- Resolve the active wire's own declared `media` table (ignoring provider restrictions).
+	function R.raw_wire_media_of(model)
 		local p = model and providers[model.provider]
 		if not p then
 			return nil
 		end
-		local wire_media
 		if type(p.routes) == "table" then
 			local _, _, _, route_error, _, resolved = R.route_of(model)
 			if route_error then
 				return nil
 			end
-			wire_media = resolved and resolved.describe and resolved.describe.media or nil
-		else
-			local w = p.wire and wires[p.wire] or nil
-			if not w and type(p.route) == "string" then
-				local info = require("llm.validate").WIRE_APIS[p.route]
-				if info then
-					w = wires[info.wire]
-				end
-				if not w then
-					for _, cand in pairs(wires) do
-						if cand.describe and cand.describe.route == p.route then
-							w = cand
-							break
-						end
+			return resolved and resolved.describe and resolved.describe.media or nil
+		end
+		local w = p.wire and wires[p.wire] or nil
+		if not w and type(p.route) == "string" then
+			local info = require("llm.validate").WIRE_APIS[p.route]
+			if info then
+				w = wires[info.wire]
+			end
+			if not w then
+				for _, cand in pairs(wires) do
+					if cand.describe and cand.describe.route == p.route then
+						w = cand
+						break
 					end
 				end
 			end
-			wire_media = w and w.describe and w.describe.media or nil
 		end
+		return w and w.describe and w.describe.media or nil
+	end
+
+	--- Resolve the active wire's declared `media` table for `model` (single-route or multi-route),
+	--- intersected with any provider-level `media` restriction/opt-in.
+	function R.wire_media_of(model)
+		local p = model and providers[model.provider]
+		local wire_media = R.raw_wire_media_of(model)
 		if type(wire_media) ~= "table" then
 			return nil
 		end
-		if type(p.media) ~= "table" then
+		if not p or type(p.media) ~= "table" then
 			return wire_media
 		end
 		return {

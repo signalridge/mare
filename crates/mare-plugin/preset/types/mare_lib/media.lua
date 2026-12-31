@@ -16,6 +16,10 @@ function M.format_size(bytes) end
 ---@return string|nil
 function M.normalize_mime(raw) end
 
+---@param raw? string
+---@return string|nil
+function M.canonical_mime(raw) end
+
 ---@param path? string
 ---@return "audio"|"video"|nil, string|nil, string|nil
 function M.classify_ext(path) end

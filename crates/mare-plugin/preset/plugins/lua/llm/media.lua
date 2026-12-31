@@ -277,6 +277,11 @@ function M.accepts(D, caller, kind, ref_or_opts)
 	local wire_media = D.routes.wire_media_of(model)
 	if not M.wire_accepts_kind(wire_media, kind) then
 		local p = D.providers and D.providers[model.provider]
+		local raw_wire = (resolved and resolved.describe and resolved.describe.media)
+			or (D.routes.raw_wire_media_of and D.routes.raw_wire_media_of(model))
+		if M.wire_accepts_kind(raw_wire, kind) then
+			return false, ("provider %s does not declare media.%s"):format(tostring(model.provider or "unknown"), kind)
+		end
 		local wire_name = (resolved and resolved.config and resolved.config.wire)
 			or (p and p.wire)
 			or wire_route

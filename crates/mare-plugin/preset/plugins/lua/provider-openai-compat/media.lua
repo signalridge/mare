@@ -1,13 +1,12 @@
 -- provider-openai-compat.media: Chat Completions inline image and audio encoding.
 local M = {}
 
-local normalize_mime = require("mare_lib.media").normalize_mime
+local canonical_mime = require("mare_lib.media").canonical_mime
 
 -- OpenAI Chat Completions `input_audio` accepts only wav and mp3 (vercel/ai).
 local CHAT_AUDIO_FORMATS = {
 	["audio/wav"] = "wav",
 	["audio/mpeg"] = "mp3",
-	["audio/mp3"] = "mp3",
 }
 
 function M.encode_image(b)
@@ -22,7 +21,7 @@ end
 --- block or a text placeholder was emitted.
 function M.encode_audio(b, allow_audio)
 	local label = b.path or b.name or "audio"
-	local mt = normalize_mime(b.mime)
+	local mt = canonical_mime(b.mime)
 	if allow_audio ~= true then
 		local meta = mt and (" (" .. mt .. ")") or ""
 		return {

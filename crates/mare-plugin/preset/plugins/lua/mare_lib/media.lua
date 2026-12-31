@@ -23,10 +23,21 @@ local AUDIO_MIME = {
 	m4a = "audio/mp4",
 	aac = "audio/aac",
 	pcm = "audio/pcm",
+	weba = "audio/webm",
+}
+
+local CANONICAL_MIME = {
+	["audio/x-wav"] = "audio/wav",
+	["audio/wave"] = "audio/wav",
+	["audio/vnd.wave"] = "audio/wav",
+	["audio/mp3"] = "audio/mpeg",
+	["audio/m4a"] = "audio/mp4",
+	["audio/x-m4a"] = "audio/mp4",
 }
 
 local MIME_TO_EXT = {
 	["video/mp4"] = "mp4",
+	["video/x-m4v"] = "m4v",
 	["video/quicktime"] = "mov",
 	["video/webm"] = "webm",
 	["video/x-matroska"] = "mkv",
@@ -35,6 +46,7 @@ local MIME_TO_EXT = {
 	["audio/wav"] = "wav",
 	["audio/x-wav"] = "wav",
 	["audio/wave"] = "wav",
+	["audio/vnd.wave"] = "wav",
 	["audio/mpeg"] = "mp3",
 	["audio/mp3"] = "mp3",
 	["audio/ogg"] = "ogg",
@@ -42,7 +54,10 @@ local MIME_TO_EXT = {
 	["audio/flac"] = "flac",
 	["audio/x-flac"] = "flac",
 	["audio/mp4"] = "m4a",
+	["audio/m4a"] = "m4a",
 	["audio/x-m4a"] = "m4a",
+	["audio/webm"] = "webm",
+	["audio/x-webm"] = "webm",
 	["audio/aac"] = "aac",
 	["audio/pcm"] = "pcm",
 }
@@ -82,6 +97,14 @@ local function normalize_mime(raw)
 	return mt ~= "" and mt or nil
 end
 
+local function canonical_mime(raw)
+	local mt = normalize_mime(raw)
+	if not mt then
+		return nil
+	end
+	return CANONICAL_MIME[mt] or mt
+end
+
 local function classify_ext(path)
 	if type(path) ~= "string" then
 		return nil
@@ -116,7 +139,7 @@ local function header_mismatch(bytes, ext)
 			return entry[2]
 		end
 	end
-	if #bytes < 12 then
+	if #bytes < 12 or ext == nil then
 		return nil
 	end
 	local head4 = bytes:sub(1, 4)
@@ -157,6 +180,7 @@ return {
 	AUDIO_MIME = AUDIO_MIME,
 	format_size = format_size,
 	normalize_mime = normalize_mime,
+	canonical_mime = canonical_mime,
 	classify_ext = classify_ext,
 	ext_for_mime = ext_for_mime,
 	is_sha256_hex = is_sha256_hex,

@@ -115,7 +115,8 @@ return function(D)
 		spawn_turn = D.spawn_turn,
 		normalize_input = validate.normalize_input,
 		check_media_support = validate.check_media_support,
-		prepare_media = validate.prepare_media,
+		validate_media = validate.validate_media,
+		store_media = validate.store_media,
 		validate_output_schema = validate.validate_output_schema,
 	}
 	local CONSUMED_INPUT_TURN_CAP = 256
@@ -210,7 +211,7 @@ return function(D)
 		if media_err then
 			lib.fail("unsupported", media_err, { capability = media_cap })
 		end
-		s.prepare_media(run_opts)
+		local pending_media = s.validate_media(run_opts)
 		local sess, info, ready_err, ready_status = writable_session_state(s, true, false)
 		if not info then
 			return { status = ready_status, durable = false, error = ready_err }
@@ -338,6 +339,10 @@ return function(D)
 			return replay_result_table(orig)
 		end
 		local target_queue = delivery == "steer" and s.A.steer or s.A.follow
+		local ok_store, store_err = pcall(s.store_media, pending_media)
+		if not ok_store then
+			error(store_err, 0)
+		end
 		local committed_receipt
 		local input_id, err, attempted_eid = enqueue(s, target_queue, text, run_opts, function(eid)
 			committed_receipt = {

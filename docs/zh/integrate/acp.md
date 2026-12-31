@@ -97,7 +97,7 @@ printenv <VAR> | mare login <provider> --with-api-key
 
 ### 提示词
 
-提示词按原有顺序接受文本块、嵌入的文本资源（保留非空 URI）、资源链接、图片和音频块。音频和视频块（不超过 8 MiB，校验 base64、MIME 和容器头）在当前模型与 wire 支持该类型时接受并存入会话 spill（不在 JSONL 中保存原始 base64）；否则在回合开始前拒绝。MIME 类型为 `image/png`、`image/jpeg`、`image/gif` 或 `image/webp` 的嵌入二进制 blob 会作为图片处理，`audio/*` 或 `video/*` blob 按相同的媒体规则校验；其他嵌入二进制资源会被拒绝。资源链接以文本表示，相邻文本用空行连接。
+提示词按原有顺序接受文本块、嵌入的文本资源（保留非空 URI）、资源链接、图片和音频块。音频和视频块（不超过 8 MiB）在 ACP 中仅检查声明类型和编码长度上限，随后在共享的 agent 准入逻辑中校验并规范化（base64、非空、MIME 别名和容器签名）并存入会话 spill（不在 JSONL 中保存原始 base64）；不支持的类型或无效负载会在回合开始前返回 Invalid params。MIME 类型为 `image/png`、`image/jpeg`、`image/gif` 或 `image/webp` 的嵌入二进制 blob 会作为图片处理，`audio/*` 或 `video/*` blob 按相同的媒体规则校验；其他嵌入二进制资源会被拒绝。资源链接以文本表示，相邻文本用空行连接。
 
 如果会话当前模型未声明支持图片输入，包含图片块的提示词会以参数无效错误被拒绝。模型按会话选择且可以更改，且 mare 在初始化时尚无会话宿主，无法按单个模型决定该标志，因此 `initialize` 为连接声明图片支持，并在每次包含图片的提示中检查当前模型。
 

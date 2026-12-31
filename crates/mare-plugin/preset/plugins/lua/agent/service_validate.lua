@@ -178,7 +178,7 @@ return function(ctx, follow)
 				)
 			)
 		end
-		local mime = ml.normalize_mime(raw_mime)
+		local mime = ml.canonical_mime(raw_mime)
 		local ext
 		if not mime then
 			local inferred_kind, inferred_mime, inferred_ext = ml.classify_ext(block.path or block.name)
@@ -228,10 +228,10 @@ return function(ctx, follow)
 		}
 	end
 
-	-- Validate every audio/video block before storing any bytes in spill (nothing half stored).
-	local function prepare_media(opts)
+	-- Validate every audio/video block without writing anything to spill yet.
+	local function validate_media(opts)
 		if type(opts) ~= "table" then
-			return
+			return nil
 		end
 		local lib = require("mare_lib")
 		if
@@ -252,9 +252,15 @@ return function(ctx, follow)
 				end
 			end
 		end
-		if #pending == 0 then
+		return #pending > 0 and pending or nil
+	end
+
+	-- Store validated clips in session spill only after the request is claimed and admitted.
+	local function store_media(pending)
+		if type(pending) ~= "table" or #pending == 0 then
 			return
 		end
+		local lib = require("mare_lib")
 		local session = follow and follow.session and follow.session() or nil
 		local spill = follow and follow.spill and follow.spill() or nil
 		local info = session and session.info and session:info() or nil
@@ -462,7 +468,8 @@ return function(ctx, follow)
 
 	return {
 		check_media_support = check_media_support,
-		prepare_media = prepare_media,
+		validate_media = validate_media,
+		store_media = store_media,
 		validate_output_schema = validate_output_schema,
 		normalize_input = normalize_input,
 	}

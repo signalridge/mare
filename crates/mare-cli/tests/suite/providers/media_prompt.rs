@@ -622,10 +622,11 @@ async fn openai_chat_encodes_input_audio_wav_and_mp3_only_when_provider_declares
                 }}, "chat-no-audio", {{}})
                 assert(type(without_opt[1].content) == "string" and without_opt[1].content:find("omitted", 1, true), mare.json.encode(without_opt))
 
-                -- Direct wire check with media.audio maps wav, mpeg, mp3 and omits ogg.
+                -- Direct wire check with media.audio maps wav, x-wav, mpeg, mp3 and omits ogg.
                 local with_opt = cw.convert_messages("", {{
                     {{ role = "user", content = {{
                         {{ type = "audio", mime = "audio/wav", data = wav }},
+                        {{ type = "audio", mime = "audio/x-wav", data = wav }},
                         {{ type = "audio", mime = "audio/mpeg", data = mp3 }},
                         {{ type = "audio", mime = "audio/mp3", data = mp3 }},
                         {{ type = "audio", mime = "audio/ogg", data = "T2dnUw==", name = "skip.ogg" }},
@@ -633,12 +634,18 @@ async fn openai_chat_encodes_input_audio_wav_and_mp3_only_when_provider_declares
                 }}, "chat-audio", {{ media = {{ audio = true }} }})
                 local c = with_opt[1].content
                 assert(c[1].type == "input_audio" and c[1].input_audio.format == "wav" and c[1].input_audio.data == wav)
-                assert(c[2].type == "input_audio" and c[2].input_audio.format == "mp3" and c[2].input_audio.data == mp3)
+                assert(c[2].type == "input_audio" and c[2].input_audio.format == "wav" and c[2].input_audio.data == wav)
                 assert(c[3].type == "input_audio" and c[3].input_audio.format == "mp3" and c[3].input_audio.data == mp3)
-                assert(c[4].type == "text" and c[4].text:find("wav and mp3", 1, true), mare.json.encode(c[4]))
+                assert(c[4].type == "input_audio" and c[4].input_audio.format == "mp3" and c[4].input_audio.data == mp3)
+                assert(c[5].type == "text" and c[5].text:find("wav and mp3", 1, true), mare.json.encode(c[5]))
 
-                -- Provider without media.audio is refused by LLM:accepts even if model.input lists audio.
-                assert(LLM:accepts("audio", "chat-no-audio/audio-model") == false)
+                -- Provider without media.audio is refused naming the provider, not claiming the wire lacks audio.
+                local ok_no, reason_no = LLM:accepts("audio", "chat-no-audio/audio-model")
+                assert(ok_no == false, "chat-no-audio must be refused")
+                assert(
+                    type(reason_no) == "string" and reason_no:find("provider chat-no-audio does not declare media.audio", 1, true),
+                    "expected truthful provider refusal wording, got: " .. tostring(reason_no)
+                )
                 assert(LLM:accepts("audio", "chat-audio/audio-model") == true)
 
                 local m = assert(LLM:resolve("chat-audio/audio-model"))
@@ -670,4 +677,233 @@ async fn openai_chat_encodes_input_audio_wav_and_mp3_only_when_provider_declares
         h.shutdown().await;
     })
     .await;
+}
+
+fn count_files(root: &std::path::Path) -> usize {
+    fn walk(dir: &std::path::Path, acc: &mut usize) {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    walk(&p, acc);
+                } else if p.is_file() {
+                    *acc += 1;
+                }
+            }
+        }
+    }
+    let mut n = 0;
+    walk(root, &mut n);
+    n
+}
+
+#[tokio::test]
+async fn media_lib_aliases_and_container_mismatch_table() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let ok: bool = eval(
+            &h,
+            r#"
+            local ml = require("mare_lib.media")
+            local webm = "\x1a\x45\xdf\xa3" .. string.rep("\x00", 12)
+            local mp4 = "\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00"
+            local wav = "RIFF\x24\x00\x00\x00WAVEfmt "
+            local png = "\x89PNG\r\n\x1a\n" .. string.rep("\x00", 12)
+            local flac = "fLaC" .. string.rep("\x00", 12)
+
+            local cases = {
+                { "audio/webm", webm, "audio/webm", false },
+                { "audio/webm;codecs=opus", webm, "audio/webm", false },
+                { "audio/m4a", mp4, "audio/mp4", false },
+                { "audio/x-m4a", mp4, "audio/mp4", false },
+                { "audio/vnd.wave", wav, "audio/wav", false },
+                { "audio/x-wav", wav, "audio/wav", false },
+                { "audio/wave", wav, "audio/wav", false },
+                { "audio/mp3", "ID3\x03\x00\x00\x00\x00\x00\x00\x00\x00", "audio/mpeg", false },
+                { "video/x-m4v", mp4, "video/x-m4v", false },
+                { "audio/x-caf", wav, "audio/x-caf", false }, -- unknown subtype not falsely flagged
+                { "audio/x-caf", png, "audio/x-caf", true },  -- non-media magic still caught
+                { "audio/mpeg", wav, "audio/mpeg", true },    -- known type vs wrong container
+                { "audio/flac", wav, "audio/flac", true },
+                { "audio/wav", flac, "audio/wav", true },
+                { "video/mp4", wav, "video/mp4", true },
+            }
+            for i, c in ipairs(cases) do
+                local raw, bytes, want_canon, want_bad = c[1], c[2], c[3], c[4]
+                local canon = ml.canonical_mime(raw)
+                assert(canon == want_canon, ("case %d canonical(%q): got %q, want %q"):format(i, raw, tostring(canon), want_canon))
+                local ext = ml.ext_for_mime(canon) or ml.ext_for_mime(raw)
+                local mismatch = ml.header_mismatch(bytes, ext)
+                assert((mismatch ~= nil) == want_bad, ("case %d mismatch(%q): got %s, want bad=%s"):format(i, raw, tostring(mismatch), tostring(want_bad)))
+            end
+            local k, m = ml.classify_ext("rec.weba")
+            assert(k == "audio" and m == "audio/webm", "weba extension must map to audio/webm")
+            return true
+            "#,
+        )
+        .await;
+        assert!(ok);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn openai_responses_canonicalizes_aliases_and_replaces_unsupported_audio_formats() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let wav_b64 = b64(&tiny_wav(8));
+        let mp3_b64 = b64(&tiny_mp3());
+        let ok: bool = eval(
+            &h,
+            &format!(
+                r#"
+                local rm = require("provider-openai.media")
+                local w = rm.encode_audio({{ type = "audio", mime = "audio/x-wav", data = {wav_b64:?} }})
+                assert(w.type == "input_audio" and w.audio_url == "data:audio/wav;base64," .. {wav_b64:?}, mare.json.encode(w))
+                local m = rm.encode_audio({{ type = "audio", mime = "audio/mp3", data = {mp3_b64:?} }})
+                assert(m.type == "input_audio" and m.audio_url == "data:audio/mpeg;base64," .. {mp3_b64:?}, mare.json.encode(m))
+                local fl = rm.encode_audio({{ type = "audio", mime = "audio/flac", data = "ZkxhQw==", name = "lossless.flac" }})
+                assert(fl.type == "input_text" and fl.text:find("audio/flac", 1, true), mare.json.encode(fl))
+                local pc = rm.encode_audio({{ type = "audio", mime = "audio/pcm", data = "AAAA", name = "raw.pcm" }})
+                assert(pc.type == "input_text" and pc.text:find("audio/pcm", 1, true), mare.json.encode(pc))
+                local nomime = rm.encode_audio({{ type = "audio", data = {wav_b64:?}, name = "mystery" }})
+                assert(nomime.type == "input_text" and nomime.text:find("missing MIME", 1, true), mare.json.encode(nomime))
+
+                local ow = require("provider-openai.wire")
+                local items = ow.convert_messages({{
+                    {{ role = "assistant", content = {{
+                        {{ type = "tool_call", id = "c1", name = "t", arguments = {{}} }},
+                    }} }},
+                    {{ role = "tool_result", tool_call_id = "c1", tool_name = "t", content = {{
+                        {{ type = "audio", mime = "audio/flac", data = "ZkxhQw==", name = "t.flac" }},
+                        {{ type = "audio", mime = "audio/x-wav", data = {wav_b64:?} }},
+                    }} }},
+                }}, "gpt-6.3-astra", "openai")
+                local tool_out
+                for _, it in ipairs(items) do
+                    if it.type == "function_call_output" then tool_out = it end
+                end
+                assert(tool_out and tool_out.output[1].type == "input_text" and tool_out.output[1].text:find("audio/flac", 1, true), mare.json.encode(items))
+                assert(tool_out.output[2].type == "input_audio" and tool_out.output[2].audio_url == "data:audio/wav;base64," .. {wav_b64:?}, mare.json.encode(items))
+                return true
+                "#
+            ),
+        )
+        .await;
+        assert!(ok);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn duplicate_request_id_busy_reject_and_store_failure_do_not_leak_or_stick_claims() {
+    local(async {
+        let server = MockServer::start().await;
+        server.route("/google", vec![Resp::sse(GOOGLE_TEXT_SSE), Resp::sse(GOOGLE_TEXT_SSE)]);
+        let mut env = TestEnv::new().await;
+        env.set_var("GEMINI_API_KEY", "test-google");
+        let h = env
+            .host()
+            .builtins(&["session", "spill", "compact", "usage", "tools-apply-patch"])
+            .config(gemini_media_config(&server))
+            .build_exposed()
+            .await;
+        let wav_b64 = b64(&tiny_wav(20));
+
+        // 1. Repeated request_id stores once (duplicate returns receipt without re-spilling).
+        // 2. Busy reject while turn 1 runs must not spill a second clip.
+        // 3. Storing failure after claim settles the claim so a retry with the same request_id succeeds.
+        let ok: bool = eval(
+            &h,
+            &format!(
+                r#"
+                local A = C.cordis:get('agent')
+                local SP = C.cordis:get('spill')
+                local orig_save = SP.save_bytes
+                local save_calls = 0
+                local fail_next = false
+                SP.save_bytes = function(self, ...)
+                    save_calls = save_calls + 1
+                    if fail_next then
+                        fail_next = false
+                        return nil, "injected disk full"
+                    end
+                    return orig_save(self, ...)
+                end
+
+                local payload = {{
+                    {{ type = "text", text = "once" }},
+                    {{ type = "audio", mime = "audio/wav", data = {wav_b64:?}, name = "once.wav" }},
+                }}
+                local r1 = A:prompt(payload, {{ request_id = "dup-req-1" }})
+                local r2 = A:prompt(payload, {{ request_id = "dup-req-1" }})
+                assert(r1.status == "started" and r2.duplicate == true, mare.json.encode({{ r1, r2 }}))
+                local ok_b, err_b = pcall(A.prompt, A, payload, {{ when_busy = "reject" }})
+                assert(not ok_b and tostring(err_b):find("busy", 1, true), tostring(err_b))
+                assert(save_calls == 1, "expected 1 save_bytes call after duplicate + busy reject, got " .. save_calls)
+                A:wait(r1.turn_id)
+
+                local payload2 = {{
+                    {{ type = "text", text = "retry-after-fail" }},
+                    {{ type = "audio", mime = "audio/wav", data = {wav_b64:?}, name = "retry.wav" }},
+                }}
+                fail_next = true
+                local ok1, err1 = pcall(A.prompt, A, payload2, {{ request_id = "store-fail-1" }})
+                assert(not ok1 and tostring(err1):find("injected disk full", 1, true), tostring(err1))
+                local r3 = A:prompt(payload2, {{ request_id = "store-fail-1" }})
+                assert(r3.status == "started", mare.json.encode(r3))
+                A:wait(r3.turn_id)
+                assert(save_calls == 3, "expected 3 save_bytes calls total (1 + 1 failed + 1 retry), got " .. save_calls)
+                SP.save_bytes = orig_save
+                return true
+                "#
+            ),
+        )
+        .await;
+        assert!(ok);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn acp_bad_audio_returns_invalid_params_and_stores_nothing() {
+    let server = MockServer::start().await;
+    let home = tempfile::tempdir().unwrap();
+    write_config(home.path(), &gemini_media_config(&server));
+
+    let mut cmd = mare_cmd();
+    cmd.args(["acp"])
+        .env("MARE_HOME", home.path())
+        .env("GEMINI_API_KEY", "test-google")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let cwd = dunce::canonicalize(home.path()).unwrap();
+    let session = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = session["result"]["sessionId"].as_str().unwrap().to_string();
+
+    let spill_root = home.path().join("data").join("spill");
+    let before = count_files(&spill_root);
+    let res = rpc.call_raw(
+        "session/prompt",
+        json!({
+            "sessionId": sid,
+            "prompt": [{ "type": "audio", "data": "!!!not-base64!!!", "mimeType": "audio/wav" }],
+        }),
+        |_| json!(null),
+    );
+    assert_eq!(res["error"]["code"], -32602, "expected Invalid params for bad audio: {res}");
+    assert_eq!(count_files(&spill_root), before, "bad ACP audio must not store anything in spill");
+    assert!(server.requests().iter().all(|r| r.method != "POST"), "bad ACP audio must not call provider");
+
+    rpc.kill_and_wait();
 }

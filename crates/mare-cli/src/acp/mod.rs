@@ -53,7 +53,7 @@ use mare_shared::ui::Mode;
 use crate::rpc::call_service;
 use crate::session_addr::{SelectorError, resolve_session};
 use config::{MODE_OPTION, SessionConfig};
-use content_media::{extract_prompt, has_prompt_media, media_refusal, slash_command_input};
+use content_media::{extract_prompt, has_prompt_media, map_prompt_error, media_refusal, slash_command_input};
 use created::{NewSessionReply, register_new_host, reply_created, spawn_created_reply};
 use error::{AcpErr, session_lookup_error};
 use helpers::{
@@ -1471,22 +1471,20 @@ pub async fn run(opts: HostOptions, strict_config: bool, startuptime: Option<std
                     // reconciled against the returned `turn_id` / `input_id` instead of firing
                     // `agent.cancel` on an idle host before the turn exists.
                     let accepted = host.prompt(&text, prompt_opts).await;
-                    let res = match accepted {
-                        Ok(v) if v["status"] == "queued" => {
-                            if let Some(input_id) = v["input_id"].as_str() {
-                                wait_for_queued_input(&host, &mut watch, input_id, &turn_cancel).await
-                            } else {
-                                Err(anyhow::anyhow!("queued prompt returned no input_id"))
-                            }
-                        }
+                    let stop = match accepted {
+                        Err(err) => Err(map_prompt_error(err)),
+                        Ok(v) if v["status"] == "queued" => map_turn_result(&match v["input_id"].as_str() {
+                            Some(id) => wait_for_queued_input(&host, &mut watch, id, &turn_cancel).await,
+                            None => Err(anyhow::anyhow!("queued prompt returned no input_id")),
+                        }),
                         Ok(v) if (v["status"] == "started" || v["status"].is_null()) && v["turn_id"].is_string() => {
-                            let turn_id = v["turn_id"].as_str().unwrap();
-                            wait_for_started_turn(&host, turn_id, &turn_cancel).await
+                            map_turn_result(
+                                &wait_for_started_turn(&host, v["turn_id"].as_str().unwrap(), &turn_cancel).await,
+                            )
                         }
-                        other => other,
+                        other => map_turn_result(&other),
                     };
                     drop(watch);
-                    let stop = map_turn_result(&res);
                     // Flush all updates queued on the session's persistent forwarder before replying.
                     let stop = match forwarders_for_prompt.flush(&session_for_prompt, PROMPT_DRAIN_TIMEOUT).await {
                         Ok(()) => stop,

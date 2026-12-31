@@ -68,12 +68,13 @@ return function(wakeup, turn_state)
 		if schema_err then
 			lib.fail("invalid_arguments", schema_err)
 		end
+		local pending_media
 		if not (opts and opts.queued == true) then
 			local media_err, media_cap = s.check_media_support(run_opts)
 			if media_err then
 				lib.fail("unsupported", media_err, { capability = media_cap })
 			end
-			s.prepare_media(run_opts)
+			pending_media = s.validate_media(run_opts)
 		end
 		local failure = poison_reason()
 		if failure then
@@ -162,6 +163,11 @@ return function(wakeup, turn_state)
 					"output_schema is not supported when queueing a follow-up on a busy agent"
 				)
 			end
+			local ok_store, store_err = pcall(s.store_media, pending_media)
+			if not ok_store then
+				settle_err(store_err)
+				error(store_err, 0)
+			end
 			local input_id, err = enqueue(s, s.A.follow, text, run_opts, function(eid)
 				return build_session_op(session_op, { status = "queued", input_id = eid })
 			end, function(eid)
@@ -222,6 +228,11 @@ return function(wakeup, turn_state)
 					fail_settled("agent.rejected", failure_res.error)
 				end
 			end
+		end
+		local ok_store, store_err = pcall(s.store_media, pending_media)
+		if not ok_store then
+			settle_err(store_err)
+			error(store_err, 0)
 		end
 		local turn_id = claim_prompt(s, run_opts)
 		local started = { status = "started", turn_id = turn_id }
@@ -296,6 +307,11 @@ return function(wakeup, turn_state)
 			lib.fail("invalid_arguments", schema_err)
 		end
 		local run_session_id = s.A.session_id
+		local ok_store, store_err = pcall(s.store_media, pending_media)
+		if not ok_store then
+			settle_err(store_err)
+			error(store_err, 0)
+		end
 		local turn_id = claim_prompt(s, run_opts)
 		if s.ctx and s.ctx.kernel and s.ctx.kernel.mark_call_committed then
 			s.ctx.kernel:mark_call_committed()
@@ -345,7 +361,7 @@ return function(wakeup, turn_state)
 		if media_err then
 			lib.fail("unsupported", media_err, { capability = media_cap })
 		end
-		s.prepare_media(run_opts)
+		local pending_media = s.validate_media(run_opts)
 		local skey, fp, claim
 		if rid then
 			skey = session_receipt_key(s)
@@ -385,6 +401,7 @@ return function(wakeup, turn_state)
 				return replay_result_table(orig)
 			end
 			-- A steer received after cancellation belongs to the next turn.
+			s.store_media(pending_media)
 			local cancelling = s.A.token and s.A.token:is_cancelled()
 			local target_queue = cancelling and s.A.follow or s.A.steer
 			local input_id, err = enqueue(s, target_queue, text, run_opts, function(eid)
