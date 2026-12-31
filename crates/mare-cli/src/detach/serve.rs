@@ -260,6 +260,7 @@ struct Handle {
     wake: UnixStream,
     info: Arc<Mutex<AttachInfo>>,
     attached: Arc<AtomicBool>,
+    attached_tx: tokio::sync::watch::Sender<bool>,
     background: bool,
 }
 
@@ -271,6 +272,14 @@ pub(crate) fn is_worker() -> bool {
 
 pub(crate) fn is_background() -> bool {
     WORKER.get().is_some_and(|w| w.background)
+}
+
+pub(crate) fn is_attached() -> bool {
+    WORKER.get().is_some_and(|w| w.attached.load(Ordering::Acquire))
+}
+
+pub(crate) fn subscribe_attached() -> Option<tokio::sync::watch::Receiver<bool>> {
+    WORKER.get().map(|w| w.attached_tx.subscribe())
 }
 
 pub(crate) fn mark_startup_ready() {
@@ -458,6 +467,7 @@ pub(super) fn start(spec: &WorkerSpec) -> anyhow::Result<()> {
         startup_error: None,
     }));
     let attached = Arc::new(AtomicBool::new(false));
+    let (attached_tx, _) = tokio::sync::watch::channel(false);
     let server = Server {
         listener,
         socket,
@@ -469,6 +479,7 @@ pub(super) fn start(spec: &WorkerSpec) -> anyhow::Result<()> {
         joining: Vec::new(),
         relay: None,
         attached: attached.clone(),
+        attached_tx: attached_tx.clone(),
         ui: None,
         stoppers: Vec::new(),
         stopping: false,
@@ -480,7 +491,14 @@ pub(super) fn start(spec: &WorkerSpec) -> anyhow::Result<()> {
         info: info.clone(),
     };
     std::thread::Builder::new().name("mare-attach".into()).spawn(move || server.run())?;
-    let _ = WORKER.set(Handle { requests: Mutex::new(requests), wake, info, attached, background: spec.background });
+    let _ = WORKER.set(Handle {
+        requests: Mutex::new(requests),
+        wake,
+        info,
+        attached,
+        attached_tx,
+        background: spec.background,
+    });
 
     // A foreground launch starts its TUI once the real terminal is behind the pseudo-terminal:
     // the capability probe is then answered within its time limit, and startup messages have a
@@ -526,6 +544,7 @@ struct Server {
     joining: Vec<Connection>,
     relay: Option<Connection>,
     attached: Arc<AtomicBool>,
+    attached_tx: tokio::sync::watch::Sender<bool>,
     ui: Option<Arc<mare_shared::ui::UiShared>>,
     /// `mare bg stop` callers waiting for `exit{code}` when shutdown completes
     stoppers: Vec<Connection>,
@@ -721,6 +740,13 @@ impl Server {
 
     fn set_attached(&self, attached: bool) {
         self.attached.store(attached, Ordering::Release);
+        self.attached_tx.send_if_modified(|cur| {
+            if *cur == attached {
+                return false;
+            }
+            *cur = attached;
+            true
+        });
         if let Some(ui) = &self.ui {
             ui.detach_attached.store(attached, Ordering::Release);
         }

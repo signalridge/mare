@@ -24,6 +24,7 @@ mod deny_read;
 mod detach;
 mod detach_quit;
 mod detach_reattach_env;
+mod detach_resume;
 mod event_registry;
 mod exec_server;
 mod firstrun;

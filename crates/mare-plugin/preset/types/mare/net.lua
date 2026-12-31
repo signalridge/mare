@@ -96,6 +96,8 @@ function mare.net.unix.listen(path, handler, opts) end
 ---@field mode string tui|print|json|rpc
 ---@field started_at_ms integer epoch ms
 ---@field status mare.Status|nil unified status, kept current
+---@field session_id string|nil current session id, kept current
+---@field detachable { attached: boolean }|nil present on detachable background workers (attach socket path is never exposed)
 --- what that process's plugins published (`mare.peers.publish`), by namespace — e.g.
 --- `plugins.session = {session_id, name?}`, `plugins.status = {held}`; absent in older entries and opaque
 --- to core: validate before use
