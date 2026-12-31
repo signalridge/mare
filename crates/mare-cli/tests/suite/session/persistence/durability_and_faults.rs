@@ -1325,19 +1325,23 @@ async fn aborted_commit_waiter_does_not_strand_later_writes_or_session_switch() 
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "ok" }])).build().await;
         expose(&h);
-        let (cancelled_rounds, switched_ok, final_leaf, path): (i64, bool, String, String) = eval(
-            &h,
-            r#"
+        let wait_ms = WAIT_SECS * 1000;
+        let (cancelled_rounds, wrote_rounds, switched_ok, final_leaf, path): (i64, Vec<i64>, bool, String, String) =
+            eval(
+                &h,
+                &format!(
+                    r#"
             local owner = S:identity()
-            local seed = S:persist_message({
-                message = { role = "user", content = { { type = "text", text = "seed" } } },
+            local seed = S:persist_message({{
+                message = {{ role = "user", content = {{ {{ type = "text", text = "seed" }} }} }},
                 durable = true,
                 owner = owner,
-            })
+            }})
             assert(type(seed) == "string" and S:leaf() == seed)
             local path = S:info().path
             local payload = string.rep("x", 262144)
             local cancelled_rounds = 0
+            local wrote_rounds = mare.json.array()
 
             for r = 1, 6 do
                 local e1_tx, e1_rx = mare.task.channel()
@@ -1350,50 +1354,54 @@ async fn aborted_commit_waiter_does_not_strand_later_writes_or_session_switch() 
 
                 C.cordis:spawn(function()
                     e1_tx:send(true)
-                    local ok, res = pcall(S.persist_message, S, {
-                        message = { role = "user", content = { { type = "text", text = "w1-" .. r .. "-" .. payload } } },
+                    local ok, res = pcall(S.persist_message, S, {{
+                        message = {{ role = "user", content = {{ {{ type = "text", text = "w1-" .. r .. "-" .. payload }} }} }},
                         durable = true,
                         owner = owner,
-                    })
-                    d1_tx:send({ ok = ok, res = res })
+                    }})
+                    d1_tx:send({{ ok = ok, res = res }})
                 end)
+
+                assert(mare.task.timeout({wait_ms}, function()
+                    assert(e1_rx:recv())
+                    return true
+                end), "writer 1 must enter round " .. r)
 
                 C.cordis:spawn(function()
                     local winner, tag = mare.task.select(function()
                         e2_tx:send(true)
-                        local ok, res = pcall(S.persist_message, S, {
-                            message = { role = "user", content = { { type = "text", text = "w2-" .. r } } },
+                        local ok, res = pcall(S.persist_message, S, {{
+                            message = {{ role = "user", content = {{ {{ type = "text", text = "w2-" .. r }} }} }},
                             durable = true,
                             owner = owner,
-                        })
+                        }})
                         return ok and "wrote" or ("err:" .. tostring(res))
                     end, function()
                         cancel_rx:recv()
                         return "cancelled"
                     end)
-                    d2_tx:send({ winner = winner, tag = tag })
+                    d2_tx:send({{ winner = winner, tag = tag }})
                 end)
 
                 C.cordis:spawn(function()
                     e3_tx:send(true)
-                    local ok, res = pcall(S.persist_message, S, {
-                        message = { role = "user", content = { { type = "text", text = "w3-" .. r } } },
+                    local ok, res = pcall(S.persist_message, S, {{
+                        message = {{ role = "user", content = {{ {{ type = "text", text = "w3-" .. r }} }} }},
                         durable = true,
                         owner = owner,
-                    })
-                    d3_tx:send({ ok = ok, res = res })
+                    }})
+                    d3_tx:send({{ ok = ok, res = res }})
                 end)
 
-                assert(mare.task.timeout(5000, function()
-                    assert(e1_rx:recv())
+                assert(mare.task.timeout({wait_ms}, function()
                     assert(e2_rx:recv())
                     assert(e3_rx:recv())
                     return true
-                end), "all three writers must enter round " .. r)
+                end), "writers 2 and 3 must enter round " .. r)
                 cancel_tx:send(true)
 
                 local r1, r2, r3
-                assert(mare.task.timeout(5000, function()
+                assert(mare.task.timeout({wait_ms}, function()
                     r1 = d1_rx:recv()
                     r2 = d2_rx:recv()
                     r3 = d3_rx:recv()
@@ -1405,30 +1413,90 @@ async fn aborted_commit_waiter_does_not_strand_later_writes_or_session_switch() 
                     cancelled_rounds = cancelled_rounds + 1
                 else
                     assert(r2 and r2.tag == "wrote", "unexpected writer 2 outcome: " .. tostring(r2 and r2.tag))
+                    wrote_rounds[#wrote_rounds + 1] = r
                 end
             end
 
             local final_leaf = S:leaf()
             local switched_ok, switch_err = pcall(S.create, S)
             assert(switched_ok, "session switch must not be blocked after aborted commit waiter: " .. tostring(switch_err))
-            return cancelled_rounds, switched_ok, final_leaf, path
-            "#,
-        )
-        .await;
+            return cancelled_rounds, wrote_rounds, switched_ok, final_leaf, path
+            "#
+                ),
+            )
+            .await;
         assert!(cancelled_rounds >= 1, "expected middle waiter to be aborted during fsync in at least one round");
         assert!(switched_ok);
         h.shutdown().await;
 
         let disk_entries = mare_store::read_entries(std::path::Path::new(&path)).unwrap();
         let messages: Vec<&serde_json::Value> = disk_entries.iter().filter(|e| e["type"] == "message").collect();
-        assert!(messages.len() >= 13, "expected seed + at least 12 committed messages, got {}", messages.len());
-        for pair in messages.windows(2) {
-            assert_eq!(
-                pair[1]["parent_entry_id"], pair[0]["entry_id"],
-                "persisted messages must form an unbroken parent chain"
-            );
+        fn msg_text(m: &serde_json::Value) -> &str {
+            m["message"]["content"][0]["text"].as_str().unwrap_or("")
         }
-        assert_eq!(messages.last().unwrap()["entry_id"], final_leaf);
+        let mut by_id = std::collections::HashMap::new();
+        for m in &messages {
+            by_id.insert(m["entry_id"].as_str().expect("entry_id"), *m);
+        }
+        // Walk the committed parent chain from `final_leaf` back to `seed`. A write cancelled
+        // after reaching disk may remain beside the chain, but memory and disk must agree on the
+        // branch itself with no gaps and every w1/w3 in order.
+        let mut chain = Vec::new();
+        let mut on_chain = std::collections::HashSet::new();
+        let mut cur = final_leaf.as_str();
+        loop {
+            assert!(on_chain.insert(cur.to_string()), "cycle in parent chain at {cur}");
+            let entry = by_id.get(cur).copied().unwrap_or_else(|| panic!("missing parent entry {cur} in disk journal"));
+            chain.push(entry);
+            match entry["parent_entry_id"].as_str() {
+                Some(parent) => cur = parent,
+                None => break,
+            }
+        }
+        chain.reverse();
+        assert_eq!(msg_text(chain[0]), "seed", "chain must start at seed");
+        let wrote_set: std::collections::HashSet<i64> = wrote_rounds.into_iter().collect();
+        let mut expected_w1_w3 = Vec::new();
+        for r in 1..=6 {
+            expected_w1_w3.push(format!("w1-{r}-"));
+            expected_w1_w3.push(format!("w3-{r}"));
+        }
+        let mut actual_w1_w3 = Vec::new();
+        let mut chain_w2 = std::collections::HashSet::new();
+        for m in &chain[1..] {
+            let text = msg_text(m);
+            if let Some(rest) = text.strip_prefix("w1-") {
+                let r = rest.split('-').next().unwrap();
+                actual_w1_w3.push(format!("w1-{r}-"));
+            } else if let Some(rest) = text.strip_prefix("w3-") {
+                actual_w1_w3.push(format!("w3-{rest}"));
+            } else if let Some(rest) = text.strip_prefix("w2-") {
+                let r: i64 = rest.parse().unwrap_or_else(|_| panic!("unexpected w2 text on chain: {text}"));
+                assert!(
+                    wrote_set.contains(&r),
+                    "cancelled w2-{r} must not appear on the committed parent chain"
+                );
+                chain_w2.insert(r);
+            } else {
+                panic!("unexpected message on committed parent chain: {text}");
+            }
+        }
+        assert_eq!(actual_w1_w3, expected_w1_w3, "committed chain must contain all w1-* and w3-* in order");
+        assert_eq!(chain_w2, wrote_set, "every round reporting wrote must appear on the committed chain");
+        for m in &messages {
+            let id = m["entry_id"].as_str().unwrap();
+            if !on_chain.contains(id) {
+                let text = msg_text(m);
+                let r: i64 = text
+                    .strip_prefix("w2-")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or_else(|| panic!("non-chain message must be a cancelled w2-*, got {text:?}"));
+                assert!(
+                    !wrote_set.contains(&r),
+                    "w2-{r} reported wrote so it must be on the committed chain, not orphaned"
+                );
+            }
+        }
     })
     .await
 }
