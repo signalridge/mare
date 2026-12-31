@@ -26,6 +26,10 @@ pub struct Row {
     /// the header's `origin`: what created the session ("tui", "headless", "acp", "rpc", or a
     /// plugin's own value); `None` for a header without one
     pub origin: Option<String>,
+    /// the latest remote environment binding id (`None` when unbound or `"local"`)
+    pub env_id: Option<String>,
+    /// the latest remote environment binding working directory
+    pub env_cwd: Option<String>,
     pub parent_session_id: Option<String>,
     pub run_id: Option<String>,
     pub cwd: String,
@@ -96,6 +100,8 @@ impl Row {
         opt("provider", &self.provider);
         opt("git_branch", &self.git_branch);
         opt("origin", &self.origin);
+        opt("env_id", &self.env_id);
+        opt("env_cwd", &self.env_cwd);
         if !self.labels.is_empty() {
             m.insert("labels".into(), json!(self.labels));
         }
@@ -365,6 +371,19 @@ struct ScanMessage {
     branch_summary: Option<Value>,
 }
 
+#[derive(Deserialize)]
+struct ScanCustomRecord<'a> {
+    #[serde(borrow)]
+    kind: Option<Cow<'a, str>>,
+    data: Option<ScanEnvBinding>,
+}
+
+#[derive(Deserialize)]
+struct ScanEnvBinding {
+    id: Option<String>,
+    cwd: Option<String>,
+}
+
 /// Apply one line to the row. Returns false for a line that needs a full parse to apply
 /// (only in catch-up mode).
 fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
@@ -455,7 +474,23 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
             let Ok(l) = serde_json::from_slice::<Archive>(raw) else { return true };
             acc.archive_entry = Some(l.archived.unwrap_or(true).then(|| l.created_at_ms.unwrap_or(0)));
         }
-        CoreRecordType::ToolState | CoreRecordType::State | CoreRecordType::Compaction | CoreRecordType::Custom => {}
+        CoreRecordType::Custom => {
+            let Ok(c) = serde_json::from_slice::<ScanCustomRecord>(raw) else { return true };
+            if c.kind.as_deref() == Some("environments/binding") {
+                let Some(d) = c.data else { return true };
+                match d.id.as_deref() {
+                    Some("local") | Some("") | None => {
+                        row.env_id = None;
+                        row.env_cwd = None;
+                    }
+                    Some(id) => {
+                        row.env_id = Some(one_line(id));
+                        row.env_cwd = d.cwd.map(|s| one_line(&s));
+                    }
+                }
+            }
+        }
+        CoreRecordType::ToolState | CoreRecordType::State | CoreRecordType::Compaction => {}
     }
     true
 }
@@ -751,5 +786,37 @@ mod tests {
         assert_eq!(parse_full(&archived).unwrap().unwrap().archived_at_ms, Some(42));
         assert_eq!(parse_full(&legacy_dir_file).unwrap().unwrap().archived_at_ms, None);
         assert_eq!(session_files(root).len(), 3, "legacy archive/ dir must not be scanned");
+    }
+
+    #[test]
+    fn remote_binding_record_is_indexed_updated_and_cleared_on_local() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("--w--/env.jsonl");
+        write(
+            &p,
+            &[
+                json!({"type":"session","version":3,"session_id":"e1","cwd":"/local/proj","created_at_ms":1}),
+                json!({"type":"custom","kind":"environments/binding","data":{"id":"dev-box","cwd":"/remote/app","generation":"g1"}}),
+            ],
+        );
+        let mut r = parse_full(&p).unwrap().unwrap();
+        assert_eq!(r.env_id.as_deref(), Some("dev-box"));
+        assert_eq!(r.env_cwd.as_deref(), Some("/remote/app"));
+        let j = r.to_json();
+        assert_eq!(j["env_id"], "dev-box");
+        assert_eq!(j["env_cwd"], "/remote/app");
+
+        write(
+            &p,
+            &[
+                json!({"type":"custom","kind":"environments/binding","data":{"id":"local","cwd":"/local/proj","generation":"local"}}),
+            ],
+        );
+        assert!(matches!(catch_up(&mut r, &p).unwrap(), Progress::Grew(0)));
+        assert_eq!(r.env_id, None);
+        assert_eq!(r.env_cwd, None);
+        let j2 = r.to_json();
+        assert!(j2.get("env_id").is_none());
+        assert!(j2.get("env_cwd").is_none());
     }
 }

@@ -432,12 +432,16 @@ return function(deps)
 		---@type mare.SelectItem[]
 		local items = {}
 		for i, s in ipairs(list) do
+			local el = (type(s.env_id) == "string" and s.env_id ~= "" and s.env_id ~= "local")
+					and ((type(s.env_cwd) == "string" and s.env_cwd ~= "") and (s.env_id .. ":" .. s.env_cwd) or s.env_id)
+				or nil
 			items[i] = {
 				label = s.title or s.preview or (s.path:match("([^/\\]+)%.jsonl%.gz$") or s.path:match(
 					"([^/\\]+)%.jsonl$"
 				) or s.path),
 				detail = relative_time(s.archived_at_ms or s.updated_at_ms or 0)
-					.. (all and s.cwd and (" · " .. s.cwd) or ""),
+					.. (all and s.cwd and (" · " .. s.cwd) or "")
+					.. (el and (" · " .. el) or ""),
 			}
 		end
 		local i = ui.select({ title = "Archived sessions — Enter unarchives", items = items })

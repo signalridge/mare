@@ -52,6 +52,16 @@ return function(deps)
 			end
 		end
 	end
+	local function env_label(s)
+		if type(s.env_id) ~= "string" or s.env_id == "" or s.env_id == "local" then
+			return nil
+		end
+		if type(s.env_cwd) == "string" and s.env_cwd ~= "" then
+			return s.env_id .. ":" .. s.env_cwd
+		end
+		return s.env_id
+	end
+
 	local function session_preview(s, with_tail, short)
 		local meta = function(k, v)
 			return ui.Line({ ui.Span(("%-9s"):format(k)):hl("MareDim"), ui.Span(tostring(v or "")) })
@@ -65,6 +75,10 @@ return function(deps)
 		}
 		if s.cwd then
 			items[#items + 1] = meta("cwd", s.cwd)
+		end
+		local el = env_label(s)
+		if el then
+			items[#items + 1] = meta("env", el)
 		end
 		if s.labels then
 			items[#items + 1] = meta("labels", table.concat(s.labels, ", "))
@@ -214,6 +228,18 @@ return function(deps)
 		-- another root (a worktree), its name; in "All" the `~`-relative path. Shortened first
 		-- when the row is too long, from the left (the end of a path says most)
 		dir = function(s, info)
+			local el = env_label(s)
+			if el then
+				local parts
+				if type(s.env_cwd) == "string" and s.env_cwd ~= "" then
+					-- Keep `env_id:` in the non-shrinking prefix slot so narrow rows shorten only the path.
+					parts = { { "⌁ " .. s.env_id .. ":", "MareAccent" }, { s.env_cwd, "MareMuted" } }
+				else
+					parts = { { "⌁ " .. s.env_id, "MareAccent" } }
+				end
+				parts.shrink = true
+				return parts
+			end
 			if not s.cwd then
 				return nil
 			end
@@ -359,6 +385,7 @@ return function(deps)
 				and (relative_time(s.updated_at_ms) .. " · " .. mare.date("%Y-%m-%d %H:%M", s.updated_at_ms))
 		)
 		add("Directory", s.cwd)
+		add("Environment", env_label(s))
 		add("Branch", s.git_branch)
 		add("Messages", s.messages)
 		add("Last input", s.last_input and mare.text.trunc_width((s.last_input:gsub("%s+", " ")), 100))
@@ -499,6 +526,10 @@ return function(deps)
 			end
 			if show_cwd and s.cwd then
 				detail = detail .. " · " .. s.cwd
+			end
+			local el = env_label(s)
+			if el then
+				detail = detail .. " · " .. el
 			end
 			local info = {
 				current = s.session_id ~= nil and s.session_id == marks.current,

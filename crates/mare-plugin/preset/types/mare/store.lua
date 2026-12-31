@@ -202,6 +202,8 @@ function mare.store.search(path, query) end
 ---@field path string
 ---@field kind "main"|"fork"|"agent"
 ---@field origin? string what created the session (the header's `origin`: "tui", "headless", "acp", "rpc" or a plugin's value)
+---@field env_id? string the latest bound remote environment id (omitted when unbound or `"local"`)
+---@field env_cwd? string the latest bound remote environment working directory
 ---@field cwd string
 ---@field project_root? string the repository root Git discovers from `cwd` (the nearest ancestor with a valid `.git` directory or gitfile), else `cwd`
 ---@field parent_session_id? string the fork origin / the sub-agent's owner
