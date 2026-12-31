@@ -2604,6 +2604,7 @@ fn subagent_contract_is_full_and_lists_every_provider_method() {
             local captured
             mare = mare or {}
             mare.g = mare.g or {}
+            mare.exec = mare.exec or { current = function() return nil end }
             mare.task = { channel = function() return {}, {} end, token = function() return {} end }
             package.loaded['subagent.types'] = function()
                 return { get = function() end, list = function() end, register = function() end }

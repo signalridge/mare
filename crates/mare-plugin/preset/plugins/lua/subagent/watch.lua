@@ -75,7 +75,16 @@ return function(ctx, cfg, lib, svc, state, recorder)
 		}
 		local notice_tx, notice_rx = mare.task.channel()
 		notices[session_id] = notice_rx
-		local spawned, spawn_err = pcall(ctx.spawn, ctx, function()
+		local function cleanup_failed_spawn(spawn_err)
+			if watcher_gen[session_id] == my_gen then
+				notices[session_id] = nil
+				watcher_cancels[session_id] = nil
+				active_watchers[session_id] = nil
+			end
+			notice_tx:send(true)
+			mare.log("warn", "subagent completion notice could not start: " .. tostring(spawn_err))
+		end
+		local spawned, spawn_err = state.spawn_watcher(function()
 			local completion <close> = setmetatable({}, {
 				__close = function()
 					if watcher_gen[session_id] == my_gen then
@@ -115,14 +124,9 @@ return function(ctx, cfg, lib, svc, state, recorder)
 					end
 				end
 			end
-		end)
+		end, cleanup_failed_spawn)
 		if not spawned then
-			if watcher_gen[session_id] == my_gen then
-				notices[session_id] = nil
-				watcher_cancels[session_id] = nil
-				active_watchers[session_id] = nil
-			end
-			mare.log("warn", "subagent completion notice could not start: " .. tostring(spawn_err))
+			cleanup_failed_spawn(spawn_err)
 		end
 	end
 
