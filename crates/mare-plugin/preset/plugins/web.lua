@@ -167,7 +167,8 @@ return {
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("web", {
-				args = "[on|off|status|mode|search|fetch <value>]",
+				args = mare.mode == "tui" and "[on|off|status|mode|search|fetch <value>]"
+					or "[mode|search|fetch <value>]",
 				auto_execute = true,
 				description = "Control the view-only browser listener or list/switch search and fetch backends",
 				complete = function(prefix)
@@ -183,12 +184,14 @@ return {
 				end,
 				run = function(args)
 					local sub, val = (args or ""):match("^%s*(%S+)%s*(.-)%s*$")
-					local function viewer_control(action)
+					local function viewer_control(action, emit_notify)
 						local T = mare.i18n.bind("core")
 						local res = mare.ui.web(action)
 						if res.error then
 							local msg = T("Web viewer failed to start: {err}", { err = res.error })
-							mare.ui.notify(msg, "warning")
+							if emit_notify then
+								mare.ui.notify(msg, "warning")
+							end
 							return false, msg
 						end
 						local msg
@@ -213,7 +216,9 @@ return {
 								{ url = res.url or "" }
 							)
 						end
-						mare.ui.notify(msg, "info")
+						if emit_notify then
+							mare.ui.notify(msg, "info")
+						end
 						return msg
 					end
 					if sub == "on" or sub == "off" or sub == "status" then
@@ -223,7 +228,7 @@ return {
 						if mare.mode ~= "tui" then
 							error("web viewer control is only available in the terminal UI", 0)
 						end
-						return viewer_control(sub)
+						return viewer_control(sub, true)
 					elseif sub == "mode" then
 						if not valid_mode(val) then
 							error("usage: /web mode disabled|cached|indexed|live", 0)
@@ -263,7 +268,7 @@ return {
 					end
 					local lines = {}
 					if mare.mode == "tui" and mare.ui and mare.ui.web then
-						local msg, err_msg = viewer_control("status")
+						local msg, err_msg = viewer_control("status", false)
 						if msg == false then
 							lines[#lines + 1] = err_msg
 						elseif msg then
