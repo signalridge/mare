@@ -159,6 +159,9 @@ impl App {
                     self.detach_terminal();
                 }
             }
+            UiCmd::WebControl { action, reply } => {
+                self.handle_web_control(action, reply);
+            }
             UiCmd::Layout(cfg) => {
                 self.layout = cfg;
                 self.tasks_dock_clip = None;

@@ -177,6 +177,29 @@ pub fn start_manager(rpc: Rc<crate::rpc::RpcRuntime>, anchor_host: &Arc<Host>) -
     start_inner(anchor_host, Some(rpc))
 }
 
+pub(crate) fn start_peer(host: &Arc<Host>) {
+    report_peer_start(host, start(host));
+}
+
+pub(crate) fn start_peer_manager(rpc: &Rc<crate::rpc::RpcRuntime>, host: &Arc<Host>) {
+    report_peer_start(host, start_manager(rpc.clone(), host));
+}
+
+fn report_peer_start(host: &Arc<Host>, result: Result<bool>) {
+    let Err(e) = result else { return };
+    let msg = format!("peer socket unavailable, other sessions can't reach this one: {e:#}");
+    tracing::warn!("{msg}");
+    let notify = || -> mlua::Result<()> {
+        let ui = host.lua().globals().get::<mlua::Table>("mare")?.get::<mlua::Table>("ui")?;
+        ui.get::<mlua::Function>("notify")?.call::<()>((msg.as_str(), "warning"))
+    };
+    if host.mode != mare_plugin::Mode::Tui {
+        eprintln!("mare: warning: {msg}");
+    } else if let Err(e) = notify() {
+        tracing::warn!("peer socket notice: {e}");
+    }
+}
+
 struct BoundSocketGuard {
     path: PathBuf,
     #[cfg(unix)]

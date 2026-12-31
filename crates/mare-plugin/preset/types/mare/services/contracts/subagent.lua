@@ -137,6 +137,7 @@ return {
 			list_types = {
 				doc = "List current subagent type definitions in bytewise name order.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				params = object({}),
@@ -154,6 +155,7 @@ return {
 			list = {
 				doc = "List subagents started in this host (optionally paginated by cursor and limit).",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				params = S.page_params,
@@ -163,6 +165,7 @@ return {
 			get = {
 				doc = "Get a subagent by its subagent_id (or unique name).",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				params = object({ subagent_id = string }, { "subagent_id" }),
@@ -173,6 +176,7 @@ return {
 			get_transcript = {
 				doc = "Read a snapshot of a live or finished subagent's transcript (including ephemeral non-persisted children).",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				params = object({ subagent_id = string }, { "subagent_id" }),

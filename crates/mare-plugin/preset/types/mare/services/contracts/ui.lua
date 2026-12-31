@@ -287,6 +287,7 @@ return {
 			list_markdown_presenters = {
 				doc = "Active fenced-code presenter registrations, sorted by language.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				result = list_of(markdown_presenter),
 			},
@@ -389,6 +390,7 @@ return {
 			get_keymap = {
 				doc = "Return the runtime keymap snapshot (contexts, actions, bindings, and essential conflicts).",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				order = { "context" },
@@ -1153,6 +1155,22 @@ return {
 				params = object({}),
 				order = {},
 				result = boolean,
+			},
+			web = {
+				doc = "Start, stop, or inspect the TUI's view-only browser listener (`/web`).",
+				optional = true,
+				lua_unchecked = true,
+				async = true,
+				params = object({ action = { type = "string", enum = { "on", "off", "status" } } }),
+				order = { "action" },
+				result = object({
+					running = boolean,
+					viewers = integer,
+					ui_installed = boolean,
+					url = string,
+					message = string,
+					error = string,
+				}, { "running", "viewers" }, true),
 			},
 			render_text = {
 				doc = "Render a `mare.Node` into plain text wrapped to optional column `width`.",

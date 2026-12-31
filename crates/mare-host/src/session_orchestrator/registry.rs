@@ -21,7 +21,12 @@ use super::{Capacity, SESSION_OP_RECEIPT_CAPACITY, SessionOrchestrator};
 use crate::{Host, WebRegistry, WorkspaceRegistry};
 
 impl SessionOrchestrator {
-    fn new_inner(self_weak: Weak<Self>, capacity: Capacity, project_cwd: Option<PathBuf>) -> Self {
+    fn new_inner(
+        self_weak: Weak<Self>,
+        capacity: Capacity,
+        project_cwd: Option<PathBuf>,
+        web: Rc<WebRegistry>,
+    ) -> Self {
         Self {
             self_weak,
             capacity,
@@ -34,7 +39,7 @@ impl SessionOrchestrator {
             in_flight_shutdown: RefCell::new(None),
             load_tracker: Rc::new(LoadTracker::default()),
             workspaces: WorkspaceRegistry::new(),
-            web: Rc::new(WebRegistry::new()),
+            web,
             next_handle_id: Cell::new(1),
             rekey_hooks: RefCell::new(Vec::new()),
             project_cwd: RefCell::new(project_cwd),
@@ -53,13 +58,15 @@ impl SessionOrchestrator {
 
     /// Create a [`Capacity::Multi`] session orchestrator.
     pub fn new_multi() -> Rc<Self> {
-        Rc::new_cyclic(|weak| Self::new_inner(weak.clone(), Capacity::Multi, None))
+        Rc::new_cyclic(|weak| Self::new_inner(weak.clone(), Capacity::Multi, None, Rc::new(WebRegistry::new())))
     }
 
     /// Create a [`Capacity::Single`] session orchestrator bound weakly to `host`.
     pub fn new_single(host: &Arc<Host>) -> Rc<Self> {
         let cwd = canonical_dir(&host.cwd);
-        Rc::new_cyclic(|weak| Self::new_inner(weak.clone(), Capacity::Single(Arc::downgrade(host)), Some(cwd)))
+        Rc::new_cyclic(|weak| {
+            Self::new_inner(weak.clone(), Capacity::Single(Arc::downgrade(host)), Some(cwd), host.web.clone())
+        })
     }
 
     /// Whether this orchestrator runs in multi-runtime mode.

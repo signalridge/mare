@@ -16,6 +16,7 @@ return {
 				doc = "The active language `locale`, the `locale` option as `preference`, and where the language comes "
 					.. 'from: the option, the system\'s locale variables, or neither ("default", English).',
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				result = snapshot,
 			},
@@ -23,6 +24,7 @@ return {
 				doc = "Installed languages: English, then in the order they were added. `label` is the language's own "
 					.. "name, `fallback` the language that fills its missing translations.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				result = list_of(object({
 					code = string,

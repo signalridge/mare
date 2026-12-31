@@ -150,6 +150,7 @@ return {
 			list = {
 				doc = "Declared/installed packages, parsed `mare-plugin.toml` manifests, and resource directories.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				params = object({ kind = content_kind }),
 				order = { "kind" },

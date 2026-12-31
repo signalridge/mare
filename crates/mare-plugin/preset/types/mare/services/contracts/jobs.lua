@@ -29,6 +29,7 @@ return {
 			list = {
 				doc = "Background jobs in start order, optionally filtered by owner (with optional cursor pagination).",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				params = object(S.merged(S.page_params_props, { owner = string })),
@@ -38,6 +39,7 @@ return {
 			read = {
 				doc = "Non-consumingly read job output starting at byte `offset`, with a trailing [status: ...] line.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				params = object({

@@ -167,12 +167,75 @@ return {
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("web", {
-				args = "[mode|search|fetch <value>]",
+				args = mare.mode == "tui" and "[on|off|status|mode|search|fetch <value>]"
+					or "[mode|search|fetch <value>]",
 				auto_execute = true,
-				description = "List or switch search and fetch backends (/web [mode|search|fetch <val>])",
+				description = "Control the view-only browser listener or list/switch search and fetch backends",
+				complete = function(prefix)
+					local out = {}
+					local subs = mare.mode == "tui" and { "on", "off", "status", "mode", "search", "fetch" }
+						or { "mode", "search", "fetch" }
+					for _, s in ipairs(subs) do
+						if string.find(s, prefix, 1, true) == 1 then
+							out[#out + 1] = { label = s, insert = s }
+						end
+					end
+					return out
+				end,
 				run = function(args)
 					local sub, val = (args or ""):match("^%s*(%S+)%s*(.-)%s*$")
-					if sub == "mode" then
+					local function viewer_control(action, emit_notify)
+						local T = mare.i18n.bind("core")
+						local res = mare.ui.web(action)
+						if res.error then
+							local msg = T("Web viewer failed to start: {err}", { err = res.error })
+							if emit_notify then
+								mare.ui.notify(msg, "warning")
+							end
+							return false, msg
+						end
+						local msg
+						if action == "off" then
+							msg = res.message == "stopped" and T("Web viewer stopped.")
+								or T("Web viewer is already off.")
+						elseif action == "on" and res.message == "already running" then
+							msg = T(
+								"Web viewer is already listening on {url} (view-only; run `mare web url` for login link)",
+								{ url = res.url or "" }
+							)
+						elseif not res.running then
+							msg = T("Web viewer is off. Run `/web on` to start it.")
+						elseif (res.viewers or 0) > 0 then
+							msg = T(
+								"Web viewer listening on {url} ({count} viewing, view-only; run `mare web url` for login link)",
+								{ url = res.url or "", count = tostring(res.viewers) }
+							)
+						else
+							msg = T(
+								"Web viewer listening on {url} (view-only; run `mare web url` for login link)",
+								{ url = res.url or "" }
+							)
+						end
+						if res.running and res.ui_installed == false then
+							msg = msg
+								.. " "
+								.. T("Web UI is not installed; restart with `--web` or install the web UI package.")
+						end
+						if emit_notify then
+							mare.ui.notify(msg, "info")
+						end
+						return msg
+					end
+					if sub == "on" or sub == "off" or sub == "status" then
+						local T = mare.i18n.bind("core")
+						if val ~= "" then
+							error(T("usage: /web {sub}", { sub = sub }), 0)
+						end
+						if mare.mode ~= "tui" then
+							error(T("web viewer control is only available in the terminal UI"), 0)
+						end
+						return viewer_control(sub, true)
+					elseif sub == "mode" then
 						if not valid_mode(val) then
 							error("usage: /web mode disabled|cached|indexed|live", 0)
 						end
@@ -205,11 +268,20 @@ return {
 						return sub .. " selection: " .. (id or ("unavailable (" .. tostring(res.reason) .. ")"))
 					elseif sub and sub ~= "" then
 						error(
-							"usage: /web [mode <disabled|cached|indexed|live> | search <id|auto> | fetch <id|auto>]",
+							"usage: /web [on|off|status | mode <disabled|cached|indexed|live> | search <id|auto> | fetch <id|auto>]",
 							0
 						)
 					end
-					local lines = { "mode: " .. cfg.web_search }
+					local lines = {}
+					if mare.mode == "tui" and mare.ui and mare.ui.web then
+						local msg, err_msg = viewer_control("status", false)
+						if msg == false then
+							lines[#lines + 1] = err_msg
+						elseif msg then
+							lines[#lines + 1] = msg
+						end
+					end
+					lines[#lines + 1] = "mode: " .. cfg.web_search
 					for _, kind in ipairs({ "search", "fetch" }) do
 						local res = web:list_providers(kind)
 						local id = selected_id(res)

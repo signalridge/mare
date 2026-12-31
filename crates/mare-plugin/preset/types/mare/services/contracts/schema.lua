@@ -7,8 +7,8 @@
 -- arguments; a trailing "..." collects the remaining parameters into the final opts table), `result`
 -- (JSON Schema, unless `registration = true`), `expose` = lua (default) | both,
 -- `provider` = plugin (default) | host, `access` = primary (default) | peer | peer_default (remote only),
--- `scope` = host (default) | workspace | session, `registration` (Lua returns a disposer,
--- JSON callers get {registration_id}), `optional`. The kernel derives the Lua proxy guard, LuaLS types,
+-- `scope` = host (default) | workspace | session, `viewer_read` (allow view-only browser clients),
+-- `registration` (Lua returns a disposer, JSON callers get {registration_id}), `optional`. The kernel derives the Lua proxy guard, LuaLS types,
 -- and the RPC adapter from it.
 -- Files: schema.lua (shared helpers and types) and one file per service contract.
 -- The host loads them as one manifest (mare_plugin::service_contracts_lua).

@@ -85,6 +85,7 @@ return {
 			list_models = {
 				doc = "Every visible model with its abilities, sorted by ref.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				result = list_of(model),
 			},
@@ -92,6 +93,7 @@ return {
 				doc = "The session's current model, or with ref any model the providers resolve (hidden "
 					.. "ones and ids a provider serves without listing them included); never changes the selection.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				params = object({
@@ -147,6 +149,7 @@ return {
 			list_providers = {
 				doc = "Providers and their masked login state; never a secret value.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				result = list_of(provider_status),
 			},

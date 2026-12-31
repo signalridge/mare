@@ -52,6 +52,7 @@ fn classify_ui_cmd(cmd: &UiCmd) -> RpcUiBoundary {
         | UiCmd::ExitForce
         | UiCmd::ExitGuard { .. }
         | UiCmd::DetachTerminal
+        | UiCmd::WebControl { .. }
         | UiCmd::Layout(_) => RpcUiBoundary::LocalTuiOnly,
     }
 }

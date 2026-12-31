@@ -34,6 +34,7 @@ return {
 			get = {
 				doc = "Totals, context tokens and rate limits of the session in one object.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				result = object({

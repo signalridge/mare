@@ -57,6 +57,7 @@ mod stream_pump;
 mod targets;
 mod tree_hooks;
 mod ui_bridge;
+mod viewer;
 #[cfg(test)]
 mod wait_probe;
 
@@ -158,11 +159,16 @@ impl Drop for PendingGuard<'_> {
 pub(crate) enum Principal {
     Owner,
     Peer,
+    /// View-only browser client attached to a TUI-mode host.
+    Viewer,
 }
 
 impl Principal {
     pub(super) fn is_owner(self) -> bool {
         matches!(self, Self::Owner)
+    }
+    pub(super) fn is_viewer(self) -> bool {
+        matches!(self, Self::Viewer)
     }
 }
 
@@ -204,10 +210,17 @@ pub struct RpcRuntime {
     peer_cleanup: RefCell<Option<Box<dyn FnOnce()>>>,
     ext_layer_id: Cell<Option<u64>>,
     rekey_hook_id: Cell<Option<u64>>,
+    shell_sink_id: Cell<Option<u64>>,
+    on_viewers_changed: RefCell<Option<ViewersChangedFn>>,
 }
+
+type ViewersChangedFn = Box<dyn Fn(usize)>;
 
 impl Drop for RpcRuntime {
     fn drop(&mut self) {
+        if let (Some(host), Some(id)) = (&self.attached_host, self.shell_sink_id.take()) {
+            host.shell.remove_broadcast_sink(id);
+        }
         for weak in self.parked_waits.borrow_mut().drain(..) {
             if let Some(entry) = weak.upgrade() {
                 entry.aborted.set(true);

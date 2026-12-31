@@ -165,6 +165,9 @@ pub(super) async fn apply_connection_capabilities(
     let is_owner = conn.is_owner();
     let anchor = conn.rpc.anchor_host().unwrap_or_else(|| conn.host.clone());
     let can_answer = access::authorize(conn, &anchor, access::Op::Answerer).is_allowed();
+    if conn.is_viewer() {
+        desired.callbacks = false;
+    }
     desired.ui &= can_answer;
     desired.approvals &= can_answer;
     desired.elicitation &= can_answer;

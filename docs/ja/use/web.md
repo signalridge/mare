@@ -6,21 +6,23 @@ mare には認証付きのホスト HTTP/WebSocket リスナー (`--web` / `webs
 
 ## リスナーの起動
 
-ホストリスナーは RPC モードでのみ起動します。`init.lua` に `webserver.enabled = true` を書いても、通常の TUI (`mare`) を実行しただけではリスナーは立ち上がりません。RPC モードを選ぶ `--web` や `--web-listen` で起動するか、`webserver.enabled = true` と合わせて `mare --rpc` を実行してください。
+対話端末では、`--web`、`--web-listen`、信頼済み `init.lua` の `webserver.enabled = true`、および `/web on` は TUI セッション内で**閲覧専用**のリスナーを起動します。ブラウザーはトランスクリプト、ストリーミング出力、ウィジェット、ステータス、作業中表示、端末と同期される入力欄のテキストとカーソル位置、情報オーバーレイを閲覧できますが、操作権は端末に残ります。responder リース、承認、プロンプト送信、ステアリング、キャンセル、オプション変更などの書き込み系 RPC メソッドはサーバー側で拒否されます。端末タイトル、端末ダイアログ（承認や選択など）、ローカルパス画像の内容は閲覧者には表示されません。閲覧専用リスナーでは、プラグインが登録したルートは `GET` と `HEAD` のみ応答し、その他のメソッドは `403` を返します。`/web on` は Web UI パッケージを自動インストールしません。未インストールの場合は起動時に `--web` を指定するか手動でインストールしてください。`/web` でアドレスと閲覧者数を確認し、`/web off` でリスナーを停止して接続中の閲覧者を切断し、`mare web url` で認証付きログイン URL を取得できます。ポートが既に使用中の場合、TUI はエラーを通知してそのまま続行します。
+
+非対話端末（標準入出力がパイプなど）で `mare --web` / `mare --web-listen` を実行するか、`--rpc` / `--mode rpc` を指定した場合は RPC モードとなり、ブラウザーから完全な操作が可能です。
 
 ```sh
-mare --web                          # 127.0.0.1:0 にバインド (OS 割り当ての空きポート)
+mare --web                          # TTY では TUI 閲覧専用、非対話では RPC サーバー (127.0.0.1:0)
 mare --web --no-web-ui              # signalridge/mare-web の自動インストールをスキップ
 MARE_OFFLINE=1 mare --web           # オフライン時はクローンをスキップし /ui/ リカバリーページを提供
 mare --web-listen 127.0.0.1:7432    # 指定した HOST:PORT にバインド
 mare --web-listen "[::1]:7432"      # IPv6 リテラルは [...] で囲む
-mare --rpc                          # webserver.enabled = true ならリスナーも起動
+mare --rpc                          # RPC モード (webserver.enabled = true ならリスナーも起動)
 ```
 
 `--web-listen` で IPv6 リテラルを指定する場合は `[HOST]:PORT` のように角括弧で囲む必要があります (囲まない場合は終了コード `2` で失敗します)。
 
 ```lua
--- ~/.config/mare/init.lua (`mare --rpc` 実行時に有効)
+-- ~/.config/mare/init.lua
 mare.setup {
   webserver = {
     enabled = true,
@@ -31,7 +33,7 @@ mare.setup {
 }
 ```
 
-起動すると、リッスン URL、`/readyz` の URL、WebSocket RPC の URL (`ws://.../rpc` または `wss://.../rpc`)、およびホストトークンファイルのパスが出力されます（生のトークンや `?token=` 付き URL は出力しません）。実行中のリスナーに対する認証付きログイン URL を表示するには次を実行してください。
+RPC モードでは起動時にリッスン URL、`/readyz` の URL、WebSocket RPC の URL (`ws://.../rpc` または `wss://.../rpc`)、およびホストトークンファイルのパスが出力されます（生のトークンや `?token=` 付き URL は出力しません）。TUI モードでは stderr に出力せず、リッスンアドレスやトークンを `mare.log`、セッションファイル、`/report` に記録しません。実行中のリスナーに対する認証付きログイン URL を表示するには次を実行してください。
 
 ```sh
 mare web url

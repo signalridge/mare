@@ -6,21 +6,23 @@ To sign in and work from the browser, see [Web UI](web-ui.md).
 
 ## Starting the listener
 
-The host listener runs only in RPC mode. Running plain `mare` opens the interactive TUI and does not start the web listener, even when `webserver.enabled = true` is set in `init.lua`. Start the listener with `--web` or `--web-listen` (which select RPC mode), or combine `webserver.enabled = true` with `mare --rpc`:
+In an interactive terminal, `--web`, `--web-listen`, `webserver.enabled = true` (in a trusted `init.lua`), and `/web on` start the listener inside the TUI session as **view-only**. Browser clients can watch the transcript, streaming output, widgets, status, working line, live editor text and cursor (synced from the TUI editor), and info overlays, while the terminal keeps control: responder leases, approvals, prompts, steering, cancellation, option changes, and other mutating RPC methods are refused server-side. Terminal title, terminal dialogs (such as approvals and selections), and local-path image contents are not shown to viewers. Registered plugin routes serve only `GET` and `HEAD` on a view-only listener; other methods return `403`. `/web on` does not install the web UI package automatically — pass `--web` at startup or install the package if `/ui/` is not yet present. Run `/web` to check the address and viewer count, `/web off` to stop the listener and close connected viewers, or `mare web url` to obtain the authenticated login link. If the configured port is already in use, the TUI reports the error and continues normally.
+
+When you run `mare --web` / `mare --web-listen` without an interactive terminal (for example piped stdin/stdout), or pass `--rpc` / `--mode rpc`, mare runs in RPC mode where authenticated browser clients have full control:
 
 ```sh
-mare --web                          # binds 127.0.0.1:0 (OS-assigned ephemeral port)
+mare --web                          # TUI viewer in a TTY, or RPC server when non-interactive (127.0.0.1:0)
 mare --web --no-web-ui              # skip automatic signalridge/mare-web installation
 MARE_OFFLINE=1 mare --web           # skip cloning when offline; serves /ui/ recovery page
 mare --web-listen 127.0.0.1:7432    # binds an explicit HOST:PORT
 mare --web-listen "[::1]:7432"      # wrap IPv6 hosts in [...]
-mare --rpc                          # also starts the listener when webserver.enabled = true
+mare --rpc                          # RPC mode (starts the listener when webserver.enabled = true)
 ```
 
 `--web-listen` requires `[HOST]:PORT` bracket syntax for IPv6 literals (unbracketed IPv6 addresses exit `2`).
 
 ```lua
--- ~/.config/mare/init.lua (takes effect under `mare --rpc`)
+-- ~/.config/mare/init.lua
 mare.setup {
   webserver = {
     enabled = true,
@@ -31,7 +33,7 @@ mare.setup {
 }
 ```
 
-When the listener starts, mare prints the listening URL, the `/readyz` probe URL, the WebSocket RPC URL (`ws://.../rpc` or `wss://.../rpc`), and the host token file path — never the raw token or a `?token=` URL. To print the authenticated login link for the running listener, run:
+In RPC mode, when the listener starts, mare prints the listening URL, the `/readyz` probe URL, the WebSocket RPC URL (`ws://.../rpc` or `wss://.../rpc`), and the host token file path — never the raw token or a `?token=` URL. In TUI mode nothing is printed to stderr and the listener address and token are never written to `mare.log`, the session file, or `/report`. To print the authenticated login link for the running listener, run:
 
 ```sh
 mare web url

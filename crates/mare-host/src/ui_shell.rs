@@ -75,7 +75,7 @@ pub struct UiAttachment {
     pub viewport: Option<UiViewport>,
 }
 
-struct Inner {
+pub(super) struct Inner {
     attachments: HashMap<ConnId, UiAttachment>,
     viewport_seq: u64,
     viewport_order: HashMap<ConnId, u64>,
@@ -88,19 +88,22 @@ struct Inner {
     overlay_incarnation: String,
     overlay_seq: u64,
     flags: BTreeMap<String, bool>,
-    editor_text: String,
-    editor_cursor: usize,
-    editor_shell_mode: bool,
-    editor_image_markers: Vec<String>,
+    pub(super) editor_text: String,
+    pub(super) editor_cursor: usize,
+    pub(super) editor_shell_mode: bool,
+    pub(super) editor_image_markers: Vec<String>,
     editor_attachments: Vec<UiEditorAttachment>,
     /// Per-submission draft snapshots keyed by [`DraftId`], scoped to the originating session
     /// identity (`session_id`, `session_epoch`) and transitioned atomically `offered -> claimed -> settled`.
     pending_submitted_drafts: HashMap<String, PendingDraft>,
     next_submit_seq: u64,
-    editor_revision: u64,
+    pub(super) editor_revision: u64,
     external_editor_owner: Option<ConnId>,
     callback_editor_active: bool,
     mirror_installed: bool,
+    pub(super) mirror_rx: Option<tokio::sync::mpsc::UnboundedReceiver<mare_shared::ui::ShellMirrorEvent>>,
+    pub(super) next_broadcast_id: u64,
+    pub(super) broadcast_sinks: Vec<(u64, crate::ui_shell_mirror::ShellBroadcastFn)>,
 }
 
 impl Default for Inner {
@@ -131,12 +134,15 @@ impl Default for Inner {
             external_editor_owner: None,
             callback_editor_active: false,
             mirror_installed: false,
+            mirror_rx: None,
+            next_broadcast_id: 1,
+            broadcast_sinks: Vec::new(),
         }
     }
 }
 
 impl Inner {
-    fn editor_state(&self, session_id: Option<&str>) -> UiEditorStateParams {
+    pub(super) fn editor_state(&self, session_id: Option<&str>) -> UiEditorStateParams {
         UiEditorStateParams {
             session_id: session_id.map(str::to_string),
             text: self.editor_text.clone(),
@@ -166,7 +172,7 @@ impl Inner {
 /// Per-host shell state cache and external UI attachment registry.
 #[derive(Default)]
 pub struct UiShellState {
-    inner: RefCell<Inner>,
+    pub(super) inner: RefCell<Inner>,
 }
 
 impl UiShellState {
@@ -175,6 +181,7 @@ impl UiShellState {
     }
 
     pub fn attach(&self, att: UiAttachment, session_id: Option<&str>) -> (Vec<String>, UiShellSnapshot) {
+        self.drain_mirror(None, session_id);
         let mut guard = self.inner.borrow_mut();
         let takeover: Vec<String> = att.takeover.iter().cloned().collect();
         let conn_id = att.conn_id;
@@ -216,6 +223,7 @@ impl UiShellState {
     /// Return a UI snapshot only if `conn_id` is currently attached, without mutating attachments
     /// or advancing shared viewport ordering.
     pub fn snapshot_if_attached(&self, conn_id: ConnId, session_id: Option<&str>) -> Option<UiShellSnapshot> {
+        self.drain_mirror(None, session_id);
         let guard = self.inner.borrow();
         guard.attachments.contains_key(&conn_id).then(|| guard.snapshot(session_id))
     }

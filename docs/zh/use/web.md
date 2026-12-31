@@ -6,21 +6,23 @@ mare 内置了带鉴权的宿主 HTTP/WebSocket 监听服务（`--web` / `webser
 
 ## 启动监听服务
 
-宿主监听服务只在 RPC 模式下启动。直接运行普通 TUI `mare` 不会启动 Web 监听，即使 `init.lua` 里写了 `webserver.enabled = true`。请通过 `--web`、`--web-listen`（两者都会进入 RPC 模式）启动，或在启用 `webserver.enabled = true` 后用 `mare --rpc` 启动：
+在交互式终端中，`--web`、`--web-listen`、可信 `init.lua` 中的 `webserver.enabled = true` 以及 `/web on` 会在 TUI 会话内启动**只读**监听服务。浏览器客户端可以观看对话记录、流式输出、组件、状态栏、工作指示、与终端同步的实时输入框文本与光标位置以及信息浮层，控制权始终留在终端：响应权（responder）、审批、提问、插话（steer）、取消、选项修改及其他写操作都会在服务端被拒绝。终端标题、终端弹窗（如审批与选择对话框）以及本地路径图片内容不会显示给查看器。只读监听服务上，插件注册的路由仅响应 `GET` 和 `HEAD`，其他方法返回 `403`。`/web on` 不会自动安装 Web UI 包；若尚未安装，请在启动时传入 `--web` 或手动安装。执行 `/web` 可查看地址和观看人数，`/web off` 会停止监听并断开已连接的查看器，`mare web url` 可获取带令牌的登录链接。如果端口已被占用，TUI 会给出提示并继续运行。
+
+在非交互式终端（例如 stdin/stdout 被管道重定向）运行 `mare --web` / `mare --web-listen`，或显式传入 `--rpc` / `--mode rpc` 时，mare 会以 RPC 模式运行，浏览器客户端拥有完整控制权：
 
 ```sh
-mare --web                          # 绑定 127.0.0.1:0（由系统分配端口）
+mare --web                          # TTY 中以 TUI 只读查看模式启动；非交互环境以 RPC 模式启动（127.0.0.1:0）
 mare --web --no-web-ui              # 跳过自动安装 signalridge/mare-web
 MARE_OFFLINE=1 mare --web           # 离线时跳过克隆；提供 /ui/ 恢复页面
 mare --web-listen 127.0.0.1:7432    # 绑定指定的 HOST:PORT
 mare --web-listen "[::1]:7432"      # IPv6 字面地址须用 [...] 括起
-mare --rpc                          # 当 webserver.enabled = true 时同时启动监听
+mare --rpc                          # RPC 模式（webserver.enabled = true 时同时启动监听）
 ```
 
 `--web-listen` 传入 IPv6 字面地址时必须写成 `[HOST]:PORT` 形式（未加方括号的 IPv6 地址会以退出码 `2` 报错）。
 
 ```lua
--- ~/.config/mare/init.lua（配合 mare --rpc 生效）
+-- ~/.config/mare/init.lua
 mare.setup {
   webserver = {
     enabled = true,
@@ -31,7 +33,7 @@ mare.setup {
 }
 ```
 
-启动后，mare 会打印监听地址、`/readyz` 探针地址、WebSocket RPC 地址（`ws://.../rpc` 或 `wss://.../rpc`），以及宿主令牌文件路径，绝不直接打印原始令牌或 `?token=` 链接。需要获取当前运行中监听服务的带令牌登录链接时，执行：
+RPC 模式下启动后，mare 会打印监听地址、`/readyz` 探针地址、WebSocket RPC 地址（`ws://.../rpc` 或 `wss://.../rpc`），以及宿主令牌文件路径，绝不直接打印原始令牌或 `?token=` 链接。TUI 模式下不会向 stderr 输出，监听地址和令牌也不会写入 `mare.log`、会话文件或 `/report`。需要获取当前运行中监听服务的带令牌登录链接时，执行：
 
 ```sh
 mare web url

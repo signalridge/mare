@@ -12,6 +12,10 @@ impl Conn {
         self.principal.is_owner()
     }
 
+    pub(super) fn is_viewer(&self) -> bool {
+        self.principal.is_viewer()
+    }
+
     pub(super) fn is_remote_transport(&self) -> bool {
         self.remote_transport
     }

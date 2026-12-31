@@ -79,6 +79,8 @@ Everything the process does: the current turn, tool commands, background jobs an
 
 `$EDITOR` started from the input box keeps running too, and has the terminal again after an attach.
 
+A view-only [web listener](web.md) started with `--web`, `webserver.enabled = true`, or `/web on` runs inside the session process and stays up while the terminal is detached.
+
 ## Reattaching from another terminal or SSH session
 
 When you attach, the relay sends an allowlist of terminal-identity environment variables to the session:

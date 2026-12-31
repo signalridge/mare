@@ -37,6 +37,7 @@ mod term;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testkit;
 mod view;
+mod web;
 
 use editor_bridge::SharedEditor;
 #[cfg(any(test, feature = "test-support"))]
@@ -102,6 +103,8 @@ enum AppMsg {
     CommandOutcome(u64, serde_json::Value),
     /// The terminal behind a detachable session was replaced or went away.
     Terminal(crate::detach::TerminalEvent),
+    /// Updates from the TUI's view-only browser listener (`/web`).
+    Web(web::WebMsg),
 }
 
 /// Why startup was blocked, which decides what lifts the block: a `-c` / `--resume` that found
@@ -325,6 +328,8 @@ struct App {
     detached: bool,
     /// another terminal was attached while a program had it; drawn once that program is done
     attach_pending: bool,
+    /// Optional view-only browser listener (`--web`, `webserver.enabled`, `/web`).
+    web: web::TuiWebState,
 }
 
 impl App {
@@ -357,6 +362,20 @@ impl App {
         }
         if synced.revision != self.last_editor_revision {
             self.last_editor_revision = synced.revision;
+            if self.ui.has_shell_viewers() {
+                let cursor = mare_shared::ui::cursor_byte_offset(&synced.text, synced.cursor);
+                let image_markers = self
+                    .ui
+                    .editor_bridge_snapshot()
+                    .map(|snap| snap.image_markers.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                    .unwrap_or_default();
+                self.ui.emit_shell_mirror(mare_shared::ui::ShellMirrorEvent::EditorState {
+                    text: synced.text.to_string(),
+                    cursor,
+                    shell_mode: synced.shell_level > 0,
+                    image_markers,
+                });
+            }
             if self.host.kernel.listener_count("editor/changed") > 0 {
                 let sel = synced.selection.map(|((sr, sc), (er, ec))| {
                     let (ar, ac) = synced.anchor.unwrap_or((sr, sc));
@@ -713,6 +732,12 @@ impl App {
     }
 
     pub(in crate::app) fn set_modal(&mut self, modal: Option<Modal>) {
+        if let Some(Modal::Info { title: old_title, .. }) = &self.modal
+            && !matches!(&modal, Some(Modal::Info { title, .. }) if title == old_title)
+            && self.ui.has_shell_mirror()
+        {
+            self.ui.emit_shell_mirror(mare_shared::ui::ShellMirrorEvent::OverlayClosed { title: old_title.clone() });
+        }
         self.modal = modal;
         self.approval_unhandled_input = false;
         if self.modal.is_some() {
@@ -725,6 +750,11 @@ impl App {
 
     pub(in crate::app) fn take_modal(&mut self) -> Option<Modal> {
         let prev = self.modal.take();
+        if let Some(Modal::Info { title, .. }) = &prev
+            && self.ui.has_shell_mirror()
+        {
+            self.ui.emit_shell_mirror(mare_shared::ui::ShellMirrorEvent::OverlayClosed { title: title.clone() });
+        }
         if prev.is_some() {
             self.approval_unhandled_input = false;
             self.modal_generation += 1;

@@ -290,11 +290,18 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 .map(|v| lua.from_value(v))
                 .transpose()?
                 .unwrap_or_default();
+            let m = s.has_shell_mirror().then(|| (text.clone(), images.clone(), image_markers.clone()));
             if !keep_draft && !prepend && images.is_empty() && image_markers.is_empty() {
                 s.apply_editor_op(EditorSyncOp::SetText(text)).map_err(mlua::Error::runtime)?;
+                if let Some((t, i, k)) = m {
+                    super::editor_config::mirror_set_editor(&s, &t, false, false, &i, &k);
+                }
                 return Ok(());
             }
             s.send(UiCmd::SetEditor { text, images, image_markers, keep_draft, prepend });
+            if let Some((t, i, k)) = m {
+                super::editor_config::mirror_set_editor(&s, &t, keep_draft, prepend, &i, &k);
+            }
             Ok(())
         },
     )?;
@@ -409,17 +416,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         s.apply_editor_op(EditorSyncOp::Replace { start, end, text }).map_err(mlua::Error::runtime)?;
         Ok(())
     })?;
-    let s = sh!();
-    // flag(name, value): frontend display switches (show_reasoning, expand_all)
-    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "flag", move |_, (name, value): (String, bool)| {
-        s.send(UiCmd::Flag { name, value });
-        Ok(())
-    })?;
-    let s = sh!();
-    mare_shared::lua::reg::set_sync_fn(lua, ui, "ui", "editor_hint", move |_, text: String| {
-        s.send(UiCmd::EditorHint { text });
-        Ok(())
-    })?;
+    super::editor_config::register_flag_and_hint(lua, ui, sh!())?;
     super::editor_config::register(lua, ui, sh!())?;
     // style(name, spec) — set one named style (Neovim nvim_set_hl); style(name) reads it
     let s = sh!();

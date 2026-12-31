@@ -43,6 +43,7 @@ return {
 			list = {
 				doc = "List tasks in the current session.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				params = object({
@@ -56,6 +57,7 @@ return {
 			get = {
 				doc = "Get a task by task_id in the current session.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				params = object({ task_id = nonempty }, { "task_id" }),

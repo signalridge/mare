@@ -416,6 +416,7 @@ return {
 			list = {
 				doc = "List saved sessions in the index, newest first.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				poisoned = "allow",
 				params = object(S.merged(S.page_params_props, {
@@ -432,6 +433,7 @@ return {
 			get = {
 				doc = "Fetch one session snapshot by id, unique prefix, or path.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				poisoned = "allow",
 				params = object({ session_id = string }, { "session_id" }),
@@ -543,6 +545,7 @@ return {
 			list_items = {
 				doc = "List semantic items of the open session, optionally filtered by branch, item type, or order. Compaction items are included unless `types` excludes them. Custom records appear as `record` items only for the kinds in `record_kinds`, placed after the entry they were written at. A `desc` cursor on the current branch stays valid while new entries are appended.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				poisoned = "allow",
@@ -577,6 +580,7 @@ return {
 			list_records = {
 				doc = "List custom plugin records of the given kind in the open session.",
 				expose = "both",
+				viewer_read = true,
 				lua_unchecked = true,
 				access = "peer",
 				scope = "session",
@@ -657,6 +661,7 @@ return {
 			search = {
 				doc = "Full-text and metadata search across persisted and live sessions in the active workspace.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				confined = true,
 				params = search_params(false),
@@ -666,6 +671,7 @@ return {
 			search_items = {
 				doc = "Search matching semantic items inside one session under workspace policy.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				confined = true,
 				params = search_params(true),
@@ -675,6 +681,7 @@ return {
 			get_item = {
 				doc = "Read one semantic item by session_id and item_id, inline or UTF-8 chunked, with optional neighbors.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				confined = true,
 				params = object({
@@ -692,6 +699,7 @@ return {
 			trace = {
 				doc = "Trace ancestor and descendant session lineage under workspace policy.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				confined = true,
 				params = object({ session_id = string }, { "session_id" }),
@@ -701,6 +709,7 @@ return {
 			trace_item = {
 				doc = "Trace the containing entry and compaction surface for one semantic item.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				confined = true,
 				params = object({ session_id = string, item_id = string }, { "session_id", "item_id" }),

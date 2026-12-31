@@ -11,10 +11,17 @@ return {
 			list = {
 				doc = "Installed and registered themes, sorted by name.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				result = list_of(theme_descriptor),
 			},
-			get = { doc = "The active theme snapshot.", expose = "both", access = "peer", result = theme_snapshot },
+			get = {
+				doc = "The active theme snapshot.",
+				expose = "both",
+				viewer_read = true,
+				access = "peer",
+				result = theme_snapshot,
+			},
 			inspect = {
 				doc = "Builtin, dynamic, inactive and override-only style tokens.",
 				lua_unchecked = true,

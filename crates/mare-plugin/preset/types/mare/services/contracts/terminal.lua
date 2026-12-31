@@ -207,6 +207,7 @@ return {
 			list = {
 				doc = "List PTY sessions owned by the caller connection or plugin.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				params = object({}),

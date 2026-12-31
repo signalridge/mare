@@ -378,6 +378,12 @@ function M:transform_markdown(text, opts) end
 ---@return {attachments?: {attachment_id: string, height?: integer, label?: string, mime_type?: string, width?: integer}[], external_editor_running: boolean, image_markers?: string[], offset: integer, revision: integer, shell_mode: boolean, text: string}
 function M:update_editor(text, opts) end
 
+--- Start, stop, or inspect the TUI's view-only browser listener (`/web`).
+---@param action? "on"|"off"|"status"
+---@return {error?: string, message?: string, running: boolean, ui_installed?: boolean, url?: string, viewers: integer, [string]: any}
+---@async
+function M:web(action) end
+
 --- Register a named widget rendered above or below the editor; withdrawn when the caller is disposed.
 ---@param widget_id string
 ---@param def {slot?: "above-editor"|"below-editor", order?: integer, render: fun(width: integer, max_height: integer): mare.Node}

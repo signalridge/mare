@@ -30,6 +30,7 @@ mod startup;
 #[cfg(test)]
 mod test_utils;
 pub mod ui_shell;
+pub mod ui_shell_mirror;
 mod ui_wait;
 pub mod web_assets;
 pub mod web_registry;
@@ -49,6 +50,7 @@ pub use startup::flags::discover_cli_flags;
 pub use startup::session_identity::{RuntimeSet, SessionCallGuard};
 pub use startup::trust::TrustChoice;
 pub use ui_shell::{UiAttachment, UiShellState};
+pub use ui_shell_mirror::{ShellBroadcast, install_tui_mirror};
 pub use ui_wait::UiWaitGuard;
 pub use web_registry::{
     AssetResolve, PanelConflictDiagnostic, ProvenanceInfo, ProvenanceStatus, WebAssetsChange, WebListenerInfo,

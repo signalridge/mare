@@ -102,6 +102,7 @@ return {
 			list = {
 				doc = "Registered non-alias slash commands, sorted by name (data only, no callbacks). Pass `available = true` to filter to commands executable right now for the active frontend and turn state.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				params = object({ available = boolean }),
 				order = { "..." },
@@ -110,6 +111,7 @@ return {
 			get = {
 				doc = "Current definition data of command `name` (or alias), or nil if absent.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				params = object({ name = string }, { "name" }),
 				order = { "name" },
@@ -118,6 +120,7 @@ return {
 			get_match = {
 				doc = "Resolve a currently executable slash-command line using the registry parser and aliases; returns `{ name, invoked, args, submits_prompt? }` or nil.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				params = object({ line = string }, { "line" }),
 				order = { "line" },

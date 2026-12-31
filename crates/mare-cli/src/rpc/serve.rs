@@ -947,6 +947,10 @@ mod multi_session_tests;
 mod ui_bridge_tests;
 
 #[cfg(test)]
+#[path = "tui_viewer_tests.rs"]
+mod tui_viewer_tests;
+
+#[cfg(test)]
 #[path = "web_server_tests.rs"]
 mod web_server_tests;
 

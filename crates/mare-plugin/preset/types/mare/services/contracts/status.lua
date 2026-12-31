@@ -27,6 +27,7 @@ return {
 			get = {
 				doc = "The current unified agent status.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer_default",
 				params = object({}),
 				order = {},

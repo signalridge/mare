@@ -39,6 +39,7 @@ return {
 			list_servers = {
 				doc = "Configured MCP servers and their current connection status (never connects).",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				params = object({}),
 				order = {},
@@ -50,6 +51,7 @@ return {
 			list_tools = {
 				doc = "Tools discovered from configured MCP servers (or one named server).",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				params = filter_params,
 				order = { "..." },
@@ -77,6 +79,7 @@ return {
 			list_resources = {
 				doc = "Resources and resource templates exposed by connected MCP servers (or one named server).",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				params = filter_params,
 				order = { "..." },
@@ -98,6 +101,7 @@ return {
 			list_prompts = {
 				doc = "Prompts exposed by connected MCP servers (or one named server).",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				params = filter_params,
 				order = { "..." },

@@ -192,6 +192,11 @@ impl App {
         if !drop_non_keep && self.startup.error.is_some() {
             left_segs.push((false, vec![Span::styled(tx.tr("Startup blocked").into_owned(), theme.fg("dim"))]));
         }
+        if !drop_non_keep && self.web.viewer_count() > 0 {
+            let n = self.web.viewer_count().to_string();
+            let label = tx.trf("{count} viewing", &[("count", &n)]);
+            left_segs.push((false, vec![Span::styled(label, theme.fg("dim"))]));
+        }
         if !drop_non_keep && let Some(h) = &self.hint {
             left_segs.push((false, vec![Span::styled(h.clone(), theme.fg("dim"))]));
         }

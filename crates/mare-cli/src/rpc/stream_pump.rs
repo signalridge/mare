@@ -312,8 +312,9 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare
         match item.record {
             mare_kernel::WireCursorRecord::Lagged { from_seq, to_seq } => {
                 let Some(slot_host) = item.host.upgrade() else { continue };
-                let retain_filter =
-                    |name: &str| event_selected_for_rpc(&slot_host, ev_conn.is_owner(), &item.filter, name);
+                let retain_filter = |name: &str| {
+                    event_selected_for_rpc(&slot_host, ev_conn.is_owner(), ev_conn.is_viewer(), &item.filter, name)
+                };
                 let (extra, include_state, page_access) = ev_conn.baseline_access(&slot_host);
                 match slot_host.kernel.reanchor_with_baseline(
                     item.ctx_id,
@@ -415,6 +416,7 @@ impl WebChangeTracker {
     ) -> SessionPanelFingerprint {
         let caller_id = conn.ctx_id_for_host(host);
         let can_read = conn.is_owner()
+            || conn.is_viewer()
             || (caller_id.is_some()
                 && access::authorize(
                     conn,
@@ -451,6 +453,7 @@ impl WebChangeTracker {
         let has_session_panels = anchor_host.as_ref().is_some_and(|h| {
             let caller_id = conn.ctx_id_for_host(h);
             let can_read = conn.is_owner()
+                || conn.is_viewer()
                 || (caller_id.is_some()
                     && access::authorize(
                         conn,
@@ -475,7 +478,7 @@ impl WebChangeTracker {
             return;
         }
 
-        if conn.is_owner() && assets_rev > self.last_assets_rev {
+        if (conn.is_owner() || conn.is_viewer()) && assets_rev > self.last_assets_rev {
             self.last_assets_rev = assets_rev;
             if let Some(ch) = web.last_assets_change() {
                 let note = proto::WebserverAssetsChangedParams {

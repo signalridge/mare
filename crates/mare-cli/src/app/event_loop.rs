@@ -22,24 +22,7 @@ type AskpassGuard = ();
 const UI_CMD_BATCH_MAX: usize = 64;
 const UI_CMD_BATCH_BUDGET: Duration = Duration::from_millis(4);
 
-fn apply_host_config(app: &mut App, config: &serde_json::Value) {
-    // width rules appended in init.lua (`char_widths`)
-    if let Some(list) = config.get("char_widths").and_then(|v| v.as_array().cloned()) {
-        let ranges = list
-            .iter()
-            .filter_map(|e| {
-                let w = e.get("width")?.as_u64()? as u8;
-                if let Some(c) = e.get("char").and_then(|c| c.as_str()).and_then(|c| c.chars().next()) {
-                    return Some((c as u32, c as u32, w));
-                }
-                Some((e.get("from")?.as_u64()? as u32, e.get("to")?.as_u64()? as u32, w))
-            })
-            .collect();
-        mare_shared::style::set_width_overrides(ranges);
-    }
-    mare_tui::keyconflict::append_config_entries(&mut app.conflict_table, config);
-    app.burst_enabled = config.get("paste_burst").and_then(|v| v.as_bool()).unwrap_or(app.burst_enabled);
-}
+use super::constructor::apply_host_config;
 
 fn init_app(
     host: &Arc<Host>,
@@ -522,7 +505,10 @@ fn drain_tty_events(
 
 pub(in crate::app) fn handle_app_msg(app: &mut App, msg: AppMsg) {
     match msg {
-        AppMsg::StartupReady => app.startup_ready(),
+        AppMsg::StartupReady => {
+            app.startup_ready();
+            app.maybe_start_web_on_boot();
+        }
         AppMsg::StartupFailed(error, kind) => app.startup_failed(error, kind),
         AppMsg::StartupStrictError(message) => app.startup_strict_error(message),
         AppMsg::StartupRecovered => app.startup_recovered(),
@@ -537,6 +523,7 @@ pub(in crate::app) fn handle_app_msg(app: &mut App, msg: AppMsg) {
         }
         AppMsg::CommandOutcome(sent_gen, outcome) => app.handle_command_outcome(sent_gen, outcome),
         AppMsg::Terminal(event) => app.handle_terminal_event(&event),
+        AppMsg::Web(msg) => app.handle_web_msg(msg),
     }
 }
 
@@ -564,6 +551,7 @@ fn finalize_shutdown_scrollback(app: &mut App) -> Vec<Line> {
 }
 
 async fn shutdown(app: &mut App, host: &Arc<Host>, guard: TermGuard) {
+    app.web.shutdown().await;
     app.abort_external_editor().await;
     if app.transcript.is_open() {
         app.close_transcript();
@@ -949,6 +937,7 @@ pub async fn run(
     let mut interrupts = crate::signals::Interrupts::new();
 
     let no_session = opts.args.get("no_session").and_then(|v| v.as_bool()) == Some(true);
+    let web_args = opts.args.clone();
     let (host, boot_input) = {
         let boot_interrupt = interrupts.recv();
         tokio::pin!(boot_interrupt);
@@ -975,6 +964,7 @@ pub async fn run(
     let had_boot_frame = boot_input.is_some();
     let mut app = init_app(&host, &ui, app_tx, boot_input, &term, initial_prompt);
     app.no_session = no_session;
+    app.web.configure_from_args(&web_args);
     let guard = term.guard;
 
     // UI output queued while plugins loaded (welcome line, widgets, status) belongs in the very

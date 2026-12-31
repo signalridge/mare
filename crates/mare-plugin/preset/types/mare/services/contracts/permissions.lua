@@ -70,6 +70,7 @@ return {
 			get = {
 				doc = "Current active permission preset and policy revision for this session (`rules` and `grants` are included for primary/in-process callers and omitted for peer callers).",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				params = object({}),
@@ -79,6 +80,7 @@ return {
 			list = {
 				doc = "Available permission presets (built-in and configured) with display metadata and active indicator.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				params = object({}),

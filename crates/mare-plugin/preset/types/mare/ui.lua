@@ -672,6 +672,18 @@ function ui.attach_command() end
 ---@return boolean ok
 ---@return string|nil err
 function ui.detach_terminal() end
+---@class mare.WebControlReply
+---@field running boolean
+---@field viewers integer
+---@field ui_installed? boolean
+---@field url? string
+---@field message? string
+---@field error? string
+--- Start, stop, or inspect the TUI's view-only browser listener (`/web`).
+---@async
+---@param action? "on"|"off"|"status"
+---@return mare.WebControlReply
+function ui.web(action) end
 ---@param node mare.Node
 ---@param width? integer
 ---@return string

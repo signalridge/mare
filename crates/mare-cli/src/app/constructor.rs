@@ -133,6 +133,7 @@ impl App {
             caps_queue: Default::default(),
             detached: false,
             attach_pending: false,
+            web: web::TuiWebState::default(),
         };
         app.renderer.height = h as usize;
         if let Some(text) = startup_hint {
@@ -145,4 +146,23 @@ impl App {
         crate::detach::watch(move |event| drop(tx.send(AppMsg::Terminal(event))));
         app
     }
+}
+
+pub(super) fn apply_host_config(app: &mut App, config: &serde_json::Value) {
+    // width rules appended in init.lua (`char_widths`)
+    if let Some(list) = config.get("char_widths").and_then(|v| v.as_array().cloned()) {
+        let ranges = list
+            .iter()
+            .filter_map(|e| {
+                let w = e.get("width")?.as_u64()? as u8;
+                if let Some(c) = e.get("char").and_then(|c| c.as_str()).and_then(|c| c.chars().next()) {
+                    return Some((c as u32, c as u32, w));
+                }
+                Some((e.get("from")?.as_u64()? as u32, e.get("to")?.as_u64()? as u32, w))
+            })
+            .collect();
+        mare_shared::style::set_width_overrides(ranges);
+    }
+    mare_tui::keyconflict::append_config_entries(&mut app.conflict_table, config);
+    app.burst_enabled = config.get("paste_burst").and_then(|v| v.as_bool()).unwrap_or(app.burst_enabled);
 }

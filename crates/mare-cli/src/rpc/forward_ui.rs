@@ -518,7 +518,7 @@ fn current_session_id(host: &Host, fallback: &str) -> String {
 
 /// Install RPC shell state mirroring and contract shell helpers once per `Host`.
 pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, host: &Arc<Host>) -> mlua::Result<()> {
-    if !host.shell.try_mark_mirror_installed() {
+    if host.mode == mare_plugin::Mode::Tui || !host.shell.try_mark_mirror_installed() {
         return Ok(());
     }
     let lua = host.lua();

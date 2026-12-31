@@ -153,6 +153,7 @@ return {
 			get = {
 				doc = "Status and bound endpoints of the host webserver listener.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "host",
 				order = {},
@@ -169,6 +170,7 @@ return {
 			list_routes = {
 				doc = "Registered HTTP routes on the host webserver.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "host",
 				order = {},
@@ -177,6 +179,7 @@ return {
 			list_assets = {
 				doc = "Registered static asset mounts on the host webserver.",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "host",
 				order = {},
@@ -185,6 +188,7 @@ return {
 			list_panels = {
 				doc = "Registered declarative and runtime web panels with capability gating (fails with `unknown_session` when an unknown session_id is supplied).",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "host",
 				params = object({ session_id = string }),

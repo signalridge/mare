@@ -264,6 +264,7 @@ return {
 			get = {
 				doc = "Snapshot of current agent activity (`busy`, `turn_id`, `queued` count, `wake_pending`, `model`, `effort`, `activity`).",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				poisoned = "allow",
@@ -294,6 +295,7 @@ return {
 			list_queue = {
 				doc = "Queued inputs in delivery order (steer items first, then follow-ups; image metadata only).",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				poisoned = "allow",
@@ -341,6 +343,7 @@ return {
 			list_messages = {
 				doc = "Current conversation messages visible to the model (optionally paginated by cursor and limit).",
 				expose = "both",
+				viewer_read = true,
 				access = "peer",
 				scope = "session",
 				poisoned = "allow",

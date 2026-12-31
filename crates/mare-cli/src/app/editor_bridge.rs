@@ -191,6 +191,7 @@ impl SharedEditor {
             revision: tracker.revision,
             images,
             image_markers,
+            shell_mode: editor.shell_level() > 0,
         }
     }
 
@@ -239,6 +240,7 @@ impl SharedEditor {
                 cur.revision = revision;
                 cur.images = images;
                 cur.image_markers = image_markers;
+                cur.shell_mode = shell_level > 0;
             } else {
                 *cur = EditorStateSnapshot {
                     text: tracker.published_text.as_ref().clone(),
@@ -251,6 +253,7 @@ impl SharedEditor {
                     revision,
                     images,
                     image_markers,
+                    shell_mode: shell_level > 0,
                 };
             }
         }
