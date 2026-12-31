@@ -1575,3 +1575,112 @@ async fn remote_fix3_unknown_home_bash_rule_cwd_env_exempt_and_symlinked_roots()
     })
     .await;
 }
+
+#[tokio::test]
+async fn target_real_roots_cache_waits_for_answer_and_never_caches_failures() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = new_host(&env, Mode::Print, json!({}), json!({ "no_session": true }), true).await;
+        let res = eval_json(
+            &h,
+            r#"
+            local target_mod = require("tools.target")
+            local function make_env(opts)
+                local target = {
+                    epoch = function() return opts.epoch or 1 end,
+                    info = function() return { home = opts.home } end,
+                    fs = { realpath = opts.realpath },
+                }
+                return {
+                    child_binding = function() return { env_id = "dev-box", cwd = opts.cwd, fingerprint = "fp1" } end,
+                    resolve = function() return target end,
+                }
+            end
+
+            -- 1) Concurrent calls while realpath(home) yields must both receive real_home,
+            -- and the third call must reuse the cached answers without calling realpath again.
+            local calls = 0
+            local gate = mare.task.token()
+            local envs1 = make_env({
+                home = "/home/link",
+                cwd = "/srv/link",
+                realpath = function(p)
+                    calls = calls + 1
+                    if p == "/home/link" and calls == 1 then
+                        mare.task.sleep(200, gate)
+                        return "/data/home/real"
+                    end
+                    return p == "/home/link" and "/data/home/real" or "/data/srv/real"
+                end,
+            })
+            local def = { name = "read", target = { "fs" } }
+            local info1, info2, info3 = {}, {}, {}
+            local done1, done2 = false, false
+            mare.task.spawn(function()
+                target_mod.prepare_guard(envs1, def, { name = "read", arguments = {} }, info1)
+                done1 = true
+            end)
+            mare.task.sleep(20)
+            mare.task.spawn(function()
+                target_mod.prepare_guard(envs1, def, { name = "read", arguments = {} }, info2)
+                done2 = true
+            end)
+            mare.task.sleep(20)
+            gate:cancel()
+            for _ = 1, 50 do
+                if done1 and done2 then break end
+                mare.task.sleep(10)
+            end
+            local calls_before = calls
+            target_mod.prepare_guard(envs1, def, { name = "read", arguments = {} }, info3)
+
+            -- 2) Failed realpath lookups must not stick for the rest of the epoch.
+            local attempt = 0
+            local envs2 = make_env({
+                home = "/home/link",
+                cwd = "/srv/link",
+                realpath = function(p)
+                    attempt = attempt + 1
+                    if attempt <= 2 then
+                        return nil, "timed out", "ENV_OFFLINE"
+                    end
+                    return p == "/home/link" and "/data/home/real" or "/data/srv/real"
+                end,
+            })
+            local fail_info, retry_info = {}, {}
+            target_mod.prepare_guard(envs2, def, { name = "read", arguments = {} }, fail_info)
+            target_mod.prepare_guard(envs2, def, { name = "read", arguments = {} }, retry_info)
+
+            return {
+                both_done = done1 and done2,
+                h1 = info1.environment_real_home,
+                h2 = info2.environment_real_home,
+                h3 = info3.environment_real_home,
+                c1 = info1.environment_real_cwd,
+                c2 = info2.environment_real_cwd,
+                c3 = info3.environment_real_cwd,
+                reused_cache = calls == calls_before,
+                fail_h = fail_info.environment_real_home,
+                fail_c = fail_info.environment_real_cwd,
+                retry_h = retry_info.environment_real_home,
+                retry_c = retry_info.environment_real_cwd,
+            }
+            "#,
+        )
+        .await;
+        assert_eq!(res["both_done"], true, "{res}");
+        assert_eq!(res["h1"], "/data/home/real", "{res}");
+        assert_eq!(res["h2"], "/data/home/real", "concurrent call must get real_home: {res}");
+        assert_eq!(res["h3"], "/data/home/real", "{res}");
+        assert_eq!(res["c1"], "/data/srv/real", "{res}");
+        assert_eq!(res["c2"], "/data/srv/real", "{res}");
+        assert_eq!(res["c3"], "/data/srv/real", "{res}");
+        assert_eq!(res["reused_cache"], true, "third call must reuse cached real roots: {res}");
+        assert!(res["fail_h"].is_null(), "{res}");
+        assert!(res["fail_c"].is_null(), "{res}");
+        assert_eq!(res["retry_h"], "/data/home/real", "failed home lookup must not stick: {res}");
+        assert_eq!(res["retry_c"], "/data/srv/real", "failed cwd lookup must not stick: {res}");
+        h.shutdown().await;
+    })
+    .await;
+}

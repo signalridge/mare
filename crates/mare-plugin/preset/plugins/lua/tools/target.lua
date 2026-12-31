@@ -242,18 +242,40 @@ local function cached_real_roots(target, home, cwd)
 		entry = { epoch = epoch, home = nil, real_home = nil, cwds = {} }
 		real_roots_cache[target] = entry
 	end
-	if home and entry.home ~= home then
-		entry.home = home
-		entry.real_home = resolve_real_root(target, home)
+	local real_home
+	if home and home ~= "" then
+		if entry.home == home and entry.real_home then
+			real_home = entry.real_home
+		else
+			local resolved = resolve_real_root(target, home)
+			if resolved then
+				-- Cache only after a real answer returns; concurrent calls may both query, and failures never stick.
+				local cur = real_roots_cache[target]
+				if cur and cur.epoch == epoch then
+					cur.home = home
+					cur.real_home = resolved
+				end
+				real_home = resolved
+			end
+		end
 	end
 	local real_cwd
 	if cwd and cwd ~= "" then
-		if entry.cwds[cwd] == nil then
-			entry.cwds[cwd] = resolve_real_root(target, cwd) or false
+		local cached = entry.cwds[cwd]
+		if cached then
+			real_cwd = cached
+		else
+			local resolved = resolve_real_root(target, cwd)
+			if resolved then
+				local cur = real_roots_cache[target]
+				if cur and cur.epoch == epoch then
+					cur.cwds[cwd] = resolved
+				end
+				real_cwd = resolved
+			end
 		end
-		real_cwd = entry.cwds[cwd] or nil
 	end
-	return entry.real_home, real_cwd
+	return real_home, real_cwd
 end
 
 --- Guard entry for tools.pipeline_guard: refuses local-machine tools in remote-bound sessions
