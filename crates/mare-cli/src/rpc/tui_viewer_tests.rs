@@ -383,6 +383,10 @@ async fn tui_viewer_refuses_responder_and_mutating_methods() {
                 ("fs.read", json!({"path": "Cargo.toml"})),
                 ("llm.list_auth_keys", json!({})),
                 ("llm.set_model", json!({"session_id": sid, "model": "faux/echo"})),
+                ("mcp.get_prompt", json!({"server": "s", "name": "p"})),
+                ("ui.render_markdown", json!({"session_id": sid, "document_id": "d1", "source": "# hi"})),
+                ("ui.get_markdown", json!({"session_id": sid, "document_id": "d1"})),
+                ("terminal.read", json!({"session_id": sid, "terminal_id": "t1"})),
                 ("services.register", json!({"name": "x"})),
                 ("state.compare_exchange", json!({"key": "k", "expected": null, "value": 1})),
                 ("registrations.release", json!({"id": "r1"})),
@@ -523,6 +527,196 @@ async fn tui_viewer_local_path_image_does_not_fail_or_leak_and_survives_reload()
                     saw_status = true;
                 }
                 assert!(tokio::time::Instant::now() < deadline, "did not see post-reload status");
+            }
+
+            close_client(cr, cw, task).await;
+            vt.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tui_web_listener_serves_plugin_assets_and_enforces_get_head_routes() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _guard = HOST_LOCK.lock().await;
+            mare_shared::ui::install_hooks(mare_tui::hooks());
+            let dir = tempfile::tempdir().unwrap();
+            let ui_dir = dir.path().join("ui-dist");
+            std::fs::create_dir_all(&ui_dir).unwrap();
+            std::fs::write(ui_dir.join("index.html"), "<!doctype html><h1>PLUGIN_UI_OK</h1>").unwrap();
+
+            let mut vt = Vt::new(host_opts(dir.path(), mare_plugin::Mode::Tui, None, false), 80, 24).await.unwrap();
+            vt.frame().await;
+            vt.wait_startup_settled().await;
+
+            // Register directly on host.web (the exact registry plugins write into).
+            vt.host
+                .web
+                .register_assets(mare_host::web_registry::RegisterAssetsArgs {
+                    prefix: "/ui",
+                    dir: &ui_dir,
+                    root_guard: None,
+                    index: Some("index.html"),
+                    fallback: None,
+                    host_id: vt.host.instance_id,
+                    owner_session_id: std::rc::Rc::new(std::cell::RefCell::new(None)),
+                    plugin: Some("demo-ui".into()),
+                    declarative: false,
+                })
+                .unwrap();
+            let handler: mare_host::web_registry::RouteCallback = std::rc::Rc::new(|req| {
+                Box::pin(async move {
+                    Ok(mare_host::web_registry::WebRouteResponse {
+                        status: 200,
+                        headers: std::collections::BTreeMap::new(),
+                        body: format!("ROUTE_{}", req.method),
+                    })
+                })
+            });
+            vt.host
+                .web
+                .register_route(
+                    "ANY",
+                    "/api/demo",
+                    vt.host.instance_id,
+                    std::rc::Rc::new(std::cell::RefCell::new(None)),
+                    Some("demo-ui".into()),
+                    handler,
+                )
+                .unwrap();
+
+            let rpc = RpcRuntime::from_host(&vt.host).await;
+            assert!(
+                std::rc::Rc::ptr_eq(&vt.host.web, rpc.manager.web()),
+                "single-host orchestrator must share host.web"
+            );
+            let cfg = json!({ "webserver": { "token": "test-viewer-token" } });
+            let mut srv = crate::web::start_tui_webserver(&rpc, &cfg, Some("127.0.0.1:0")).await.unwrap();
+            let addr = srv.addr;
+            async fn raw_http(
+                addr: std::net::SocketAddr,
+                method: &str,
+                path: &str,
+                cookie: Option<&str>,
+            ) -> (u16, Option<String>, String) {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+                let cookie_hdr = cookie.map(|c| format!("Cookie: {c}\r\n")).unwrap_or_default();
+                let req = format!(
+                    "{method} {path} HTTP/1.1\r\nHost: {addr}\r\n{cookie_hdr}Connection: close\r\nContent-Length: 0\r\n\r\n"
+                );
+                stream.write_all(req.as_bytes()).await.unwrap();
+                let mut buf = String::new();
+                stream.read_to_string(&mut buf).await.unwrap();
+                let (hdrs, body) = buf.split_once("\r\n\r\n").unwrap_or((&buf, ""));
+                let status: u16 =
+                    hdrs.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("0").parse().unwrap_or(0);
+                let set_cookie = hdrs.lines().find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("set-cookie")
+                        .then(|| v.trim().split(';').next().unwrap_or("").to_owned())
+                });
+                (status, set_cookie, body.to_owned())
+            }
+
+            let (st, cookie, body) = raw_http(addr, "GET", "/ui/?token=test-viewer-token", None).await;
+            assert_eq!(st, 303, "{body}");
+            let cookie = cookie.expect("session cookie");
+
+            let (st, _, body) = raw_http(addr, "GET", "/ui/", Some(&cookie)).await;
+            assert_eq!(st, 200, "{body}");
+            assert!(body.contains("PLUGIN_UI_OK"), "{body}");
+
+            let (st, _, body) = raw_http(addr, "GET", "/api/demo", Some(&cookie)).await;
+            assert_eq!(st, 200, "{body}");
+            assert_eq!(body, "ROUTE_GET");
+
+            let (st, _, body) = raw_http(addr, "POST", "/api/demo", Some(&cookie)).await;
+            assert_eq!(st, 403, "{body}");
+            assert!(body.contains("view-only"), "{body}");
+
+            srv.shutdown().await;
+            vt.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tui_web_off_during_on_and_editor_sync_stay_truthful() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _guard = HOST_LOCK.lock().await;
+            mare_shared::ui::install_hooks(mare_tui::hooks());
+            let dir = tempfile::tempdir().unwrap();
+            let mut vt = Vt::new(host_opts(dir.path(), mare_plugin::Mode::Tui, None, false), 80, 24).await.unwrap();
+            vt.frame().await;
+            vt.wait_startup_settled().await;
+
+            // Fire `on` and immediately `off` concurrently; after `off` returns nothing may be listening.
+            let (on_tx, on_rx) = tokio::sync::oneshot::channel();
+            let (off_tx, off_rx) = tokio::sync::oneshot::channel();
+            let (st_tx, st_rx) = tokio::sync::oneshot::channel();
+            vt.host.ui.send(mare_shared::ui::UiCmd::WebControl {
+                action: mare_shared::ui::WebControlAction::On,
+                reply: on_tx,
+            });
+            vt.host.ui.send(mare_shared::ui::UiCmd::WebControl {
+                action: mare_shared::ui::WebControlAction::Off,
+                reply: off_tx,
+            });
+            let off_reply = tokio::select! {
+                r = off_rx => r.unwrap(),
+                _ = async {
+                    vt.run_production_loop_for(Duration::from_secs(2)).await;
+                    std::future::pending::<()>().await
+                } => unreachable!(),
+            };
+            assert!(!off_reply.running, "off reply must report not running: {off_reply:?}");
+            let _ = tokio::time::timeout(Duration::from_secs(2), on_rx).await;
+            vt.run_production_loop_for(Duration::from_millis(200)).await;
+
+            vt.host.ui.send(mare_shared::ui::UiCmd::WebControl {
+                action: mare_shared::ui::WebControlAction::Status,
+                reply: st_tx,
+            });
+            let status_reply = tokio::select! {
+                r = st_rx => r.unwrap(),
+                _ = async {
+                    vt.run_production_loop_for(Duration::from_secs(2)).await;
+                    std::future::pending::<()>().await
+                } => unreachable!(),
+            };
+            assert!(!status_reply.running, "listener must stay stopped after on+off race: {status_reply:?}");
+
+            // Editor state must stay accurate after set_editor followed by user edits while detached and attached.
+            vt.host.lua().load(r#"mare.ui.set_editor("X")"#).exec().unwrap();
+            vt.frame().await;
+            vt.key(KeyEvent::new(KeyCode::Backspace, Modifiers::NONE));
+            vt.type_str("edited");
+            vt.frame().await;
+
+            let rpc = RpcRuntime::from_host(&vt.host).await;
+            let sid = vt.host.kernel.event_log().session_identity().0.unwrap_or_default();
+            let (mut cr, mut cw, _init, task) = connect_viewer(&rpc, 1, json!({})).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":false}}),
+            )
+            .await;
+            let att = read_reply(&mut cr, 2).await;
+            assert_eq!(att["result"]["snapshot"]["editor_state"]["text"], "edited", "{att}");
+
+            vt.type_str("!");
+            vt.frame().await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let mut saw_live_editor = false;
+            while !saw_live_editor {
+                let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cr)).await.unwrap();
+                if m["method"] == "ui.editor_state" && m["params"]["text"] == "edited!" {
+                    saw_live_editor = true;
+                }
+                assert!(tokio::time::Instant::now() < deadline, "did not see live editor_state update");
             }
 
             close_client(cr, cw, task).await;

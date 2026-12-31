@@ -216,17 +216,23 @@ return {
 								{ url = res.url or "" }
 							)
 						end
+						if res.running and res.ui_installed == false then
+							msg = msg
+								.. " "
+								.. T("Web UI is not installed; restart with `--web` or install the web UI package.")
+						end
 						if emit_notify then
 							mare.ui.notify(msg, "info")
 						end
 						return msg
 					end
 					if sub == "on" or sub == "off" or sub == "status" then
+						local T = mare.i18n.bind("core")
 						if val ~= "" then
-							error("usage: /web " .. sub, 0)
+							error(T("usage: /web {sub}", { sub = sub }), 0)
 						end
 						if mare.mode ~= "tui" then
-							error("web viewer control is only available in the terminal UI", 0)
+							error(T("web viewer control is only available in the terminal UI"), 0)
 						end
 						return viewer_control(sub, true)
 					elseif sub == "mode" then
