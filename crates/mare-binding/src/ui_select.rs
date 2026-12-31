@@ -12,8 +12,9 @@ use mare_shared::ui::{SelectItem, SelectTab, UiCmd, UiShared};
 
 use crate::ui::{line_value, node_from};
 
-/// `{string | {label, detail?, preview?, header?, disabled?, item_id?, lines?}}` → items (`item_id`: a string or a
-/// number; `lines`: rows drawn instead of `label  detail`, each a `ui.Line`, spans or a string).
+/// `{string | {label, detail?, preview?, header?, disabled?, item_id?, lines?, search?}}` → items (`item_id`: a string or a
+/// number; `lines`: rows drawn instead of `label  detail`, each a `ui.Line`, spans or a string; `search`: extra text matched
+/// when filtering, never drawn).
 pub(crate) fn parse_items(theme: &Theme, list: Option<Table>) -> mlua::Result<Vec<SelectItem>> {
     let mut items = vec![];
     for v in list.into_iter().flat_map(|l| l.sequence_values::<Value>().collect::<Vec<_>>()) {
@@ -41,6 +42,7 @@ pub(crate) fn parse_items(theme: &Theme, list: Option<Table>) -> mlua::Result<Ve
                     }
                     None => vec![],
                 },
+                search: it.get("search")?,
             }),
             _ => {}
         }

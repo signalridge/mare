@@ -256,8 +256,10 @@ pub struct SelectItem {
     /// what identifies the item across [`UiCmd::SelectUpdate`]s (else its label)
     pub item_id: Option<String>,
     /// drawn instead of `label detail` when not empty, one row each;
-    /// the search still matches `label` + `detail` only
+    /// the search still matches `label` + `detail` + `search`
     pub lines: Vec<Line>,
+    /// extra text matched when filtering, never drawn (e.g. English source text for translated rows)
+    pub search: Option<String>,
 }
 
 impl SelectItem {
@@ -582,6 +584,7 @@ pub enum UiCmd {
         id: u64,
     },
     ThemeChanged,
+    LocaleChanged,
     /// Wake the TUI event loop to redraw after a shared atomic state change (e.g. queue count/mode).
     Redraw,
     /// Updated terminal color depth (`terminal.color` / capability resolution).

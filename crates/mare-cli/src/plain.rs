@@ -394,6 +394,7 @@ impl<W: Write> Plain<'_, W> {
             | UiCmd::SyncEditorChanged
             | UiCmd::CompletionSourceRemoved { .. }
             | UiCmd::ThemeChanged
+            | UiCmd::LocaleChanged
             | UiCmd::Redraw
             | UiCmd::Widget { .. }
             | UiCmd::Status { .. }

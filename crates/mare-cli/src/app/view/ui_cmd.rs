@@ -133,6 +133,11 @@ impl App {
                 }
                 self.reflow.invalidated(app_now());
             }
+            UiCmd::LocaleChanged => {
+                if self.completion.is_open() {
+                    self.request_completion(false);
+                }
+            }
             UiCmd::Redraw => {}
             UiCmd::ColorMode(mode) => {
                 self.renderer.color = mode;
