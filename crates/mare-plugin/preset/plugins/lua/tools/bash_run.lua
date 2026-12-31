@@ -29,6 +29,16 @@ return function(D)
 	local detach_gen, fg_commands = 0, 0
 	local function detach_background()
 		if fg_commands == 0 then
+			if (D.remote_fg_commands or 0) > 0 then
+				if mare.ui and mare.ui.connected and mare.ui.connected() and mare.ui.notify then
+					pcall(
+						mare.ui.notify,
+						"Cannot move a remote command to the background yet (foreground only).",
+						"info"
+					)
+				end
+				return true
+			end
 			return false
 		end
 		detach_gen = detach_gen + 1
@@ -464,16 +474,45 @@ return function(D)
 		end
 		return start_cwd
 	end
-	local function resolve_workdir(a)
-		local base = cfg.shell_session == "persistent" and peek_shell_cwd() or start_cwd
+	local bash_remote_mod
+	local function bash_remote(a, t)
+		if not bash_remote_mod then
+			bash_remote_mod = require("tools.bash_remote")(D, validate_timeout)
+		end
+		return bash_remote_mod.run(a, t)
+	end
+	local function env_binding()
+		local envs = D.svc and D.svc.environments
+		return envs and envs.child_binding and envs:child_binding() or nil
+	end
+	local function resolve_workdir(a, base)
+		local b = env_binding()
+		if b then
+			local remote_base = (type(base) == "string" and base ~= "") and base or b.cwd
+			if a and a.workdir and a.workdir ~= "" then
+				local envs = D.svc and D.svc.environments
+				local cur = envs and envs.current and envs:current() or nil
+				local target = cur and cur.target or nil
+				if target and target.fs and target.fs.resolve then
+					return target.fs.resolve(a.workdir, remote_base)
+				end
+				local w = a.workdir
+				if w:sub(1, 1) ~= "/" then
+					w = remote_base .. "/" .. w
+				end
+				return w
+			end
+			return remote_base
+		end
+		local local_base = cfg.shell_session == "persistent" and peek_shell_cwd() or start_cwd
 		if a and a.workdir and a.workdir ~= "" then
 			local w = a.workdir
 			if not string.match(w, "^/") and not string.match(w, "^%a:[/\\]") then
-				w = base .. "/" .. w
+				w = local_base .. "/" .. w
 			end
 			return mare.fs.resolve(w)
 		end
-		return base
+		return local_base
 	end
 	local function with_workdir(a, forced_cwd)
 		local a2 = {}
@@ -589,6 +628,7 @@ return function(D)
 	return {
 		bash_direct = bash_direct,
 		bash_job = bash_job,
+		bash_remote = bash_remote,
 		bash_with_cwd = bash_with_cwd,
 		with_workdir = with_workdir,
 		resolve_workdir = resolve_workdir,

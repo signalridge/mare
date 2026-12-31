@@ -112,7 +112,7 @@ return function(D)
 		local missing_repr = repr ~= nil and repr.kind == "unanalyzable"
 		local sv, argv
 		if repr then
-			sv = shell_verdict(call, repr)
+			sv = shell_verdict(call, repr, info.environment)
 			-- the segment a new rule would cover: the only segment, or the only unmatched one
 			if sv.parsed.analyzable and not sv.parsed.script then
 				for _, sg in ipairs(sv.segs) do
@@ -124,10 +124,7 @@ return function(D)
 			end
 		end
 		local sr = sv and (sv.decision and sv.rule) or nil
-		local tr = tool_rule(call)
-		if info.environment and tr and tr.decision == "allow" then
-			tr = nil
-		end
+		local tr = tool_rule(call, info.environment)
 		local pr = R.path_verdict(call, info)
 		if repr ~= nil and not (sv and sv.parsed.analyzable) and tr and tr.decision == "allow" then
 			tr = nil
@@ -353,7 +350,8 @@ return function(D)
 			key_cmd = "=" .. mare.json.encode(args)
 		end
 		local repr_key = repr and (tostring(repr.kind or "") .. ":" .. tostring(repr.shell or "")) or ""
-		local key = call.name
+		local key = (info.environment and (tostring(info.environment) .. "|") or "")
+			.. call.name
 			.. "|"
 			.. repr_key
 			.. "|"
@@ -372,7 +370,8 @@ return function(D)
 		-- read-only promises "no network without asking"; where the backend can't block the
 		-- network (Windows default tier, accepted as partial) approval has to keep that promise:
 		-- every shell or command tool asks unless this exact unrestricted access was approved.
-		local net_note = preset == "read-only"
+		local net_note = not info.environment
+			and preset == "read-only"
 			and info.command_tool == true
 			and is_network_partial()
 			and not approved_all
@@ -380,6 +379,11 @@ return function(D)
 			and "network is not controlled; this command may access the network"
 		local function ask(reason, category)
 			local details = {}
+			if info.local_spill then
+				local local_note = "local session spill file (on this machine)"
+				reason = reason and (local_note .. " · " .. reason) or local_note
+				details[#details + 1] = local_note
+			end
 			if request then
 				local note = "requests " .. inc_text(request)
 				if not request_detail_shown(scope, note) then
@@ -400,6 +404,8 @@ return function(D)
 				reason = reason and (reason .. " · " .. net_note) or net_note
 				details[#details + 1] = net_note
 			end
+			local cwd_display = info.environment and (tostring(info.environment) .. ":" .. cwd)
+				or mare.ui.display_path(cwd)
 			local text = ("%s%s · %s%s · cwd %s%s"):format(
 				source_tag(),
 				label_of(call, repr),
@@ -407,9 +413,8 @@ return function(D)
 					or scope and ("requests " .. scope)
 					or (info.unconfined and "unconfined tool" or "write"),
 				why and (" · because: " .. why) or "",
-				-- one display rule for directories: `~` for home; the dialog
-				-- title shortens the rest to its width
-				mare.ui.display_path(cwd),
+				-- one display rule for directories: `~` for home on local; `<env>:<path>` on remote
+				cwd_display,
 				reason and (" · " .. reason) or ""
 			)
 			local st = segments_text(sv)
@@ -421,7 +426,7 @@ return function(D)
 				local git_warn = "careful: write access to .git allows changing hooks that run outside the sandbox"
 				text = text .. " · " .. git_warn
 				details[#details + 1] = git_warn
-			elseif request and type(request.write) == "table" then
+			elseif not info.environment and request and type(request.write) == "table" then
 				for _, dir in ipairs(request.write) do
 					if not E.is_dot_git_path(dir) and mare.fs.stat(dir .. "/.git") ~= nil then
 						local git_note =
@@ -439,9 +444,9 @@ return function(D)
 				details[#details + 1] = scope_note
 			end
 			local amendment
-			if info.environment then
-				amendment = nil -- P2b adds env-scoped rules; do not offer "always allow" on remote calls yet
-			elseif info.unconfined then
+			if info.environment and not info.command_tool then
+				amendment = nil -- do not offer blanket "always allow" for remote non-command tools
+			elseif info.unconfined and not info.environment then
 				amendment = { tool = call.name, decision = "allow", description = "always allow " .. call.name }
 			elseif not info.command_tool then
 				-- an explicit, separate choice — never implied by approving one edit
@@ -457,10 +462,12 @@ return function(D)
 					decision = "allow",
 					scope = scope,
 					cwd = cwd,
+					env = info.environment,
 					expires = "never",
-					description = ("always allow `%s`%s"):format(
+					description = ("always allow `%s`%s%s"):format(
 						table.concat(prefix, " "),
-						scope and (" (" .. scope .. ")") or ""
+						scope and (" (" .. scope .. ")") or "",
+						info.environment and (" on " .. info.environment) or ""
 					),
 				}
 			end
@@ -481,7 +488,8 @@ return function(D)
 		-- else (network, reads) widens with it. Decided before the rule and session checks, so
 		-- a repeat covered by "allow for this session" / a remembered rule runs the same way
 		-- as the call that was approved (instead of hitting the read-only sandbox)
-		local granted_write = sandbox
+		local granted_write = not info.environment
+			and sandbox
 			and type(args.path) == "string"
 			and mare.proc.sandbox.check("write", mare.fs.resolve(args.path), sandbox) == true
 		if
@@ -629,7 +637,11 @@ return function(D)
 			)
 		end
 		if info.unconfined then
-			return ask("not confined by the local sandbox", "tool")
+			return ask(
+				info.environment and ("runs on " .. info.environment .. " without a sandbox")
+					or "not confined by the local sandbox",
+				"tool"
+			)
 		end
 		if missing_repr then
 			return ask(repr.reason or "command representation is not analyzable", "tool")

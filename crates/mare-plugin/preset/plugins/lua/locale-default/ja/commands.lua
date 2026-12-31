@@ -92,6 +92,7 @@ return {
 	["Reasoning: {state}"] = "推論: {state}",
 	["Reload failed: {err}"] = "再読み込みに失敗しました: {err}",
 	["Reloaded {n} plugin(s)"] = "{n} 個のプラグインを再読み込みしました",
+	["Reloaded {name} with plugin failures; check warnings"] = "{name} を再読み込みしましたが、プラグインで失敗があります。警告を確認してください",
 	["Remove an old `keybind = shift+enter=text:\\n` (it sends Ctrl+J, not Shift+Enter)."] = "古い `keybind = shift+enter=text:\\n` は削除してください（Shift+Enter ではなく Ctrl+J を送ります）。",
 	["Report failed: {err}"] = "レポート作成に失敗しました: {err}",
 	["Report saved to {path}{note} — check it before sharing. Bug report form link is at the top of the file."] = "レポートを {path}{note} に保存しました — 共有前に内容を確認してください。バグ報告フォームのリンクはファイル先頭にあります。",

@@ -284,11 +284,36 @@ return function(D)
 		return ui.Lines(out)
 	end
 
+	--- Prefix a Read/ListFiles exploration-group label with `"local:"` for this session's
+	--- local spill file or `"<env_id>:"` for remote calls when bound to a remote environment.
+	local function target_label(kind, label, call)
+		if (kind ~= "Read" and kind ~= "ListFiles") or type(label) ~= "string" or label == "" then
+			return label
+		end
+		local envs = ctx and ctx:get("environments") or nil
+		local b = envs and envs.child_binding and envs:child_binding() or nil
+		if not (b and b.env_id and b.env_id ~= "local") then
+			return label
+		end
+		local sess = ctx and ctx:get("session") or nil
+		local sid = sess and sess.info and sess:info().session_id or nil
+		if
+			kind == "Read"
+			and type(call) == "table"
+			and type(call.arguments) == "table"
+			and require("mare_lib.local_spill").is_local_spill_path(call.arguments.path, sid)
+		then
+			return "local:" .. label
+		end
+		return b.env_id .. ":" .. label
+	end
+
 	return {
 		group_node = group_node,
 		bash_node = bash_node,
 		tool_node = tool_node,
 		unwrap_call_tool = unwrap_call_tool,
 		should_bypass_group = should_bypass_group,
+		target_label = target_label,
 	}
 end

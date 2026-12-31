@@ -185,7 +185,7 @@ return function(D)
 		local approved_command = def.command
 		local function approval_current()
 			local target_mod = remote_target and require("tools.target") or nil
-			local cur_pin = target_mod and target_mod.pin(target_mod.active_binding(D.svc.environments)) or nil
+			local cur_pin = target_mod and target_mod.active_pin(D.svc.environments) or nil
 			if target_pin and (not target_mod or not target_mod.same_pin(target_pin, cur_pin)) then
 				return false, "env_changed"
 			end

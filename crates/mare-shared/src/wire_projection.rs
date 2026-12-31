@@ -211,6 +211,7 @@ const MESSAGE_SCHEMA_KEYS: &[&str] = &[
     "provider",
     "model",
     "image_unsupported",
+    "media_unsupported",
     "code",
     "message",
     "notification",

@@ -391,21 +391,37 @@ function MareLoader:fiber(name)
 	return (fiberOf(self, name))
 end
 
-function MareLoader:replace(name, component)
+function MareLoader:replace(name, component, opts)
 	return async(self, function()
 		local fiber, entry = fiberOf(self, name)
 		if not fiber or not fiber.runtime then
 			error(cordis.Error.new("loader: plugin " .. tostring(name) .. " is not running"), 0)
 		end
 		local old = fiber.runtime.callback
+		local oldInject = fiber.inject
+		local oldName = fiber.runtime.name
+		local oldConfigSchema = fiber.runtime.Config
+		local oldConfig = fiber.config
+		local storeEntry = self.store[name]
+		local hasEntryOpts = storeEntry ~= nil and storeEntry.options ~= nil
+		local oldEntryConfig = hasEntryOpts and storeEntry.options.config or nil
+		local rollback = type(old) == "function"
+				and { name = oldName, inject = oldInject, Config = oldConfigSchema, apply = old }
+			or old
 		-- the restart runs with the plugin's current config (a runtime option write that
-		-- reloads the plugin, a config change), not the one the fiber started with; one restart
-		if self._rowsNow then
+		-- reloads the plugin, a config change), not the one the fiber started with; one restart.
+		-- A rollback caller passes `opts = { use_config = true, config = prior.config }` so a
+		-- failing new config does not overwrite the previous definition's config on restore.
+		if opts ~= nil and opts.use_config then
+			if storeEntry and storeEntry.options then
+				storeEntry.options.config = opts.config
+			end
+			fiber.config = opts.config
+		elseif self._rowsNow then
 			for _, row in ipairs(self._rowsNow()) do
 				if row.id == name and row.config ~= nil then
-					local entry = self.store[name]
-					if entry then
-						entry.options.config = row.config
+					if storeEntry and storeEntry.options then
+						storeEntry.options.config = row.config
 					end
 					fiber.config = row.config
 					break
@@ -441,9 +457,14 @@ function MareLoader:replace(name, component)
 			end
 		end
 		if failure ~= nil then
-			-- the new definition did not apply: put the old one back if the runtime switched
+			-- the new definition did not apply: put the old one back with its inject and config
+			-- if the runtime switched
 			if okRep or (fiber.uid ~= nil and not rawequal(fiber.runtime and fiber.runtime.callback, old)) then
-				local okBack, backFibers = pcall(registry.replace, registry, component, old)
+				if hasEntryOpts then
+					storeEntry.options.config = oldEntryConfig
+				end
+				fiber.config = oldConfig
+				local okBack, backFibers = pcall(registry.replace, registry, component, rollback)
 				if okBack then
 					for _, f in ipairs(backFibers) do
 						pcall(function()

@@ -92,6 +92,7 @@ return {
 	["Reasoning: {state}"] = "推理过程：{state}",
 	["Reload failed: {err}"] = "重载失败：{err}",
 	["Reloaded {n} plugin(s)"] = "已重载 {n} 个插件",
+	["Reloaded {name} with plugin failures; check warnings"] = "已重载 {name}，但有插件失败；请查看警告",
 	["Remove an old `keybind = shift+enter=text:\\n` (it sends Ctrl+J, not Shift+Enter)."] = "请移除旧的 `keybind = shift+enter=text:\\n`（它发送的是 Ctrl+J，不是 Shift+Enter）。",
 	["Report failed: {err}"] = "生成报告失败：{err}",
 	["Report saved to {path}{note} — check it before sharing. Bug report form link is at the top of the file."] = "报告已保存到 {path}{note} — 分享前请先检查。Bug 报告表单链接位于文件顶部。",

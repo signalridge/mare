@@ -56,7 +56,19 @@ return function(D)
 		local head = mare.text.cut(text, half)
 		local tail = mare.text.cut(text, half, { keep = "tail" })
 		local cut = #text - #head - #tail
-		return ("%s\n…%d chars truncated%s…\n%s"):format(head, cut, "; the full result is in " .. path, tail)
+		local where = "; the full result is in " .. path
+		local envs = ctx and ctx.get and ctx:get("environments") or nil
+		if envs and envs.child_binding and envs:child_binding() ~= nil then
+			local sess = D.svc.session
+			local sid = sess and sess.info and sess:info().session_id or nil
+			if require("mare_lib.local_spill").is_local_spill_path(path, sid) then
+				where = "; the full result is saved locally (readable with read) at " .. path
+			else
+				where = "; the full result is saved locally outside the session spill store (not readable in this remote session) at "
+					.. path
+			end
+		end
+		return ("%s\n…%d chars truncated%s…\n%s"):format(head, cut, where, tail)
 	end
 
 	local function validate_image(c)

@@ -325,10 +325,13 @@ async fn closing_transcript_while_poll_read_is_inflight_does_not_reopen_view() {
                     armed = false
                     READ_STARTED_TX:send(true)
                     READ_RELEASE_RX:recv()
-                    local res = { orig_read(p, o) }
+                    local res = { pcall(orig_read, p, o) }
                     mare.store.read = orig_read
-                    READ_DONE_TX:send(true)
-                    return table.unpack(res)
+                    READ_DONE_TX:send(res[1])
+                    if not res[1] then
+                        error(res[2], 0)
+                    end
+                    return table.unpack(res, 2)
                 end
                 return orig_read(p, o)
             end
@@ -338,7 +341,14 @@ async fn closing_transcript_while_poll_read_is_inflight_does_not_reopen_view() {
         .await;
 
         // Wait until the poller coroutine has entered `mare.store.read` inside `show(true)`.
-        eval::<bool>(&t.vt.host, "return READ_STARTED_RX:recv() == true").await;
+        assert!(
+            eval::<bool>(
+                &t.vt.host,
+                "return mare.task.timeout(10000, function() return READ_STARTED_RX:recv() end) == true",
+            )
+            .await,
+            "timed out waiting for background transcript poll read to start"
+        );
 
         // User closes the transcript view while the background read is still in flight.
         t.key(KeyCode::Escape, Modifiers::NONE);
@@ -346,7 +356,14 @@ async fn closing_transcript_while_poll_read_is_inflight_does_not_reopen_view() {
         assert_eq!(eval::<Option<String>>(&t.vt.host, "return mare.ui.transcript_title()").await, None);
 
         // Release the in-flight read and process any resulting UiCmds.
-        eval::<bool>(&t.vt.host, "READ_RELEASE_TX:send(true); return READ_DONE_RX:recv() == true").await;
+        assert!(
+            eval::<bool>(
+                &t.vt.host,
+                "READ_RELEASE_TX:send(true); return mare.task.timeout(10000, function() return READ_DONE_RX:recv() end) == true",
+            )
+            .await,
+            "timed out waiting for background transcript poll read to finish"
+        );
         t.step().await;
         t.step().await;
 
@@ -360,6 +377,39 @@ async fn closing_transcript_while_poll_read_is_inflight_does_not_reopen_view() {
             screen.contains("sessions (/resume)") && !screen.contains("Esc list"),
             "closed transcript view must stay on agents list and not reopen transcript:\n{screen}"
         );
+    })
+    .await
+}
+
+/// An append written right after `load_transcript`'s initial read (before `ctx:spawn` takes its
+/// first stat) must still be picked up on the first poll tick.
+#[tokio::test]
+async fn transcript_append_before_first_poll_wake_is_not_missed() {
+    local(async {
+        let config = json!({ "plugins": { "session": { "transcript_poll_ms": 20 } } });
+        let mut t = Term::with(json!([]), config, 80, 24).await;
+        child(&t).await;
+        t.submit("/agents").await;
+        t.until("the list", |s| s.contains("Agents") && s.contains("explorer")).await;
+        exec(
+            &t.vt.host,
+            r#"
+            local orig_read = mare.store.read
+            local injected = false
+            mare.store.read = function(p, o)
+                local res = { orig_read(p, o) }
+                if not injected and p == CH.path then
+                    injected = true
+                    mare.store.read = orig_read
+                    SAY("written before first poll")
+                end
+                return table.unpack(res)
+            end
+            "#,
+        )
+        .await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("append after initial read shown", |s| s.contains("written before first poll")).await;
     })
     .await
 }

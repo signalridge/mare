@@ -99,10 +99,9 @@ return {
 			end
 			local env_svc = svc.environments
 			local env_binding = env_svc and env_svc.child_binding and env_svc:child_binding() or nil
-			if env_binding then
-				local msg = ("!cmd is disabled while bound to remote environment %s (not supported remotely yet)."):format(
-					env_binding.env_id
-				)
+			local env_snap = (not env_binding and env_svc and env_svc.snapshot) and env_svc:snapshot() or nil
+			if not env_binding and env_snap and env_snap.status == "error" then
+				local msg = tostring(env_snap.error or "Environment flag is invalid; !cmd cannot run.")
 				if U.connected() and U.notify then
 					pcall(U.notify, msg, "warning")
 				else
@@ -139,7 +138,7 @@ return {
 				if U.connected() and not (agent and agent:activity().busy) then
 					U.working(T("Running {cmd}", { cmd = mare.text.trunc_width(cmd, 40) }))
 				end
-				local out, code = run(cmd, tok)
+				local out, code = run(cmd, tok, env_svc, env_binding)
 				agent = svc.agent
 				if U.connected() and next(running) == nil and not (agent and agent:activity().busy) then
 					U.working(nil)
@@ -151,7 +150,10 @@ return {
 				if not is_current_session() then
 					return
 				end
-				if not show(cmd, out, code, private, start_sid, is_current_session) or not is_current_session() then
+				if
+					not show(cmd, out, code, private, start_sid, is_current_session, env_binding and env_binding.env_id)
+					or not is_current_session()
+				then
 					return
 				end
 				if private or not agent then

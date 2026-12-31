@@ -46,7 +46,7 @@ function M:problems() end
 ---@return boolean
 function M:provides(name) end
 
---- reload plugin `name`, or all plugins
+--- reload plugin `name`, or all plugins (returns applied names; use `reload_report` to inspect failures, restored, kept, and pending)
 ---@param name? string
 ---@return string[]
 ---@async
@@ -60,6 +60,12 @@ function M:reload_barrier() end
 --- the running (or latest) reload's generation: one more per plugin reload and per config row update
 ---@return integer
 function M:reload_generation() end
+
+--- reload plugin `name`, or all plugins, returning `{applied, started, failures, failed_plugins, restored, kept, pending}` without throwing on per-plugin apply/dependent failures
+---@param name? string
+---@return {applied: string[], started: string[], failures: string[], failed_plugins: string[], restored: string[], kept: string[], pending: string[]}
+---@async
+function M:reload_report(name) end
 
 --- acquire the exclusive per-host request/reload lease bound to the caller owner lifetime
 ---@param cancel mare.Token|{ cancel?: mare.Token }|nil

@@ -10,27 +10,7 @@ return function(state, ensure_declare, _ensure_binding)
 	end
 
 	local function format_error_for_model(id, err, code, bin)
-		if code == "ENV_NOT_DECLARED" then
-			return ("This session is bound to %s, which is no longer configured. Tell the user."):format(id)
-		elseif code == "ENV_CHANGED" then
-			return ("%s's configuration changed after this call was approved. Call the tool again."):format(id)
-		elseif code == "ENV_EXECUTOR_MISSING" then
-			if bin then
-				return ("mare could not be started on %s at %s."):format(id, bin)
-			end
-			return ("mare could not be started on %s."):format(id)
-		elseif code == "ENV_LOST" then
-			return ("The connection to %s dropped while this call was running, so it may or may not have taken effect. Check its result on %s before repeating it."):format(
-				id,
-				id
-			)
-		elseif code == "ENV_UNSUPPORTED" then
-			return tostring(err or ("Not supported on " .. id))
-		end
-		return ("Could not reach %s: %s. The call did not run. Tell the user; don't try it on another machine."):format(
-			id,
-			tostring(err or "connection failed")
-		)
+		return require("mare_lib.env_error")(id, err, code, { audience = "model", bin = bin })
 	end
 
 	local function report_open_failure(decl, target, err, code)
@@ -40,24 +20,7 @@ return function(state, ensure_declare, _ensure_binding)
 			return
 		end
 		state.reported_errors[key] = true
-		local msg
-		if code == "ENV_EXECUTOR_MISSING" then
-			if decl.bin then
-				msg = ("mare could not be started on %s at %s (%s). Install mare on %s or set `bin` in its declaration."):format(
-					decl.id,
-					decl.bin,
-					tostring(err or "executor missing"),
-					decl.id
-				)
-			else
-				msg = ("mare could not be started on %s (%s). Check the environment's command declaration."):format(
-					decl.id,
-					tostring(err or "executor missing")
-				)
-			end
-		else
-			msg = ("Could not connect to %s: %s."):format(decl.id, tostring(err or "offline"))
-		end
+		local msg = require("mare_lib.env_error")(decl.id, err, code, { audience = "user", bin = decl.bin })
 		mare.log("warn", "environments: " .. msg)
 		if mare.ui and mare.ui.connected and mare.ui.connected() and mare.ui.notify then
 			pcall(mare.ui.notify, msg, "warning")
@@ -297,7 +260,7 @@ return function(state, ensure_declare, _ensure_binding)
 			)
 			return table.concat(lines, "\n")
 		end
-		lines[#lines + 1] = ("Files read by target-aware tools in this session live on %s, not on the user's machine."):format(
+		lines[#lines + 1] = ("Files and commands run by target-aware tools in this session live on %s, not on the user's machine."):format(
 			b.id
 		)
 		local target_tools = target_aware_tool_names()
@@ -305,7 +268,7 @@ return function(state, ensure_declare, _ensure_binding)
 			lines[#lines + 1] = ("These tools act on %s: %s."):format(b.id, table.concat(target_tools, ", "))
 		end
 		lines[#lines + 1] = "Local-machine tools are hidden in this session."
-		lines[#lines + 1] = ("Web, MCP, @path, /add-dir, instructions and skills still use the user's machine today; !cmd is disabled while bound to %s."):format(
+		lines[#lines + 1] = ("Web, MCP, @path, /add-dir, instructions and skills still use the user's machine today; bash and !cmd run on %s without a sandbox (foreground only)."):format(
 			b.id
 		)
 		lines[#lines + 1] = ("Working directory on %s: %s"):format(b.id, b.cwd)

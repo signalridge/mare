@@ -243,7 +243,7 @@ return {
 			end
 		end)
 		-- optional services read on each call
-		D.follow = { session = lib.follow(ctx, "session") }
+		D.follow = { session = lib.follow(ctx, "session"), spill = lib.follow(ctx, "spill") }
 		local ensure_errors = lib.lazy(function()
 			local mod = require("llm.errors")
 			D.errors = mod
@@ -381,6 +381,9 @@ return {
 		}, function()
 			require("llm.images")(D)
 		end)
+		function llm.accepts(_, caller, kind, ref)
+			return require("llm.media").accepts(D, caller, kind, ref)
+		end
 		lib.lazy_group(llm, {
 			"cancel_side_requests",
 			"side_requests_pending",

@@ -114,6 +114,12 @@ mare.env = {}
 function mare.env.get(name) end
 ---@return string
 function mare.env.hostname() end
+--- The user's preferred UI languages from the OS, most preferred first, as BCP 47 tags
+--- (e.g. { "ja-JP", "en-US" }). Windows: the user's preferred UI languages; macOS: the
+--- preferred-languages list. Empty elsewhere, where LC_ALL / LC_MESSAGES / LANG are the source.
+--- Queried at most once per process; a failing OS call returns an empty table.
+---@return string[]
+function mare.env.languages() end
 ---@param level string
 ---@param msg string
 function mare.log(level, msg) end

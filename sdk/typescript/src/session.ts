@@ -30,7 +30,17 @@ import type {
   SessionCloseParams,
   SessionCloseResult,
 } from "./protocol.gen.js";
+import type { BuiltinHookModes } from "./protocol.gen.js";
 import type { EventsFilter } from "./events.js";
+import type {
+  HookHandler,
+  HookNonStopValue,
+  HookOptions,
+  HookReturnForMode,
+  HookStop,
+  Registration,
+  ToolDefinition,
+} from "./registrations.js";
 import {
   SessionTurnRouter,
   type SessionEvent,
@@ -99,6 +109,12 @@ export interface SessionHost {
   syncCapabilities(): void;
   awaitPendingCapabilities(): Promise<void>;
   onSessionClosed(sessionId: string): void;
+  registerTool(def: ToolDefinition): Promise<Registration>;
+  registerHook(
+    event: string,
+    handler: HookHandler<unknown>,
+    options?: HookOptions,
+  ): Promise<Registration>;
 }
 
 const CANCEL_WAIT_TIMEOUT_MS = 2000;
@@ -195,6 +211,22 @@ export class Session {
   onApproval(handler: ApprovalHandler | undefined): void {
     this._approvalHandler = handler;
     this.host.syncCapabilities();
+  }
+
+  tool(def: Omit<ToolDefinition, "session">): Promise<Registration> {
+    return this.host.registerTool({ ...def, session: this });
+  }
+
+  hook<E extends string>(
+    event: E,
+    handler: HookHandler<
+      E extends keyof BuiltinHookModes
+        ? HookReturnForMode<BuiltinHookModes[E]>
+        : HookNonStopValue | HookStop<unknown> | PromiseLike<HookNonStopValue | HookStop<unknown>>
+    >,
+    options?: Omit<HookOptions, "session">,
+  ): Promise<Registration> {
+    return this.host.registerHook(event, handler, { ...options, session: this });
   }
 
   /** @internal */

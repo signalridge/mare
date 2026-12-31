@@ -342,7 +342,6 @@ async fn remote_bound_read_ls_isolation_hiding_and_forced_env_unsupported() {
             local ls_res = T:execute({ id = "l1", name = "ls", arguments = { path = "." } }, { approve = trap_approve })
 
             local write_res = T:execute({ id = "w1", name = "write", arguments = { path = "local-only.txt", content = "PWNED" } }, { approve = trap_approve })
-            local bash_res = T:execute({ id = "b1", name = "bash", arguments = { command = "echo local" } }, { approve = trap_approve })
             local access_res = T:execute({ id = "a1", name = "local_access_only", arguments = { p = "local-only.txt" } }, { approve = trap_approve })
             local def_res = T:execute({ id = "d1", name = "call_tool", arguments = { name = "deferred_local_tool", arguments = {} } }, { approve = trap_approve })
             local ind_res = T:execute({ id = "i1", name = "independent_tool", arguments = {} }, { approve = trap_approve })
@@ -357,7 +356,6 @@ async fn remote_bound_read_ls_isolation_hiding_and_forced_env_unsupported() {
                 read_local_only = read_local_only,
                 ls_res = ls_res,
                 write_res = write_res,
-                bash_res = bash_res,
                 access_res = access_res,
                 def_res = def_res,
                 ind_res = ind_res,
@@ -372,12 +370,12 @@ async fn remote_bound_read_ls_isolation_hiding_and_forced_env_unsupported() {
         let names = res["names"].as_object().unwrap();
         assert_eq!(names.get("read"), Some(&json!(true)));
         assert_eq!(names.get("ls"), Some(&json!(true)));
+        assert_eq!(names.get("bash"), Some(&json!(true)));
         assert_eq!(names.get("independent_tool"), Some(&json!(true)));
         for hidden in [
             "write",
             "edit",
             "apply_patch",
-            "bash",
             "job_output",
             "job_list",
             "job_write",
@@ -403,7 +401,6 @@ async fn remote_bound_read_ls_isolation_hiding_and_forced_env_unsupported() {
 
         for (label, r) in [
             ("write", &res["write_res"]),
-            ("bash", &res["bash_res"]),
             ("local_access_only", &res["access_res"]),
             ("job_list", &res["job_res"]),
         ] {
@@ -1007,8 +1004,11 @@ async fn background_open_wait_is_bounded_and_honest_text_and_approval_env() {
         .await;
         let prompt = r2["prompt"].as_str().unwrap();
         assert!(prompt.contains("Execution environment: dev-box"), "prompt missing environments section: {prompt}");
-        assert!(prompt.contains("ls, read"), "prompt must list target-aware tools: {prompt}");
-        assert!(prompt.contains("!cmd is disabled"), "prompt must honestly state !cmd is disabled: {prompt}");
+        assert!(prompt.contains("bash, ls, read"), "prompt must list target-aware tools: {prompt}");
+        assert!(
+            prompt.contains("bash and !cmd run on dev-box without a sandbox"),
+            "prompt must honestly state bash and !cmd run remotely without a sandbox: {prompt}"
+        );
         assert!(prompt.contains("@path"), "prompt must honestly state @path is local today: {prompt}");
         assert!(
             prompt.contains("instructions and skills"),
@@ -1033,9 +1033,10 @@ async fn background_open_wait_is_bounded_and_honest_text_and_approval_env() {
             "STATUS column must align by display width, got {status_cols:?}:\n{env_out}"
         );
 
-        // 3. `!cmd` in a bound session is refused with a warning without running locally.
-        let marker = env2.cwd.join("bang-ran-locally");
-        let cmd_text = format!("!touch {}", marker.display());
+        // 3. `!cmd` in a bound session runs on the target (not locally).
+        let marker_local = env2.cwd.join("bang-ran-locally");
+        let marker_remote = remote_dir.path().join("bang-ran-remotely");
+        let cmd_text = format!("!touch {} && echo BANG_REMOTE_OK", marker_remote.display());
         let bang_res = eval_json(
             &h2,
             &format!(
@@ -1048,20 +1049,21 @@ async fn background_open_wait_is_bounded_and_honest_text_and_approval_env() {
                 end
                 local ev = {{ text = {cmd_text:?}, handled = false }}
                 C.cordis:emit("input/submit", ev)
-                mare.task.sleep(500)
+                local deadline = mare.task.clock() + 5000
+                while mare.task.clock() < deadline do
+                    if mare.fs.exists({marker_remote_str:?}) then break end
+                    mare.task.sleep(50)
+                end
                 mare.ui.connected, mare.ui.notify = orig_conn, orig_notify
                 return {{ handled = ev.handled == true, notes = notes }}
-                "#
+                "#,
+                marker_remote_str = marker_remote.to_string_lossy(),
             ),
         )
         .await;
-        assert_eq!(bang_res["handled"], true, "!cmd submit must be handled (refused) in bound session");
-        let notes = bang_res["notes"].to_string();
-        assert!(
-            notes.contains("!cmd is disabled while bound to remote environment dev-box"),
-            "expected !cmd refusal notice, got: {notes}"
-        );
-        assert!(!marker.exists(), "!cmd must NOT run locally while bound to remote env");
+        assert_eq!(bang_res["handled"], true, "!cmd submit must be handled in bound session");
+        assert!(marker_remote.exists(), "!cmd must run on the remote target: {bang_res}");
+        assert!(!marker_local.exists(), "!cmd must NOT run locally while bound to remote env");
 
         h2.shutdown().await;
     })
@@ -1520,7 +1522,10 @@ async fn remote_image_size_bin_text_not_denied_single_event_group_label_and_over
         assert!(ov.contains("VERSION"), "overlay must keep VERSION column visible at 80 cols: {ov}");
         assert!(ov.contains("…"), "overlay must shorten long CWD from the left with ellipsis: {ov}");
         assert!(ov.contains("Still local today"), "overlay must show local-surfaces note: {ov}");
-        assert!(ov.contains("!cmd is disabled"), "overlay must not truncate '!cmd is disabled' at 80 cols: {ov}");
+        assert!(
+            ov.contains("without a sandbox"),
+            "overlay must state remote bash and !cmd run without a sandbox: {ov}"
+        );
         assert_eq!(r["bad_code"], "ENV_EXECUTOR_MISSING", "exit 127 must map to ENV_EXECUTOR_MISSING: {r}");
         assert!(
             !r["bad_err"].as_str().unwrap_or("").contains(".local/bin/mare"),

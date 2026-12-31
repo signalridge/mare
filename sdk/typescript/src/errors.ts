@@ -123,6 +123,17 @@ export class AbortError extends MareError {
   }
 }
 
+export class AuthError extends MareError {
+  readonly closeCode?: number;
+  readonly reason?: string;
+
+  constructor(message: string, closeCode?: number, reason?: string, options?: ErrorOptions) {
+    super(message, options);
+    this.closeCode = closeCode;
+    this.reason = reason;
+  }
+}
+
 /**
  * Attach `requestId` to indeterminate errors so callers can safely retry
  * idempotent operations (`agent.prompt`, `agent.steer`, `session.create`, `session.fork`).

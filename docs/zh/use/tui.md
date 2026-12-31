@@ -30,7 +30,7 @@ mare -c                    # continue the last session in this directory
 | `Ctrl+_`、`Ctrl+7` | 撤销输入中的修改。 |
 | `Ctrl+G` | 在外部编辑器中编辑输入。 |
 | `Up` 之后按 `Ctrl+R` | 搜索提示词历史。 |
-| `Tab` | 补全 `@file` 或 `/command`。 |
+| `Tab` | 补全 `@file`、`$skill` 或 `/command`。 |
 
 大段粘贴会在输入框中折叠成占位符，发送时再展开。提示词历史保存在 `~/.local/state/mare/history.jsonl`（或 `$XDG_STATE_HOME/mare` 下）。设置 `prompt_history = "memory"`（或 `MARE_PROMPT_HISTORY=memory`）可只在本次运行中保留。`--no-session` 运行从不写入它。删除该文件即可清空。
 

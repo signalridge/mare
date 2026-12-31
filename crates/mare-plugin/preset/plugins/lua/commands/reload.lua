@@ -1,17 +1,8 @@
 -- /reload: implementation of the command registered by plugins/commands.lua (the entry
 -- layer); loaded on the first /reload. Runs in the commands plugin's env.
 local T = mare.i18n.bind("commands")
-local function clean_error(err)
-	local lib = require("mare_lib")
-	local msg = lib.error_message(err) or "unknown error"
-	msg = msg:match("^(.-)%s*stack traceback:") or msg
-	while msg:find("^runtime error: ") do
-		msg = msg:sub(16)
-	end
-	msg = msg:gsub("^kernel%.[%w_]+ failed:%s*", "")
-	local cleaned = lib.clean_error(msg)
-	return cleaned ~= "" and cleaned or (msg:gsub("%s+$", ""))
-end
+local reload_report = require("mare_lib.reload_report")
+local clean_error = reload_report.clean_error
 
 local function busy_notice(ctx, cmd_label, err)
 	local msg = type(err) == "table" and err.code == "busy" and tostring(err.message or "") or nil
@@ -93,10 +84,25 @@ return function(ctx, args)
 	end
 	ctx:spawn(function()
 		local ok, res = pcall(function()
-			return ctx.kernel:reload(name)
+			return ctx.kernel:reload_report(name)
 		end)
 		if ok then
-			ui.notify(T("Reloaded {n} plugin(s)", { n = #res }))
+			local failure_lines, target_failed = reload_report.collect_failure_lines(res, name)
+			local target_status = name and mare.plugins.status(name) or nil
+			if #failure_lines > 0 then
+				if name and not target_failed and target_status and target_status.active then
+					ui.notify(T("Reloaded {name} with plugin failures; check warnings", { name = name }), "warning")
+				end
+				for _, line in ipairs(failure_lines) do
+					ui.notify(line, "error")
+				end
+			elseif name and target_status and not target_status.active then
+				local detail = (target_status.failure and target_status.failure.summary)
+					or "plugin is not active; see /plugins"
+				ui.notify(reload_report.format_plugin_failure(name, false, detail), "error")
+			else
+				ui.notify(T("Reloaded {n} plugin(s)", { n = #(res.applied or {}) }))
+			end
 		else
 			notify_failure(ctx, name and ("/reload " .. name) or "/reload", "reload", res)
 		end

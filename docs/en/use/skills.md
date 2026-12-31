@@ -90,6 +90,8 @@ Mentions also work in the text after `/skill:<name>` and in prompts you schedule
 
 A skill whose name contains a character other than letters, digits, `_` and `-` (a dot, a space or a colon, for example) cannot be mentioned; load it with `/skill:<name>`.
 
+In the TUI, typing `$` at the start of a word (outside shell mode) opens fuzzy completion for mentionable skills; press `Tab` or `Enter` to insert one, or `Esc` to close the list.
+
 ## Prompt templates
 
 A Markdown file under `~/.config/mare/prompts/` or `.mare/prompts/` registers a slash command named after the file (without `.md`). Installed packages can also ship templates in `prompts/`.

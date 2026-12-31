@@ -3,13 +3,15 @@
 local T = mare.i18n.bind("ui")
 local M = {}
 
+local BG_TIP = "Ctrl+B moves a running command to the background"
+
 M.DEFAULT_TIPS = {
 	"Ctrl+T opens the full transcript",
 	"/undo rewinds the conversation and file edits",
 	"? lists all key bindings",
 	"@ attaches files to your prompt",
 	"! runs a shell command directly",
-	"Ctrl+B moves a running command to the background",
+	BG_TIP,
 	"/compact summarizes long conversations",
 	"/model switches model or reasoning effort",
 }
@@ -28,6 +30,13 @@ local function translate_tip(text)
 	return map[text] or text
 end
 
+M.REMOTE_TIPS = {}
+for _, t in ipairs(M.DEFAULT_TIPS) do
+	if t ~= BG_TIP then
+		M.REMOTE_TIPS[#M.REMOTE_TIPS + 1] = t
+	end
+end
+
 local function format_tip(text)
 	if type(text) ~= "string" or text == "" then
 		return nil
@@ -38,11 +47,11 @@ local function format_tip(text)
 	return T("Tip: {text}", { text = translate_tip(text) })
 end
 
-local function resolve_list(opts)
+local function resolve_list(opts, remote)
 	if opts == false then
 		return nil, 3, 12
 	end
-	local items = M.DEFAULT_TIPS
+	local items = remote and M.REMOTE_TIPS or M.DEFAULT_TIPS
 	local delay_s = 3
 	local interval_s = 12
 	if type(opts) == "table" then
@@ -65,8 +74,8 @@ local function resolve_list(opts)
 end
 
 --- Tip to show next to the working line after `secs` seconds, or nil when disabled / too early.
-function M.pick(secs, opts)
-	local items, delay_s, interval_s = resolve_list(opts)
+function M.pick(secs, opts, remote)
+	local items, delay_s, interval_s = resolve_list(opts, remote)
 	if not items then
 		return nil
 	end
@@ -79,8 +88,8 @@ function M.pick(secs, opts)
 end
 
 --- Current rotating tip for the statusline `tips` segment.
-function M.current(opts)
-	local items, _, interval_s = resolve_list(opts)
+function M.current(opts, remote)
+	local items, _, interval_s = resolve_list(opts, remote)
 	if not items then
 		return nil
 	end

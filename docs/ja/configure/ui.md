@@ -168,13 +168,13 @@ mare.plugin("statusline", { command = "~/bin/statusline.sh", command_timeout_ms 
 
 ## 言語
 
-mare はシステムの言語に従います。`LC_ALL`、`LC_MESSAGES`、`LANG` のうち最初に設定されているものを使います。英語、簡体字中国語 (`zh-CN`)、日本語 (`ja`) を内蔵しており、それ以外の言語では英語で表示します。自分で選ぶには `/language` を実行します。リストを移動するとその言語ですぐに表示され、Enter で `state.json` に保存、Esc で前の言語に戻ります。`/language ja` は直接設定し、`/language auto` は再びシステムに従います。同じ設定は `locale` オプションでもあり、`/config` または `init.lua` で設定できます。次回の起動では、保存した選択より `init.lua` が優先されます:
+mare はシステムの言語に従います。`LC_ALL`、`LC_MESSAGES`、`LANG` のうち最初に設定されているものを使い、3 つとも空の場合は Windows と macOS で OS の UI 言語を使います。英語、簡体字中国語 (`zh-CN`)、日本語 (`ja`) を内蔵しており、それ以外の言語では英語で表示します。自分で選ぶには `/language` を実行します。リストを移動するとその言語ですぐに表示され、Enter で `state.json` に保存、Esc で前の言語に戻ります。`/language ja` は直接設定し、`/language auto` は再びシステムに従います。同じ設定は `locale` オプションでもあり、`/config` または `init.lua` で設定できます。次回の起動では、保存した選択より `init.lua` が優先されます:
 
 ```lua
 mare.o.locale = "ja"   -- "auto" (既定)、"en"、"zh-CN"、"ja"
 ```
 
-`MARE_LOCALE=ja mare` はその実行にだけ適用されます。Windows や、これらの変数が設定されていない環境では、`locale` を設定してください。
+`MARE_LOCALE=ja mare` はその実行にだけ適用されます。Linux でこれらの変数がどれも設定されていない場合は、`locale` を設定しない限り英語になります。
 
 現在翻訳されているのは、プロジェクトの信頼確認、承認プロンプト、デスクトップ通知です。それ以外のインターフェースは英語です。言語を変えても、モデルが見る内容、コマンド名とオプション名、ログ、`--json` と RPC の出力は変わりません。モデルはあなたが書いた言語で答えます。
 

@@ -2,7 +2,7 @@
 
 公式 TypeScript SDK はこのリポジトリの [`sdk/typescript`](../../../sdk/typescript/README.md) に配置されており、`mare rpc schema` から直接生成したワイヤー型（`scripts/gen_sdk.py`）を使って [mare RPC 3.3](rpc.md) をラップします。**ランタイム依存はゼロ**で、**Node.js >= 22** が必要です。
 
-> **ステータス（v2）:** このパッケージは現在リポジトリ内で非公開（`"private": true`）であり、npm への公開はまだ行われていません。stdio での mare 起動、カスタムトランスポート、型付き・型なしの `call()`、SDK 管理のイベント購読、`startSession`/`resumeSession`/`forkSession`、セッション操作（`list`/`archive`/`unarchive`/`delete`/`close`/`setOptions`/`setPermission`）、`Session.run`、ストリーミング `TurnHandle`（`stream`/`turn`/`events`/`steer`/`cancel`/`wait`）、および動的な `approval`/`elicitation`/`ui.*` コールバックを対象とします。ホストツール、フック、WebSocket 接続、Python SDK は今後のフェーズで追加予定です。
+> **ステータス（v3）:** このパッケージは現在リポジトリ内で非公開（`"private": true`）であり、npm への公開はまだ行われていません。stdio での mare 起動、WebSocket での `mare --web` 接続、カスタムトランスポート、型付き・型なしの `call()`、SDK 管理のイベント購読、`startSession`/`resumeSession`/`forkSession`、セッション操作（`list`/`archive`/`unarchive`/`delete`/`close`/`setOptions`/`setPermission`）、`Session.run`、ストリーミング `TurnHandle`（`stream`/`turn`/`events`/`steer`/`cancel`/`wait`）、動的な `approval`/`elicitation`/`ui.*` コールバック、ホストツール（`tool()`）、および実行時 `mode` に基づくフック（`hook()`）を対象とします。Python SDK は今後のフェーズで追加予定です。
 
 ## ローカルでのビルドとテスト
 
@@ -43,6 +43,32 @@ console.log(result.text ?? "");
 バイナリの探索順序は `mareBin`、`$MARE_BIN`、`PATH` 上の `mare` です。起動オプションは既存の CLI フラグにそのまま対応します（`cwd` → `-C`、`model` → `--model`、`permission` → `--permission`、`approvalPolicy` → `--approval-policy`、`trust` → `--trust` / `--no-trust`、`persist: false` → `--no-session`、`set` → `--set k=v`、追加の `args`）。`home` は `MARE_HOME` を設定します。`env` を指定すると、子プロセスの環境変数を継承せず**置き換えます**。
 
 `{ send, onMessage, onClose, close }` を実装する任意のカスタムトランスポート上で同じハンドシェイクと JSON-RPC ピアを使うには、`Mare.fromTransport(transport, options)` を使います。
+
+## WebSocket で `mare --web` に接続する
+
+稼働中の `mare --web` リスナー（`/rpc` で終わる `ws://` または `wss://`）に接続するには `Mare.connect()` を使います。
+
+```ts
+import { Mare } from "@signalridge/mare-sdk";
+
+await using mare = await Mare.connect({
+  url: "ws://127.0.0.1:7432/rpc",
+  tokenFile: process.env.MARE_TOKEN_FILE,
+});
+
+const session = await mare.startSession();
+const result = await session.run("Summarize this repository.");
+console.log(result.text ?? "");
+```
+
+- **ランタイム要件:** **Node.js >= 22** ではカスタム `socketFactory` なしで動作します（グローバル `WebSocket` は Node.js 22.0.0 でフラグなし有効化、22.4.0 で安定版となり、Undici の `headers` オプションに対応）。
+- **トークンの扱い:** `token` または `tokenFile` のいずれかを指定します（両方同時は不可）。`tokenFile` は接続時に読み込み、読み込みエラーにはファイルパスのみを含め内容は含めません。エラーメッセージ・クローズ理由・`toString()` からはトークンと URL のユーザー名・パスワードが伏せられるか除去されます。
+- **Header と Query 認証:** 既定（`authTransport: "auto"`）では、ランタイムまたは `socketFactory` がハンドシェイクヘッダーに対応している場合（Node.js >= 22、Bun、カスタム `socketFactory`）に `Authorization: Bearer <token>` を送り、それ以外の場合のみ `?token=` にフォールバックします。非対応環境で `authTransport: "header"` を指定すると `UsageError` になります。**警告:** `?token=` クエリ文字列はプロキシやサーバーのアクセスログに記録される可能性があります。可能な限りヘッダー認証を使用してください。
+- **認証失敗と自動再接続なし:** クローズコード `4001` は `AuthError` になります。トークンファイルが外部でローテーションされた場合（`mare token rotate` など）、開いている WebSocket 接続はサーバーの次の失効チェック時——次の受信フレーム（`Text`・`Ping`・`Pong`）、送信フレーム、またはサーバーの keepalive ping 間隔（既定 `15 s`）——で `4001` 切断されます。プロセス内ローテーションは watch チャネルでポンプを起こします。接続拒否・パス不正（HTTP 404）・TLS エラー・無応答サーバーは `connectTimeoutMs`（既定 `10000` ms）以内に長さ制限付きエラーで失敗します。Node のグローバル `WebSocket` は HTTP ハンドシェイク拒否（401/404 を含む）をステータスコードなしの汎用クローズコード `1006` として通知します。**自動再接続は行いません。** ソケットが閉じると保留中の呼び出しとイテレーターは stdio と同様に終了します。
+- **制限:** stdio およびサーバーの `MAX_LINE` と同じです。UTF-8 メッセージ上限は送受信とも `64 MiB`（`maxMessageBytes`、クローズ `1009`）、バイナリフレームはクローズ `1003` で拒否、送信バッファ上限は `64 MiB`（`maxBufferedBytes`、クローズ `1013`）です。
+- **クローズ:** `mare.close()` はその WebSocket クライアントのみを切断し、`mare --web` サーバーや他クライアントのセッションを終了させません。
+
+完全な例は [`examples/websocket-connect.ts`](../../../sdk/typescript/examples/websocket-connect.ts) を参照してください。
 
 ## セッションと `run()`
 
@@ -97,6 +123,25 @@ const result = await turn.wait();
 - ハンドラーが例外を投げる／reject すると、スタックトレースや環境変数を含まない長さ制限付き JSON-RPC エラーを返します。mare はエラー・タイムアウト・切断をハングさせず拒否／キャンセルとして扱います。
 - 保留中のコールバックに対して `$/cancel_request` が届くと、`ctx.signal` を abort し、遅れて返った応答は破棄します。
 
+## ホストツールとフック
+
+ホストツールは `mare.tool(def)`（`scope: "all"`）または `session.tool(def)`（`scope: "session"`）で登録し、フックは `mare.hook(event, handler, opts?)` または `session.hook(event, handler, opts?)` で購読します。どちらも冪等な `release()`（`[Symbol.asyncDispose]` も実装）を持つ `Registration` を返します。登録が 1 つ以上ある間のみ `capabilities.callbacks` を有効にし、最後が解放されると取り下げます。
+
+> **セキュリティ警告:** ホストツールは**ユーザー側**のプロセス内でその権限のまま実行され、**mare のサンドボックス外**で動作します。RPC 経由で登録されたすべてのホストツールは `sideEffect` の値に関わらず `unconfined = true` になります。`read-only` と `auto` のいずれの権限プリセットでも、一致するセッション/保存済みルール（「許可して記憶」はツール単位の恒久的なグローバル許可ルールを保存）または `full-access` プリセットでない限り、実行前に確認（`unconfined: true` の `approval.request`）が求められます。さらに `mare.tool()` / `mare.hook()`（`scope: "all"`）は**そのサーバーの全アクティブセッション**に登録され、他クライアントが開始したセッションも含まれます。あなたのプロセスは自分が開始していないセッションからの呼び出しも実行します。1 セッションに限定するには `session.tool()` / `session.hook()`（または `{ session }`）を使ってください。
+
+- **戻り値とエラー:** `execute(args, ctx)` は文字列、コンテンツブロック配列（`text`/`image`）、`{ content, is_error?, terminate?, details? }`、`undefined`（`{ content: "" }` として送信）、または任意の JSON シリアライズ可能な値（`content` に JSON エンコード）を返せます。例外や reject はスタックトレースを含まない長さ制限付きの `{ content, is_error: true }` に変換されます。各呼び出しは必ず 1 回だけ終了します。
+- **進捗通知:** `ctx.progress(partial)` は `callback.update` を送ります。終了・abort 後の通知は無視され、1 呼び出しあたりの上限は `maxProgressUpdates`（既定 `1024`、サーバーの更新チャネル容量に一致）です。
+- **中断とタイムアウト:** `ctx.signal` は `$/cancel_request`・`reg.release()`・`session.close()`・接続切断・`timeoutMs` 到達時に abort されます。中断・タイムアウト後の遅れた解決や拒否は無視され、未処理 rejection になりません。注記: `turn.cancel()`（`mode: "cancel"`）は即座にターンを停止し `$/cancel_request` を送ります。`turn.cancel({ halt: true })`（`mode: "halt"`）は実行中のツールを完了させてからターンを終了させる設計のため、戻らないホストツールはタイムアウト（`timeoutMs` または `callback_timeout_ms`）まで停止待ちを保持します。
+- **スコープとセッション再オープン:** `mare.tool()` / `mare.hook()`（`scope: "all"`）は接続に残り、サーバー上の全アクティブセッション（他クライアント作成のものを含む）に適用され、接続中は新規・再開セッションへ自動再注入されます。`session.tool()` / `session.hook()`（`scope: "session"`）はそのセッションが閉じられると削除され、`resumeSession()` では復元され**ません**（必要に応じて再登録してください）。接続切断時にその接続の全登録が解放されます。`replace: true` なしの重複名・不正な名前（`^[A-Za-z0-9_-]+$`、1–64 文字）・不正なスキーマはサーバーの `MareRpcError` で失敗します。
+- **フックは実行時 `mode` に従う:** mare は各 `callback.call` でディスパッチ `mode`（`{ event, mode, args }`）を送ります。SDK はその実行時 `mode` のみから応答を組み立てます（`BuiltinHookModes` はコンパイル時の型ヒントであり、非 `waterfall` の組み込みモードでの `stop()` もコンパイル時に拒否します）。
+  - `emit`: 戻り値は無視（`null` を送信）。発行側は応答または `timeout_ms` まで待機します。
+  - `serial` / `parallel` / `policy`: `{ value }`（`undefined` は `{}` を送り、`policy` では棄権、他では `nil` になります）。
+  - `waterfall`: `undefined` は `{ next: true }`、通常値は `{ next: true, value }`、`stop(value)` は後続リスナーを短絡する `{ value }` を送ります（`stop()` は非 null 値が必要で、`waterfall` 以外では `UsageError`）。
+  - 未知のモード: 推測せず、そのモード名を含む JSON-RPC エラーを返します。
+- **失敗時の挙動:** `policy` フックは**フェイルクローズ**（エラー・タイムアウト・切断・不正応答は `deny`）。`serial`・`parallel`・`waterfall` はエラー・タイムアウト・切断を呼び出し元へ伝播します。プロセス内イベント（`agent/queue` など）はサーバーが `-32602`（`invalid_arguments`）で拒否します。リモート参加を許可したプラグイン定義イベント（`--clean` カタログ外）も同様に動作します。
+
+完全な例は [`examples/tools-and-hooks.ts`](../../../sdk/typescript/examples/tools-and-hooks.ts) を参照してください。
+
 ## イベント購読
 
 mare では `events.subscribe` は接続全体の状態です。セッション単位の明示的な `events.subscribe` を 1 回送ると接続全体が明示購読されたセッションだけに狭められ、他セッションの `scope: "all"` 購読が落とされます。
@@ -128,6 +173,7 @@ mare では `events.subscribe` は接続全体の状態です。セッション�
 - `UnsupportedError`: `supports(method)` が `false` のとき、型付きラッパーが送信前に送出します。
 - `UsageError`: 予約済みの `events.subscribe` を呼ぶ、キュー待ちプロンプトに `turn.steer()` を呼ぶなど、SDK の誤った使用。
 - `AbortError`: `AbortSignal` による中断、または開始前にキュー待ちプロンプトがキャンセル／削除された場合。
+- `AuthError`: WebSocket 認証失敗（クローズコード `4001`、または `tokenFile` の欠損・空）。任意の `closeCode` と `reason` を持ち、トークンは一切含みません。
 
 SDK は自動リトライを行いません。`agent.prompt`・`agent.steer`・`session.create`・`session.fork` には常に `request_id`（指定値または生成した UUID）が付与されます。コミット前拒否リスト外のエラー（`isRejectedBeforeCommit(code)`）と `TransportClosedError` には `requestId` が添付されます。同じホストへ再送する際は同じ `requestId` を使って重複実行を防いでください。新しい stdio プロセスを起動し直した場合（レシートはプロセス内メモリのみ）は、再送前に `agent.list_messages` または `session.list` を確認してください。
 

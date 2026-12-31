@@ -549,14 +549,18 @@ fn rpc_clean_sibling_session_skips_saved_trust_skills_and_mcp() {
                 .map(str::to_owned)
         };
         if state_of(&servers).as_deref() == Some("connecting") {
-            let deadline =
-                std::time::Instant::now() + mare_cli::testkit::scaled_test_timeout(std::time::Duration::from_secs(15));
-            loop {
-                let msg = rpc.read_deadline(deadline).expect("timed out waiting for mcp/ready");
-                if msg["method"] == "event"
-                    && matches!(msg["params"]["type"].as_str(), Some("mcp/ready") | Some("mcp/error"))
-                {
-                    break;
+            let is_proj_settled = |ev: &Value| {
+                matches!(ev["type"].as_str(), Some("mcp/ready") | Some("mcp/error"))
+                    && ev.pointer("/data/server").and_then(Value::as_str).is_none_or(|s| s == "proj_mcp")
+            };
+            // `events.subscribe` delivers on its own cursor task, so `mcp/ready` may arrive on the
+            // wire before the concurrent `mcp.list_servers` reply and be buffered in `rpc.events`.
+            if !rpc.events.iter().any(is_proj_settled) {
+                let deadline = std::time::Instant::now()
+                    + mare_cli::testkit::scaled_test_timeout(std::time::Duration::from_secs(15));
+                while !rpc.events.iter().any(is_proj_settled) {
+                    let msg = rpc.read_deadline(deadline).expect("timed out waiting for mcp/ready");
+                    let _ = rpc.dispatch(msg);
                 }
             }
             servers = rpc.call("mcp.list_servers", json!({}));

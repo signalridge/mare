@@ -27,7 +27,7 @@ const result = await session.run("Summarize this repository.");
 console.log(result.text ?? "");
 ```
 
-See [`examples/basic.ts`](examples/basic.ts) and [`examples/stream-steer.ts`](examples/stream-steer.ts) for complete examples.
+See [`examples/basic.ts`](examples/basic.ts), [`examples/stream-steer.ts`](examples/stream-steer.ts), [`examples/tools-and-hooks.ts`](examples/tools-and-hooks.ts), and [`examples/websocket-connect.ts`](examples/websocket-connect.ts) for complete examples.
 
 ## Documentation
 
