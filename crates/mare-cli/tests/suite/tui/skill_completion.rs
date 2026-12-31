@@ -442,10 +442,25 @@ async fn dollar_completion_warm_cache_serves_stale_during_slow_refresh() {
         })
         .await;
 
-        t.key(KeyCode::Escape, Modifiers::NONE);
-        t.key(KeyCode::Backspace, Modifiers::NONE);
-        t.vt.type_str("$");
-        t.until("next $ shows updated gamma", |s| s.contains("Completions") && s.contains("$gamma")).await;
+        // `REFRESH_DONE` fires when `mare.fs.list` returns, before `enabled_skills()` finishes
+        // reading `SKILL.md` files and replacing the cache; re-trigger `$` until `$gamma` lands.
+        let deadline = Instant::now() + WAIT;
+        loop {
+            t.key(KeyCode::Escape, Modifiers::NONE);
+            t.until("popup closed before re-triggering $", |s| !s.contains("Completions")).await;
+            t.key(KeyCode::Backspace, Modifiers::NONE);
+            t.vt.type_str("$");
+            t.until("completion popup after refresh", |s| s.contains("Completions")).await;
+            if t.screen().contains("$gamma") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "next $ did not show updated gamma after refresh; screen:\n{}",
+                t.screen()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     })
     .await
 }
