@@ -375,6 +375,9 @@ return function(D)
 			end
 			local prior = observed[key]
 			if verb == "edit" or cur then
+				if not cur then
+					return nil, ("%s %s: file not found"):format(tool, label)
+				end
 				if not prior then
 					return nil,
 						("%s %s: read it first — %s refuses files not read in this session (not_observed)"):format(
@@ -382,9 +385,6 @@ return function(D)
 							label,
 							tool
 						)
-				end
-				if not cur then
-					return nil, ("%s %s: file not found"):format(tool, label)
 				end
 				if prior.kind ~= "present" or prior.hash ~= cur.hash then
 					return nil,

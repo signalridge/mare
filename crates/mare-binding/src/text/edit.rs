@@ -188,12 +188,12 @@ async fn apply_patch_remote(
             let key = remote_for_resolve.resolve_path_with(&info, &path.to_string_lossy(), Some(&cwd_str));
             real_map.get(&key).cloned().unwrap_or_else(|| PathBuf::from(key))
         };
-        apply_patch::compute_changes_virtual(&patch, &cwd_for_plan, &key_fn, |path, _what| {
+        apply_patch::compute_changes_virtual(&patch, &cwd_for_plan, &key_fn, |path, what| {
             let rk = key_fn(path).to_string_lossy().into_owned();
             match cache.get(&rk) {
                 Some(Ok(opt)) => Ok(opt.clone()),
                 Some(Err(msg)) => Err(apply_patch::PatchError::Io {
-                    context: msg.clone(),
+                    context: format!("failed to read file to {what} {}", path.display()),
                     source: std::io::Error::other(msg.clone()),
                 }),
                 None => Ok(None),
