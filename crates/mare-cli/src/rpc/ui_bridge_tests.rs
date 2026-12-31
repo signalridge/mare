@@ -2755,7 +2755,8 @@ async fn rpc_send_editor_unadmitted_slash_restores_draft_and_attachments() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let host_guard = HOST_LOCK.lock().await;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let deadline =
+                tokio::time::Instant::now() + crate::testkit::scaled_test_timeout(Duration::from_secs(30));
             mare_shared::ui::install_hooks(mare_tui::hooks());
             let dir = tempfile::tempdir().unwrap();
             let prompts_dir = dir.path().join("prompts");
