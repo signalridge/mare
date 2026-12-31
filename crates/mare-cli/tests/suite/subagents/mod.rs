@@ -90,3 +90,4 @@ mod rules_and_dialogs;
 mod skills_selection;
 mod tasks;
 mod transcripts;
+mod wake_scope;

@@ -1,5 +1,6 @@
 -- Parent-session `subagent` records (`start` / `end`), their transcript rendering, owner
 -- tracking, and the interrupted (lost) subagents of a loaded session.
+local T = mare.i18n.bind("subagent")
 ---@param ctx mare.Ctx
 ---@param svc subagent.Services
 return function(ctx, lib, svc, state)
@@ -76,9 +77,21 @@ return function(ctx, lib, svc, state)
 	local function fmt_tok_count(tok)
 		local n = math.max(0, math.floor(tonumber(tok) or 0))
 		if n >= 1000 then
-			return ("%.1fk tokens"):format(n / 1000)
+			return T("{n}k tokens", { n = ("%.1f"):format(n / 1000) })
 		end
-		return ("%d tokens"):format(n)
+		return T("{n} tokens", { n = tostring(n) })
+	end
+	local function status_word(st)
+		if st == "completed" then
+			return T("completed")
+		elseif st == "failed" then
+			return T("failed")
+		elseif st == "cancelled" then
+			return T("cancelled")
+		elseif st == "interrupted" then
+			return T("interrupted")
+		end
+		return tostring(st)
 	end
 	local function capture_owner()
 		local session = svc.session
@@ -234,22 +247,22 @@ return function(ctx, lib, svc, state)
 		local ok = st == "completed"
 		local sym = ok and "✓" or "✗"
 		local hl = ok and "MareSuccess" or "MareError"
-		local lbl = first_line_sanitized(d.label or d.name or d.subagent_id or "subagent", 48) or "subagent"
+		local lbl = first_line_sanitized(d.label or d.name or d.subagent_id or T("subagent"), 48) or T("subagent")
 		local spans = {
-			ui.Span(sym .. " Agent "):hl(hl),
+			ui.Span(sym .. " " .. T("Agent") .. " "):hl(hl),
 			ui.Span(lbl):hl("MareTitle"),
 		}
 		if d.type and d.type ~= "" then
 			spans[#spans + 1] = ui.Span(" [" .. tostring(d.type) .. "]"):hl("MareDim")
 		end
 		if not ok then
-			spans[#spans + 1] = ui.Span(" " .. tostring(st)):hl("MareError")
+			spans[#spans + 1] = ui.Span(" " .. status_word(st)):hl("MareError")
 		end
 		local parts = {}
 		local tc = tonumber(d.tool_count)
 		if tc and tc > 0 then
 			local n = math.floor(tc)
-			parts[#parts + 1] = ("%d tool%s"):format(n, n == 1 and "" or "s")
+			parts[#parts + 1] = n == 1 and T("{count} tool", { count = n }) or T("{count} tools", { count = n })
 		end
 		if tonumber(d.tokens) and tonumber(d.tokens) > 0 then
 			parts[#parts + 1] = fmt_tok_count(d.tokens)

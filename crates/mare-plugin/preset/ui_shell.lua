@@ -6,6 +6,7 @@
 local mare, core = ...
 local ui = mare.ui
 local ui_core = core and core.ui
+local T = mare.i18n.bind("core")
 
 -- Invalidate Rust component caches whenever a user/plugin mutates a cached UI component table.
 if ui_core and ui_core.component_changed then
@@ -133,6 +134,19 @@ local LOGO_STYLE =
 ui.Logo.hints =
 	{ { "/model" }, { "/help" }, { "@", "file" }, { "!", "bash" }, { "Shift+Tab", "mode" }, { "?", "keys" } }
 
+local function logo_hint_word(word)
+	if word == "file" then
+		return T("file")
+	elseif word == "bash" then
+		return T("bash")
+	elseif word == "mode" then
+		return T("mode")
+	elseif word == "keys" then
+		return T("keys")
+	end
+	return word
+end
+
 local function logo_hints(hints, narrow)
 	local ascii = ui.icon_set and ui.icon_set() == "ascii"
 	local spans = {}
@@ -143,7 +157,7 @@ local function logo_hints(hints, narrow)
 			end
 			spans[#spans + 1] = ui.Span(hint[1]):hl("MareMuted")
 			if hint[2] then
-				spans[#spans + 1] = ui.Span(" " .. hint[2]):hl("MareDim")
+				spans[#spans + 1] = ui.Span(" " .. logo_hint_word(hint[2])):hl("MareDim")
 			end
 		end
 	end
@@ -216,7 +230,7 @@ function ui.Logo:compact(info)
 		ui.Span("mare"):bold(),
 		ui.Span(" " .. info.version):hl("MareDim"),
 		ui.Span("  " .. info.cwd):hl("MareMuted"),
-		ui.Span("  " .. (info.model or (ascii and "no model - /login" or "no model — /login"))):hl("MareDim"),
+		ui.Span("  " .. (info.model or (ascii and T("no model - /login") or T("no model — /login")))):hl("MareDim"),
 	})
 	local width = ui.width and ui.width() or 80
 	return ui.Lines({ banner, logo_hints(self.hints, width < 52) })
@@ -232,7 +246,7 @@ function ui.Logo:render(info)
 		ui.Span(" " .. info.version):hl("MareDim"),
 		ui.Span("  " .. info.cwd):hl("MareMuted"),
 	})
-	items[#items + 1] = ui.Line({ ui.Span(info.model or "no model — /login"):hl("MareDim") })
+	items[#items + 1] = ui.Line({ ui.Span(info.model or T("no model — /login")):hl("MareDim") })
 	items[#items + 1] = logo_hints(self.hints, false)
 	return ui.Lines(items)
 end

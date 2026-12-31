@@ -28,6 +28,7 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
+		local T = mare.i18n.bind("shell-mode")
 		-- the optional services, read on each call
 		local svc = require("mare_lib").followers(ctx, { "agent", "session", "environments" })
 		local U = mare.ui
@@ -36,13 +37,17 @@ return {
 
 		-- `!` / `!!` on an empty input enter shell mode only while this plugin says so; the look
 		-- is ours too (the core just draws it)
-		U.editor_config({
-			shell = {
-				placeholder = "Shell command… (Esc to leave shell mode)",
-				private_placeholder = "Shell command, output kept out of the context… (Esc to leave)",
-				border = "MareAccent",
-			},
-		})
+		local function push_editor_config()
+			U.editor_config({
+				shell = {
+					placeholder = T("Shell command… (Esc to leave shell mode)"),
+					private_placeholder = T("Shell command, output kept out of the context… (Esc to leave)"),
+					border = "MareAccent",
+				},
+			})
+		end
+		push_editor_config()
+		ctx:on("locale/changed", push_editor_config)
 		ctx:effect(function()
 			return function()
 				U.editor_config({ shell = false })
@@ -131,7 +136,7 @@ return {
 				end, retained)
 				local agent = svc.agent
 				if U.connected() and not (agent and agent:activity().busy) then
-					U.working("Running " .. mare.text.trunc_width(cmd, 40))
+					U.working(T("Running {cmd}", { cmd = mare.text.trunc_width(cmd, 40) }))
 				end
 				local out, code = run(cmd, tok, env_svc, env_binding)
 				agent = svc.agent

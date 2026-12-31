@@ -1,4 +1,5 @@
 -- Shell execution and transcript rendering, loaded only when a shell command is submitted.
+local T = mare.i18n.bind("shell-mode")
 return function(ctx, cfg, running, mark_end, retained)
 	local U = mare.ui
 	local preview_lines = math.max(1, tonumber(cfg.preview_lines) or 5)
@@ -48,10 +49,13 @@ return function(ctx, cfg, running, mark_end, retained)
 	local function output_footer(ref, total_lines, total_bytes, env_id)
 		local locator = type(ref) == "table" and (ref.path or ref.retrieval_hint)
 		if type(locator) == "string" and locator ~= "" then
-			local tag = env_id and ", saved locally" or ""
-			return ("[full output (%d lines, %d bytes%s): %s]"):format(total_lines, total_bytes, tag, locator)
+			local values = { lines = total_lines, bytes = total_bytes, path = locator }
+			if env_id then
+				return T("[full output ({lines} lines, {bytes} bytes, saved locally): {path}]", values)
+			end
+			return T("[full output ({lines} lines, {bytes} bytes): {path}]", values)
 		end
-		return ("[output truncated (%d lines, %d bytes)]"):format(total_lines, total_bytes)
+		return T("[output truncated ({lines} lines, {bytes} bytes)]", { lines = total_lines, bytes = total_bytes })
 	end
 
 	local function evict_retained(max_blocks)
@@ -80,15 +84,25 @@ return function(ctx, cfg, running, mark_end, retained)
 		local text = string.gsub(out, "%s+$", "")
 		local empty_fail = text == "" and code ~= nil and code ~= 0
 		if text == "" then
-			text = empty_fail and ("[exit %d]"):format(code) or "(no output)"
+			text = empty_fail and T("[exit {code}]", { code = code }) or T("(no output)")
+		elseif text == "[command aborted]" then
+			text = T("[command aborted]")
+		elseif text == "[command timed out]" then
+			text = T("[command timed out]")
+		else
+			text = text:gsub("\n%[command timed out%]$", function()
+				return "\n" .. T("[command timed out]")
+			end):gsub("\n%[command aborted%]$", function()
+				return "\n" .. T("[command aborted]")
+			end)
 		end
 		local head = ui.Paragraph(
 			ui.Line({
 				ui.Span(prefix):hl(code == 0 and "MareAccent" or "MareError"),
 				ui.Span(cmd):hl("MareToolName"),
-				ui.Span((not empty_fail and code ~= nil and code > 0) and (" (exit %d)"):format(code) or "")
+				ui.Span((not empty_fail and code ~= nil and code > 0) and T(" (exit {code})", { code = code }) or "")
 					:hl("MareError"),
-				ui.Span(private and "  (not added to context)" or ""):hl("MareDim"),
+				ui.Span(private and T("  (not added to context)") or ""):hl("MareDim"),
 			}),
 			{ ui.Span("  ") }
 		)

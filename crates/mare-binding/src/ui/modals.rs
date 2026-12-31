@@ -303,9 +303,13 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                         tx.tr("this session"),
                     ),
                     "allow_amend" => {
-                        let rule = amendment_desc
-                            .as_deref()
-                            .map(|d| mare_shared::ansi::display_label(d, true))
+                        let rule = snapshot
+                            .amendment_rule
+                            .as_ref()
+                            .map(|r| {
+                                mare_shared::ansi::display_label(&crate::approval::describe_rule_i18n(r, tx), true)
+                            })
+                            .or_else(|| amendment_desc.as_deref().map(|d| mare_shared::ansi::display_label(d, true)))
                             .unwrap_or_else(|| tx.tr("this rule").into_owned());
                         let label = tx.trf("Allow and remember (A): {rule}", &[("rule", &rule)]);
                         (label.into(), None, Some('A'), tx.tr("remember"))

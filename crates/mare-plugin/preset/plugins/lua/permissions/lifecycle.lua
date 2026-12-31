@@ -1,5 +1,6 @@
 -- permissions.lifecycle: shell-tool escalation parameters, custom-sandbox detection, session
 -- lifecycle and the first-launch notice; part of the `permissions` plugin (plugins/permissions.lua), loaded at the start of its apply.
+local T = mare.i18n.bind("permissions")
 return function(D)
 	local ctx = D.ctx
 	local P, lib, child, roots = D.P, D.lib, D.child, D.roots
@@ -116,11 +117,11 @@ return function(D)
 		rpc = true,
 	}
 
-	local function warn_ui(msg)
+	local function warn_ui(msg, ui_msg)
 		mare.log("warn", msg)
 		local connected_ok, connected = pcall(mare.ui.connected)
 		if connected_ok and connected then
-			pcall(mare.ui.notify, msg, "warning")
+			pcall(mare.ui.notify, ui_msg or msg, "warning")
 		elseif
 			not D.child and (mare.mode == "print" or mare.mode == "json" or mare.mode == "rpc" or mare.mode == "acp")
 		then
@@ -133,14 +134,22 @@ return function(D)
 				("Session load ceiling: capped restored permission preset from %s to %s"):format(
 					tostring(from),
 					tostring(to)
-				)
+				),
+				T("Session load ceiling: capped restored permission preset from {from} to {to}", {
+					from = tostring(from),
+					to = tostring(to),
+				})
 			)
 		else
 			warn_ui(
 				("Untrusted project: capped restored permission preset from %s to %s"):format(
 					tostring(from),
 					tostring(to)
-				)
+				),
+				T("Untrusted project: capped restored permission preset from {from} to {to}", {
+					from = tostring(from),
+					to = tostring(to),
+				})
 			)
 		end
 	end
@@ -284,7 +293,7 @@ return function(D)
 		local ok, err = set_preset(effective_default, { source = default_source })
 		if not ok then
 			local warning = "permissions: " .. tostring(err) .. "; using read-only fallback"
-			warn_ui(warning)
+			warn_ui(warning, T("permissions: {err}; using read-only fallback", { err = tostring(err) }))
 			local safe, safe_err = set_preset("read-only", { source = "fallback" })
 			if not safe then
 				permission_failure(
@@ -326,7 +335,10 @@ return function(D)
 		local msg = "Sandbox file protection is PARTIAL on this host; command results identify unavailable protections"
 		mare.log("warn", msg)
 		if mare.ui.connected() then
-			mare.ui.notify(msg, "warning")
+			mare.ui.notify(
+				T("Sandbox file protection is PARTIAL on this host; command results identify unavailable protections"),
+				"warning"
+			)
 		end
 	end
 	local function apply_initial(source_override, perm_ceiling, sb_ceiling)
@@ -348,11 +360,6 @@ return function(D)
 		end
 		return name
 	end
-	local WIN_DEFAULT_WARNING = "Network isn't sandboxed on this tier (PARTIAL): `mare sandbox setup`"
-	-- first launch: one notice about the current preset and /permission; on the Windows
-	-- default tier the network caveat joins it (one card, not a stack of first-run cards
-	-- that pushes the conversation into the scrollback). Emitted pre-ready when the UI is
-	-- already connected so the first frame matches post-ready cell-for-cell.
 	local function emit_first_launch_notice()
 		if not mare.ui.connected() or child then
 			return
@@ -361,14 +368,14 @@ return function(D)
 		local lines, level = {}, "info"
 		if not st.permissions_intro_shown then
 			lib.save_state(ctx, "permissions_intro_shown", true)
-			lines[#lines + 1] = ("Permissions: %s (%s) — /permission to change"):format(
-				LABEL[P.preset],
-				DESC[P.preset] or "custom"
-			)
+			lines[#lines + 1] = T("Permissions: {label} ({desc}) — /permission to change", {
+				label = LABEL[P.preset],
+				desc = Pr.desc_ui(P.preset) or T("custom"),
+			})
 		end
 		if win_default() and not st.sandbox_setup_hint_shown then
 			lib.save_state(ctx, "sandbox_setup_hint_shown", true)
-			lines[#lines + 1] = WIN_DEFAULT_WARNING
+			lines[#lines + 1] = T("Network isn't sandboxed on this tier (PARTIAL): `mare sandbox setup`")
 			level = "warning"
 		end
 		if #lines > 0 then

@@ -1,37 +1,43 @@
 -- permissions.manage_ui: the `/permission rules` list — a picker that revokes after a question, or
 -- read-only text where nobody can answer one; part of the `permissions` plugin
 -- (plugins/permissions.lua). The entries and the revoke itself are in permissions.manage.
+local T = mare.i18n.bind("permissions")
 return function(D)
 	local lib = D.lib
 	local M = {}
 
-	local TITLE = "Permission rules and grants"
 	-- the row, not the preview, says where a read-only rule comes from: give the list the room
 	---@type { ratio: number, min: integer }
 	local SPLIT = { ratio = 0.6, min = 60 }
 	-- display order; a group without entries is left out
-	local GROUPS = {
-		{ title = "Remembered (every session)", sources = { file = true } },
-		{ title = "This session", sources = { session_rule = true, session_call = true } },
-		{ title = "Granted access", sources = { grant_session = true, grant_turn = true } },
-		{ title = "Configured", sources = { config = true } },
-		{ title = "Added by plugins", sources = { plugin = true } },
-	}
+	local function groups()
+		return {
+			{ title = T("Remembered (every session)"), sources = { file = true } },
+			{ title = T("This session"), sources = { session_rule = true, session_call = true } },
+			{ title = T("Granted access"), sources = { grant_session = true, grant_turn = true } },
+			{ title = T("Configured"), sources = { config = true } },
+			{ title = T("Added by plugins"), sources = { plugin = true } },
+		}
+	end
 	-- what revoking a rule that is not an `allow` takes away
-	local LOOSENS = {
-		forbidden = " Calls it blocked will no longer be blocked.",
-		prompt = " Calls it made mare ask about may run without asking.",
-	}
+	local function loosens(decision)
+		if decision == "forbidden" then
+			return T(" Calls it blocked will no longer be blocked.")
+		elseif decision == "prompt" then
+			return T(" Calls it made mare ask about may run without asking.")
+		end
+		return ""
+	end
 
 	--- the list in display order: rows of { header = text }, { note = text } or { entry = entry }
 	local function rows()
 		local entries, err = D.manage.list()
 		local out = {}
-		for _, group in ipairs(GROUPS) do
+		for _, group in ipairs(groups()) do
 			local at = #out + 1
 			if group.sources.file and err then
 				-- two rows: the reason starts with the path and would push the advice off the row
-				out[#out + 1] = { header = "The rules file was not read; fix or remove it:" }
+				out[#out + 1] = { header = T("The rules file was not read; fix or remove it:") }
 				out[#out + 1] = { header = lib.sanitize_label(err) }
 			end
 			for _, entry in ipairs(entries) do
@@ -44,13 +50,13 @@ return function(D)
 			end
 		end
 		if #out == 0 then
-			out[1] = { note = "No remembered rules or session grants" }
+			out[1] = { note = T("No remembered rules or session grants") }
 		end
 		return out
 	end
 
 	local function show_text()
-		local lines = { TITLE }
+		local lines = { T("Permission rules and grants") }
 		for _, row in ipairs(rows()) do
 			local entry = row.entry
 			lines[#lines + 1] = entry and ("  %s — %s"):format(entry.label, entry.lifetime) or row.header or row.note
@@ -73,25 +79,28 @@ return function(D)
 		local decision = type(entry.ref) == "table" and entry.ref.decision or nil
 		local question
 		if entry.source == "file" then
-			question = ("Revoke %s? Every mare session stops using it at its next tool call.%s"):format(
-				entry.label,
-				LOOSENS[decision] or ""
-			)
+			question = T("Revoke {label}? Every mare session stops using it at its next tool call.{note}", {
+				label = entry.label,
+				note = loosens(decision),
+			})
 		else
-			local span = entry.source == "grant_turn" and "turn" or "session"
-			question = ("Revoke %s for the rest of this %s?"):format(entry.label, span)
+			local span = entry.source == "grant_turn" and T("turn") or T("session")
+			question = T("Revoke {label} for the rest of this {span}?", { label = entry.label, span = span })
 		end
 		if not mare.ui.confirm(question, false) then
 			return
 		end
 		local ok, err = D.manage.revoke(entry)
 		if ok then
-			mare.ui.notify("Revoked: " .. entry.label, "success")
+			mare.ui.notify(T("Revoked: {label}", { label = entry.label }), "success")
 		elseif err == "gone" then
-			local what = entry.source == "file" and "removed" or "ended"
-			mare.ui.notify(("Already %s; nothing changed."):format(what), "warning")
+			local what = entry.source == "file" and T("removed") or T("ended")
+			mare.ui.notify(T("Already {what}; nothing changed.", { what = what }), "warning")
 		else
-			mare.ui.notify("permissions.json could not be changed: " .. lib.sanitize_label(err), "error")
+			mare.ui.notify(
+				T("permissions.json could not be changed: {err}", { err = lib.sanitize_label(err) }),
+				"error"
+			)
 		end
 	end
 
@@ -127,19 +136,19 @@ return function(D)
 			end
 			local counts = {}
 			if remembered > 0 then
-				counts[#counts + 1] = ("%d remembered"):format(remembered)
+				counts[#counts + 1] = T("{count} remembered", { count = remembered })
 			end
 			if temporary > 0 then
-				counts[#counts + 1] = ("%d this session"):format(temporary)
+				counts[#counts + 1] = T("{count} this session", { count = temporary })
 			end
 			local i, why, _, typed = mare.ui.select({
-				title = TITLE,
+				title = T("Permission rules and grants"),
 				title_right = #counts > 0 and table.concat(counts, " · ") or nil,
 				items = items,
 				split = SPLIT,
 				filter = filter,
-				accept_label = "revoke",
-				keys = { { key = "ctrl+d", label = "revoke (asks first)" } },
+				accept_label = T("revoke"),
+				keys = { { key = "ctrl+d", label = T("revoke (asks first)") } },
 				preserve_selection = reopened,
 				on_highlight = function(at)
 					local entry = list[at] and list[at].entry

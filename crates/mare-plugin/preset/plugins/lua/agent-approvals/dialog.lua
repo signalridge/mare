@@ -3,6 +3,7 @@
 -- and the text of the rule it offers to remember. Presentation only: the host decides when it
 -- is asked (one at a time, only with a UI and no `tool/approval` listener), keeps the rule it
 -- stores (this gets a copy) and builds the vote from the `choice` returned here.
+local T = mare.i18n.bind("agent-approvals")
 local M = {}
 
 --- a rule field as it is shown: a string as written, anything else as JSON
@@ -32,36 +33,40 @@ function M.describe(rule)
 	local argv = words("argv")
 	local what
 	if #argv > 0 then
-		what = "commands that start with `" .. table.concat(argv, " ") .. "`"
+		what = T("commands that start with `{cmd}`", { cmd = table.concat(argv, " ") })
 	elseif s("tool") then
-		what = "`" .. s("tool") .. "` calls"
+		what = T("`{tool}` calls", { tool = s("tool") })
 	else
-		return "this rule: " .. mare.json.encode(rule)
+		return T("this rule: {rule}", { rule = mare.json.encode(rule) })
 	end
 	local d = s("decision")
 	local text
 	if d == "allow" then
-		text = "don't ask again for " .. what
+		text = T("don't ask again for {what}", { what = what })
 	elseif d == "prompt" then
-		text = "always ask before " .. what
+		text = T("always ask before {what}", { what = what })
 	elseif d == "forbidden" then
-		text = "always refuse " .. what
+		text = T("always refuse {what}", { what = what })
 	else
-		text = (d or "(no decision)") .. " " .. what
+		text = T("{decision} {what}", { decision = d or T("(no decision)"), what = what })
 	end
 	if s("scope") then
-		text = text .. ", with `" .. s("scope") .. "` access"
+		text = text .. T(", with `{scope}` access", { scope = s("scope") })
 	end
 	if #argv > 0 then
-		text = text .. (s("cwd") and (", in " .. s("cwd")) or ", in any directory")
+		text = text .. (s("cwd") and T(", in {cwd}", { cwd = s("cwd") }) or T(", in any directory"))
 		local deny = words("deny_args")
 		if #deny > 0 then
-			text = text .. " (not with " .. table.concat(deny, " ") .. ")"
+			text = text .. T(" (not with {args})", { args = table.concat(deny, " ") })
 		end
 	end
 	local expires = s("expires")
 	if expires and expires ~= "never" then
-		text = text .. (expires == "session" and ", for this sub-agent's session" or (", expires " .. expires))
+		text = text
+			.. (
+				expires == "session" and T(", for this sub-agent's session")
+				or T(", expires {expires}", { expires = expires })
+			)
 	end
 	return text
 end
@@ -87,7 +92,7 @@ function M.ask(ev, cancel)
 		or non_empty(o.name)
 		or non_empty(o.agent_id)
 		or non_empty(o.subagent_id)
-		or "sub-agent"
+		or T("sub-agent")
 	local parts = { primary }
 	local seen = { [primary] = true }
 	local function add_part(v)
@@ -97,8 +102,9 @@ function M.ask(ev, cancel)
 			parts[#parts + 1] = v
 		end
 	end
-	if non_empty(o.run_id) then
-		add_part("run " .. non_empty(o.run_id))
+	local run_id = non_empty(o.run_id)
+	if run_id then
+		add_part(T("run {id}", { id = run_id }))
 	end
 	add_part(o.phase)
 	add_part(o.task)
@@ -120,8 +126,8 @@ function M.ask(ev, cancel)
 	-- model reads it in the tool result; Enter on an empty line or Esc skips it
 	local function why()
 		local w = mare.ui.input({
-			title = "Tell the sub-agent why (optional — Enter to skip)",
-			placeholder = "e.g. use the staging database instead",
+			title = T("Tell the sub-agent why (optional — Enter to skip)"),
+			placeholder = T("e.g. use the staging database instead"),
 			subagent_id = o.subagent_id,
 			cancel = cancel,
 		})
@@ -161,7 +167,7 @@ function M.ask(ev, cancel)
 		scoped = scoped,
 		cancel = cancel,
 		wait_kind = "approval",
-		wait_title = ("[%s] Allow %s?"):format(who, tostring(call.name)),
+		wait_title = T("[{who}] Allow {tool}?", { who = who, tool = tostring(call.name) }),
 	})
 	if cancel and cancel:is_cancelled() then
 		return { choice = "deny", reason = "approval cancelled" }

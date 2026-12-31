@@ -23,6 +23,7 @@ return {
 		plugins = { type = "boolean", default = true, desc = "Also check declared git plugins for updates." },
 	},
 	apply = function(ctx, cfg)
+		local T = mare.i18n.bind("update-check")
 		local MAX_RETRY_AFTER_SECS = 7 * 86400
 		local function policy()
 			local o = mare.o or mare.config or {}
@@ -101,18 +102,21 @@ return {
 		local function format_self_notice(res)
 			local display = tostring(res.latest):gsub("^v", "")
 			if res.managed and type(res.command) == "string" and res.command ~= "" then
-				return ("mare %s is published on GitHub (update via: %s)"):format(display, res.command)
+				return T("mare {version} is published on GitHub (update via: {command})", {
+					version = display,
+					command = res.command,
+				})
 			end
 			if type(res.command) == "string" and res.command ~= "" then
-				return ("mare %s is available (%s)"):format(display, res.command)
+				return T("mare {version} is available ({command})", { version = display, command = res.command })
 			end
 			if type(res.manual_hint) == "string" and res.manual_hint ~= "" then
-				return ("mare %s is available (%s)"):format(display, res.manual_hint)
+				return T("mare {version} is available ({hint})", { version = display, hint = res.manual_hint })
 			end
-			return ("mare %s is available (download at %s)"):format(
-				display,
-				res.release_url or "https://github.com/signalridge/mare/releases/latest"
-			)
+			return T("mare {version} is available (download at {url})", {
+				version = display,
+				url = res.release_url or "https://github.com/signalridge/mare/releases/latest",
+			})
 		end
 
 		-- automatically: interactive sessions only, after the UI is up, at most every interval
@@ -154,7 +158,9 @@ return {
 						local ok_s, stage = pcall(mare.install.stage_update, cfg.url)
 						if ok_s and type(stage) == "table" and stage.ok and stage.staged then
 							local staged_ver = tostring(stage.staged.version):gsub("^v", "")
-							parts[#parts + 1] = ("mare %s staged (restart mare to apply)"):format(staged_ver)
+							parts[#parts + 1] = T("mare {version} staged (restart mare to apply)", {
+								version = staged_ver,
+							})
 							next_self = res.latest
 						elseif noticed.self_version ~= res.latest then
 							parts[#parts + 1] = format_self_notice(res)
@@ -215,16 +221,14 @@ return {
 				end
 
 				if new_plugin_updates > 0 then
-					parts[#parts + 1] = ("%d %s (mare update --plugins)"):format(
-						new_plugin_updates,
-						new_plugin_updates == 1 and "plugin update" or "plugin updates"
-					)
+					parts[#parts + 1] = new_plugin_updates == 1
+							and T("{count} plugin update (mare update --plugins)", { count = new_plugin_updates })
+						or T("{count} plugin updates (mare update --plugins)", { count = new_plugin_updates })
 				end
 				if new_auto_updates > 0 then
-					parts[#parts + 1] = ("%d %s ready (/reload to apply)"):format(
-						new_auto_updates,
-						new_auto_updates == 1 and "plugin update" or "plugin updates"
-					)
+					parts[#parts + 1] = new_auto_updates == 1
+							and T("{count} plugin update ready (/reload to apply)", { count = new_auto_updates })
+						or T("{count} plugin updates ready (/reload to apply)", { count = new_auto_updates })
 				end
 
 				if #parts > 0 and mare.ui.connected() then
