@@ -3,6 +3,7 @@ import { JsonRpcConnection, type CallbackContext } from "./connection.js";
 import {
   IncompatibleServerError,
   MareRpcError,
+  TransportClosedError,
   UnsupportedError,
   UsageError,
   attachRequestId,
@@ -58,6 +59,7 @@ import { Session, type ApprovalHandler, type SessionHost, type SessionOptions } 
 import { StdioTransport, type StdioLaunchOptions } from "./transport/stdio.js";
 import type { Transport } from "./transport/types.js";
 import {
+  DEFAULT_WS_CONNECT_TIMEOUT_MS,
   WebSocketTransport,
   type WebSocketTransportOptions,
 } from "./transport/websocket.js";
@@ -222,8 +224,36 @@ export class Mare implements AsyncDisposable {
   }
 
   static async connect(options: MareConnectOptions): Promise<Mare> {
+    const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_WS_CONNECT_TIMEOUT_MS;
+    const deadline = Date.now() + connectTimeoutMs;
     const transport = await WebSocketTransport.connect(options);
-    return Mare.fromTransport(transport, options);
+    const remainingMs = Math.max(1, deadline - Date.now());
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    const fromTransportPromise = Mare.fromTransport(transport, options);
+    try {
+      return await Promise.race([
+        fromTransportPromise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            reject(
+              new TransportClosedError(
+                `WebSocket handshake to ${transport.url} timed out after ${connectTimeoutMs}ms`,
+              ),
+            );
+          }, remainingMs);
+        }),
+      ]);
+    } catch (err) {
+      if (timedOut) {
+        fromTransportPromise.catch(() => undefined);
+        await transport.close();
+      }
+      throw err;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 
   static async fromTransport(
@@ -680,7 +710,6 @@ export class Mare implements AsyncDisposable {
           this.connection.request("shutdown", {}).catch(() => undefined),
           new Promise<void>((resolve) => {
             timer = setTimeout(resolve, this.shutdownTimeoutMs);
-            timer.unref();
           }),
         ]);
       } finally {

@@ -60,6 +60,7 @@ mod readiness;
 mod record_termination;
 mod remote_bash;
 mod remote_env;
+mod remote_local;
 mod render;
 mod replay_corpus;
 mod rpc_first_run;

@@ -248,6 +248,31 @@ describe("mare binary integration (faux model)", () => {
     });
   });
 
+  it("settles a cancelled run so an immediate follow-up run does not hit BusyError", async () => {
+    const slowTurns = Array.from({ length: 6 }, () => ({ text: "x".repeat(400), delay_ms: 150 }));
+    await withFauxEnv(slowTurns, async ({ mareBin, home, cwd, env }) => {
+      await using mare = await Mare.spawn({
+        mareBin,
+        home,
+        cwd,
+        env,
+        model: "faux/echo",
+        persist: false,
+        args: ["--clean"],
+      });
+
+      const session = await mare.startSession({ name: "it-abort-rerun" });
+      const ac = new AbortController();
+      const first = session.run("slow-first", { signal: ac.signal });
+      setTimeout(() => ac.abort(), 60);
+      await assert.rejects(first, AbortError);
+
+      // Immediately start the next run with no polling loop.
+      const second = await session.run("fast-second");
+      assert.equal(second.status, "completed");
+    });
+  });
+
   it("keeps the connection healthy when an event listener throws", async () => {
     const sdkUrl = new URL("../src/index.js", import.meta.url).href;
     await withFauxEnv([{ text: "still works" }], async ({ mareBin, home, cwd, env }) => {
@@ -291,6 +316,50 @@ describe("mare binary integration (faux model)", () => {
       await execFileAsync(process.execPath, ["--input-type=module", "-e", driver], {
         env: env as NodeJS.ProcessEnv,
       });
+    });
+  });
+
+  it("exits promptly by itself after mare.close() with no dangling timers", async () => {
+    await withFauxEnv([{ text: "done" }], async ({ mareBin, home, cwd, env }) => {
+      const sdkUrl = new URL("../src/index.js", import.meta.url).href;
+      const driver = `
+        import { Mare } from ${JSON.stringify(sdkUrl)};
+        const mare = await Mare.spawn({
+          mareBin: ${JSON.stringify(mareBin)},
+          home: ${JSON.stringify(home)},
+          cwd: ${JSON.stringify(cwd)},
+          model: "faux/echo",
+          persist: false,
+          shutdownTimeoutMs: 30000,
+          args: ["--clean"],
+        });
+        await mare.tool({
+          name: "slow_unused",
+          description: "Tool with long timeout to ensure timers are cleared on close",
+          timeoutMs: 60000,
+          parameters: { type: "object" },
+          execute: () => new Promise(() => {}),
+        });
+        const session = await mare.startSession({ name: "it-clean-exit" });
+        const result = await session.run("go");
+        if (result.status !== "completed") {
+          throw new Error("unexpected status: " + result.status);
+        }
+        await mare.close();
+        console.log("CLOSED_AT=" + Date.now());
+      `;
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        ["--input-type=module", "-e", driver],
+        {
+          env: env as NodeJS.ProcessEnv,
+          timeout: 20_000,
+        },
+      );
+      const match = /CLOSED_AT=(\d+)/.exec(stdout);
+      assert.ok(match, `expected CLOSED_AT marker in stdout: ${stdout}`);
+      const afterCloseMs = Date.now() - Number(match[1]);
+      assert.ok(afterCloseMs < 10_000, `process took ${afterCloseMs}ms to exit after mare.close()`);
     });
   });
 });

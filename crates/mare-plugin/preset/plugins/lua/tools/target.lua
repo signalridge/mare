@@ -14,14 +14,7 @@ local M = {}
 
 --- Return the active remote binding `{env_id, cwd, fingerprint}` or nil when running locally.
 function M.active_binding(envs)
-	if not (envs and envs.child_binding) then
-		return nil
-	end
-	local b = envs:child_binding()
-	if type(b) == "table" and type(b.env_id) == "string" and b.env_id ~= "" and b.env_id ~= "local" then
-		return b
-	end
-	return nil
+	return envs and envs.child_binding and envs:child_binding() or nil
 end
 
 --- Classify a tool definition in the context of an execution environment.
@@ -229,6 +222,62 @@ function M.is_env_code(tag)
 	return type(tag) == "string" and tag:sub(1, 4) == "ENV_"
 end
 
+local real_roots_cache = setmetatable({}, { __mode = "k" })
+
+local function resolve_real_root(target, p)
+	if not (p and p ~= "" and target.fs and target.fs.realpath) then
+		return nil
+	end
+	local ok, real = pcall(target.fs.realpath, p)
+	if ok and type(real) == "string" and real ~= "" then
+		return real
+	end
+	return nil
+end
+
+local function cached_real_roots(target, home, cwd)
+	local epoch = target.epoch and target:epoch() or 0
+	local entry = real_roots_cache[target]
+	if not entry or entry.epoch ~= epoch then
+		entry = { epoch = epoch, home = nil, real_home = nil, cwds = {} }
+		real_roots_cache[target] = entry
+	end
+	local real_home
+	if home and home ~= "" then
+		if entry.home == home and entry.real_home then
+			real_home = entry.real_home
+		else
+			local resolved = resolve_real_root(target, home)
+			if resolved then
+				-- Cache only after a real answer returns; concurrent calls may both query, and failures never stick.
+				local cur = real_roots_cache[target]
+				if cur and cur.epoch == epoch then
+					cur.home = home
+					cur.real_home = resolved
+				end
+				real_home = resolved
+			end
+		end
+	end
+	local real_cwd
+	if cwd and cwd ~= "" then
+		local cached = entry.cwds[cwd]
+		if cached then
+			real_cwd = cached
+		else
+			local resolved = resolve_real_root(target, cwd)
+			if resolved then
+				local cur = real_roots_cache[target]
+				if cur and cur.epoch == epoch then
+					cur.cwds[cwd] = resolved
+				end
+				real_cwd = resolved
+			end
+		end
+	end
+	return real_home, real_cwd
+end
+
 --- Guard entry for tools.pipeline_guard: refuses local-machine tools in remote-bound sessions
 --- before approval, resolves the remote target for target-aware tools (except `read` of this
 --- session's local spill dir), and marks remote calls unconfined with `info.environment = binding.id`.
@@ -258,8 +307,15 @@ function M.prepare_guard(envs, def, call, info, cancel, session_id)
 			return err, nil, nil
 		end
 		if type(info) == "table" then
+			local tinfo = target.info and target:info() or nil
+			local env_home = (tinfo and type(tinfo.home) == "string" and tinfo.home ~= "") and tinfo.home or nil
+			local real_home, real_cwd = cached_real_roots(target, env_home, binding.cwd)
 			info.unconfined = true
 			info.environment = binding.env_id
+			info.environment_home = env_home
+			info.environment_real_home = real_home
+			info.environment_cwd = binding.cwd
+			info.environment_real_cwd = real_cwd
 		end
 		return nil, target, M.pin(binding, envs)
 	end

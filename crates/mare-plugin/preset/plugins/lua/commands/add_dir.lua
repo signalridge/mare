@@ -2,6 +2,11 @@
 -- layer); loaded on the first /add-dir. Runs in the commands plugin's env.
 local T = mare.i18n.bind("commands")
 return function(ctx, args)
+	local envs = ctx:get("environments")
+	local binding = envs and envs.child_binding and envs:child_binding() or nil
+	if binding then
+		error(T("extra directories are local; not available on {env}", { env = binding.env_id }), 0)
+	end
 	if not mare.workspace then
 		error("workspace support is not available")
 	end

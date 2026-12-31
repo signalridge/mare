@@ -302,7 +302,6 @@ export class WebSocketTransport implements Transport {
           // Best-effort close on timeout.
         }
       }, connectTimeoutMs);
-      timer.unref();
 
       ws.onopen = () => {
         if (settled) return;
@@ -346,6 +345,10 @@ export class WebSocketTransport implements Transport {
         );
       };
     });
+  }
+
+  get url(): string {
+    return this.sanitizedUrl;
   }
 
   toString(): string {
@@ -501,7 +504,6 @@ export class WebSocketTransport implements Transport {
           this.closedPromise,
           new Promise<void>((resolve) => {
             timer = setTimeout(resolve, this.shutdownTimeoutMs);
-            timer.unref();
           }),
         ]);
       } finally {

@@ -5,14 +5,14 @@ return function(D)
 	-- rules
 	---------------------------------------------------------------------------
 	-- The execution directory is passed per call, never shared across concurrent votes.
-	local function glob_ok(pattern, cwd, conservative)
+	local function glob_ok(pattern, cwd, conservative, where)
 		if not pattern then
 			return true
 		end
 		local here = cwd or mare.cwd
-		local globs = D.rules.path_globs(pattern)
+		local globs = D.rules.path_globs(pattern, where)
 		if not globs then
-			return false
+			return conservative == true
 		end
 		for _, glob in ipairs(globs) do
 			local literal = glob:literal()
@@ -149,7 +149,7 @@ return function(D)
 		end
 		return true
 	end
-	local function argv_match(rule, argv, unwrapped, cwd, shell)
+	local function argv_match(rule, argv, unwrapped, cwd, shell, where)
 		if type(rule.argv) ~= "table" or #rule.argv == 0 then
 			return false
 		end
@@ -184,7 +184,7 @@ return function(D)
 				end
 			end
 		end
-		return glob_ok(rule.cwd, cwd, rule.decision ~= "allow")
+		return glob_ok(rule.cwd, cwd, rule.decision ~= "allow", where)
 	end
 
 	return { norm_argv = norm_argv, argv_match = argv_match, exe_key = exe_key, cwd_ok = glob_ok }

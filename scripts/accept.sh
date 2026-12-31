@@ -500,7 +500,13 @@ run_sdk() {
 			MARE_BIN="$mare_bin" npm ci --prefer-offline --ignore-scripts --no-audit --no-fund &&
 			npm run build &&
 			MARE_BIN="$mare_bin" npm test
-	)
+	) || return 1
+	ws_venv="$work/sdk-ws-venv"
+	python3 -m venv "$ws_venv" || return 1
+	ws_py="$ws_venv/bin/python"
+	[ -x "$ws_py" ] || ws_py="$ws_venv/Scripts/python.exe"
+	"$ws_py" -m pip install --quiet --require-hashes -r sdk/python/requirements-ws.txt || return 1
+	MARE_REQUIRE_WS_TESTS=1 MARE_BIN="$mare_bin" "$ws_py" sdk/python/tests/run_suite.py --dev
 }
 if should_run "sdk"; then
 	if [ -n "$mare_bin" ] && [ -x "$mare_bin" ]; then

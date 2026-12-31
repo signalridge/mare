@@ -7,6 +7,7 @@ version, `## <version>`.
 
 - Messages sent while `/compact` or another compaction between turns is running are queued and run when it ends, instead of being refused. For RPC, ACP and peer clients `agent.prompt` now returns `queued` there; `when_busy = "reject"` still returns `busy`.
 - A session can work on another machine or in a container: declare it under `plugins.environments.list` (SSH, Docker or a command) and start with `mare --env <id>`, or choose it with `/env` before the first message. mare must be installed there. The agent reads and lists files there and runs commands with `bash`; `!cmd` runs there too. Commands run in the foreground and without a sandbox, so mare asks before each one unless a rule for that environment (`env = "<id>"`) or the `full-access` preset allows it. Tools that only work on this machine are not offered in such a session.
+- In a session on another machine, `@path` attaches files from there, permission rules with `~` or a relative path mean the folders of that machine, and `/resume` shows the environment. Project instructions, skills and extra folders of this machine are left out. The new manual page "Remote execution environments" describes the setup and the limits.
 - Fast on the ChatGPT plan: `/fast` switches a model that offers it between Fast and the standard speed, remembered per model, shown in the status line and followed by subagents. ChatGPT models whose list defaults to Fast now use it, which draws on the plan's usage faster; `/fast off` goes back to the standard speed and is remembered.
 - Fullscreen: click the first row of a tool call or thinking block to open or close just that block; `Ctrl+O` still switches all of them and clears those choices. From the keyboard, `F4` puts the focus on these blocks: `Up` and `Down` move, `Enter` opens or closes, `Esc` leaves.
 - ACP: editors can switch the permission preset from their mode picker during a session. In an untrusted folder only presets up to `untrusted_preset` are offered.
@@ -41,8 +42,8 @@ version, `## <version>`.
 - Prompts can carry audio and video: RPC and ACP clients attach clips up to 8 MiB, which are kept with the session and survive `/retry` and a resume. OpenAI models that listen get wav, mp3, m4a, webm and ogg; a chat provider that takes audio is declared with `media = { audio = true }`.
 - A provider declared with `mare.provider` can sign in with a device code: give it an `oauth` table with the addresses and the client id, then run `mare login <provider>`. mare refreshes the token and `mare logout` revokes it.
 - Plugins can generate and edit images with `ctx.llm:generate_image`. The OpenAI provider supports it with an API key and with a ChatGPT login.
-- For integrators: `sdk/typescript` holds a TypeScript client with types generated from `mare rpc schema`. It can stream, steer and cancel turns, manage sessions, answer approvals, add tools and hooks that run in your program, and connect to a running `mare --web`; it is not on npm yet.
 - The agent can reload plugins after you confirm it, and then sees the result or the error. When a new version of a plugin fails to load, the previous one keeps running with its own settings, and `/reload <name>` says so.
+- For integrators: `sdk/typescript` and `sdk/python` hold TypeScript and Python clients with types generated from `mare rpc schema`. They can stream, steer and cancel turns, manage sessions, answer approvals, add tools and hooks that run in your program, and connect to a running `mare --web`; neither is published yet.
 
 ## 1.3.0
 

@@ -47,11 +47,19 @@ return function(D)
 			local entry
 			if is_remote then
 				local logical = target.fs.resolve(item.path, cwd)
+				local physical
+				if target.fs and target.fs.realpath then
+					local ok_r, real = pcall(target.fs.realpath, logical)
+					if ok_r and type(real) == "string" and real ~= "" then
+						physical = real
+					end
+				end
 				entry = {
 					kind = "file",
 					op = item.op,
 					path = logical,
 					logical = logical,
+					physical = physical,
 					target = target:id(),
 					recursive = item.recursive,
 				}

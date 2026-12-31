@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { isAbsolute, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { TransportClosedError } from "../errors.js";
 import type { Transport, TransportCloseInfo } from "./types.js";
@@ -24,17 +25,24 @@ export interface StdioLaunchOptions {
   killTimeoutMs?: number;
 }
 
+function hasPathSeparator(value: string): boolean {
+  return value.includes("/") || value.includes("\\") || isAbsolute(value);
+}
+
 export function resolveMareBin(mareBin?: string): string {
-  if (mareBin && mareBin.length > 0) return mareBin;
-  const fromEnv = process.env.MARE_BIN;
-  if (fromEnv && fromEnv.length > 0) return fromEnv;
-  return "mare";
+  const chosen =
+    mareBin && mareBin.length > 0
+      ? mareBin
+      : process.env.MARE_BIN && process.env.MARE_BIN.length > 0
+        ? process.env.MARE_BIN
+        : "mare";
+  return hasPathSeparator(chosen) ? resolve(chosen) : chosen;
 }
 
 export function buildMareArgs(options: StdioLaunchOptions): string[] {
   const args: string[] = ["--rpc"];
   if (options.cwd !== undefined) {
-    args.push("-C", options.cwd);
+    args.push("-C", resolve(options.cwd));
   }
   if (options.model !== undefined) {
     args.push("--model", options.model);
@@ -68,7 +76,7 @@ export function buildChildEnv(options: StdioLaunchOptions): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv =
     options.env !== undefined ? { ...options.env } : { ...process.env };
   if (options.home !== undefined) {
-    env.MARE_HOME = options.home;
+    env.MARE_HOME = resolve(options.home);
   }
   return env;
 }
@@ -134,12 +142,16 @@ export class StdioTransport implements Transport {
     const command = resolveMareBin(options.mareBin);
     const args = buildMareArgs(options);
     const env = buildChildEnv(options);
+    const childCwd = options.cwd !== undefined ? resolve(options.cwd) : undefined;
 
     this.child = spawn(command, args, {
       stdio: ["pipe", "pipe", "pipe"],
-      cwd: options.cwd,
+      cwd: childCwd,
       env,
       windowsHide: true,
+      // Keep mare in its own process group on POSIX so terminal Ctrl+C lets a host
+      // handling SIGINT cancel the turn instead of killing mare.
+      detached: process.platform !== "win32",
     });
 
     this.child.stdin.on("error", () => {
@@ -317,7 +329,6 @@ export class StdioTransport implements Transport {
     const timer = setTimeout(() => {
       this.emitClose(overrides);
     }, EXIT_WAIT_ON_EOF_MS);
-    timer.unref();
     this.childClosePromise.then(() => {
       clearTimeout(timer);
       this.emitClose(overrides);
@@ -339,12 +350,28 @@ export class StdioTransport implements Transport {
       const timer = setTimeout(() => {
         resolve(this.exited);
       }, Math.max(0, timeoutMs));
-      timer.unref();
       this.exitPromise.then(() => {
         clearTimeout(timer);
         resolve(true);
       });
     });
+  }
+
+  private signalProcessTree(sig: NodeJS.Signals): void {
+    if (this.exited) return;
+    if (process.platform !== "win32" && this.child.pid !== undefined) {
+      try {
+        process.kill(-this.child.pid, sig);
+        return;
+      } catch {
+        // Fall through to signalling the direct child if group kill fails.
+      }
+    }
+    try {
+      this.child.kill(sig);
+    } catch {
+      // Process may have exited between the check and signal.
+    }
   }
 
   private async runCloseLadder(): Promise<void> {
@@ -357,21 +384,13 @@ export class StdioTransport implements Transport {
         return;
       }
       if (process.platform !== "win32" && !this.exited) {
-        try {
-          this.child.kill("SIGTERM");
-        } catch {
-          // Process may have exited between the check and signal.
-        }
+        this.signalProcessTree("SIGTERM");
         if (await this.waitForExit(this.killTimeoutMs)) {
           return;
         }
       }
       if (!this.exited) {
-        try {
-          this.child.kill("SIGKILL");
-        } catch {
-          // Process may have exited between the check and signal.
-        }
+        this.signalProcessTree("SIGKILL");
         await this.waitForExit(this.killTimeoutMs);
       }
     }

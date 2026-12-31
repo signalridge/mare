@@ -16,6 +16,7 @@ Documentation is organized by audience and available in English, Simplified Chin
 | Workflows & troubleshooting | [Workflows](en/get-started/workflows.md) · [Troubleshooting](en/get-started/troubleshooting.md) | [工作流](zh/get-started/workflows.md) · [故障排查](zh/get-started/troubleshooting.md) | [ワークフロー](ja/get-started/workflows.md) · [トラブルシューティング](ja/get-started/troubleshooting.md) |
 | Terminal UI & sessions | [TUI](en/use/tui.md) · [Slash commands](en/reference/slash-commands.md) · [Sessions](en/use/sessions.md) | [终端界面](zh/use/tui.md) · [斜杠命令](zh/reference/slash-commands.md) · [会话](zh/use/sessions.md) | [ターミナル UI](ja/use/tui.md) · [スラッシュコマンド](ja/reference/slash-commands.md) · [セッション](ja/use/sessions.md) |
 | Detachable sessions | [Detachable sessions](en/use/background.md) | [可分离的会话](zh/use/background.md) | [デタッチ可能なセッション](ja/use/background.md) |
+| Remote environments | [Remote environments](en/use/remote-environments.md) | [远程执行环境](zh/use/remote-environments.md) | [リモート実行環境](ja/use/remote-environments.md) |
 | Tools, shell & jobs | [Tools and shell mode](en/use/tools.md) | [内置工具与 Shell](zh/use/tools.md) | [ツールとシェルモード](ja/use/tools.md) |
 | Skills & prompt templates | [Skills & templates](en/use/skills.md) | [技能与提示词模板](zh/use/skills.md) | [スキルとテンプレート](ja/use/skills.md) |
 | Subagents & side threads | [Subagents & `/side`](en/use/subagents.md) | [子代理与旁路对话](zh/use/subagents.md) | [サブエージェントとサイドスレッド](ja/use/subagents.md) |
@@ -44,7 +45,7 @@ Documentation is organized by audience and available in English, Simplified Chin
 | Topic | English | 简体中文 | 日本語 |
 |---|---|---|---|
 | mare RPC 3.3 (JSON-RPC 2.0) | [RPC guide](en/integrate/rpc.md) · [RPC reference](en/reference/rpc.md) | [RPC 指南](zh/integrate/rpc.md) · [RPC 参考](zh/reference/rpc.md) | [RPC ガイド](ja/integrate/rpc.md) · [RPC リファレンス](ja/reference/rpc.md) |
-| Client SDK | [TypeScript SDK](en/integrate/sdk.md) | [TypeScript SDK](zh/integrate/sdk.md) | [TypeScript SDK](ja/integrate/sdk.md) |
+| Client SDKs | [TypeScript & Python SDKs](en/integrate/sdk.md) | [TypeScript 与 Python SDK](zh/integrate/sdk.md) | [TypeScript・Python SDK](ja/integrate/sdk.md) |
 | Agent Client Protocol | [ACP server](en/integrate/acp.md) | [ACP 服务器](zh/integrate/acp.md) | [ACP サーバー](ja/integrate/acp.md) |
 | Event stream & exit codes | [JSON stream](en/integrate/json-stream.md) · [Exit codes](en/reference/exit-codes.md) | [JSON 事件流](zh/integrate/json-stream.md) · [退出码](zh/reference/exit-codes.md) | [JSON イベントストリーム](ja/integrate/json-stream.md) · [終了コード](ja/reference/exit-codes.md) |
 

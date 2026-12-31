@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -241,5 +241,53 @@ describe("StdioTransport", () => {
       `;
       await execFileAsync(process.execPath, ["--input-type=module", "-e", driver]);
     });
+  });
+
+  it("resolves relative cwd, mareBin, MARE_BIN, and home against the caller directory", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mare-sdk-rel-"));
+    const binDir = join(dir, "bin");
+    const proj = join(dir, "proj");
+    const home = join(dir, "home");
+    mkdirSync(binDir);
+    mkdirSync(proj);
+    mkdirSync(home);
+    const scriptPath = join(binDir, "child.mjs");
+    writeFileSync(
+      scriptPath,
+      `#!${process.execPath}\nprocess.stdout.write(JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2), home: process.env.MARE_HOME }) + "\\n");\n`,
+      "utf8",
+    );
+    chmodSync(scriptPath, 0o755);
+
+    const prevCwd = process.cwd();
+    const prevBin = process.env.MARE_BIN;
+    process.chdir(dir);
+    try {
+      for (const explicitBin of ["./bin/child.mjs", undefined] as const) {
+        if (explicitBin === undefined) process.env.MARE_BIN = "./bin/child.mjs";
+        const lines: string[] = [];
+        const transport = new StdioTransport({
+          mareBin: explicitBin,
+          cwd: "proj",
+          home: "home",
+        });
+        transport.onMessage((line) => lines.push(line));
+        await new Promise<void>((resolve) => {
+          transport.onClose(() => resolve());
+        });
+        await transport.close();
+        const info = JSON.parse(lines[0] ?? "{}") as { cwd: string; args: string[]; home: string };
+        assert.equal(realpathSync(info.cwd), realpathSync(proj));
+        assert.equal(realpathSync(info.home), realpathSync(home));
+        const cIdx = info.args.indexOf("-C");
+        assert.ok(cIdx >= 0);
+        assert.equal(realpathSync(info.args[cIdx + 1]!), realpathSync(proj));
+      }
+    } finally {
+      process.chdir(prevCwd);
+      if (prevBin === undefined) delete process.env.MARE_BIN;
+      else process.env.MARE_BIN = prevBin;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

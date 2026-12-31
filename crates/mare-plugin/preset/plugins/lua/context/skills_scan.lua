@@ -200,8 +200,7 @@ return function(D)
 	--- first request of each prompt — cheap stats, no reads when nothing changed.
 	local unstable_observation = 0
 	local function freshness_stamp()
-		local parts = { tostring(mare.trusted == true), mare.fs.realpath(mare.cwd) }
-		local function stat(p)
+		local function stat_into(parts, p)
 			local st = mare.fs.stat(p)
 			parts[#parts + 1] = p
 				.. "@"
@@ -212,6 +211,24 @@ return function(D)
 						) .. ":" .. (mare.fs.identity(p) or ""))
 					or "missing"
 				)
+		end
+		if D.is_remote_bound and D.is_remote_bound() then
+			local parts = { "remote", tostring(mare.trusted == true) }
+			for _, name in ipairs(cfg.files) do
+				stat_into(parts, mare.paths.config .. "/" .. name)
+			end
+			for _, name in ipairs({ "SYSTEM.md", "APPEND_SYSTEM.md" }) do
+				stat_into(parts, mare.paths.config .. "/" .. name)
+				local proj_file = lib.project_file(".mare/" .. name)
+				if proj_file then
+					stat_into(parts, proj_file)
+				end
+			end
+			return table.concat(parts, "|"), true
+		end
+		local parts = { tostring(mare.trusted == true), mare.fs.realpath(mare.cwd) }
+		local function stat(p)
+			stat_into(parts, p)
 		end
 		local dirs = { mare.paths.config }
 		for _, d in ipairs(D.ancestor_dirs()) do
@@ -460,6 +477,10 @@ return function(D)
 
 	---@return table skills, table problems
 	local function load_skills(force_scan)
+		-- In a remote-bound session, local skills cannot be opened by the target-aware read tool.
+		if D.is_remote_bound and D.is_remote_bound() then
+			return mare.json.array({}), mare.json.array({})
+		end
 		-- A changed scope or source invalidates in-flight scans. Re-observe after every
 		-- yielding read so a first request never publishes a partially stale scan.
 		for _ = 1, 4 do

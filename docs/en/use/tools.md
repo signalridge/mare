@@ -93,6 +93,7 @@ Type `@` in the prompt editor to fuzzy-complete paths across the working directo
 - Default limits: `100 KiB` per file (`max_bytes`) and `256 KiB` total per message (`max_total_bytes`).
 - Directories attach as entry listings.
 - Unreadable, binary, denied, or oversized paths are never dropped silently: mare attaches a one-line note telling the model why and pointing to `read`.
+- In a [remote-bound session](remote-environments.md), `@path` resolves on the target (supporting files, directories, and `:line` / `:start-end` ranges), `@` completion is turned off, and `/add-dir` / `--add-dir` are refused.
 
 ### Image attachments (`images`)
 

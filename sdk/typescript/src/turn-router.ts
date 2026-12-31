@@ -71,6 +71,8 @@ export class SessionTurnRouter implements TurnHandleHost {
   private readonly droppedByTurn = new Map<string, DropRange>();
   private readonly droppedUnknown = emptyDropRange();
   private pendingPrompts = 0;
+  private closedMode: "session" | "transport" | undefined;
+  private closedError: Error | undefined;
 
   constructor(
     readonly sessionId: string,
@@ -149,6 +151,10 @@ export class SessionTurnRouter implements TurnHandleHost {
       isLateJoin: true,
       maxBuffer: cap,
     });
+    if (this.closedMode !== undefined) {
+      handle.fail(this.closedError!);
+      return handle;
+    }
     this.addActiveHandle(turnId, handle);
     return handle;
   }
@@ -162,7 +168,13 @@ export class SessionTurnRouter implements TurnHandleHost {
           getSessionEventSeq,
           getSessionEventMeta,
         );
-        this.eventSubscribers.add(queue);
+        if (this.closedMode === "session") {
+          queue.finish();
+        } else if (this.closedMode === "transport") {
+          queue.fail(this.closedError!);
+        } else {
+          this.eventSubscribers.add(queue);
+        }
         const cleanup = (): void => {
           queue.closeEarly();
           this.eventSubscribers.delete(queue);
@@ -302,6 +314,10 @@ export class SessionTurnRouter implements TurnHandleHost {
   }
 
   handleSessionClosed(err: Error): void {
+    if (this.closedMode === undefined) {
+      this.closedMode = "session";
+      this.closedError = err;
+    }
     for (const sub of this.eventSubscribers) {
       sub.finish();
     }
@@ -310,6 +326,10 @@ export class SessionTurnRouter implements TurnHandleHost {
   }
 
   handleTransportClosed(err: Error): void {
+    if (this.closedMode === undefined) {
+      this.closedMode = "transport";
+      this.closedError = err;
+    }
     for (const sub of this.eventSubscribers) {
       sub.fail(err);
     }
