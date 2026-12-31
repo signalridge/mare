@@ -2,6 +2,86 @@
 
 All notable changes to mare will be documented in this file.
 
+## [1.4.0](https://github.com/signalridge/mare/compare/v1.3.0...v1.4.0) (2026-12-30)
+
+
+### Features
+
+* **acp:** answer -32000 when logging in would fix a prompt or session open ([#1335](https://github.com/signalridge/mare/issues/1335)) ([90d8a92](https://github.com/signalridge/mare/commit/90d8a9253b128982c223cf413a43561698890b73))
+* **acp:** offer a terminal login to editors ([#1368](https://github.com/signalridge/mare/issues/1368)) ([589db36](https://github.com/signalridge/mare/commit/589db36770ef3b262fbb1280f0aabdefaba105d2))
+* **acp:** send title updates, implement session/delete, replay full history on load ([#1245](https://github.com/signalridge/mare/issues/1245)) ([1bc6815](https://github.com/signalridge/mare/commit/1bc68157f21a2bb8bfb38908e6f812d9b0c37649))
+* **acp:** switch the permission preset from the editor ([#1301](https://github.com/signalridge/mare/issues/1301)) ([98e5522](https://github.com/signalridge/mare/commit/98e55220be829bd16e9a8d7aedc8124191be9194))
+* **agent:** queue messages sent during a compaction ([#1287](https://github.com/signalridge/mare/issues/1287)) ([53a6219](https://github.com/signalridge/mare/commit/53a6219fcd1549bba7b547493890d9c483de5a40))
+* **agent:** report auth when a prompt is refused for a missing login ([#1268](https://github.com/signalridge/mare/issues/1268)) ([508a194](https://github.com/signalridge/mare/commit/508a19463746449abcbabe2c51e6fb1ee5f1b2a5))
+* **bench:** compare the performance probes with a previous release ([#1279](https://github.com/signalridge/mare/issues/1279)) ([cd1af99](https://github.com/signalridge/mare/commit/cd1af999bfbdf354f52338d13efdd471a88b45a3))
+* **cli:** detachable sessions survive a hangup ([#1343](https://github.com/signalridge/mare/issues/1343)) ([301f826](https://github.com/signalridge/mare/commit/301f8262ec27d6516f8314033e5c432f6e06da3a))
+* **commands:** add /language to pick the interface language ([#1337](https://github.com/signalridge/mare/issues/1337)) ([5a8a7d0](https://github.com/signalridge/mare/commit/5a8a7d0c4721285685196041a95ec47417fc2181))
+* **commands:** add /report for bug reports ([#1370](https://github.com/signalridge/mare/issues/1370)) ([534d56c](https://github.com/signalridge/mare/commit/534d56ca7200bd80f40b80dc5c14beddaebea0a3))
+* **compact:** queue /compact during a turn and prepare summaries at turn end ([#1359](https://github.com/signalridge/mare/issues/1359)) ([edeabb0](https://github.com/signalridge/mare/commit/edeabb0b7e42a36c0bb82b85218b94e4b9253583))
+* **compact:** summarize ahead of the threshold in the background ([#1341](https://github.com/signalridge/mare/issues/1341)) ([6090129](https://github.com/signalridge/mare/commit/6090129de2f229bd8944fcca1b487f6235bb7edc))
+* **context:** attach skills mentioned as $name anywhere in a message ([#1269](https://github.com/signalridge/mare/issues/1269)) ([ab9541f](https://github.com/signalridge/mare/commit/ab9541ff95f591d65130ec2c3a76457667d5f6de))
+* **context:** bound the skills list and add disabled_skills ([#1259](https://github.com/signalridge/mare/issues/1259)) ([8066b57](https://github.com/signalridge/mare/commit/8066b57f5b03a4c284cebdb453df4dc7a0339512))
+* **detach:** list, attach, take over and stop detached sessions ([#1364](https://github.com/signalridge/mare/issues/1364)) ([0a56f95](https://github.com/signalridge/mare/commit/0a56f9544809919a2bfd37fb1a354d4f167406f3))
+* **exec:** add mare exec-server and the client for remote environments ([#1339](https://github.com/signalridge/mare/issues/1339)) ([f9a9067](https://github.com/signalridge/mare/commit/f9a90673f531c4cd625d45ddaf6fb01eb849350c))
+* **file-ref:** offer the @ file search to RPC clients and plugins ([#1299](https://github.com/signalridge/mare/issues/1299)) ([ddd374c](https://github.com/signalridge/mare/commit/ddd374cadeecb03a921f623fa01834b69d5f39c8))
+* **i18n:** show trust, approval and notification texts in Chinese and Japanese ([#1323](https://github.com/signalridge/mare/issues/1323)) ([9f5a2f0](https://github.com/signalridge/mare/commit/9f5a2f06458ddeb8898465ad2e6e79486a96a750))
+* **llm:** add an auxiliary model for side tasks ([#1289](https://github.com/signalridge/mare/issues/1289)) ([343bd17](https://github.com/signalridge/mare/commit/343bd174f8c28191de530ba737d57de44eaf8ff1))
+* **llm:** choose the speed of a model with /fast ([#1291](https://github.com/signalridge/mare/issues/1291)) ([f2b6c4e](https://github.com/signalridge/mare/commit/f2b6c4e3c1d2e4d025af38ac8aa9614a1e8b8ddf))
+* **mcp:** load MCP servers from an installed package ([#1281](https://github.com/signalridge/mare/issues/1281)) ([c72350b](https://github.com/signalridge/mare/commit/c72350bd8090253a9bbc4904e6a6c038c1e2abe4))
+* **permissions:** list and revoke remembered rules ([#1293](https://github.com/signalridge/mare/issues/1293)) ([1a500ba](https://github.com/signalridge/mare/commit/1a500bab4c4dda1690cba236924b3d0e56c84f47))
+* **permissions:** list and revoke session approvals and grants ([#1325](https://github.com/signalridge/mare/issues/1325)) ([2441001](https://github.com/signalridge/mare/commit/24410015dc844b568ee86a8295cc1bb73046a01a))
+* **plugins:** let the agent suggest and enable a catalog plugin ([#1319](https://github.com/signalridge/mare/issues/1319)) ([8f0e4ea](https://github.com/signalridge/mare/commit/8f0e4eae72d4d97196d4d1bed8793719e635c262))
+* **providers:** add GLM coding-plan presets and mark plan usage as not billed ([#1350](https://github.com/signalridge/mare/issues/1350)) ([fdf2c64](https://github.com/signalridge/mare/commit/fdf2c64ce4cb9e270d5301158102fef961967080))
+* **providers:** add the xAI provider ([#1283](https://github.com/signalridge/mare/issues/1283)) ([07d3cb4](https://github.com/signalridge/mare/commit/07d3cb486a75429ffdd11079d932ff07de5356ce))
+* **rpc:** tell approval clients whether session answers are honoured ([#1235](https://github.com/signalridge/mare/issues/1235)) ([d1a357f](https://github.com/signalridge/mare/commit/d1a357fb753d44f6ddccff0c7582fa35610102d8))
+* **session:** return compactions and custom records from list_items ([#1285](https://github.com/signalridge/mare/issues/1285)) ([795457c](https://github.com/signalridge/mare/commit/795457c9f88348547bf19a88c439b8e263e8fe23))
+* **subagent:** apply an agent file's skills to --agent and report descendants' cost ([#1352](https://github.com/signalridge/mare/issues/1352)) ([21d5dc5](https://github.com/signalridge/mare/commit/21d5dc505cfede5ff12ebecb3808d5dde1591b15))
+* **subagent:** choose the skills a subagent is offered ([#1305](https://github.com/signalridge/mare/issues/1305)) ([d11a89b](https://github.com/signalridge/mare/commit/d11a89bdea8dea98e0e36fdb84703e28e9411b55))
+* **target:** Lua API for remote environments and an environment field in approvals ([#1362](https://github.com/signalridge/mare/issues/1362)) ([17c27d4](https://github.com/signalridge/mare/commit/17c27d42cd7d420295f13f7aa9cff0d26a939a8b))
+* **tools:** number read output and give the model accurate shell, search and image text ([#1255](https://github.com/signalridge/mare/issues/1255)) ([6082efc](https://github.com/signalridge/mare/commit/6082efc2954fb93d2e012671f13defa9293deac3))
+* **tui:** add prompt_history option and keep --no-session input off disk ([#1267](https://github.com/signalridge/mare/issues/1267)) ([b1752b5](https://github.com/signalridge/mare/commit/b1752b5899a13343de6d233cfe6012537d4e03d9))
+* **tui:** click a block to open or close it in fullscreen ([#1311](https://github.com/signalridge/mare/issues/1311)) ([146d4a3](https://github.com/signalridge/mare/commit/146d4a3d9b47450aa9e28ef51005b76a93803653))
+* **tui:** draw \(…\) and \[…\] math and keep $$ in prose ([#1333](https://github.com/signalridge/mare/issues/1333)) ([935432c](https://github.com/signalridge/mare/commit/935432cc7eaa79639a000f3584be184b94dcd0d4))
+* **tui:** draw math in answers as Unicode ([#1317](https://github.com/signalridge/mare/issues/1317)) ([4a3bc28](https://github.com/signalridge/mare/commit/4a3bc28e4a5f401a6dbeab5195442cb855b07270))
+* **tui:** jump between prompts and drag the scrollbar ([#1355](https://github.com/signalridge/mare/issues/1355)) ([3a3e305](https://github.com/signalridge/mare/commit/3a3e30557832bcd10df67e6404b71f3e13aee2bc))
+* **tui:** switch between fullscreen and inline with /tui ([#1321](https://github.com/signalridge/mare/issues/1321)) ([d4019c9](https://github.com/signalridge/mare/commit/d4019c957532c14f9cb145e9011665a1b1261f6a))
+* **ui:** let plugins show a suggestion in the empty input box ([#1307](https://github.com/signalridge/mare/issues/1307)) ([9b2ad86](https://github.com/signalridge/mare/commit/9b2ad867f06b9abe5f4498b7de6528fe0623ced3))
+* **usage:** count subagent spend in the session cost ([#1303](https://github.com/signalridge/mare/issues/1303)) ([b8251da](https://github.com/signalridge/mare/commit/b8251da21ad2ee9382d50c27085ec5ee0b67b126))
+* **web:** guide the first sign-in and keep login codes visible ([#1277](https://github.com/signalridge/mare/issues/1277)) ([e49de70](https://github.com/signalridge/mare/commit/e49de709ec886dc54d8b8eb659dbead2904911d5))
+
+
+### Bug Fixes
+
+* **agent:** layer built-in subagent roles over the default prompt; drop the implicit max_turns ([#1237](https://github.com/signalridge/mare/issues/1237)) ([698dd4c](https://github.com/signalridge/mare/commit/698dd4c01649f4432dc990a97d3ff5ff68460692))
+* **approvals:** keep a sub-agent's approval valid across parent turns ([#1273](https://github.com/signalridge/mare/issues/1273)) ([7d629c6](https://github.com/signalridge/mare/commit/7d629c6f6a10e835f55409e307fc8826957e56d8))
+* **bash:** run commands that background a process in a fresh tracked shell ([#1227](https://github.com/signalridge/mare/issues/1227)) ([87c0e17](https://github.com/signalridge/mare/commit/87c0e170925392e686566037763f4e5f4f41656e))
+* **binding:** keep an exit seen after the deadline; wait for cancelled file writes at shutdown ([#1253](https://github.com/signalridge/mare/issues/1253)) ([358a065](https://github.com/signalridge/mare/commit/358a065da410ad4c6e5a8008a08ec2ddf698a996))
+* **fs:** report the hard-link count on Windows so linked files are rewritten in place ([#1249](https://github.com/signalridge/mare/issues/1249)) ([60dbc1a](https://github.com/signalridge/mare/commit/60dbc1ad1cc79a667719e067680da4241c658325))
+* **headless:** wait for background work; guard quit for background subagents and workflows ([#1243](https://github.com/signalridge/mare/issues/1243)) ([34a6d3e](https://github.com/signalridge/mare/commit/34a6d3e1225fdbc12da5669a9cfb2318896ce55e))
+* **host:** do not retry a failed fsync, report loaded status across runtimes, explain bwrap probe failures ([#1231](https://github.com/signalridge/mare/issues/1231)) ([32058f6](https://github.com/signalridge/mare/commit/32058f695584de41c7a5d067c0d7b34200d8c89b))
+* **llm:** bound the compaction reserve, price context tiers, count reasoning output ([#1223](https://github.com/signalridge/mare/issues/1223)) ([240fd15](https://github.com/signalridge/mare/commit/240fd15df613362272465f1a94a9154e8ba2c847))
+* **plugins:** honour MARE_OFFLINE for catalogs, keep extras on a bad catalog, refresh skill commands ([#1233](https://github.com/signalridge/mare/issues/1233)) ([cd61f58](https://github.com/signalridge/mare/commit/cd61f58e559020e5672064765e6ee545ee1d4e84))
+* **rpc:** report forwarded approvals and MCP input as waits ([#1357](https://github.com/signalridge/mare/issues/1357)) ([5efe03e](https://github.com/signalridge/mare/commit/5efe03e2f462f51f95b6e44358634498f074584d))
+* **sandbox:** tell the model about the private /tmp; mask more credential stores ([#1239](https://github.com/signalridge/mare/issues/1239)) ([5b8d12d](https://github.com/signalridge/mare/commit/5b8d12da5a13501a8126be7abe171e5aacdda49e))
+* **session:** keep desc item cursors valid while the branch grows ([#1315](https://github.com/signalridge/mare/issues/1315)) ([720b4f5](https://github.com/signalridge/mare/commit/720b4f52002bfc0f98ae7c2c17698a089e193116))
+* **shell-mode:** run a command typed during a session switch in the new session ([#1309](https://github.com/signalridge/mare/issues/1309)) ([b35fa18](https://github.com/signalridge/mare/commit/b35fa18ef9fb81984b170835aad1f80940271e96))
+* **tools:** clean up MCP spill files and read UTF-16 text ([#1229](https://github.com/signalridge/mare/issues/1229)) ([d1a0727](https://github.com/signalridge/mare/commit/d1a0727066fcb13b947ebb0dd1d3b46c800d5c61))
+* **tui:** mark the app as ready once startup has finished ([#1327](https://github.com/signalridge/mare/issues/1327)) ([f6f5d16](https://github.com/signalridge/mare/commit/f6f5d1678b237ec68048335755e8fd1dcbb97b32))
+* **tui:** wrap code lines, scroll approvals, autoscroll drag-copy, fall back to BEL notifications ([#1225](https://github.com/signalridge/mare/issues/1225)) ([b597991](https://github.com/signalridge/mare/commit/b597991955e5afdc9b3c2121b2042e925c725c93))
+* **ui:** warn when images are sent to a model without image input ([#1261](https://github.com/signalridge/mare/issues/1261)) ([46a8342](https://github.com/signalridge/mare/commit/46a8342cd913ad60ea92cf2780abf8c7451e4ad3))
+* **web,mcp:** page web_fetch results and send structuredContent once ([#1257](https://github.com/signalridge/mare/issues/1257)) ([db03225](https://github.com/signalridge/mare/commit/db03225eea52b622fe815e916454f093c85f3922))
+
+
+### Performance
+
+* **tools:** run web_search and web_fetch calls of one response in parallel ([#1241](https://github.com/signalridge/mare/issues/1241)) ([40750b4](https://github.com/signalridge/mare/commit/40750b47858be5794e249cfe41757459e3c9f0eb))
+
+
+### Refactoring
+
+* **llm:** keep provider fields and sign-in fields in one place ([#1297](https://github.com/signalridge/mare/issues/1297)) ([cf060ff](https://github.com/signalridge/mare/commit/cf060ff5e0b75f1261977e4dfcf604ef066f2181))
+* split process, sandbox, compaction, catalog and config modules ([#1271](https://github.com/signalridge/mare/issues/1271)) ([8055b2e](https://github.com/signalridge/mare/commit/8055b2e5100571d90f3584d2e9d77375418bdc60))
+
 ## [1.3.0](https://github.com/signalridge/mare/compare/v1.2.2...v1.3.0) (2026-12-25)
 
 
