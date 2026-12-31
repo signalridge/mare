@@ -187,7 +187,7 @@ return function(ctx, follow)
 			end
 		end
 		if not mime or mime:sub(1, #kind + 1) ~= (kind .. "/") then
-			lib.fail("invalid_arguments", ("%s attachment requires a %s/* `mime` type"):format(label, kind))
+			lib.fail("invalid_arguments", ("%s attachment requires a `mime` type of %s/*"):format(label, kind))
 		end
 		ext = ext or ml.ext_for_mime(mime)
 		local bytes = mare.crypto.base64_decode(trimmed)
