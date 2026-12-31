@@ -8,6 +8,18 @@ return function(D)
 		return s:find("[[mare-value:", 1, true) ~= nil or (mare.projection.project(s)) ~= s
 	end
 
+	local function child_location(dir, run_name, file_name)
+		local sep = mare.fs.sep
+		local out = (dir or ""):gsub("[/\\]+$", "") .. sep .. "agents"
+		if run_name then
+			out = out .. sep .. run_name
+			if file_name then
+				out = out .. sep .. file_name
+			end
+		end
+		return out
+	end
+
 	-- The host calls this before starting an automatically recorded child. The parent
 	-- header must exist so its auxiliary files remain discoverable and deletable.
 	function session.prepare_children(_, _)
@@ -97,7 +109,7 @@ return function(D)
 			end
 			local projected_cwd = (mare.projection.project(mare.cwd))
 			local projected_label = original_label ~= nil and (mare.projection.project(original_label)) or nil
-			local path = ("%s/%s"):format(dir, rel)
+			local path = child_location(dir, dir_run, basename)
 			local open_fn = coroutine.isyieldable() and mare.store.open_async or mare.store.open
 			local ok_open, file = pcall(open_fn, path, { auxiliary = true, create_new = true })
 			if not ok_open then
@@ -127,7 +139,7 @@ return function(D)
 				if st and st.size > 0 and coroutine.isyieldable() then
 					pcall(mare.store.delete, path)
 				end
-				local run_dir = ("%s/agents/%s"):format(dir, dir_run)
+				local run_dir = child_location(dir, dir_run)
 				if mare.fs.stat(run_dir) ~= nil then
 					if coroutine.isyieldable() then
 						pcall(mare.fs.remove, run_dir)
@@ -316,14 +328,14 @@ return function(D)
 	--- children(run_id?) -> { {path, run_id, name} } sub-session files (newest run first)
 	function session.children(_, _, run_id)
 		local out = {}
-		local sep = mare.fs.sep
-		local root = D.child_dir() .. sep .. "agents"
+		local dir = D.child_dir()
+		local root = child_location(dir)
 		local runs = mare.fs.list(root)
 		for _, r in ipairs(runs or {}) do
 			if r.kind == "dir" then
-				for _, f in ipairs(mare.fs.list(root .. sep .. r.name) or {}) do
+				for _, f in ipairs(mare.fs.list(child_location(dir, r.name)) or {}) do
 					if f.name:match("%.jsonl$") or f.name:match("%.jsonl%.gz$") then
-						local path = root .. sep .. r.name .. sep .. f.name
+						local path = child_location(dir, r.name, f.name)
 						local ok_header, header = read_child_header(path)
 						if ok_header and type(header) == "table" then
 							local effective_run_id
@@ -375,7 +387,7 @@ return function(D)
 	--- `opts.keys` go to `ui.transcript` (the view's own keys in its header)
 	---@param opts? {keys?: {action: string|string[], label: string}[]}
 	function session.load_transcript(_, _, path, title, opts)
-		title = title or (path:match("([^/]+)%.jsonl%.gz$") or path:match("([^/]+)%.jsonl$") or path)
+		title = title or (path:match("([^/\\]+)%.jsonl%.gz$") or path:match("([^/\\]+)%.jsonl$") or path)
 		cancel_transcript_poller()
 		local gen = transcript_gen
 		local cancel = mare.task.token()
