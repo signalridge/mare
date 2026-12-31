@@ -23,8 +23,24 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
-		-- the optional permissions service, read on each call
-		local svc = require("mare_lib").followers(ctx, { "permissions" })
+		-- the optional permissions and environments services, read on each call
+		local svc = require("mare_lib").followers(ctx, { "permissions", "environments" })
+		local T = mare.i18n.bind("file-ref")
+		local function active_binding()
+			local envs = svc.environments
+			if not (envs and envs.child_binding) then
+				return nil
+			end
+			local b = envs:child_binding()
+			if type(b) == "table" and type(b.env_id) == "string" and b.env_id ~= "" and b.env_id ~= "local" then
+				return b
+			end
+			return nil
+		end
+		local completion_notice_env = nil
+		ctx:on("environments/bound", function()
+			completion_notice_env = nil
+		end)
 		-- one index for the completion and the service, so both rank the same; built on the first
 		-- search and again after the workspace directories change
 		local index = nil
@@ -41,6 +57,9 @@ return {
 			FileRef.super.constructor(self, owner, "file_ref")
 		end
 		function FileRef:search(query, opts)
+			if active_binding() then
+				return { data = mare.json.array({}), truncated = false }
+			end
 			local found = search(query, opts and opts.limit or cfg.limit)
 			return { data = mare.json.array(found.data), truncated = found.truncated }
 		end
@@ -53,7 +72,27 @@ return {
 				min_prefix = 0,
 				score_offset = 5,
 				enabled = function(ev)
-					return (not ev.shell_mode or ev.force) and string.sub(ev.token or "", 1, 1) == "@"
+					if (ev.shell_mode and not ev.force) or string.sub(ev.token or "", 1, 1) ~= "@" then
+						return false
+					end
+					local b = active_binding()
+					if b then
+						if completion_notice_env ~= b.env_id then
+							completion_notice_env = b.env_id
+							if mare.ui and mare.ui.connected and mare.ui.connected() and mare.ui.notify then
+								pcall(
+									mare.ui.notify,
+									T(
+										"@ completion is off on {env} — type a path to attach it from {env}",
+										{ env = b.env_id }
+									),
+									"info"
+								)
+							end
+						end
+						return false
+					end
+					return true
 				end,
 				complete = function(ev)
 					local tok = ev.token or ""
@@ -371,6 +410,15 @@ return {
 				return msg
 			end
 			local text = msg.content[1] and msg.content[1].text or ""
+			local binding = active_binding()
+			if binding then
+				local attached_remote =
+					require("file-ref.remote").attach_all(svc.environments, binding, refs_of(text), cfg)
+				if #attached_remote > 0 then
+					table.insert(msg.content, { type = "text", text = table.concat(attached_remote, "\n\n") })
+				end
+				return msg
+			end
 			local left = cfg.max_total_bytes
 			for _, ref in ipairs(refs_of(text)) do
 				local p = ref.path
