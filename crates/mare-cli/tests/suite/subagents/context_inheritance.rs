@@ -2185,8 +2185,12 @@ async fn session_child_protects_assembled_basename_and_canonicalizes_seq_for_dup
         let p3 = out["p3"].as_str().unwrap();
         assert!(!p1.contains("301-example"), "assembled basename leaked registered 301-example: {p1}");
         assert!(!p2.contains("302-example") && !p2.contains("302-lbl-"), "fallback basename leaked: {p2}");
-        assert!(p2.contains("/c-"), "expected c-<hash>.jsonl fallback when 302-lbl- is registered: {p2}");
-        assert!(!p3.contains("r_slash/303-"), "composite dir_run/basename leaked registered literal: {p3}");
+        let p2_name = std::path::Path::new(p2).file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        assert!(p2_name.starts_with("c-"), "expected c-<hash>.jsonl fallback when 302-lbl- is registered: {p2}");
+        assert!(
+            !p3.replace('\\', "/").contains("r_slash/303-"),
+            "composite dir_run/basename leaked registered literal: {p3}"
+        );
 
         assert_eq!(out["ok_float"], false, "seq=1.0 must collide with seq=1: {out}");
         assert_eq!(out["float_code"], "session.already_exists", "{out}");
@@ -2274,7 +2278,7 @@ async fn session_children_skips_malformed_present_run_id_and_keeps_absent_legacy
             }
             mare.store.read_header = function(p)
                 local fname = p:match("([^/\\]+)$")
-                if p:find("/bad%-run%-dir/", 1, false) and stub_cases[fname] then
+                if p:gsub("\\", "/"):find("/bad%-run%-dir/", 1, false) and stub_cases[fname] then
                     return stub_cases[fname]
                 end
                 return orig_read_header(p)
@@ -2459,7 +2463,10 @@ async fn session_child_validates_complete_agents_relative_path_and_fails_closed(
         let out: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(out["ok1"], true, "spanning agents/<run> literal should hash dir_run cleanly: {out}");
         let p1 = out["p1"].as_str().unwrap();
-        assert!(!p1.contains("agents/rel_span_run"), "path leaked registered agents/rel_span_run literal: {p1}");
+        assert!(
+            !p1.replace('\\', "/").contains("agents/rel_span_run"),
+            "path leaked registered agents/rel_span_run literal: {p1}"
+        );
         assert!(p1.replace('\\', "/").contains("/agents/run-"), "expected run-<hex> fallback in path: {p1}");
 
         assert_eq!(out["ok_triple"], false, "exhausted dir_run fallbacks must fail closed: {out}");
@@ -2624,7 +2631,7 @@ async fn native_subagent_validates_complete_agents_relative_path() {
         assert_eq!(out["text"], "native-span-ok", "{out}");
         let child_path = out["child_path"].as_str().expect("expected child transcript path");
         assert!(
-            !child_path.contains("agents/native_span_run"),
+            !child_path.replace('\\', "/").contains("agents/native_span_run"),
             "native child transcript leaked spanning agents/<run> secret: {child_path}"
         );
         assert!(
