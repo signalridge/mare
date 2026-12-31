@@ -684,18 +684,126 @@ async fn review_runs_a_read_only_session_over_uncommitted_changes_or_a_commit() 
 }
 
 /// With `core.autocrlf=true` (Git for Windows default), `git diff --no-index` exits 1 with a
-/// CRLF warning on stderr while printing the full diff on stdout. Warnings with diff output must
-/// not drop the file, while real errors (`code = 1`, empty stdout, stderr message) still fail.
+/// CRLF warning on stderr while printing the full diff on stdout. Under non-English locales git
+/// translates that warning prefix (`警告：...`), so `review/git.lua` must run git with
+/// `LC_ALL=C` and `LANGUAGE=""` while keeping UTF-8 filenames and contents intact (`core.quotePath=false`).
+/// Real errors (`code = 1`, empty stdout, stderr message) must still fail.
 #[tokio::test]
 async fn review_untracked_diff_tolerates_autocrlf_warning_and_keeps_errors() {
     local(async {
-        let env = TestEnv::new().await;
+        let mut env = TestEnv::new().await;
         git(&env.cwd, &["init", "-q"]);
         git(&env.cwd, &["config", "core.autocrlf", "true"]);
         std::fs::write(env.cwd.join("tracked.txt"), "one\n").unwrap();
+        std::fs::write(env.cwd.join("新文件.txt"), "你好世界\n").unwrap();
         git(&env.cwd, &["add", "."]);
         git(&env.cwd, &["commit", "-qm", "first commit"]);
+        std::fs::write(env.cwd.join("新文件.txt"), "你好世界\n第二行\n").unwrap();
         std::fs::write(env.cwd.join("brand-new.txt"), "untracked content\n").unwrap();
+        std::fs::write(env.cwd.join("未跟踪.txt"), "未跟踪内容\n").unwrap();
+
+        // Capture expected UTF-8 diff bytes from real git with C locale.
+        let expected_tracked = String::from_utf8(
+            fixture_git(&env.cwd)
+                .env("LC_ALL", "C")
+                .env("LANGUAGE", "")
+                .args([
+                    "-c",
+                    "core.quotePath=false",
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--src-prefix=a/",
+                    "--dst-prefix=b/",
+                    "HEAD",
+                ])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let expected_untracked = String::from_utf8(
+            fixture_git(&env.cwd)
+                .env("LC_ALL", "C")
+                .env("LANGUAGE", "")
+                .args([
+                    "-c",
+                    "core.quotePath=false",
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--src-prefix=a/",
+                    "--dst-prefix=b/",
+                    "--no-index",
+                    "--",
+                    "/dev/null",
+                    "未跟踪.txt",
+                ])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        assert!(expected_tracked.contains("新文件.txt") && expected_tracked.contains("+第二行"), "{expected_tracked}");
+        assert!(
+            expected_untracked.contains("未跟踪.txt") && expected_untracked.contains("+未跟踪内容"),
+            "{expected_untracked}"
+        );
+
+        // 1. Force a non-English locale environment so a missing LC_ALL=C / LANGUAGE="" override fails.
+        let has_zh_locale = std::process::Command::new("locale")
+            .arg("-a")
+            .output()
+            .ok()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .any(|l| l.eq_ignore_ascii_case("zh_CN.utf8") || l.eq_ignore_ascii_case("zh_CN.UTF-8"))
+            })
+            .unwrap_or(false);
+        env.set_var("LANGUAGE", "zh_CN");
+        env.set_var("LC_ALL", if has_zh_locale { "zh_CN.UTF-8" } else { "C" });
+
+        // Always test via a PATH `git` wrapper on Unix (so CI without zh_CN.UTF-8 runs the exact
+        // same check: emit the localized Chinese warning unless LC_ALL=C and LANGUAGE is empty).
+        #[cfg(unix)]
+        let _wrapper_dir = {
+            use std::os::unix::fs::PermissionsExt;
+            let real_git = std::process::Command::new("which")
+                .arg("git")
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "/usr/bin/git".to_string());
+            let dir = env.home.path().join("fake-git-bin");
+            std::fs::create_dir_all(&dir).unwrap();
+            let wrapper = dir.join("git");
+            let script = format!(
+                "#!/bin/sh\n\
+                 if [ \"${{LC_ALL:-}}\" != \"C\" ] || [ -n \"${{LANGUAGE:-}}\" ]; then\n\
+                   case \" $* \" in\n\
+                     *\" --no-index \"*)\n\
+                       '{real_git}' \"$@\" 2>/dev/null\n\
+                       rc=$?\n\
+                       printf '警告：在工作拷贝中，下次 Git 处理时 LF 将被 CRLF 替换\\n' >&2\n\
+                       exit $rc\n\
+                       ;;\n\
+                   esac\n\
+                 fi\n\
+                 exec '{real_git}' \"$@\"\n"
+            );
+            std::fs::write(&wrapper, script).unwrap();
+            let mut perms = std::fs::metadata(&wrapper).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&wrapper, perms).unwrap();
+            let orig_path = std::env::var_os("PATH").unwrap_or_default();
+            let mut paths = vec![dir.clone()];
+            paths.extend(std::env::split_paths(&orig_path));
+            env.set_var("PATH", std::env::join_paths(paths).unwrap());
+            dir
+        };
+
         let h = env
             .host()
             .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
@@ -704,11 +812,38 @@ async fn review_untracked_diff_tolerates_autocrlf_warning_and_keeps_errors() {
             .await;
         expose(&h);
         global(&h, "R", h.service_table("review").unwrap());
+
+        #[cfg(not(unix))]
+        exec(
+            &h,
+            r#"
+            local orig_run = mare.proc.run
+            mare.proc.run = function(opts)
+                local res = orig_run(opts)
+                if opts.cmd == "git" and opts.args then
+                    local has_no_index = false
+                    for _, a in ipairs(opts.args) do
+                        if a == "--no-index" then has_no_index = true end
+                    end
+                    if has_no_index and (not opts.env or opts.env.LC_ALL ~= "C" or (opts.env.LANGUAGE or "") ~= "") then
+                        res.stderr = "警告：在工作拷贝中，下次 Git 处理时 LF 将被 CRLF 替换\n"
+                    end
+                end
+                return res
+            end
+            "#,
+        )
+        .await;
+
         let (text, err): (Option<String>, Option<String>) = eval(&h, r#"return R:run({ kind = "uncommitted" })"#).await;
         let text = text.unwrap_or_else(|| panic!("expected diff with autocrlf=true, got error: {err:?}"));
         assert!(
             text.contains("brand-new.txt") && text.contains("+untracked content"),
-            "untracked LF file must be included under core.autocrlf=true: {text}"
+            "untracked LF file must be included under core.autocrlf=true and localized env: {text}"
+        );
+        assert!(
+            text.contains(&expected_tracked) && text.contains(&expected_untracked),
+            "UTF-8 tracked and untracked diff bytes must stay intact under LC_ALL=C: {text}"
         );
         assert!(!text.contains("failed to diff untracked files"), "CRLF warning must not be reported as error: {text}");
 

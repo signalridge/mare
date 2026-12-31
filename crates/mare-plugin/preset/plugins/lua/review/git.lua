@@ -45,6 +45,7 @@ function M.run(args, ok_codes, opts)
 		cmd = "git",
 		args = args,
 		cwd = opts and opts.cwd or nil,
+		env = { LC_ALL = "C", LANGUAGE = "" },
 		sandbox = "current",
 		max_output = 8 * 1024 * 1024,
 		timeout_ms = 10000,
