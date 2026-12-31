@@ -291,7 +291,7 @@ local function update_throttle_cache(o, L)
 	cached_throttle_ms = extract_throttle_ms(L)
 end
 
-function M.apply(o)
+function M.apply(o, ctx)
 	local U = mare.ui
 	local L = M.resolve(o)
 	update_throttle_cache(o, L)
@@ -318,7 +318,9 @@ function M.apply(o)
 		U.ToolCall.spinner = nil
 	end
 	U.Working.render = function(_, info)
-		return draw.row(L, data, info)
+		local envs = ctx and ctx.get and ctx:get("environments") or nil
+		local remote = envs and envs.child_binding and envs:child_binding() ~= nil or false
+		return draw.row(L, data, info, remote)
 	end
 end
 

@@ -59,6 +59,8 @@ return {
 			carried = nil
 		end
 		local has_flag = mare.flags ~= nil and (mare.flags.get("env") ~= nil or mare.flags.get("env-cwd") ~= nil)
+		---@type { id: string, cwd: string, generation: string, missing?: boolean, changed?: boolean, target?: mare.Target, kind?: string, bin?: string }?
+		local initial_bound = nil
 		local state = {
 			ctx = ctx,
 			cfg = cfg,
@@ -67,7 +69,7 @@ return {
 			plugin_decls = {}, -- id -> decl from ctx.environments:declare
 			handles = {}, -- "id:generation" -> mare.Target
 			---@type { id: string, cwd: string, generation: string, missing?: boolean, changed?: boolean, notified_missing?: boolean, target?: mare.Target, kind?: string, bin?: string }?
-			bound = nil, -- nil (local) when unbound
+			bound = initial_bound,
 			has_turn = false,
 			-- Single startup-flag rule: open until settled by (a) startup binding matching the flag,
 			-- (b) a later user /resume, switch, or fork, or (c) /env use <id|local>.
@@ -247,6 +249,9 @@ return {
 
 		function service.snapshot(_, _)
 			if not state.bound then
+				if state.env_error then
+					return { status = "error", error = state.env_error, error_code = "ENV_REFUSED" }
+				end
 				return { status = "local" }
 			end
 			return ensure_context().snapshot()

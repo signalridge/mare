@@ -220,7 +220,7 @@ return function(D)
 		if not ok or not same then
 			return false
 		end
-		if v.info and v.info.access_state == "declared" then
+		if v.info and v.info.access_state == "declared" and not v.info.environment then
 			for _, item in ipairs(v.info.access or {}) do
 				local resolved_ok, path = pcall(mare.fs.resolve_path, item.logical)
 				if
@@ -289,6 +289,7 @@ return function(D)
 				tool = call.name,
 				text = D.rules.command_text(v.call, v.info) or mare.json.encode(args),
 				cwd = v.call.cwd or mare.cwd,
+				env = v.info and v.info.environment or nil,
 				scope = args and args.sandbox_permissions,
 				-- the same test as the grant store below
 				granted = v.request ~= nil and not v.request.all,
@@ -348,6 +349,10 @@ return function(D)
 					end
 				end
 			end
+		end
+		-- Remote calls always ask without a sandbox; never count them toward widening presets.
+		if (call and call.target ~= nil) or (v and v.info and v.info.environment ~= nil) then
+			return
 		end
 		-- consecutive approvals of the same kind: offer a wider preset (with 7-day snooze)
 		local kind = (call and call.arguments and call.arguments.sandbox_permissions) or (call and call.name)
@@ -415,7 +420,7 @@ return function(D)
 		if type(key) == "string" then
 			pending[key] = nil
 		end
-		if type(res) ~= "table" or LIKE[P.preset] == "full-access" then
+		if type(res) ~= "table" or LIKE[P.preset] == "full-access" or (call and call.target ~= nil) then
 			return res
 		end
 		local evidence = res.sandbox_denials or (res.details and res.details.sandbox_denials)

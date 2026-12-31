@@ -39,6 +39,13 @@ return function(D)
 	local function tool_summary(label, raw_path)
 		local b = env_binding()
 		if b then
+			if label == "Read" then
+				local sess = D.svc and D.svc.session
+				local sid = sess and sess.info and sess:info().session_id or nil
+				if require("mare_lib.local_spill").is_local_spill_path(raw_path, sid) then
+					return ("Read(local:%s)"):format(tostring(raw_path or ""))
+				end
+			end
 			return ("%s(%s:%s)"):format(label, b.env_id, tostring(raw_path or ""))
 		end
 		return ("%s(%s)"):format(label, short(raw_path))

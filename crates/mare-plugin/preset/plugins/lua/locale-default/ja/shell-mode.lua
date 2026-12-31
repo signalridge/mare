@@ -10,5 +10,6 @@ return {
 	["[command timed out]"] = "[コマンドがタイムアウトしました]",
 	["[exit {code}]"] = "[終了コード {code}]",
 	["[full output ({lines} lines, {bytes} bytes): {path}]"] = "[全文出力（{lines} 行、{bytes} バイト）: {path}]",
+	["[full output ({lines} lines, {bytes} bytes, saved locally): {path}]"] = "[全文出力（{lines} 行、{bytes} バイト、このマシンに保存）: {path}]",
 	["[output truncated ({lines} lines, {bytes} bytes)]"] = "[出力を切り詰め（{lines} 行、{bytes} バイト）]",
 }
