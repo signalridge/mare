@@ -83,6 +83,34 @@ function TargetFs.realpath(p) end
 ---@param p string
 ---@return string|nil identity, string|nil err, mare.TargetErrorCode|nil code
 function TargetFs.identity(p) end
+--- Write `data` to `p` on the target (up to 32 MiB, sent in 1 MiB chunks).
+--- When `atomic` is true and `append` is false, writes to a private sibling temp file and
+--- publishes via `fs/rename` with `expected_hash`, `create_new`, `no_follow`, and mode
+--- preservation checked by the executor right before the rename.
+---@async
+---@param p string
+---@param data string
+---@param opts? {mode?: integer, append?: boolean, atomic?: boolean, create_new?: boolean, expected_hash?: string, capture_snapshot?: boolean}
+---@return boolean|nil ok, string|nil err, mare.FsErrorKind|mare.TargetErrorCode|nil kind_or_code
+function TargetFs.write(p, data, opts) end
+--- Create directory `p` on the target (`recursive` defaults to `true`).
+---@async
+---@param p string
+---@param opts? {recursive?: boolean}
+---@return boolean|nil ok, string|nil err, mare.FsErrorKind|mare.TargetErrorCode|nil kind_or_code
+function TargetFs.mkdir(p, opts) end
+--- Remove file or directory `p` on the target.
+---@async
+---@param p string
+---@param recursive? boolean
+---@return boolean|nil ok, string|nil err, mare.FsErrorKind|mare.TargetErrorCode|nil kind_or_code
+function TargetFs.remove(p, recursive) end
+--- Rename `a` to `b` on the target.
+---@async
+---@param a string
+---@param b string
+---@return boolean|nil ok, string|nil err, mare.FsErrorKind|mare.TargetErrorCode|nil kind_or_code
+function TargetFs.rename(a, b) end
 
 ---@class mare.TargetProc
 local TargetProc = {}

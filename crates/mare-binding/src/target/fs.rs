@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use mare_exec::client::ExecError;
+use mare_exec::client::{ExecError, WriteTargetOptions};
 use mare_exec::protocol::{ReadWindowParams, Stat};
 use mlua::{Lua, MultiValue, Table, Value};
 
@@ -61,6 +61,10 @@ pub(super) fn build_remote_fs(lua: &Lua, target: &Arc<RemoteTarget>) -> mlua::Re
     install_sniff(lua, &t, target)?;
     install_realpath(lua, &t, target)?;
     install_identity(lua, &t, target)?;
+    install_write(lua, &t, target)?;
+    install_mkdir(lua, &t, target)?;
+    install_remove(lua, &t, target)?;
+    install_rename(lua, &t, target)?;
     Ok(t)
 }
 
@@ -306,4 +310,179 @@ fn install_identity(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua::R
             ]))
         }
     })
+}
+
+fn install_write(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua::Result<()> {
+    let tgt = Arc::clone(target);
+    reg::set_async_fn(
+        lua,
+        t,
+        "mare.TargetFs",
+        "write",
+        move |lua, (StrictPath(p), data, opts): (StrictPath, mlua::LuaString, Option<Table>)| {
+            let tgt = Arc::clone(&tgt);
+            let data = data.as_bytes().to_vec();
+            let append = opt_bool(opts.as_ref(), "append");
+            let atomic = opt_bool(opts.as_ref(), "atomic");
+            let create_new = opt_bool(opts.as_ref(), "create_new");
+            let mode = opt::<u32>(opts.as_ref(), "mode");
+            let expected_hash = opt::<String>(opts.as_ref(), "expected_hash");
+            let capture_snapshot = opt_bool(opts.as_ref(), "capture_snapshot");
+            async move {
+                check_remote_exec_policy(&lua, tgt.handle.id())?;
+                check_no_nul(&p)?;
+                let write_opts = WriteTargetOptions {
+                    append: append?,
+                    atomic: atomic?,
+                    create_new: create_new?,
+                    mode: mode?,
+                    expected_hash: expected_hash?,
+                    no_follow: true,
+                    refuse_links: false,
+                };
+                let fallback = capture_snapshot?.then_some("rpc.fs.write");
+                let snap = crate::snapshot::capture_context(&lua, fallback);
+                let conn = match tgt.open_and_remember().await {
+                    Ok(c) => c,
+                    Err(e) => return exec_error_tuple(&lua, &e),
+                };
+                let resolved = tgt.resolve_path_with(conn.info(), &p, None);
+                let env_id = tgt.handle.id();
+                let generation = tgt.handle.generation();
+                if let Some(s) = &snap {
+                    s.capture_remote(&conn, env_id, generation, &resolved).await;
+                }
+                let handle = &tgt.handle;
+                let res = conn
+                    .write_file(
+                        &resolved,
+                        &data,
+                        &write_opts,
+                        |tmp| handle.record_orphan_temp(tmp.to_owned()),
+                        |tmp| handle.clear_orphan_temp(tmp),
+                    )
+                    .await;
+                match res {
+                    Ok(()) => {
+                        if let Some(s) = &snap {
+                            let known = (!write_opts.append).then_some(data.as_slice());
+                            s.after_remote(&conn, env_id, generation, &resolved, known, false).await;
+                        }
+                        Ok(MultiValue::from_vec(vec![Value::Boolean(true)]))
+                    }
+                    Err(e) => exec_error_tuple(&lua, &e),
+                }
+            }
+        },
+    )
+}
+
+fn install_mkdir(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua::Result<()> {
+    let tgt = Arc::clone(target);
+    reg::set_async_fn(
+        lua,
+        t,
+        "mare.TargetFs",
+        "mkdir",
+        move |lua, (StrictPath(p), opts): (StrictPath, Option<Table>)| {
+            let tgt = Arc::clone(&tgt);
+            let recursive = opt::<bool>(opts.as_ref(), "recursive").map(|v| v.unwrap_or(true));
+            async move {
+                check_remote_exec_policy(&lua, tgt.handle.id())?;
+                check_no_nul(&p)?;
+                let recursive = recursive?;
+                let conn = match tgt.open_and_remember().await {
+                    Ok(c) => c,
+                    Err(e) => return exec_error_tuple(&lua, &e),
+                };
+                let resolved = tgt.resolve_path_with(conn.info(), &p, None);
+                match conn.mkdir(&resolved, recursive).await {
+                    Ok(()) => Ok(MultiValue::from_vec(vec![Value::Boolean(true)])),
+                    Err(e) => exec_error_tuple(&lua, &e),
+                }
+            }
+        },
+    )
+}
+
+fn install_remove(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua::Result<()> {
+    let tgt = Arc::clone(target);
+    reg::set_async_fn(
+        lua,
+        t,
+        "mare.TargetFs",
+        "remove",
+        move |lua, (StrictPath(p), recursive): (StrictPath, Option<bool>)| {
+            let tgt = Arc::clone(&tgt);
+            async move {
+                check_remote_exec_policy(&lua, tgt.handle.id())?;
+                check_no_nul(&p)?;
+                let snap = crate::snapshot::capture_context(&lua, None);
+                let conn = match tgt.open_and_remember().await {
+                    Ok(c) => c,
+                    Err(e) => return exec_error_tuple(&lua, &e),
+                };
+                let resolved = tgt.resolve_path_with(conn.info(), &p, None);
+                let env_id = tgt.handle.id();
+                let generation = tgt.handle.generation();
+                let mut captured = false;
+                if let Some(s) = &snap
+                    && conn.stat_nofollow(&resolved).await.is_ok_and(|st| st.kind == "file")
+                {
+                    s.capture_remote(&conn, env_id, generation, &resolved).await;
+                    captured = true;
+                }
+                match conn.remove(&resolved, recursive.unwrap_or(false), false).await {
+                    Ok(()) => {
+                        if captured && let Some(s) = &snap {
+                            s.after_remote(&conn, env_id, generation, &resolved, None, true).await;
+                        }
+                        Ok(MultiValue::from_vec(vec![Value::Boolean(true)]))
+                    }
+                    Err(e) => exec_error_tuple(&lua, &e),
+                }
+            }
+        },
+    )
+}
+
+fn install_rename(lua: &Lua, t: &Table, target: &Arc<RemoteTarget>) -> mlua::Result<()> {
+    let tgt = Arc::clone(target);
+    reg::set_async_fn(
+        lua,
+        t,
+        "mare.TargetFs",
+        "rename",
+        move |lua, (StrictPath(a), StrictPath(b)): (StrictPath, StrictPath)| {
+            let tgt = Arc::clone(&tgt);
+            async move {
+                check_remote_exec_policy(&lua, tgt.handle.id())?;
+                check_no_nul(&a)?;
+                check_no_nul(&b)?;
+                let snap = crate::snapshot::capture_context(&lua, None);
+                let conn = match tgt.open_and_remember().await {
+                    Ok(c) => c,
+                    Err(e) => return exec_error_tuple(&lua, &e),
+                };
+                let from = tgt.resolve_path_with(conn.info(), &a, None);
+                let to = tgt.resolve_path_with(conn.info(), &b, None);
+                let env_id = tgt.handle.id();
+                let generation = tgt.handle.generation();
+                if let Some(s) = &snap {
+                    s.capture_remote(&conn, env_id, generation, &from).await;
+                    s.capture_remote(&conn, env_id, generation, &to).await;
+                }
+                match conn.rename(&from, &to).await {
+                    Ok(()) => {
+                        if let Some(s) = &snap {
+                            s.after_remote(&conn, env_id, generation, &from, None, true).await;
+                            s.after_remote(&conn, env_id, generation, &to, None, false).await;
+                        }
+                        Ok(MultiValue::from_vec(vec![Value::Boolean(true)]))
+                    }
+                    Err(e) => exec_error_tuple(&lua, &e),
+                }
+            }
+        },
+    )
 }

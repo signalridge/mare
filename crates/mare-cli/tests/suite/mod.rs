@@ -61,6 +61,7 @@ mod record_termination;
 mod remote_bash;
 mod remote_env;
 mod remote_local;
+mod remote_writes;
 mod render;
 mod replay_corpus;
 mod rpc_first_run;

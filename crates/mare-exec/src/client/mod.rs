@@ -10,6 +10,7 @@ mod registry;
 
 pub use conn::Connection;
 pub use error::{EnvCode, ExecError};
+pub use fs::WriteTargetOptions;
 pub use launch::{Launch, SandboxMode};
 pub use process::{ProcessEvent, ProcessSpec, RemoteProcess};
 pub use registry::{Handle, Status, StatusKind, connect};

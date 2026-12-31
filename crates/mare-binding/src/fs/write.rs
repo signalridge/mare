@@ -11,6 +11,8 @@ mod anchored;
 pub(crate) use anchored::open_beneath_fd;
 #[cfg(unix)]
 use anchored::open_parent_dir_from_root_typed;
+#[cfg(unix)]
+pub(crate) use anchored::process_umask;
 use anchored::write_anchored;
 #[cfg(windows)]
 use anchored::write_anchored_windows;
@@ -314,7 +316,7 @@ pub(super) struct WriteSpec<'a> {
     pub(super) expected_hash: Option<&'a str>,
 }
 
-pub(super) fn verify_file_sha256(file: &mut std::fs::File, expected_hash: &str) -> FsResult<()> {
+pub(crate) fn verify_file_sha256(file: &mut std::fs::File, expected_hash: &str) -> FsResult<()> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let meta = file.metadata()?;
@@ -352,7 +354,7 @@ pub(super) fn write_in_place_verified(
     Ok(())
 }
 
-pub(super) fn stale_missing_err() -> FsFailure {
+pub(crate) fn stale_missing_err() -> FsFailure {
     FsFailure::stale("the file was removed before commit (stale)")
 }
 

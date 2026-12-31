@@ -197,7 +197,8 @@ return function(D)
 
 	--- Project a Lua `mare.Node` preview into JSON-safe structured blocks (`diff` | `text`)
 	--- and record any diff target paths in `locations` so ACP, TUI, and RPC share one preview.
-	local function project_preview_blocks(node, cwd, add_location)
+	local function project_preview_blocks(node, cwd, add_location, remote_target)
+		local is_remote = remote_target ~= nil
 		local blocks = {}
 		local pending_lines = {}
 		local function flush_text()
@@ -226,7 +227,16 @@ return function(D)
 					walk(item)
 				end
 			elseif ty == "diff" then
-				local target = resolve_location_path(n.full_path or n.path, cwd)
+				local target
+				if is_remote then
+					local raw = n.full_path or n.path
+					local prefix = remote_target:id() .. ":"
+					if type(raw) == "string" and raw ~= "" then
+						target = raw:sub(1, #prefix) == prefix and raw or (prefix .. raw)
+					end
+				else
+					target = resolve_location_path(n.full_path or n.path, cwd)
+				end
 				if target then
 					add_location(target)
 				end
@@ -340,7 +350,7 @@ return function(D)
 
 	--- Compute one projected approval detail (command, preview, locations, scope) in the shared
 	--- authorization path so TUI, ACP, and RPC render identical tool-derived facts.
-	local function build_approval_detail(call, info, verdict)
+	local function build_approval_detail(call, info, verdict, remote_target, preview_pins)
 		local copy = require("mare_lib").copy_deep
 		local args = type(call and call.arguments) == "table" and call.arguments or {}
 		local cmd_text, cmd_shell, cmd_argv = resolve_command_display(call, info)
@@ -355,7 +365,14 @@ return function(D)
 		if type(info) == "table" and info.access_state == "declared" and type(info.access) == "table" then
 			for _, entry in ipairs(info.access) do
 				if type(entry) == "table" and entry.kind == "file" then
-					add_location(entry.logical or entry.path)
+					local loc = entry.logical or entry.path
+					if remote_target ~= nil and type(loc) == "string" and loc ~= "" then
+						local prefix = remote_target:id() .. ":"
+						if loc:sub(1, #prefix) ~= prefix then
+							loc = prefix .. loc
+						end
+					end
+					add_location(loc)
 				end
 			end
 		end
@@ -364,15 +381,20 @@ return function(D)
 		local raw_preview = nil
 		local preview_blocks = {}
 		local preview_shows_cwd = false
-		if def and def.preview and not (type(info) == "table" and info.environment) then
-			local pok, pv = pcall(def.preview, copy(args), call.cwd)
+		if def and def.preview then
+			local pok, pv
+			if remote_target ~= nil then
+				pok, pv = pcall(def.preview, copy(args), call.cwd, remote_target, preview_pins)
+			else
+				pok, pv = pcall(def.preview, copy(args), call.cwd)
+			end
 			if pok and pv ~= nil then
 				if type(pv) == "table" and pv.includes_cwd == true then
 					preview_shows_cwd = true
 				end
 				raw_preview = project_value(pv)
 				if raw_preview ~= nil then
-					preview_blocks = project_preview_blocks(raw_preview, call.cwd, add_location)
+					preview_blocks = project_preview_blocks(raw_preview, call.cwd, add_location, remote_target)
 				end
 			end
 		end
@@ -607,8 +629,9 @@ return function(D)
 	approval_tx:send(true)
 	---@param cancel? mare.Token
 	---@param provided_opts? {approval_id?: string, child_approval_id?: integer, emit_resolved?: boolean}
-	---@return table, mare.HumanApprovalReceipt?, string?
-	local function approve(call, info, verdict, custom, cancel, version, declaration, provided_opts)
+	---@param remote_target? mare.Target
+	---@return table, mare.HumanApprovalReceipt?, string?, table<string, string|false>?
+	local function approve(call, info, verdict, custom, cancel, version, declaration, provided_opts, remote_target)
 		if cancel then
 			while not approval_rx:try_recv() do
 				if not mare.task.sleep(25, cancel) then
@@ -644,6 +667,8 @@ return function(D)
 		end
 		---@type {approval_id?: string, child_approval_id?: integer, emit_resolved?: boolean}
 		local req_opts = provided_opts or { emit_resolved = false }
+		---@type table<string, string|false>
+		local preview_pins = {}
 		---@return table, mare.HumanApprovalReceipt?
 		local function run_request()
 			local lib = require("mare_lib")
@@ -656,7 +681,8 @@ return function(D)
 			call.schema = orig_schema
 			review_call.schema = projected_schema
 			local review_info = lib.copy_deep(info)
-			local raw_preview, approval_detail = build_approval_detail(review_call, review_info, verdict)
+			local raw_preview, approval_detail =
+				build_approval_detail(review_call, review_info, verdict, remote_target, preview_pins)
 			if approval_detail ~= nil then
 				review_info.approval_detail = approval_detail
 			end
@@ -720,13 +746,14 @@ return function(D)
 		end
 		local ok, a, human_receipt = pcall(run_request)
 		local approval_id = (req_opts --[[@as table]]).approval_id
+		local out_pins = next(preview_pins) ~= nil and preview_pins or nil
 		if cancel and cancel:is_cancelled() then
 			return { decision = "deny", reason = "approval cancelled", source = "cancelled" }, nil, approval_id
 		end
 		if not ok then
 			return { decision = "deny", reason = tostring(a), source = "error" }, nil, approval_id
 		end
-		return a, human_receipt, approval_id
+		return a, human_receipt, approval_id, out_pins
 	end
 
 	--- the tool result the model reads for a denied approval: the user's decline and the headless one say not to retry or work

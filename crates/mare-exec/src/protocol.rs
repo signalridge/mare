@@ -16,7 +16,9 @@ pub const PROTOCOL: u32 = 1;
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 /// The most bytes one `fs/read` returns.
 pub const MAX_READ_BYTES: u64 = 1024 * 1024;
-/// The largest file the client reads whole unless its caller names another limit.
+/// The most bytes one `fs/write` chunk sends.
+pub const MAX_WRITE_BYTES: usize = 1024 * 1024;
+/// The largest file the client reads or writes whole unless its caller names another limit.
 pub const MAX_WHOLE_FILE_BYTES: u64 = 32 * 1024 * 1024;
 /// The largest directory `fs/list` returns; a larger one fails with `too_large`.
 pub const MAX_LIST_ENTRIES: usize = 50_000;
@@ -28,6 +30,10 @@ pub const FS_READ: &str = "fs/read";
 pub const FS_READ_WINDOW: &str = "fs/read_window";
 pub const FS_SNIFF: &str = "fs/sniff";
 pub const FS_REALPATH: &str = "fs/realpath";
+pub const FS_WRITE: &str = "fs/write";
+pub const FS_MKDIR: &str = "fs/mkdir";
+pub const FS_REMOVE: &str = "fs/remove";
+pub const FS_RENAME: &str = "fs/rename";
 pub const PROC_WHICH: &str = "proc/which";
 pub const PROCESS_START: &str = "process/start";
 pub const PROCESS_SIGNAL: &str = "process/signal";
@@ -36,8 +42,21 @@ pub const PROCESS_EXITED: &str = "process/exited";
 pub const PROCESS_CLOSED: &str = "process/closed";
 
 /// The requests an executor of this version answers after `initialize`.
-pub const METHODS: [&str; 9] =
-    [FS_STAT, FS_LIST, FS_READ, FS_READ_WINDOW, FS_SNIFF, FS_REALPATH, PROC_WHICH, PROCESS_START, PROCESS_SIGNAL];
+pub const METHODS: [&str; 13] = [
+    FS_STAT,
+    FS_LIST,
+    FS_READ,
+    FS_READ_WINDOW,
+    FS_SNIFF,
+    FS_REALPATH,
+    FS_WRITE,
+    FS_MKDIR,
+    FS_REMOVE,
+    FS_RENAME,
+    PROC_WHICH,
+    PROCESS_START,
+    PROCESS_SIGNAL,
+];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -194,6 +213,81 @@ pub struct SniffResult {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RealpathResult {
     pub path: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteMode {
+    #[default]
+    Truncate,
+    Append,
+    Exclusive,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteParams {
+    pub path: String,
+    /// At most [`MAX_WRITE_BYTES`].
+    #[serde(with = "base64_bytes")]
+    pub data: Vec<u8>,
+    #[serde(default)]
+    pub mode: WriteMode,
+    /// Unix permission bits applied when creating or replacing the file; ignored on Windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_mode: Option<u32>,
+    /// Expected SHA-256 hex digest of an existing target before non-atomic `truncate`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_hash: Option<String>,
+    /// Mark this file as a staged temporary file so the executor removes it if it exits before
+    /// `fs/rename` or `fs/remove` consumes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub temp: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MkdirParams {
+    pub path: String,
+    #[serde(default)]
+    pub recursive: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveParams {
+    pub path: String,
+    #[serde(default)]
+    pub recursive: bool,
+    /// Refuse to remove symlinks or hard-linked regular files (checked right before unlink).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refuse_links: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenameParams {
+    pub from: String,
+    pub to: String,
+    /// Optional SHA-256 hex digest of the existing `to` file checked right before rename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_hash: Option<String>,
+    /// Publish without clobbering an existing `to` (atomic hard-link + unlink of `from`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub create_new: bool,
+    /// Refuse to overwrite a symlink (or reparse point on Windows) at `to`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_follow: bool,
+    /// Refuse to overwrite a symlink or hard-linked regular file at `to` (for `/rewind`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refuse_links: bool,
+    /// Optional Unix permission bits to apply to `from` before publishing onto `to`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_mode: Option<u32>,
+    /// When `file_mode` is unset, copy an existing regular `to`'s mode bits to `from`, or apply
+    /// the process default mode (`0o666 & !umask`) when creating a new file (for staged temps).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preserve_mode: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

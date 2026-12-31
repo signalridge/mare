@@ -15,6 +15,8 @@ pub enum EnvCode {
     Lost,
     /// The handle was closed.
     Closed,
+    /// The executor does not support the requested method (older executor).
+    Unsupported,
 }
 
 impl EnvCode {
@@ -25,6 +27,7 @@ impl EnvCode {
             Self::ExecutorVersion => "ENV_EXECUTOR_VERSION",
             Self::Lost => "ENV_LOST",
             Self::Closed => "ENV_CLOSED",
+            Self::Unsupported => "ENV_UNSUPPORTED",
         }
     }
 }

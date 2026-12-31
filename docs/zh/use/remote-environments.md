@@ -120,7 +120,8 @@ mare -p --env dev-box "inspect README.md"
 | `read`、`ls` | 通过 `Target.fs` 在目标端运行。 |
 | `bash`（仅前台） | 通过 `Target.proc.run` 在目标端运行，暂无远程沙箱。`run_in_background`、`stdin`、`tty`、超时转后台和持久 shell 会以 `ENV_UNSUPPORTED` 拒绝。 |
 | `!cmd` / `!!cmd` | 通过 `Target.proc.run` 在目标端运行，仍免审批（因为由用户亲手输入）。 |
-| 本机工具（`write`、`edit`、`apply_patch`、`job_*`、`powershell`，以及声明了 `access`/`command_tool` 或 `target = "local"` 的工具） | 从模型的工具列表中隐藏。强制调用会以 `ENV_UNSUPPORTED` 失败，不会触碰本机。 |
+| `write`、`edit`、`apply_patch` | 在目标端运行，暂无远程沙箱。修改前须先读取文件，写入时在目标端一步替换整个文件。会话绑定在同一环境时，`/rewind` 可以恢复远程文件；无法恢复的文件会报告出来，不会改动本机文件。 |
+| 本机工具（`job_*`、`powershell`，以及声明了 `access`/`command_tool` 或 `target = "local"` 的工具） | 从模型的工具列表中隐藏。强制调用会以 `ENV_UNSUPPORTED` 失败，不会触碰本机。 |
 | Web、MCP、hooks | 留在本机。 |
 | `@path` 附件 | 通过 `Target.fs` 在目标端解析并读取（支持文件、目录和 `:line` / `:start-end` 行范围）。仅存在于本机的路径会提示在目标端未找到，绝不会从本机附加。图片及其他二进制文件会跳过并提示改用 `read`。粘贴的图片不受影响。附加内容和跳过说明都会带 `<env>:<path>` 标记。 |
 | `@` 补全 | 绑定远程时关闭（仅提示一次）。执行 `/env local` 后恢复。 |
@@ -172,7 +173,6 @@ mare **绝不会**回退到本机执行远程调用：
 
 以下能力暂不可用：
 
-- 远程文件编辑（`write`、`edit`、`apply_patch`）与远程 `/rewind` 快照。
 - 远程后台任务（`run_in_background`、`stdin`、超时转后台、`job_*`）、远程 PTY 和持久远程 shell 会话。
 - 远程操作系统沙箱（远程调用当前无沙箱，并在 `auto` 下询问）。
 - 远程 `@` 补全。

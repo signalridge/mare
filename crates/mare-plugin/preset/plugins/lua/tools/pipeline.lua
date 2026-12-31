@@ -130,7 +130,7 @@ return function(D)
 			end
 		end
 		local _file_lock_guard <close> = setmetatable({}, { __close = release_file_lock })
-		local ok, refused, frozen, sandbox, args, approved_hash, approval_key, schema_fingerprint, effective_permissions, permission_scope, admit_model, admit_opts, projection_authorization, approved_policy_version, accepted_rule_version, sandbox_cap, remote_target, target_pin =
+		local ok, refused, frozen, sandbox, args, approved_hash, approval_key, schema_fingerprint, effective_permissions, permission_scope, admit_model, admit_opts, projection_authorization, approved_policy_version, accepted_rule_version, sandbox_cap, remote_target, target_pin, preview_pins, remote_realpaths =
 			pcall(
 				guarded,
 				call,
@@ -147,6 +147,15 @@ return function(D)
 		if not ok then
 			if type(refused) == "table" and refused[guard.PROPAGATE] then
 				error(refused.err, 0)
+			end
+			local ecode, eid = tostring(refused):match("^ENV_ERROR:(ENV_[A-Z_]+):(.+)$")
+			if ecode and eid then
+				return {
+					content = require("mare_lib.env_error")(eid, nil, ecode),
+					is_error = true,
+					error_code = ecode,
+				},
+					call
 			end
 			log_debug_diagnostic("tool guard failed", call and call.name, refused)
 			return {
@@ -270,6 +279,8 @@ return function(D)
 			update = opts.on_update,
 			cwd = frozen.cwd,
 			target = remote_target,
+			preview_hashes = preview_pins,
+			remote_realpaths = remote_realpaths,
 			tool_call_id = call.id,
 			execution_id = execution_id,
 			idempotency_key = call.id,

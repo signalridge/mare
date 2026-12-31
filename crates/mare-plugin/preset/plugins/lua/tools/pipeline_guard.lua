@@ -1,6 +1,6 @@
 -- tools.pipeline_guard: admission, snapshot freezing, policy vote, approval, and re-check loop;
 -- part of the `tools` plugin (plugins/tools.lua), loaded by tools.pipeline.
----@param D { ctx: mare.Ctx, results: table, registry: { tools: table, registry: table, command: table, resolve_binding: (fun(token: any): { model?: mare.Model, edit_mode?: string, step_id?: string, session_id?: string, session_generation?: string }?), ceiling_allows: function, excluded: function, is_admitted: function }, approval: { policy_version: function, snapshot_hash: function, approve: (fun(call: table, info: table, verdict: table, custom?: function, cancel?: mare.Token, version?: any, declaration?: any, provided_opts?: table): table, mare.HumanApprovalReceipt?, string?), granted: function, denied_text: function }, policy: mare.PolicyService, svc: { permissions?: mare.PermissionsService, approvals?: mare.ApprovalsService, agent?: mare.AgentService, session?: mare.SessionService, environments?: mare.EnvironmentsService }, file_guard: table, emit_state?: function }
+---@param D { ctx: mare.Ctx, results: table, registry: { tools: table, registry: table, command: table, resolve_binding: (fun(token: any): { model?: mare.Model, edit_mode?: string, step_id?: string, session_id?: string, session_generation?: string }?), ceiling_allows: function, excluded: function, is_admitted: function }, approval: { policy_version: function, snapshot_hash: function, approve: (fun(call: table, info: table, verdict: table, custom?: function, cancel?: mare.Token, version?: any, declaration?: any, provided_opts?: table, remote_target?: mare.Target): table, mare.HumanApprovalReceipt?, string?, table<string, string|false>?), granted: function, denied_text: function }, policy: mare.PolicyService, svc: { permissions?: mare.PermissionsService, approvals?: mare.ApprovalsService, agent?: mare.AgentService, session?: mare.SessionService, environments?: mare.EnvironmentsService }, file_guard: table, emit_state?: function }
 return function(D, projection)
 	local ctx = D.ctx
 	local tool_allowed = mare.subagent and mare.subagent.tool_allowed
@@ -228,9 +228,17 @@ return function(D, projection)
 					}
 				end
 				local frozen_access = access.evaluate(def, rewritten, call_cwd(def, rewritten), remote_target)
+				local remote_realpaths
+				if remote_target and frozen_access.state == "declared" then
+					remote_realpaths = {}
+					for _, entry in ipairs(frozen_access.entries or {}) do
+						if entry.logical and entry.physical then
+							remote_realpaths[entry.logical] = entry.physical
+						end
+					end
+				end
 				if
-					not remote_target
-					and lock_slot
+					lock_slot
 					and frozen_access.state == "declared"
 					and D.file_guard
 					and D.file_guard.acquire_pipeline_lock
@@ -245,7 +253,14 @@ return function(D, projection)
 						end
 					end
 					if #write_paths > 0 then
-						local rel, lock_err = D.file_guard.acquire_pipeline_lock(write_paths, opts.cancel)
+						local lopts = remote_target
+								and {
+									target = remote_target,
+									cwd = call_cwd(def, rewritten),
+									realpaths = remote_realpaths,
+								}
+							or nil
+						local rel, lock_err = D.file_guard.acquire_pipeline_lock(write_paths, opts.cancel, lopts)
 						if not rel then
 							if
 								lock_err == "cancelled"
@@ -259,7 +274,15 @@ return function(D, projection)
 						lock_slot.release = rel
 						-- Re-evaluate once holding the per-file lock so frozen path identities
 						-- reflect any preceding queued mutation on the same file.
-						frozen_access = access.evaluate(def, rewritten, call_cwd(def, rewritten))
+						frozen_access = access.evaluate(def, rewritten, call_cwd(def, rewritten), remote_target)
+						if remote_target and frozen_access.state == "declared" then
+							remote_realpaths = {}
+							for _, entry in ipairs(frozen_access.entries or {}) do
+								if entry.logical and entry.physical then
+									remote_realpaths[entry.logical] = entry.physical
+								end
+							end
+						end
 					end
 				end
 				local frozen_command = command_eval.evaluate(def, rewritten, call_cwd(def, rewritten))
@@ -432,6 +455,7 @@ return function(D, projection)
 				-- replacement of the same name (another provider's implementation)
 				before_info.tool_version = def._version
 				before_info.cwd = snap.cwd
+				before_info.environment_home = target_mod.env_home(remote_target)
 				before_info.route = route_desc and table.copy(route_desc) or nil
 				before_info.route_snapshot = route_snapshot
 				local verdict = D.policy:decide("tool/before", table.pack(frozen, before_info, opts.cancel))
@@ -486,8 +510,9 @@ return function(D, projection)
 				local effective_permissions
 				---@type mare.PermissionProfile[]?
 				local permission_constraints
-				local permission_scope, approval_constraints, projection_authorization, post_amendment
+				local permission_scope, approval_constraints, projection_authorization, post_amendment, preview_pins
 				if verdict.decision == "ask" then
+					remote_realpaths = nil
 					local req_opts = { emit_resolved = false }
 					-- Pair hard task cancellations (when pcall never resumes) with a fallback resolved.
 					local resolved_guard <close> = setmetatable({}, {
@@ -554,7 +579,7 @@ return function(D, projection)
 								or nil
 							approval_verdict.reason = base and (base .. " (via call_tool)") or "via call_tool"
 						end
-						local a, human_receipt, approval_id = approve(
+						local a, human_receipt, approval_id, pins = approve(
 							frozen,
 							clone(info),
 							approval_verdict,
@@ -562,8 +587,10 @@ return function(D, projection)
 							opts.cancel,
 							snap.policy_version,
 							schema:value(),
-							req_opts
+							req_opts,
+							remote_target
 						)
+						preview_pins = pins
 						---@cast human_receipt mare.HumanApprovalReceipt?
 						if registry[call.name] ~= def or not definition_current(def) then
 							req_opts.resolved = true
@@ -969,7 +996,9 @@ return function(D, projection)
 						accepted_rule_version,
 						sandbox_cap,
 						remote_target,
-						target_pin
+						target_pin,
+						preview_pins,
+						remote_realpaths
 				end
 				if registry[call.name] ~= def or not definition_current(def) then
 					return {

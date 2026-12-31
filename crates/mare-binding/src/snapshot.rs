@@ -22,6 +22,9 @@ use sha2::{Digest, Sha256};
 
 use mare_shared::lua::rt_err;
 
+#[path = "snapshot_remote.rs"]
+mod remote;
+
 /// Default cap for stored backups (bytes); `configure{cap_bytes}` changes it.
 pub const DEFAULT_CAP: u64 = 64 * 1024 * 1024;
 /// Files larger than this are not backed up (recorded as missing; `/rewind` says so).
@@ -46,8 +49,8 @@ struct Journal {
 
 #[derive(Default)]
 struct TurnState {
-    /// paths already captured in this turn (only the first touch matters)
-    seen: HashSet<PathBuf>,
+    /// Target-qualified paths already captured in this turn (only the first touch matters).
+    seen: HashSet<String>,
     /// whether a shell command has already been recorded for this turn
     shell: bool,
 }
@@ -173,7 +176,7 @@ impl SnapshotJournal {
             // a subagent's handle pins its originating turn; never read the parent's current turn.
             // The first-touch set is per turn, so the parent and every subagent in that turn share it.
             let turn = self.turn(j)?;
-            let first = j.state.entry(turn.clone()).or_default().seen.insert(path.to_path_buf());
+            let first = j.state.entry(turn.clone()).or_default().seen.insert(path.to_string_lossy().into_owned());
             let dir = j.dir.clone();
             if !first {
                 return Some((dir, turn));
@@ -540,18 +543,18 @@ fn trim(j: &mut Journal) {
     let idx = read_index(&j.dir);
     let order = turn_order(&idx);
     // What a rewind or `/diff` can still need: every turn's backup and its final result per
-    // path. Intermediate results are superseded, so recycle their blobs before trimming whole
-    // turns (otherwise repeated edits of one file grow the journal past its cap).
+    // target-qualified path. Intermediate results are superseded, so recycle their blobs first.
     let mut keep: HashSet<String> = HashSet::new();
     let mut last_after: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
     for r in &idx {
         let Some(t) = r["turn"].as_str() else { continue };
         let Some(p) = r["path"].as_str() else { continue };
+        let key = remote::entry_key(r.get("env").and_then(J::as_str).filter(|s| !s.is_empty() && *s != "local"), p);
         if let Some(b) = r["before"].as_str() {
             keep.insert(b.to_string());
         }
         if r.get("after").is_some() {
-            last_after.insert((t.to_string(), p.to_string()), r["after"].as_str().map(str::to_string));
+            last_after.insert((t.to_string(), key), r["after"].as_str().map(str::to_string));
         }
     }
     keep.extend(last_after.values().flatten().cloned());
@@ -691,52 +694,7 @@ struct TurnRecord {
 
 /// Per turn (oldest first): each turn's `shell` flag and every file's state before and after that turn.
 fn turns(dir: &Path) -> Vec<TurnRecord> {
-    let idx = read_index(dir);
-    let order = turn_order(&idx);
-    let mut out: Vec<TurnRecord> =
-        order.iter().map(|t| TurnRecord { turn: t.clone(), shell: false, files: vec![] }).collect();
-    // turn -> slot, (turn, path) -> file: one pass, no linear searches
-    let slot_of: std::collections::HashMap<String, usize> =
-        order.iter().cloned().enumerate().map(|(i, t)| (t, i)).collect();
-    let mut file_of: std::collections::HashMap<(usize, String), usize> = Default::default();
-    for r in &idx {
-        let Some(t) = r["turn"].as_str() else { continue };
-        let Some(&si) = slot_of.get(t) else { continue };
-        if r.get("shell").and_then(J::as_bool) == Some(true) {
-            out[si].shell = true;
-        }
-        let Some(p) = r["path"].as_str() else { continue };
-        let files = &mut out[si].files;
-        let fi = *file_of.entry((si, p.to_string())).or_insert_with(|| {
-            files.push((p.to_string(), json!({})));
-            files.len() - 1
-        });
-        let entry = &mut files[fi];
-        let e = entry.1.as_object_mut().unwrap();
-        if r.get("before").is_some() || r.get("missing").is_some() {
-            e.entry("before").or_insert(r.get("before").cloned().unwrap_or(J::Null));
-            if let Some(m) = r.get("mode").filter(|m| !m.is_null()) {
-                e.entry("mode").or_insert(m.clone());
-            }
-            if r.get("missing").is_some() {
-                e.insert("missing".into(), J::Bool(true));
-            }
-        }
-        if let Some(a) = r.get("after") {
-            // every completed write fully replaces the path's result state: a delete followed
-            // by a recreate in the same turn must end as content, not as `deleted`
-            e.insert("after".into(), a.clone());
-            e.remove("deleted");
-            e.remove("unavailable");
-            if a.is_null() {
-                // a null `after` is a deletion, unless the result existed but could not be read
-                let key =
-                    if r.get("unavailable").and_then(J::as_bool) == Some(true) { "unavailable" } else { "deleted" };
-                e.insert(key.into(), J::Bool(true));
-            }
-        }
-    }
-    out
+    remote::turns_with_env(dir)
 }
 
 #[derive(Default, Debug)]
@@ -751,84 +709,50 @@ struct Outcome {
     failed: Vec<(String, String)>,
 }
 
+struct Plan {
+    before: J,
+    missing: bool,
+    mode: Option<u32>,
+    first: bool,
+    last_after: Option<J>,
+    last_unavailable: bool,
+    interleaved: bool,
+    seen_selected: bool,
+}
+
 /// Put every file touched in `from` or a later turn back to its content before `from`.
 /// `force` restores files changed outside mare since; otherwise they're listed as conflicts and
 /// left alone. Paths that are links now are refused.
+#[cfg(test)]
 fn restore(dir: &Path, from: &str, force: bool) -> Result<Outcome, String> {
-    let idx = read_index(dir);
-    let order = turn_order(&idx);
-    let Some(start) = order.iter().position(|t| t == from) else {
-        return Err(format!("no snapshots for turn {from}"));
-    };
-    let selected: HashSet<&str> = order[start..].iter().map(String::as_str).collect();
-    // The index is append-only, so its records are in real operation order. A subagent's writes
-    // are attributed to the turn that started it even when they happen after later turns: the
-    // content before the earliest selected turn is the first `before` in operation order (not the
-    // first selected turn's `before`), and the current-content check uses the last `after`.
-    struct Plan {
-        before: J,
-        missing: bool,
-        mode: Option<u32>,
-        first: bool,
-        last_after: Option<J>,
-        last_unavailable: bool,
-        interleaved: bool,
-        seen_selected: bool,
+    let split = remote::build_split_plan(dir, from)?;
+    let (mut out, local_apply) = preflight_local(split.local_entries, force);
+    if !force && !out.conflicts.is_empty() {
+        return Ok(out);
     }
-    let mut plan: BTreeMap<String, Plan> = BTreeMap::new();
-    for r in &idx {
-        let Some(t) = r["turn"].as_str() else { continue };
-        let Some(p) = r["path"].as_str() else { continue };
-        if !selected.contains(t) {
-            // a completed write attributed to a turn before `from`, but happening after a
-            // selected turn already wrote the file: neither change can be undone alone
-            if r.get("after").is_some()
-                && let Some(slot) = plan.get_mut(p)
-                && slot.seen_selected
-            {
-                slot.interleaved = true;
-            }
-            continue;
-        }
-        let slot = plan.entry(p.to_string()).or_insert_with(|| Plan {
-            before: J::Null,
-            missing: false,
-            mode: None,
-            first: false,
-            last_after: None,
-            last_unavailable: false,
-            interleaved: false,
-            seen_selected: false,
-        });
-        slot.seen_selected = true;
-        if !slot.first && (r.get("before").is_some() || r.get("missing").is_some()) {
-            slot.before = r.get("before").cloned().unwrap_or(J::Null);
-            slot.missing = r.get("missing").is_some();
-            slot.mode = r.get("mode").and_then(J::as_u64).map(|m| m as u32);
-            slot.first = true;
-        }
-        if let Some(a) = r.get("after") {
-            slot.last_after = Some(a.clone());
-            slot.last_unavailable = r.get("unavailable").and_then(J::as_bool) == Some(true);
-        }
-    }
+    #[cfg(test)]
+    tests::run_before_restore_phase2_hook();
+    apply_local(dir, local_apply, &mut out);
+    Ok(out)
+}
+
+struct RestoreEntry {
+    raw_path: String,
+    path: PathBuf,
+    before: J,
+    mode: Option<u32>,
+    #[cfg(unix)]
+    pinned_parent: Option<VerifiedParent>,
+    #[cfg(not(unix))]
+    _marker: (),
+}
+
+fn preflight_local(entries: Vec<(String, Plan)>, force: bool) -> (Outcome, Vec<RestoreEntry>) {
     let mut out = Outcome::default();
-    struct RestoreEntry {
-        raw_path: String,
-        path: PathBuf,
-        before: J,
-        mode: Option<u32>,
-        #[cfg(unix)]
-        pinned_parent: Option<VerifiedParent>,
-        #[cfg(not(unix))]
-        _marker: (),
-    }
-    let mut to_apply: Vec<RestoreEntry> = Vec::with_capacity(plan.len());
+    let mut to_apply: Vec<RestoreEntry> = Vec::with_capacity(entries.len());
     #[cfg(unix)]
     const MAX_PINNED_FDS: usize = 256;
-    // Phase 1: preflight every path without mutating disk. If `!force` and any file was
-    // modified outside mare, return all detected conflicts without touching other files.
-    for (p, Plan { before, missing, mode, last_after, last_unavailable, interleaved, .. }) in plan {
+    for (p, Plan { before, missing, mode, last_after, last_unavailable, interleaved, .. }) in entries {
         let path = PathBuf::from(&p);
         if missing {
             out.missing.push(p);
@@ -887,12 +811,10 @@ fn restore(dir: &Path, from: &str, force: bool) -> Result<Outcome, String> {
             _marker: (),
         });
     }
-    if !force && !out.conflicts.is_empty() {
-        return Ok(out);
-    }
-    #[cfg(test)]
-    tests::run_before_restore_phase2_hook();
-    // Phase 2: apply file restores / removals pinned to verified parent handles.
+    (out, to_apply)
+}
+
+fn apply_local(dir: &Path, to_apply: Vec<RestoreEntry>, out: &mut Outcome) {
     for entry in to_apply {
         let RestoreEntry {
             raw_path: p,
@@ -931,7 +853,6 @@ fn restore(dir: &Path, from: &str, force: bool) -> Result<Outcome, String> {
             Err(RestoreOutcomeErr::Failed(e)) => out.failed.push((p, e)),
         }
     }
-    Ok(out)
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -1389,20 +1310,50 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         }
         std::fs::read(dir.join("blobs").join(h)).ok().map(|b| lua.create_string(b)).transpose()
     })?;
-    // restore(turn, {force}) -> {restored, conflicts, missing, refused, failed}
+    // restore(turn, {force, targets?}) -> {restored, conflicts, missing, refused, interleaved, failed}
     reg::set_async_fn(lua, &t, "mare.snapshot", "restore", |lua, (turn, opts): (String, Option<Table>)| {
         let allowed = crate::exec_ctx::refuse_deny_read(&lua, "snapshot.restore");
-        let force = opts.and_then(|o| o.get::<Option<bool>>("force").ok().flatten()).unwrap_or(false);
+        let force = opts.as_ref().and_then(|o| o.get::<Option<bool>>("force").ok().flatten()).unwrap_or(false);
+        let targets: HashMap<String, Arc<crate::target::RemoteTarget>> = opts
+            .as_ref()
+            .and_then(|o| o.get::<Option<Table>>("targets").ok().flatten())
+            .map(|tbl| {
+                let mut map = HashMap::new();
+                for (id, ud) in tbl.pairs::<String, mlua::AnyUserData>().flatten() {
+                    if let Ok(target) = ud.borrow::<crate::target::Target>()
+                        && let Some(rt) = target.remote_target()
+                    {
+                        map.insert(id, rt);
+                    }
+                }
+                map
+            })
+            .unwrap_or_default();
         let dir = handle(&lua).dir();
         async move {
             allowed?;
             let Some(dir) = dir else {
                 return Err(mlua::Error::runtime("no snapshot journal for this session"));
             };
-            let out = tokio::task::spawn_blocking(move || restore(&dir, &turn, force))
+            let split_dir = dir.clone();
+            let split = tokio::task::spawn_blocking(move || remote::build_split_plan(&split_dir, &turn))
                 .await
                 .map_err(rt_err)?
                 .map_err(mlua::Error::runtime)?;
+            let local_entries = split.local_entries;
+            let (mut out, local_apply) =
+                tokio::task::spawn_blocking(move || preflight_local(local_entries, force)).await.map_err(rt_err)?;
+            let remote_ready = remote::preflight_remote(split.remote_entries, &targets, force, &mut out).await;
+            if force || out.conflicts.is_empty() {
+                let apply_dir = dir.clone();
+                out = tokio::task::spawn_blocking(move || {
+                    apply_local(&apply_dir, local_apply, &mut out);
+                    out
+                })
+                .await
+                .map_err(rt_err)?;
+                remote::apply_remote(&dir, remote_ready, &mut out).await;
+            }
             let failed: Vec<J> = out.failed.into_iter().map(|(p, e)| json!({ "path": p, "error": e })).collect();
             mare_shared::lua::json_to_lua(
                 &lua,

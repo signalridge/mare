@@ -5,7 +5,7 @@ return function(D)
 	local ctx, svc, rel = D.ctx, D.svc, D.rel
 	local project_turns, populate_diffs = D.project_turns, D.populate_diffs
 	local changes, read_turn_records, turns_meta = D.changes, D.read_turn_records, D.turns_meta
-	local journal_dir = D.journal_dir
+	local journal_dir, rchange = D.journal_dir, D.rchange
 
 	local function files_count(n)
 		return n == 1 and T("{n} file", { n = n }) or T("{n} files", { n = n })
@@ -21,9 +21,10 @@ return function(D)
 
 	--- one file's change within its turn (from diffs())
 	local function file_node(f)
-		local title = ui.Line({ ui.Span(rel(f.path)):hl("MareHeading") })
+		local shown = rchange().display_path(f, rel)
+		local title = ui.Line({ ui.Span(shown):hl("MareHeading") })
 		local head = ui.Line({
-			ui.Span(rel(f.path)):hl("MareHeading"),
+			ui.Span(shown):hl("MareHeading"),
 			ui.Span(("  +%d"):format(f.adds or 0)):hl("MareDiffAddText"),
 			ui.Span((" −%d"):format(f.dels or 0)):hl("MareDiffDeleteText"),
 		})
@@ -41,7 +42,7 @@ return function(D)
 		end
 		return ui.Lines({
 			title,
-			ui.Diff({ old = f.old or "", new = f.new or "", path = rel(f.path) }),
+			ui.Diff({ old = f.old or "", new = f.new or "", path = shown }),
 			ui.Line({}),
 		})
 	end
@@ -77,37 +78,8 @@ return function(D)
 	end
 
 	local function report(r, label)
-		local restored = #(r.restored or {})
-		local parts = {
-			T("Rewound files to before “{label}”: {n} restored", { label = label, n = restored }),
-		}
-		if #(r.missing or {}) > 0 then
-			parts[#parts + 1] = T("{n} without a backup (not restored): {paths}", {
-				n = #r.missing,
-				paths = table.concat(r.missing, ", "),
-			})
-		end
-		if #(r.refused or {}) > 0 then
-			parts[#parts + 1] = T("{n} refused (now a link): {paths}", {
-				n = #r.refused,
-				paths = table.concat(r.refused, ", "),
-			})
-		end
-		if #(r.interleaved or {}) > 0 then
-			parts[#parts + 1] = T("{n} changed by another turn in between (not restored): {paths}", {
-				n = #r.interleaved,
-				paths = table.concat(r.interleaved, ", "),
-			})
-		end
-		if #(r.failed or {}) > 0 then
-			local f = {}
-			for _, x in ipairs(r.failed) do
-				f[#f + 1] = x.path .. " (" .. x.error .. ")"
-			end
-			parts[#parts + 1] = T("failed: {items}", { items = table.concat(f, ", ") })
-		end
-		local bad = #(r.missing or {}) + #(r.refused or {}) + #(r.interleaved or {}) + #(r.failed or {}) > 0
-		ui.notify(table.concat(parts, "; "), bad and "warning" or "info")
+		local msg, bad = rchange().format_report(r, label)
+		ui.notify(msg, bad and "warning" or "info")
 	end
 
 	local function current_leaf()
@@ -124,7 +96,7 @@ return function(D)
 		for _, t in ipairs(turns) do
 			local fp = { tostring(t.turn), tostring(t.shell == true), tostring(#(t.files or {})) }
 			for _, f in ipairs(t.files or {}) do
-				fp[#fp + 1] = tostring(f.path)
+				fp[#fp + 1] = rchange().file_key(f)
 					.. "="
 					.. tostring(f.before)
 					.. ":"

@@ -322,6 +322,15 @@ function M.prepare_guard(envs, def, call, info, cancel, session_id)
 	return nil, nil, nil
 end
 
+--- Return the remote target's home directory from cached `TargetInfo`, if known.
+function M.env_home(target)
+	if not target or target:is_local() then
+		return nil
+	end
+	local info = target:info()
+	return info and info.home or nil
+end
+
 --- Refuse if `tool/rewrite` redirected a local spill read outside this session's spill directory.
 function M.check_rewrite_target(rewritten, info, session_id)
 	if type(info) == "table" and info.local_spill == true then

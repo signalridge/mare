@@ -192,10 +192,11 @@ function mare.text.replace(content, old, new, all) end
 function mare.text.patch_paths(patch, opts) end
 --- Plan a patch in memory without modifying files on disk.
 --- `max_bytes` bounds each file read; `preview_policies` enforces read policies during preview.
+--- When `target` is a remote `mare.Target`, reads exclusively from that target using `cwd`.
 ---@async
 ---@param patch string
----@param opts? {max_bytes?: integer, preview_policies?: table[]}
----@return {changes: {path: string, kind: string, move_to?: string, old?: string, new?: string}[], summary: string}|nil, string|nil
+---@param opts? {max_bytes?: integer, preview_policies?: table[], target?: mare.Target, cwd?: string}
+---@return {changes: {path: string, kind: string, move_to?: string, old?: string, new?: string}[], summary: string}|nil, string|nil, mare.TargetErrorCode|nil
 function mare.text.apply_patch(patch, opts) end
 ---@async
 ---@param old string

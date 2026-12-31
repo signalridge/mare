@@ -90,8 +90,29 @@ impl Connection {
         Ok(Self(Arc::new(Inner { info, epoch, wire })))
     }
 
+    pub fn id(&self) -> &str {
+        &self.0.wire.id
+    }
+
     pub fn info(&self) -> &TargetInfo {
         &self.0.info
+    }
+
+    pub fn has_method(&self, method: &str) -> bool {
+        self.0.info.methods.iter().any(|m| m == method)
+    }
+
+    pub(super) fn require_method(&self, method: &str) -> Result<(), ExecError> {
+        if self.has_method(method) {
+            return Ok(());
+        }
+        Err(ExecError::env(
+            EnvCode::Unsupported,
+            format!(
+                "environment {} runs an older mare executor without {method}; upgrade mare on {}",
+                self.0.wire.id, self.0.wire.id
+            ),
+        ))
     }
 
     /// Which executor process this is; see [`super::Handle::epoch`].

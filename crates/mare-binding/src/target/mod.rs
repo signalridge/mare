@@ -115,7 +115,7 @@ fn status_name(kind: StatusKind) -> &'static str {
     }
 }
 
-pub(super) struct RemoteTarget {
+pub(crate) struct RemoteTarget {
     pub(super) handle: Handle,
     cwd: String,
     initial_class: PathClass,
@@ -178,6 +178,13 @@ pub struct Target {
 }
 
 impl Target {
+    pub(crate) fn remote_target(&self) -> Option<Arc<RemoteTarget>> {
+        match &self.kind {
+            TargetKind::Remote(r) => Some(Arc::clone(r)),
+            TargetKind::Local { .. } => None,
+        }
+    }
+
     fn new_local(lua: &Lua) -> mlua::Result<Self> {
         let mare: Table = lua.globals().get("mare")?;
         let fs_tbl: Table = mare.get("fs")?;

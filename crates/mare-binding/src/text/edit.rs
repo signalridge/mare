@@ -87,6 +87,127 @@ fn build_patch_result(lua: &Lua, changes: Vec<apply_patch::FileChange>) -> mlua:
     Ok(MultiValue::from_vec(vec![Value::Table(t)]))
 }
 
+async fn apply_patch_remote(
+    lua: &Lua,
+    patch: String,
+    remote_cwd: String,
+    remote: std::sync::Arc<crate::target::RemoteTarget>,
+    max_bytes: u64,
+) -> mlua::Result<MultiValue> {
+    use mare_exec::client::ExecError;
+    use std::collections::HashMap;
+    crate::target::check_remote_exec_policy(lua, remote.handle.id())?;
+    let hunks = match apply_patch::parse_patch(&patch) {
+        Ok(h) if !h.is_empty() => h,
+        Ok(_) => return nil_err(lua, "patch must contain at least one file"),
+        Err(e) => return nil_err(lua, e),
+    };
+    let conn = match remote.open_and_remember().await {
+        Ok(c) => c,
+        Err(e) => {
+            return Ok(MultiValue::from_vec(vec![
+                Value::Nil,
+                Value::String(lua.create_string(e.to_string())?),
+                Value::String(lua.create_string(e.code().unwrap_or("ENV_OFFLINE"))?),
+            ]));
+        }
+    };
+    let mut cache: HashMap<String, Result<Option<String>, String>> = HashMap::new();
+    let mut real_map: HashMap<String, PathBuf> = HashMap::new();
+    let cwd_path = PathBuf::from(&remote_cwd);
+    for h in &hunks {
+        let (p, move_to) = match h {
+            apply_patch::Hunk::Add { path, .. } => (path, None),
+            apply_patch::Hunk::Delete { path } => (path, None),
+            apply_patch::Hunk::Update { path, move_to, .. } => (path, move_to.as_ref()),
+        };
+        let key = remote.resolve_path_with(conn.info(), &p.to_string_lossy(), Some(&remote_cwd));
+        let real_key = if let Some(rk) = real_map.get(&key) {
+            rk.to_string_lossy().into_owned()
+        } else {
+            let rk = match conn.realpath(&key).await {
+                Ok(r) => r,
+                Err(ExecError::Fs { kind, .. }) if kind == "not_found" => key.clone(),
+                Err(e @ ExecError::Env { .. }) => {
+                    return Ok(MultiValue::from_vec(vec![
+                        Value::Nil,
+                        Value::String(lua.create_string(e.to_string())?),
+                        Value::String(lua.create_string(e.code().unwrap_or("ENV_LOST"))?),
+                    ]));
+                }
+                Err(_) => key.clone(),
+            };
+            real_map.insert(key.clone(), PathBuf::from(&rk));
+            rk
+        };
+        if let Some(dst) = move_to {
+            let dkey = remote.resolve_path_with(conn.info(), &dst.to_string_lossy(), Some(&remote_cwd));
+            if let std::collections::hash_map::Entry::Vacant(e) = real_map.entry(dkey) {
+                let drk = match conn.realpath(e.key()).await {
+                    Ok(r) => r,
+                    Err(ExecError::Fs { kind, .. }) if kind == "not_found" => e.key().clone(),
+                    Err(err @ ExecError::Env { .. }) => {
+                        return Ok(MultiValue::from_vec(vec![
+                            Value::Nil,
+                            Value::String(lua.create_string(err.to_string())?),
+                            Value::String(lua.create_string(err.code().unwrap_or("ENV_LOST"))?),
+                        ]));
+                    }
+                    Err(_) => e.key().clone(),
+                };
+                e.insert(PathBuf::from(drk));
+            }
+        }
+        if cache.contains_key(&real_key) {
+            continue;
+        }
+        let abs = if p.is_absolute() { p.clone() } else { cwd_path.join(p) };
+        let read_res = match conn.read(&real_key, Some(max_bytes)).await {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => Ok(Some(text)),
+                Err(_) => Err(format!("cannot read {}: invalid UTF-8 text (not_text)", abs.display())),
+            },
+            Err(ExecError::Fs { kind, .. }) if kind == "not_found" => Ok(None),
+            Err(e @ ExecError::Env { .. }) => {
+                return Ok(MultiValue::from_vec(vec![
+                    Value::Nil,
+                    Value::String(lua.create_string(e.to_string())?),
+                    Value::String(lua.create_string(e.code().unwrap_or("ENV_LOST"))?),
+                ]));
+            }
+            Err(e) => Err(e.to_string()),
+        };
+        cache.insert(real_key, read_res);
+    }
+    let remote_for_resolve = std::sync::Arc::clone(&remote);
+    let info = conn.info().clone();
+    let cwd_for_plan = cwd_path.clone();
+    let cwd_str = remote_cwd.clone();
+    let r = tokio::task::spawn_blocking(move || {
+        let key_fn = |path: &Path| {
+            let key = remote_for_resolve.resolve_path_with(&info, &path.to_string_lossy(), Some(&cwd_str));
+            real_map.get(&key).cloned().unwrap_or_else(|| PathBuf::from(key))
+        };
+        apply_patch::compute_changes_virtual(&patch, &cwd_for_plan, &key_fn, |path, what| {
+            let rk = key_fn(path).to_string_lossy().into_owned();
+            match cache.get(&rk) {
+                Some(Ok(opt)) => Ok(opt.clone()),
+                Some(Err(msg)) => Err(apply_patch::PatchError::Io {
+                    context: format!("failed to read file to {what} {}", path.display()),
+                    source: std::io::Error::other(msg.clone()),
+                }),
+                None => Ok(None),
+            }
+        })
+    })
+    .await
+    .map_err(rt_err)?;
+    match r {
+        Ok(changes) => build_patch_result(lua, changes),
+        Err(e) => nil_err(lua, e),
+    }
+}
+
 async fn apply_patch_exec(
     lua: Lua,
     patch: String,
@@ -99,6 +220,15 @@ async fn apply_patch_exec(
         Some(n) => n as u64,
         None => apply_patch::DEFAULT_FILE_MAX_BYTES,
     };
+    let remote_target = opts
+        .as_ref()
+        .and_then(|o| o.get::<Option<mlua::AnyUserData>>("target").ok().flatten())
+        .and_then(|ud| ud.borrow::<crate::target::Target>().ok().and_then(|t| t.remote_target()));
+    if let Some(remote) = remote_target {
+        let remote_cwd =
+            opts.as_ref().and_then(|o| o.get::<Option<String>>("cwd").ok().flatten()).unwrap_or_else(|| "/".into());
+        return apply_patch_remote(&lua, patch, remote_cwd, remote, max_bytes).await;
+    }
     let preview_policies = crate::fs::resolve_policies_key(&lua, opts.as_ref(), "preview_policies", &cwd)?;
     check_patch_read_policy(&lua, active?.as_ref(), &patch, &cwd).await?;
     let r = tokio::task::spawn_blocking(move || plan_with_preview_policies(&patch, &cwd, max_bytes, &preview_policies))
