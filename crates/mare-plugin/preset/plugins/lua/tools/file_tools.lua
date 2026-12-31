@@ -129,8 +129,32 @@ return function(D)
 
 	local IMAGE_EXT =
 		{ png = "image/png", jpg = "image/jpeg", jpeg = "image/jpeg", gif = "image/gif", webp = "image/webp" }
+	-- Keep in sync with tools/file_media.lua (and crates/mare-protocol/src/content.rs).
+	-- Checked before lazy-loading `tools.file_media` so non-media reads never require a module
+	-- inside a `restrict_read` sandbox.
+	local MEDIA_EXT = {
+		mp4 = true,
+		mov = true,
+		webm = true,
+		mkv = true,
+		avi = true,
+		m4v = true,
+		mpeg = true,
+		mpg = true,
+		wav = true,
+		mp3 = true,
+		ogg = true,
+		opus = true,
+		flac = true,
+		m4a = true,
+		aac = true,
+		pcm = true,
+	}
 	local ensure_file_media = lib.lazy(function()
 		return require("tools.file_media")(D, tools, rel)
+	end)
+	ctx:on("app/ready", function()
+		ensure_file_media()
 	end)
 
 	tools.register(tools, ctx, "read", {
@@ -226,9 +250,11 @@ return function(D)
 					details = { image = true, lines = 0 },
 				}
 			end
-			local media_result = ensure_file_media().try_read(a, t, path, st)
-			if media_result then
-				return media_result
+			if MEDIA_EXT[string.lower(string.match(path, "%.(%w+)$") or "")] then
+				local media_result = ensure_file_media().try_read(a, t, path, st)
+				if media_result then
+					return media_result
+				end
 			end
 			-- binary files are refused with their type and size, before loading them
 			local sn = mare.fs.sniff(path)
