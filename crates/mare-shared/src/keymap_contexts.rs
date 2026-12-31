@@ -35,6 +35,7 @@ pub const CORE_ACTIONS: &[CoreAction] = &[
     declining_act("transcript.bottom", "scroll transcript to bottom", &["editor"]),
     declining_act("transcript.prev_prompt", "jump to the previous prompt", &["editor"]),
     declining_act("transcript.next_prompt", "jump to the next prompt", &["editor"]),
+    declining_act("transcript.focus_blocks", "focus transcript blocks", &["editor"]),
     act("keymap-help", "all key bindings (on an empty input)", &["editor"]),
     act("toggle-expand", "toggle compact / expanded tool output and thinking", &["editor"]),
     declining_act("quit-if-empty", "exit when the input is empty", &["editor"]),
@@ -161,6 +162,10 @@ pub const CORE_ACTIONS: &[CoreAction] = &[
     act("info.top", "scroll to top", &["info"]),
     act("info.bottom", "scroll to bottom", &["info"]),
     act("info.close", "close overlay", &["info"]),
+    act("blocks.prev", "focus the previous expandable block", &["blocks"]),
+    act("blocks.next", "focus the next expandable block", &["blocks"]),
+    act("blocks.toggle", "open or close the focused block", &["blocks"]),
+    act("blocks.leave", "leave block focus", &["blocks"]),
 ];
 
 /// A registered keymap context (core or plugin-declared).
@@ -185,6 +190,7 @@ pub const CORE_CONTEXTS: &[(&str, &[&str], bool)] = &[
     ("editor.selection", &["editor"], true),
     ("transcript", &["global"], true),
     ("transcript.search", &["transcript"], true),
+    ("blocks", &["global"], true),
     ("select", &[], true),
     ("select.vim", &["select"], true),
     ("select.search", &["select"], true),
