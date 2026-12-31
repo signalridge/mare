@@ -298,6 +298,18 @@ return function(S)
 			then
 				lib.fail("invalid_arguments", "input must not be empty")
 			end
+			local check_opts = {
+				images = next_images,
+				content = next_content,
+				attachments = opts.attachments,
+				videos = opts.videos,
+				audio = opts.audio,
+			}
+			local media_err, media_cap = D.validate.check_media_support(check_opts)
+			if media_err then
+				lib.fail("unsupported", media_err, { capability = media_cap })
+			end
+			D.validate.prepare_media(check_opts)
 		end
 		local updated = D.inputs.mutate(function(q)
 			local item, kind, idx = D.inputs.find_entry(q, input_id)

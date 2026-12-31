@@ -1,9 +1,8 @@
 -- agent.service_validate: media input and output schema validation for agent prompts.
-return function(ctx)
-	local VIDEO_EXTS =
-		{ mp4 = true, mov = true, m4v = true, webm = true, mkv = true, avi = true, mpeg = true, mpg = true }
-	local AUDIO_EXTS =
-		{ mp3 = true, wav = true, ogg = true, flac = true, aac = true, m4a = true, opus = true, weba = true }
+return function(ctx, follow)
+	local media_lib = require("mare_lib.media")
+	local VIDEO_EXTS = media_lib.VIDEO_MIME
+	local AUDIO_EXTS = media_lib.AUDIO_MIME
 
 	local function list_has_media_kind(list, prefix)
 		if type(list) ~= "table" then
@@ -56,14 +55,219 @@ return function(ctx)
 			or list_has_media_kind(opts.images, "audio")
 	end
 
-	local function check_media_support(opts)
-		if has_video_input(opts) then
-			return "video input is unsupported: no video-capable backend or model is available", "video"
+	local function accepts_media(kind)
+		local llm = ctx and ctx.llm
+		if not llm or type(llm.accepts) ~= "function" then
+			return false, ("no model is available to accept %s input"):format(kind)
 		end
-		if has_audio_input(opts) then
-			return "audio input in prompt is unsupported: no audio-capable backend or model is available", "audio"
+		local ok, allowed, reason = pcall(llm.accepts, llm, kind)
+		if not ok then
+			return false, ("could not check %s support for the current model"):format(kind)
+		end
+		return allowed == true, reason
+	end
+
+	local function check_media_support(opts)
+		for _, kind in ipairs({ "video", "audio" }) do
+			local present = (kind == "video" and has_video_input(opts)) or (kind == "audio" and has_audio_input(opts))
+			if present then
+				local allowed, reason = accepts_media(kind)
+				if not allowed then
+					return ("%s input is unsupported: %s"):format(
+						kind,
+						tostring(reason or ("the current model does not accept " .. kind .. " input"))
+					),
+						kind
+				end
+			end
 		end
 		return nil, nil
+	end
+
+	local function copy_media_block(kind, item)
+		local block = {
+			type = kind,
+			mime = type(item.mime) == "string" and item.mime ~= "" and item.mime or nil,
+			data = type(item.data) == "string" and item.data or nil,
+			url = type(item.url) == "string" and item.url ~= "" and item.url or nil,
+			path = type(item.path) == "string" and item.path ~= "" and item.path or nil,
+			name = type(item.name) == "string" and item.name ~= "" and item.name or nil,
+			spill_id = type(item.spill_id) == "string" and item.spill_id ~= "" and item.spill_id or nil,
+			sha256 = type(item.sha256) == "string" and item.sha256 ~= "" and item.sha256 or nil,
+			size = type(item.size) == "number" and item.size or nil,
+			duration_secs = type(item.duration_secs) == "number" and item.duration_secs or nil,
+			transcription = kind == "audio" and type(item.transcription) == "string" and item.transcription or nil,
+		}
+		return block
+	end
+
+	local function parse_data_url_media(url, kind)
+		if type(url) ~= "string" then
+			return nil, nil
+		end
+		local meta, b64 = url:match("^data:([^;,]+);base64,(.*)$")
+		if not meta then
+			return nil, nil
+		end
+		local norm = media_lib.normalize_mime(meta)
+		if not norm or norm:sub(1, #kind + 1) ~= (kind .. "/") then
+			return nil, nil
+		end
+		return norm, b64
+	end
+
+	local function validate_and_decode_media(block)
+		local lib = require("mare_lib")
+		local kind = block.type
+		local label = block.path or block.name or kind
+		local raw_data = block.data
+		local raw_mime = block.mime
+		if (type(raw_data) ~= "string" or raw_data == "") and block.url then
+			local url_mime, url_b64 = parse_data_url_media(block.url, kind)
+			if not url_b64 then
+				lib.fail(
+					"invalid_arguments",
+					("%s attachment `url` must be a `data:%s/...;base64,...` URI"):format(label, kind)
+				)
+			end
+			raw_data = url_b64
+			if not raw_mime or raw_mime == "" then
+				raw_mime = url_mime
+			end
+		end
+		local has_data = type(raw_data) == "string"
+		if not has_data then
+			if
+				type(block.spill_id) == "string"
+				and block.spill_id ~= ""
+				and media_lib.is_sha256_hex(block.sha256)
+				and type(block.size) == "number"
+				and block.size > 0
+				and block.size <= media_lib.MAX_BYTES
+			then
+				return nil -- valid data-less spill-backed reference (e.g. /retry or history resend)
+			end
+			lib.fail(
+				"invalid_arguments",
+				("%s attachment requires non-empty `data` or a spill reference (`spill_id`, `sha256`, `size`)"):format(
+					label
+				)
+			)
+		end
+		local trimmed = raw_data:match("^%s*(.-)%s*$")
+		if trimmed == "" then
+			lib.fail("invalid_arguments", ("%s attachment is empty (0 bytes)"):format(label))
+		end
+		if #trimmed > media_lib.MAX_BASE64_BYTES then
+			lib.fail(
+				"invalid_arguments",
+				("%s attachment exceeds the %s inline media limit; trim or compress the clip and try again"):format(
+					label,
+					media_lib.format_size(media_lib.MAX_BYTES)
+				)
+			)
+		end
+		local mime = media_lib.normalize_mime(raw_mime)
+		local ext
+		if not mime then
+			local inferred_kind, inferred_mime, inferred_ext = media_lib.classify_ext(block.path or block.name)
+			if inferred_kind == kind then
+				mime, ext = inferred_mime, inferred_ext
+			end
+		end
+		if not mime or mime:sub(1, #kind + 1) ~= (kind .. "/") then
+			lib.fail("invalid_arguments", ("%s attachment requires a %s/* `mime` type"):format(label, kind))
+		end
+		ext = ext or media_lib.ext_for_mime(mime)
+		local bytes = mare.crypto.base64_decode(trimmed)
+		if type(bytes) ~= "string" then
+			lib.fail("invalid_arguments", ("%s attachment contains invalid base64 data"):format(label))
+			return nil
+		end
+		if #bytes == 0 then
+			lib.fail("invalid_arguments", ("%s attachment is empty (0 bytes)"):format(label))
+		end
+		if #bytes > media_lib.MAX_BYTES then
+			lib.fail(
+				"invalid_arguments",
+				("%s attachment (%s) exceeds the %s inline media limit; trim or compress the clip and try again"):format(
+					label,
+					media_lib.format_size(#bytes),
+					media_lib.format_size(media_lib.MAX_BYTES)
+				)
+			)
+		end
+		local mismatch = media_lib.header_mismatch(bytes, ext)
+		if mismatch then
+			lib.fail(
+				"invalid_arguments",
+				("%s attachment declares %s, but its bytes look like %s"):format(label, mime, mismatch)
+			)
+		end
+		local ext_label = ext and ("." .. ext) or ""
+		local base_name = block.name
+			or (block.path and (block.path:match("([^/\\]+)$") or block.path))
+			or (kind .. ext_label)
+		return {
+			block = block,
+			bytes = bytes,
+			mime = mime,
+			sha256 = mare.crypto.sha256(bytes),
+			name = base_name,
+		}
+	end
+
+	-- Validate every audio/video block before storing any bytes in spill (nothing half stored).
+	local function prepare_media(opts)
+		if type(opts) ~= "table" then
+			return
+		end
+		local lib = require("mare_lib")
+		if
+			(type(opts.videos) == "table" and #opts.videos > 0)
+			or (type(opts.audio) == "table" and next(opts.audio) ~= nil)
+		then
+			lib.fail("invalid_arguments", "pass audio and video clips as content parts or attachments")
+		end
+		if list_has_media_kind(opts.images, "video") or list_has_media_kind(opts.images, "audio") then
+			lib.fail("invalid_arguments", "audio and video clips must use type `audio` or `video`, not `image`")
+		end
+		local pending = {}
+		for _, block in ipairs(opts.content or {}) do
+			if type(block) == "table" and (block.type == "audio" or block.type == "video") then
+				local decoded = validate_and_decode_media(block)
+				if decoded then
+					pending[#pending + 1] = decoded
+				end
+			end
+		end
+		if #pending == 0 then
+			return
+		end
+		local session = follow and follow.session and follow.session() or nil
+		local spill = follow and follow.spill and follow.spill() or nil
+		local info = session and session.info and session:info() or nil
+		local session_id = info and info.session_id or nil
+		if not spill or type(spill.save_bytes) ~= "function" or type(session_id) ~= "string" or session_id == "" then
+			lib.fail("internal", "session spill storage is unavailable for media attachments")
+			return
+		end
+		local spill_svc = spill --[[@as mare.SpillService]]
+		for _, item in ipairs(pending) do
+			local saved, serr = spill_svc:save_bytes(session_id, item.bytes, { suggested_name = item.name })
+			if not saved or type(saved.spill_id) ~= "string" then
+				lib.fail(
+					"internal",
+					("cannot store %s in session spill: %s"):format(item.name, tostring(serr or "save failed"))
+				)
+			end
+			item.block.mime = item.mime
+			item.block.data = nil
+			item.block.url = nil
+			item.block.spill_id = saved.spill_id
+			item.block.sha256 = item.sha256
+			item.block.size = #item.bytes
+		end
 	end
 
 	local function validate_output_schema(opts)
@@ -145,21 +349,8 @@ return function(ctx)
 					mime = type(att.mime) == "string" and att.mime or nil,
 					name = type(att.name) == "string" and att.name or nil,
 				}
-			elseif kind == "audio" then
-				blocks[#blocks + 1] = {
-					type = "audio",
-					mime = type(att.mime) == "string" and att.mime ~= "" and att.mime or nil,
-					data = type(att.data) == "string" and att.data or nil,
-					duration_secs = type(att.duration_secs) == "number" and att.duration_secs or nil,
-					transcription = type(att.transcription) == "string" and att.transcription or nil,
-				}
-			elseif kind == "video" then
-				blocks[#blocks + 1] = {
-					type = "video",
-					mime = type(att.mime) == "string" and att.mime ~= "" and att.mime or nil,
-					data = type(att.data) == "string" and att.data or nil,
-					duration_secs = type(att.duration_secs) == "number" and att.duration_secs or nil,
-				}
+			elseif kind == "audio" or kind == "video" then
+				blocks[#blocks + 1] = copy_media_block(kind, att)
 			else
 				lib.fail("invalid_arguments", "unsupported attachment kind: " .. tostring(kind))
 			end
@@ -234,21 +425,8 @@ return function(ctx)
 					mime = type(part.mime) == "string" and part.mime or nil,
 					name = type(part.name) == "string" and part.name or nil,
 				}
-			elseif part.type == "audio" then
-				blocks[#blocks + 1] = {
-					type = "audio",
-					mime = type(part.mime) == "string" and part.mime ~= "" and part.mime or nil,
-					data = type(part.data) == "string" and part.data or nil,
-					duration_secs = type(part.duration_secs) == "number" and part.duration_secs or nil,
-					transcription = type(part.transcription) == "string" and part.transcription or nil,
-				}
-			elseif part.type == "video" then
-				blocks[#blocks + 1] = {
-					type = "video",
-					mime = type(part.mime) == "string" and part.mime ~= "" and part.mime or nil,
-					data = type(part.data) == "string" and part.data or nil,
-					duration_secs = type(part.duration_secs) == "number" and part.duration_secs or nil,
-				}
+			elseif part.type == "audio" or part.type == "video" then
+				blocks[#blocks + 1] = copy_media_block(part.type, part)
 			else
 				lib.fail("invalid_arguments", "unsupported ContentPart type: " .. tostring(part.type))
 			end
@@ -273,6 +451,7 @@ return function(ctx)
 
 	return {
 		check_media_support = check_media_support,
+		prepare_media = prepare_media,
 		validate_output_schema = validate_output_schema,
 		normalize_input = normalize_input,
 	}

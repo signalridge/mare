@@ -50,7 +50,7 @@ function M:continue(opts) end
 function M:delete_queued(input_id) end
 
 --- Durably enqueue an input item into the active session inbox without starting a turn, returning a receipt scoped to the active session owner.
----@param input string|({data?: string, duration_secs?: number, mime?: string, name?: string, path?: string, text?: string, transcription?: string, type: "text"|"image"|"file"|"audio"|"video"})[]
+---@param input string|({data?: string, duration_secs?: number, mime?: string, name?: string, path?: string, sha256?: string, size?: integer, spill_id?: string, text?: string, transcription?: string, type: "text"|"image"|"file"|"audio"|"video"})[]
 ---@param owner {session_epoch: string, session_id: string}
 ---@param opts? {attachments?: table<string, any>[], delivery?: "follow_up"|"steer", image_markers?: table<string, any>[], images?: table<string, any>[], input_context?: any, request_id?: string, source?: string, cancel?: mare.Token?, [string]: any}
 ---@return {duplicate?: boolean, durable?: boolean, error?: string, input_id?: string, session_epoch?: string, session_id?: string, status: "queued"|"stale"|"rejected"|"cancelled"|"indeterminate", [string]: any}
@@ -110,7 +110,7 @@ function M:persist_error() end
 function M:prepare_commit(inbox, messages, turn_id) end
 
 --- Submit user input to the agent (queued inputs enter follow_up by default, or steer via `agent.steer`); starts a turn when idle, or handles busy state via `when_busy` (`queue` default, or `reject`).
----@param input string|({data?: string, duration_secs?: number, mime?: string, name?: string, path?: string, text?: string, transcription?: string, type: "text"|"image"|"file"|"audio"|"video"})[]
+---@param input string|({data?: string, duration_secs?: number, mime?: string, name?: string, path?: string, sha256?: string, size?: integer, spill_id?: string, text?: string, transcription?: string, type: "text"|"image"|"file"|"audio"|"video"})[]
 ---@param opts? {effort?: string, expected_session?: {session_epoch: string, session_id: string}, output_schema?: table, request_id?: string, source?: string, system?: string, tools?: (string|table)[], when_busy?: "queue"|"reject", cancel?: mare.Token, content?: table, custom_message?: table, history_effort?: string, history_model?: string, image_markers?: table[], images?: table[], input_context?: table, messages?: mare.Message[], peer_message?: boolean, queue_only?: boolean, queued?: boolean, transition_id?: string, turn_id?: string}
 ---@return {duplicate?: boolean, input_id?: string, status: "started"|"queued", turn_id?: string}
 function M:prompt(input, opts) end
@@ -166,7 +166,7 @@ function M:set_session_id(session_id) end
 function M:set_tool_states(states) end
 
 --- Inject steering input into the currently running turn.
----@param input string|({data?: string, duration_secs?: number, mime?: string, name?: string, path?: string, text?: string, transcription?: string, type: "text"|"image"|"file"|"audio"|"video"})[]
+---@param input string|({data?: string, duration_secs?: number, mime?: string, name?: string, path?: string, sha256?: string, size?: integer, spill_id?: string, text?: string, transcription?: string, type: "text"|"image"|"file"|"audio"|"video"})[]
 ---@param opts? {client_id?: string, expected_turn_id?: string, request_id?: string, source?: string, cancel?: mare.Token, content?: table, custom_message?: table, image_markers?: table[], images?: table[], input_context?: table, peer_message?: boolean}
 ---@return {client_id?: string, duplicate?: boolean, input_id: string}
 function M:steer(input, opts) end
@@ -192,7 +192,7 @@ function M:step_state(name) end
 
 --- Update the content and/or lane of one queued input item.
 ---@param input_id string
----@param opts? {input?: string|({data?: string, duration_secs?: number, mime?: string, name?: string, path?: string, text?: string, transcription?: string, type: "text"|"image"|"file"|"audio"|"video"})[], lane?: "steer"|"follow_up", content?: table, image_markers?: table[], images?: table[]}
+---@param opts? {input?: string|({data?: string, duration_secs?: number, mime?: string, name?: string, path?: string, sha256?: string, size?: integer, spill_id?: string, text?: string, transcription?: string, type: "text"|"image"|"file"|"audio"|"video"})[], lane?: "steer"|"follow_up", content?: table, image_markers?: table[], images?: table[]}
 ---@return {client_id?: string, content?: table[], images: {data?: string, mime: string, path?: string, size?: integer}[], input_context?: any, input_id: string, lane: "steer"|"follow_up", text: string}
 function M:update_queued(input_id, opts) end
 

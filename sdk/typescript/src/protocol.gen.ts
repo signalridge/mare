@@ -836,6 +836,12 @@ export type AgentPromptParams = {
     name?: string;
     /** Workspace path for `file` or local `image` parts. */
     path?: string;
+    /** SHA-256 hex digest for spill-backed `audio`/`video` parts. */
+    sha256?: string;
+    /** Raw byte length for spill-backed `audio`/`video` parts. */
+    size?: number;
+    /** Session spill reference for stored `audio`/`video` parts. */
+    spill_id?: string;
     /** Text body for `text` parts. */
     text?: string;
     /** Optional transcript for `audio` parts. */
@@ -873,6 +879,12 @@ export type AgentSteerParams = {
     name?: string;
     /** Workspace path for `file` or local `image` parts. */
     path?: string;
+    /** SHA-256 hex digest for spill-backed `audio`/`video` parts. */
+    sha256?: string;
+    /** Raw byte length for spill-backed `audio`/`video` parts. */
+    size?: number;
+    /** Session spill reference for stored `audio`/`video` parts. */
+    spill_id?: string;
     /** Text body for `text` parts. */
     text?: string;
     /** Optional transcript for `audio` parts. */
@@ -907,6 +919,12 @@ export type AgentUpdateQueuedParams = {
     name?: string;
     /** Workspace path for `file` or local `image` parts. */
     path?: string;
+    /** SHA-256 hex digest for spill-backed `audio`/`video` parts. */
+    sha256?: string;
+    /** Raw byte length for spill-backed `audio`/`video` parts. */
+    size?: number;
+    /** Session spill reference for stored `audio`/`video` parts. */
+    spill_id?: string;
     /** Text body for `text` parts. */
     text?: string;
     /** Optional transcript for `audio` parts. */

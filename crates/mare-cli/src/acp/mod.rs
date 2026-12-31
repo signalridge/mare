@@ -4,6 +4,7 @@
 
 mod approvals;
 mod config;
+mod content_media;
 mod created;
 mod delete;
 mod error;
@@ -52,11 +53,12 @@ use mare_shared::ui::Mode;
 use crate::rpc::call_service;
 use crate::session_addr::{SelectorError, resolve_session};
 use config::{MODE_OPTION, SessionConfig};
+use content_media::{extract_prompt, has_prompt_media, media_refusal, slash_command_input};
 use created::{NewSessionReply, register_new_host, reply_created, spawn_created_reply};
 use error::{AcpErr, session_lookup_error};
 use helpers::{
-    available_commands, available_commands_update, command_result_text, extract_prompt, find_session, image_refusal,
-    list_sessions, resolve_available_command, resolve_cwd, same_directory, translate_mcp_servers,
+    available_commands, available_commands_update, command_result_text, find_session, list_sessions,
+    resolve_available_command, resolve_cwd, same_directory, translate_mcp_servers,
 };
 use mare_shared::wire_projection::WireProjector;
 use outcome::map_turn_result;
@@ -67,18 +69,6 @@ use turns::{
     wait_for_started_turn,
 };
 use wire::{send_reply, send_update};
-
-fn slash_command_input(content: &[J], images: &[J]) -> J {
-    let mut input = Map::new();
-    input.insert("delivery".into(), J::String("auto".into()));
-    if !content.is_empty() {
-        input.insert("content".into(), J::Array(content.to_vec()));
-    }
-    if !images.is_empty() {
-        input.insert("images".into(), J::Array(images.to_vec()));
-    }
-    J::Object(input)
-}
 
 async fn execute_slash_command(
     host: &Host,
@@ -1405,14 +1395,14 @@ pub async fn run(opts: HostOptions, strict_config: bool, startuptime: Option<std
                         return;
                     }
                     // refused before anything is queued or saved
-                    if !images.is_empty() {
+                    if has_prompt_media(&images, &content) {
                         let refusal = tokio::select! {
                             biased;
                             _ = turn_cancel.cancelled() => {
                                 let _ = reply.send(Ok("cancelled".into()));
                                 return;
                             }
-                            res = image_refusal(&host) => res,
+                            res = media_refusal(&host, &images, &content) => res,
                         };
                         if let Err(err) = refusal {
                             let _ = reply.send(Err(err.with_projector(&host)));

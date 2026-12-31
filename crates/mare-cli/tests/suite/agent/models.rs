@@ -280,18 +280,33 @@ async fn media_support_checks_all_fields_across_nil_holes_and_video_flag() {
             "#,
         )
         .await;
-        assert!(content_err.contains("unsupported"), "content video must be rejected: {content_err}");
-        assert!(images_err.contains("unsupported"), "images video must be rejected: {images_err}");
+        assert!(
+            content_err.contains("unsupported") && content_err.contains("video"),
+            "content video must be rejected: {content_err}"
+        );
+        assert!(
+            images_err.contains("unsupported") && images_err.contains("video"),
+            "images video must be rejected: {images_err}"
+        );
         assert!(
             videos_err.contains("unsupported") || videos_err.contains("invalid_arguments"),
             "videos field must be rejected: {videos_err}"
         );
-        assert!(audio_err.contains("unsupported"), "content audio must be rejected: {audio_err}");
-        assert!(steer_err.contains("unsupported"), "steer video must be rejected: {steer_err}");
-        assert!(follow_err.contains("unsupported"), "follow_up video must be rejected: {follow_err}");
         assert!(
-            flagged_err.contains("not implemented") || flagged_err.contains("unsupported"),
-            "model.video=true without transport must still be rejected: {flagged_err}"
+            audio_err.contains("unsupported") && audio_err.contains("audio"),
+            "content audio must be rejected: {audio_err}"
+        );
+        assert!(
+            steer_err.contains("unsupported") && steer_err.contains("video"),
+            "steer video must be rejected: {steer_err}"
+        );
+        assert!(
+            follow_err.contains("unsupported") && follow_err.contains("video"),
+            "follow_up video must be rejected: {follow_err}"
+        );
+        assert!(
+            flagged_err.contains("unsupported") && flagged_err.contains("video") && flagged_err.contains("faux/echo"),
+            "model.video=true without input/wire media must still be rejected with kind and model: {flagged_err}"
         );
         h.shutdown().await;
     })

@@ -20,7 +20,7 @@ pub(super) fn response(init: &InitializeRequest, client_compaction: &AtomicBool)
     let caps = AgentCapabilities::new()
         .load_session(true)
         .mcp_capabilities(McpCapabilities::new().http(true))
-        .prompt_capabilities(PromptCapabilities::new().image(true).embedded_context(true))
+        .prompt_capabilities(PromptCapabilities::new().image(true).audio(true).embedded_context(true))
         .session_capabilities(
             SessionCapabilities::new()
                 .list(SessionListCapabilities::new())

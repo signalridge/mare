@@ -447,14 +447,7 @@ async fn editor_content_parts(
         parts.push(json!({ "type": "text", "text": text }));
     }
     for a in attachments {
-        if let Some(kind) = a.media_kind() {
-            let (cap, what) = match kind {
-                proto::MediaKind::Video => ("video", "video attachment"),
-                proto::MediaKind::Audio => ("audio", "audio attachment"),
-            };
-            return Err(proto::RpcError::coded("unsupported", format!("{what} is unsupported"))
-                .with_data(json!({ "capability": cap })));
-        }
+        let media_kind = a.media_kind();
         if let Some(data) = &a.data {
             if a.kind == Some(proto::AttachmentKind::File) {
                 return Err(super::dispatch::rpc_err(
@@ -462,33 +455,60 @@ async fn editor_content_parts(
                     "file attachment requires `path`",
                 ));
             }
-            parts.push(json!({
-                "type": "image",
-                "data": data,
-                "mime": a.mime.clone().unwrap_or_else(|| "image/png".into()),
-            }));
+            if let Some(mk) = media_kind {
+                let mut part = json!({ "type": mk.capability(), "data": data });
+                if let Some(mime) = a.mime.as_deref().filter(|s| !s.is_empty()) {
+                    part["mime"] = J::String(mime.to_owned());
+                }
+                if let Some(name) = a.name.as_deref().filter(|s| !s.is_empty()) {
+                    part["name"] = J::String(name.to_owned());
+                }
+                if let Some(path) = a.path.as_deref().filter(|s| !s.is_empty()) {
+                    part["path"] = J::String(path.to_owned());
+                }
+                parts.push(part);
+            } else {
+                parts.push(json!({
+                    "type": "image",
+                    "data": data,
+                    "mime": a.mime.clone().unwrap_or_else(|| "image/png".into()),
+                }));
+            }
         } else if let Some(url) = &a.url
             && a.path.is_none()
         {
             let Some(rest) = url.strip_prefix("data:") else {
                 return Err(super::dispatch::rpc_err(
                     proto::ErrorCode::InvalidArguments,
-                    "attachment `url` only supports `data:image/...` URIs; use `path` or base64 `data`",
+                    "attachment `url` only supports `data:image/...`, `data:audio/...`, or `data:video/...` URIs; use `path` or base64 `data`",
                 ));
             };
             let Some((meta, b64)) = rest.split_once(";base64,") else {
                 return Err(super::dispatch::rpc_err(
                     proto::ErrorCode::InvalidArguments,
-                    "attachment `url` only supports `data:image/...` URIs; use `path` or base64 `data`",
+                    "attachment `url` only supports `data:image/...`, `data:audio/...`, or `data:video/...` URIs; use `path` or base64 `data`",
                 ));
             };
-            if !meta.to_ascii_lowercase().starts_with("image/") {
+            let lower = meta.to_ascii_lowercase();
+            let part_type = if lower.starts_with("image/") {
+                "image"
+            } else if lower.starts_with("audio/") {
+                "audio"
+            } else if lower.starts_with("video/") {
+                "video"
+            } else {
                 return Err(super::dispatch::rpc_err(
                     proto::ErrorCode::InvalidArguments,
-                    "attachment `url` only supports `data:image/...` URIs; use `path` or base64 `data`",
+                    "attachment `url` only supports `data:image/...`, `data:audio/...`, or `data:video/...` URIs; use `path` or base64 `data`",
                 ));
+            };
+            let mut part = json!({ "type": part_type, "data": b64, "mime": meta });
+            if part_type != "image"
+                && let Some(name) = a.name.as_deref().filter(|s| !s.is_empty())
+            {
+                part["name"] = J::String(name.to_owned());
             }
-            parts.push(json!({ "type": "image", "data": b64, "mime": meta }));
+            parts.push(part);
         } else if let Some(p) = &a.path {
             if a.kind == Some(proto::AttachmentKind::File) {
                 let mut part = json!({ "type": "file", "path": p });
@@ -497,6 +517,18 @@ async fn editor_content_parts(
                 }
                 if let Some(mime) = a.mime.as_deref().filter(|s| !s.is_empty()) {
                     part["mime"] = J::String(mime.to_owned());
+                }
+                parts.push(part);
+            } else if let Some(mk) = media_kind {
+                let mut part = json!({ "type": mk.capability(), "path": p });
+                if let Some(data) = super::dispatch::read_policy_media(conn, host, p, mk).await? {
+                    part["data"] = J::String(data);
+                }
+                if let Some(mime) = a.mime.as_deref().filter(|s| !s.is_empty()) {
+                    part["mime"] = J::String(mime.to_owned());
+                }
+                if let Some(name) = a.name.as_deref().filter(|s| !s.is_empty()) {
+                    part["name"] = J::String(name.to_owned());
                 }
                 parts.push(part);
             } else {

@@ -68,9 +68,12 @@ return function(wakeup, turn_state)
 		if schema_err then
 			lib.fail("invalid_arguments", schema_err)
 		end
-		local media_err, media_cap = s.check_media_support(run_opts)
-		if media_err then
-			lib.fail("unsupported", media_err, { capability = media_cap })
+		if not (opts and opts.queued == true) then
+			local media_err, media_cap = s.check_media_support(run_opts)
+			if media_err then
+				lib.fail("unsupported", media_err, { capability = media_cap })
+			end
+			s.prepare_media(run_opts)
 		end
 		local failure = poison_reason()
 		if failure then
@@ -342,6 +345,7 @@ return function(wakeup, turn_state)
 		if media_err then
 			lib.fail("unsupported", media_err, { capability = media_cap })
 		end
+		s.prepare_media(run_opts)
 		local skey, fp, claim
 		if rid then
 			skey = session_receipt_key(s)

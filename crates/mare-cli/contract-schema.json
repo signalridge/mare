@@ -463,6 +463,18 @@
                 "description": "Workspace path for `file` or local `image` parts.",
                 "type": "string"
               },
+              "sha256": {
+                "description": "SHA-256 hex digest for spill-backed `audio`/`video` parts.",
+                "type": "string"
+              },
+              "size": {
+                "description": "Raw byte length for spill-backed `audio`/`video` parts.",
+                "type": "integer"
+              },
+              "spill_id": {
+                "description": "Session spill reference for stored `audio`/`video` parts.",
+                "type": "string"
+              },
               "text": {
                 "description": "Text body for `text` parts.",
                 "type": "string"
@@ -588,6 +600,18 @@
                 "description": "Workspace path for `file` or local `image` parts.",
                 "type": "string"
               },
+              "sha256": {
+                "description": "SHA-256 hex digest for spill-backed `audio`/`video` parts.",
+                "type": "string"
+              },
+              "size": {
+                "description": "Raw byte length for spill-backed `audio`/`video` parts.",
+                "type": "integer"
+              },
+              "spill_id": {
+                "description": "Session spill reference for stored `audio`/`video` parts.",
+                "type": "string"
+              },
               "text": {
                 "description": "Text body for `text` parts.",
                 "type": "string"
@@ -683,6 +707,18 @@
               },
               "path": {
                 "description": "Workspace path for `file` or local `image` parts.",
+                "type": "string"
+              },
+              "sha256": {
+                "description": "SHA-256 hex digest for spill-backed `audio`/`video` parts.",
+                "type": "string"
+              },
+              "size": {
+                "description": "Raw byte length for spill-backed `audio`/`video` parts.",
+                "type": "integer"
+              },
+              "spill_id": {
+                "description": "Session spill reference for stored `audio`/`video` parts.",
                 "type": "string"
               },
               "text": {

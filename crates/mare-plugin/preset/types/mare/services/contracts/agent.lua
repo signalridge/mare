@@ -17,6 +17,9 @@ local content_part = object({
 	name = { type = "string", description = "Optional display filename for `file` parts." },
 	duration_secs = { type = "number", description = "Duration in seconds for `audio`/`video` parts." },
 	transcription = { type = "string", description = "Optional transcript for `audio` parts." },
+	spill_id = { type = "string", description = "Session spill reference for stored `audio`/`video` parts." },
+	sha256 = { type = "string", description = "SHA-256 hex digest for spill-backed `audio`/`video` parts." },
+	size = { type = "integer", description = "Raw byte length for spill-backed `audio`/`video` parts." },
 }, { "type" })
 
 local content_input = {

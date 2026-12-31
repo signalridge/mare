@@ -603,20 +603,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 }
                 authorize_resolved_target(conn, &perm_host, Some(&rt), &rt.host, service, method)?;
                 require_method_capabilities(&rt.host, service, method)?;
-                if let Some(J::Array(parts)) = object.get_mut("input") {
-                    for part in parts.iter_mut() {
-                        let Some(part_obj) = part.as_object_mut() else { continue };
-                        if part_obj.get("type").and_then(J::as_str) == Some("image")
-                            && part_obj.get("data").and_then(J::as_str).is_none_or(str::is_empty)
-                            && let Some(path) = part_obj.get("path").and_then(J::as_str).map(str::to_owned)
-                        {
-                            let encoded = super::dispatch::read_policy_image(conn, &rt.host, &path).await?;
-                            part_obj.insert("mime".into(), J::String(encoded.mime.to_string()));
-                            part_obj.insert("data".into(), J::String(encoded.data));
-                            part_obj.remove("path");
-                        }
-                    }
-                }
+                super::dispatch::resolve_input_media_parts(conn, &rt.host, object).await?;
                 if spec_has_optional_source(&spec) {
                     if !conn.is_owner() {
                         object.insert("source".into(), J::String("peer".into()));

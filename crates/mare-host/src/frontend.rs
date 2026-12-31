@@ -333,12 +333,11 @@ impl Host {
         })
     }
 
-    /// Read and encode a local image file after adjudicating read access through the active
-    /// `permissions` service's `tool/before` policy voter and OS sandbox ceiling.
-    pub async fn read_policy_image(
+    async fn open_policy_file(
         &self,
         raw_path: &str,
-    ) -> std::result::Result<mare_binding::image::Encoded, PolicyImageError> {
+        label: &str,
+    ) -> std::result::Result<std::fs::File, PolicyImageError> {
         let unresolved = mare_binding::fs::resolve_path(&self.cwd, raw_path);
         let path = mare_binding::fs::normalize_lexical(&unresolved);
         let policy = check_permissions_read(self, &path).await?;
@@ -350,43 +349,52 @@ impl Host {
         let file = tokio::task::spawn_blocking(move || mare_binding::fs::open_no_follow(&path_for_open, Some(&cwd)))
             .await
             .map_err(|e| PolicyImageError::Internal(e.to_string()))?
-            .map_err(|e| PolicyImageError::InvalidArguments(format!("cannot open image `{raw_path}`: {e}")))?;
+            .map_err(|e| PolicyImageError::InvalidArguments(format!("cannot open {label} `{raw_path}`: {e}")))?;
 
         let opened = mare_binding::fs::opened_path(&file).map_err(|e| {
-            PolicyImageError::InvalidArguments(format!("cannot verify opened image path `{raw_path}`: {e}"))
+            PolicyImageError::InvalidArguments(format!("cannot verify opened {label} path `{raw_path}`: {e}"))
         })?;
         if !same_opened_path(&opened, &path) {
             return Err(PolicyImageError::InvalidArguments(format!(
-                "image path `{raw_path}` resolved to unexpected target `{}`",
+                "{label} path `{raw_path}` resolved to unexpected target `{}`",
                 opened.display()
             )));
         }
         mare_binding::fs::check_policy(policy.as_ref(), "read", &opened, &self.cwd)
             .map_err(PolicyImageError::InvalidArguments)?;
         let reopened = mare_binding::fs::opened_path(&file).map_err(|e| {
-            PolicyImageError::InvalidArguments(format!("cannot re-verify opened image path `{raw_path}`: {e}"))
+            PolicyImageError::InvalidArguments(format!("cannot re-verify opened {label} path `{raw_path}`: {e}"))
         })?;
         if !same_opened_path(&reopened, &opened) {
             return Err(PolicyImageError::InvalidArguments(format!(
-                "image path `{raw_path}` changed during policy check"
+                "{label} path `{raw_path}` changed during policy check"
             )));
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             let handle_meta = file.metadata().map_err(|e| {
-                PolicyImageError::InvalidArguments(format!("cannot stat opened image `{raw_path}`: {e}"))
+                PolicyImageError::InvalidArguments(format!("cannot stat opened {label} `{raw_path}`: {e}"))
             })?;
             let path_meta = std::fs::symlink_metadata(&opened).map_err(|e| {
-                PolicyImageError::InvalidArguments(format!("image path `{raw_path}` changed on disk: {e}"))
+                PolicyImageError::InvalidArguments(format!("{label} path `{raw_path}` changed on disk: {e}"))
             })?;
             if handle_meta.dev() != path_meta.dev() || handle_meta.ino() != path_meta.ino() {
                 return Err(PolicyImageError::InvalidArguments(format!(
-                    "image path `{raw_path}` identity changed during policy check"
+                    "{label} path `{raw_path}` identity changed during policy check"
                 )));
             }
         }
+        Ok(file)
+    }
 
+    /// Read and encode a local image file after adjudicating read access through the active
+    /// `permissions` service's `tool/before` policy voter and OS sandbox ceiling.
+    pub async fn read_policy_image(
+        &self,
+        raw_path: &str,
+    ) -> std::result::Result<mare_binding::image::Encoded, PolicyImageError> {
+        let file = self.open_policy_file(raw_path, "image").await?;
         let shown = raw_path.to_string();
         let bytes = tokio::task::spawn_blocking(move || {
             mare_binding::fs::read_file_capped(file, Some(MAX_POLICY_IMAGE_BYTES), &shown)
@@ -395,6 +403,40 @@ impl Host {
         .map_err(|e| PolicyImageError::Internal(e.to_string()))?
         .map_err(|e| PolicyImageError::InvalidArguments(e.to_string()))?;
         mare_binding::image::load_bytes(&bytes, 2000).map_err(|e| PolicyImageError::Internal(e.to_string()))
+    }
+
+    /// Whether the active model and wire accept inline `kind` (`audio` or `video`).
+    /// Returns `true` when the `llm` service is unavailable so callers fall through to Lua validation.
+    pub async fn media_accepted(&self, kind: mare_protocol::MediaKind) -> bool {
+        let Ok(cap) = self.lua().create_string(kind.capability()) else { return true };
+        let Ok(reply) = self.call_service("llm", "accepts", MultiValue::from_vec(vec![Value::String(cap)])).await
+        else {
+            return true;
+        };
+        matches!(reply.into_iter().next(), Some(Value::Boolean(true)))
+    }
+
+    /// Read a local audio or video file after adjudicating read access through the active
+    /// `permissions` service's `tool/before` policy voter and OS sandbox ceiling.
+    pub async fn read_policy_media(
+        &self,
+        raw_path: &str,
+        kind: mare_protocol::MediaKind,
+    ) -> std::result::Result<Vec<u8>, PolicyImageError> {
+        const MAX_POLICY_MEDIA_BYTES: u64 = 8 * 1024 * 1024;
+        let label = kind.capability();
+        let file = self.open_policy_file(raw_path, label).await?;
+        let shown = raw_path.to_string();
+        let bytes = tokio::task::spawn_blocking(move || {
+            mare_binding::fs::read_file_capped(file, Some(MAX_POLICY_MEDIA_BYTES), &shown)
+        })
+        .await
+        .map_err(|e| PolicyImageError::Internal(e.to_string()))?
+        .map_err(|e| PolicyImageError::InvalidArguments(e.to_string()))?;
+        if bytes.is_empty() {
+            return Err(PolicyImageError::InvalidArguments(format!("{label} `{raw_path}` is empty (0 bytes)")));
+        }
+        Ok(bytes)
     }
 
     /// Abort only the named turn via `agent.cancel`.
