@@ -2424,7 +2424,7 @@ async fn data_oauth_terminal_outcomes_non_json_and_expires_bounds() {
             vec![
                 Resp::status(400, r#"{"error":"expired_token"}"#),
                 Resp::status(400, r#"{"error":"access_denied"}"#),
-                Resp::status(500, r#"{"error":"server_error"}"#),
+                Resp::status(400, r#"{"error":"invalid_client"}"#),
                 Resp::status(200, "not-json-body-secret"),
                 Resp::status(200, r#"{"access_token":"no-ref-tok"}"#),
                 Resp::status(200, r#"{"access_token":"neg-exp-tok","expires_in":-50}"#),
@@ -2439,9 +2439,9 @@ async fn data_oauth_terminal_outcomes_non_json_and_expires_bounds() {
                  local ok, err = pcall(LLM.login, LLM, "gw", { method = "device", say = function() end, ask = function() end })
                  if ok then
                    local a = LLM:auth_get("gw-oauth")
-                   local left_s = (a.expires - mare.task.now()) / 1000
+                   local left = a.expires ~= nil and ("%.0f"):format((a.expires - mare.task.now()) / 1000) or "nil"
                    LLM:auth_set("gw-oauth", nil)
-                   return ("ok:ref=%s:left=%.0f"):format(tostring(a.refresh), left_s)
+                   return ("ok:ref=%s:left=%s"):format(tostring(a.refresh), left)
                  end
                  return "err:" .. tostring(type(err) == "table" and (err.code .. ":" .. err.message) or err)
                end
@@ -2455,16 +2455,13 @@ async fn data_oauth_terminal_outcomes_non_json_and_expires_bounds() {
         assert_eq!(lines.len(), 8, "{out}");
         assert!(lines[0].contains("expired"), "{}", lines[0]);
         assert!(lines[1].contains("denied"), "{}", lines[1]);
-        assert!(lines[2].contains("server_error"), "{}", lines[2]);
+        assert!(lines[2].contains("invalid_client"), "{}", lines[2]);
         assert!(lines[3].contains("non-JSON") && !lines[3].contains("raw-device-secret"), "{}", lines[3]);
         assert!(lines[4].contains("non-JSON") && !lines[4].contains("not-json-body-secret"), "{}", lines[4]);
-        // missing expires_in -> ~3600s, missing refresh_token -> nil
-        assert!(lines[5].starts_with("ok:ref=nil:left="), "{}", lines[5]);
-        let left5: f64 = lines[5].split("left=").nth(1).unwrap().parse().unwrap();
-        assert!((3500.0..=3610.0).contains(&left5), "default expires_in 1h: {}", lines[5]);
-        // negative expires_in -> ~3600s
-        let left6: f64 = lines[6].split("left=").nth(1).unwrap().parse().unwrap();
-        assert!((3500.0..=3610.0).contains(&left6), "negative expires_in defaults to 1h: {}", lines[6]);
+        // missing expires_in -> nil (no invented date), missing refresh_token -> nil
+        assert_eq!(lines[5], "ok:ref=nil:left=nil", "{}", lines[5]);
+        // negative expires_in -> nil (no invented date)
+        assert_eq!(lines[6], "ok:ref=nil:left=nil", "{}", lines[6]);
         // huge expires_in -> clamped to <= 1 year
         let left7: f64 = lines[7].split("left=").nth(1).unwrap().parse().unwrap();
         assert!(left7 <= 366.0 * 86400.0 && left7 > 300.0 * 86400.0, "huge expires_in clamped: {}", lines[7]);
@@ -2496,22 +2493,52 @@ async fn data_oauth_refuses_non_https_urls_bad_fields_and_overlay_disable() {
                         server.base
                     ),
                 ),
+                Resp::status(
+                    200,
+                    r#"{"device_code":"d3","user_code":"U-3","verification_uri":"https://good.example/\u202Emoc.live","expires_in":60}"#,
+                ),
+                Resp::status(
+                    200,
+                    r#"{"device_code":"d4","user_code":"U-4","verification_uri":"https://good.example/\u009B31m","expires_in":60}"#,
+                ),
             ],
         );
         let h = gw_host(&env, &server, json!({}), json!({})).await;
-        let (ok1, err1, said1, ok2, err2, said2): (bool, String, i64, bool, String, i64) = eval(
+        let (ok1, err1, said1, ok2, err2, said2, ok3, err3, said3, ok4, err4, said4): (
+            bool,
+            String,
+            i64,
+            bool,
+            String,
+            i64,
+            bool,
+            String,
+            i64,
+            bool,
+            String,
+            i64,
+        ) = eval(
             &h,
-            r#"local n1, n2 = 0, 0
-               local ok1, e1 = pcall(LLM.login, LLM, "gw", { method = "device", say = function() n1 = n1 + 1 end, ask = function() end })
-               local ok2, e2 = pcall(LLM.login, LLM, "gw", { method = "device", say = function() n2 = n2 + 1 end, ask = function() end })
-               return ok1, tostring(type(e1) == "table" and e1.message or e1), n1,
-                      ok2, tostring(type(e2) == "table" and e2.message or e2), n2"#,
+            r#"local function run()
+                 local n = 0
+                 local ok, e = pcall(LLM.login, LLM, "gw", { method = "device", say = function() n = n + 1 end, ask = function() end })
+                 return ok, tostring(type(e) == "table" and e.message or e), n
+               end
+               local ok1, e1, n1 = run()
+               local ok2, e2, n2 = run()
+               local ok3, e3, n3 = run()
+               local ok4, e4, n4 = run()
+               return ok1, e1, n1, ok2, e2, n2, ok3, e3, n3, ok4, e4, n4"#,
         )
         .await;
         assert!(!ok1 && err1.contains("https"), "{err1}");
         assert_eq!(said1, 0, "must refuse non-https URI before showing anything");
-        assert!(!ok2 && err2.contains("control"), "{err2}");
+        assert!(!ok2 && err2.contains("printable ASCII"), "{err2}");
         assert_eq!(said2, 0, "must refuse control chars in URI before showing anything");
+        assert!(!ok3 && err3.contains("printable ASCII"), "{err3}");
+        assert_eq!(said3, 0, "must refuse bidi override U+202E in URI before showing anything");
+        assert!(!ok4 && err4.contains("printable ASCII"), "{err4}");
+        assert_eq!(said4, 0, "must refuse C1 U+009B in URI before showing anything");
         h.shutdown().await;
 
         let bad_cases = [
@@ -2539,6 +2566,14 @@ async fn data_oauth_refuses_non_https_urls_bad_fields_and_overlay_disable() {
                     "client_id": "c",
                 }),
                 "oauth.revoke_url",
+            ),
+            (
+                json!({
+                    "device_url": "https://auth.example.com/\u{202E}device",
+                    "token_url": "https://auth.example.com/token",
+                    "client_id": "c",
+                }),
+                "oauth.device_url",
             ),
             (
                 json!({
@@ -2634,7 +2669,13 @@ async fn data_oauth_refresh_rotation_errors_and_no_api_key_fallback() {
         );
         server.route(
             "/gw/v1/chat/completions",
-            vec![Resp::sse(CHAT_OK_SSE), Resp::sse(CHAT_OK_SSE)],
+            vec![
+                Resp::sse(CHAT_OK_SSE),
+                Resp::sse(CHAT_OK_SSE),
+                Resp::sse(CHAT_OK_SSE),
+                Resp::sse(CHAT_OK_SSE),
+                Resp::status(401, r#"{"error":{"message":"revoked"}}"#),
+            ],
         );
         let h = gw_host(&env, &server, json!({}), json!({ "model": "gw/gw-1" })).await;
 
@@ -2680,10 +2721,220 @@ async fn data_oauth_refresh_rotation_errors_and_no_api_key_fallback() {
             "must never silently fall back to API key"
         );
 
-        // Expired token with no refresh_token -> refuses prompt
+        // Past `expires` with no refresh_token: still send it; if server accepts, prompt succeeds;
+        // if server replies 401, fail naming the sign-in command without hitting /token.
+        let token_before_noref = server.count("/oauth/token");
         exec(&h, r#"LLM:auth_set("gw-oauth", { type = "oauth", access = "only-acc", expires = 0 })"#).await;
-        let prompt_noref = h.prompt("hello", json!({})).await.unwrap();
-        assert_eq!(prompt_noref["not_sent"], true, "{prompt_noref}");
+        let prompt_noref_ok = h.prompt("hello", json!({})).await.unwrap();
+        assert!(prompt_noref_ok["not_sent"].is_null(), "no-refresh token must be sent: {prompt_noref_ok}");
+        let (stop_nr, kind_nr, err_nr): (String, String, String) = eval(
+            &h,
+            r#"local m = LLM:resolve("gw/gw-1")
+               local r = LLM:stream({ model = m, messages = { { role = "user", content = { { type = "text", text = "hi" } } } } }, function() end)
+               return tostring(r.stop_reason), tostring(r.error_kind), tostring(r.error)"#,
+        )
+        .await;
+        assert_eq!(stop_nr, "error");
+        assert_eq!(kind_nr, "auth");
+        assert!(err_nr.contains("mare login gw") || err_nr.contains("/login gw"), "{err_nr}");
+        assert_eq!(server.count("/oauth/token"), token_before_noref, "no refresh attempt without refresh_token");
+        let status_noref: String = eval(
+            &h,
+            r#"LLM:auth_set("gw-oauth", { type = "oauth", access = "only-acc" })
+               local out = {}
+               for _, l in ipairs(LLM:status_lines()) do
+                 if l.provider == "gw" then out[#out + 1] = l.text end
+               end
+               return table.concat(out, "\n")"#,
+        )
+        .await;
+        assert!(!status_noref.contains("expires"), "must not invent expiry in status: {status_noref}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Short token lifetimes (<= 5 min) refresh early by half the lifetime instead of 5 minutes, so a
+/// 5-minute token does not refresh before every request; older records keep the 5-minute window.
+#[tokio::test]
+async fn data_oauth_short_lifetime_refreshes_at_half_life_not_every_request() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/oauth/device",
+            vec![Resp::status(
+                200,
+                json!({
+                    "device_code": "dc-short",
+                    "user_code": "SHRT-1",
+                    "verification_uri": format!("{}/verify", server.base),
+                    "expires_in": 60,
+                    "interval": 1,
+                })
+                .to_string(),
+            )],
+        );
+        server.route(
+            "/oauth/token",
+            vec![
+                Resp::status(200, r#"{"access_token":"acc-short-1","refresh_token":"r-s1","expires_in":300}"#),
+                Resp::status(200, r#"{"access_token":"acc-short-2","refresh_token":"r-s2","expires_in":300}"#),
+            ],
+        );
+        server.route(
+            "/gw/v1/chat/completions",
+            vec![Resp::sse(CHAT_OK_SSE), Resp::sse(CHAT_OK_SSE), Resp::sse(CHAT_OK_SSE)],
+        );
+        let h = gw_host(&env, &server, json!({}), json!({ "model": "gw/gw-1" })).await;
+        let (life_ms, refreshed_access): (i64, String) = eval(
+            &h,
+            r#"LLM:login("gw", { method = "device", say = function() end, ask = function() end })
+               local a = LLM:auth_get("gw-oauth")
+               local m = LLM:resolve("gw/gw-1")
+               LLM:stream({ model = m, messages = { { role = "user", content = { { type = "text", text = "1" } } } } }, function() end)
+               LLM:stream({ model = m, messages = { { role = "user", content = { { type = "text", text = "2" } } } } }, function() end)
+               -- Now move inside half-life (100s left of 300s lifetime, < 150s skew) -> refreshes once.
+               LLM:auth_set("gw-oauth", {
+                 type = "oauth",
+                 access = a.access,
+                 refresh = a.refresh,
+                 expires = mare.task.now() + 100000,
+                 expires_in_ms = a.expires_in_ms,
+               })
+               LLM:stream({ model = m, messages = { { role = "user", content = { { type = "text", text = "3" } } } } }, function() end)
+               return a.expires_in_ms, LLM:auth_get("gw-oauth").access"#,
+        )
+        .await;
+        assert_eq!(life_ms, 300_000);
+        assert_eq!(server.count("/oauth/token"), 2, "1 login + 1 refresh (not before first two prompts)");
+        assert_eq!(refreshed_access, "acc-short-2");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Polling retries a dropped connection, HTTP 503, and HTTP 429 (`Retry-After`) until the deadline,
+/// and includes the last error when the deadline expires.
+#[tokio::test]
+async fn data_oauth_poll_retries_transient_errors_and_reports_last_error_on_timeout() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn read_http_req(sock: &mut tokio::net::TcpStream) -> String {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let n = sock.read(&mut chunk).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&buf[..pos]);
+                let len = headers
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                if buf.len() >= pos + 4 + len {
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    async fn write_http_resp(sock: &mut tokio::net::TcpStream, status: &str, headers: &str, body: &str) {
+        let raw = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
+            body.len()
+        );
+        let _ = sock.write_all(raw.as_bytes()).await;
+    }
+
+    local(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+        let base_srv = base.clone();
+        let server_task = tokio::spawn(async move {
+            let mut dev_n = 0;
+            let mut tok_n = 0;
+            for _ in 0..12 {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let req = read_http_req(&mut sock).await;
+                if req.starts_with("POST /oauth/device ") {
+                    dev_n += 1;
+                    let expires = if dev_n == 1 { 30 } else { 2 };
+                    let body = json!({
+                        "device_code": format!("dc-{dev_n}"),
+                        "user_code": "RTRY-1",
+                        "verification_uri": format!("{base_srv}/verify"),
+                        "expires_in": expires,
+                        "interval": 1,
+                    })
+                    .to_string();
+                    write_http_resp(&mut sock, "200 OK", "", &body).await;
+                } else if req.starts_with("POST /oauth/token ") {
+                    tok_n += 1;
+                    match tok_n {
+                        1 => write_http_resp(&mut sock, "503 Service Unavailable", "", "{}").await,
+                        2 => {
+                            // Drop connection with no HTTP response.
+                            drop(sock);
+                        }
+                        3 => {
+                            write_http_resp(&mut sock, "429 Too Many Requests", "Retry-After: 1\r\n", "{}").await;
+                        }
+                        4 => {
+                            write_http_resp(&mut sock, "200 OK", "", r#"{"access_token":"tok-after-flaps","expires_in":3600}"#).await;
+                        }
+                        _ => {
+                            write_http_resp(&mut sock, "503 Service Unavailable", "", "{}").await;
+                        }
+                    }
+                }
+            }
+        });
+
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .config(json!({
+                "providers": {
+                    "gw": {
+                        "wire_api": "chat",
+                        "base_url": format!("{base}/gw/v1"),
+                        "default_model": "gw-1",
+                        "models": [{ "model_id": "gw-1" }],
+                        "oauth": {
+                            "device_url": format!("{base}/oauth/device"),
+                            "token_url": format!("{base}/oauth/token"),
+                            "client_id": "test-client",
+                            "label": "Gateway plan",
+                        },
+                    },
+                },
+            }))
+            .no_session()
+            .build()
+            .await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+
+        let (tok, ok2, err2): (String, bool, String) = eval(
+            &h,
+            r#"LLM:login("gw", { method = "device", say = function() end, ask = function() end })
+               local tok = LLM:auth_get("gw-oauth").access
+               local ok2, e2 = pcall(LLM.login, LLM, "gw", { method = "device", say = function() end, ask = function() end })
+               return tok, ok2, tostring(type(e2) == "table" and e2.message or e2)"#,
+        )
+        .await;
+        assert_eq!(tok, "tok-after-flaps");
+        assert!(!ok2 && err2.contains("timed out") && err2.contains("503"), "timeout must report last error: {err2}");
+        server_task.abort();
         h.shutdown().await;
     })
     .await
