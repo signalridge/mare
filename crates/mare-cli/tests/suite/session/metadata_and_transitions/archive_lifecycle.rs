@@ -274,7 +274,10 @@ async fn archive_and_unarchive_recursively_update_child_agent_sessions() {
             local s = C.cordis:get("session"):info()
             C.cordis:get("session"):add_record("sync-probe", { ok = true }, { sync = true })
             s = C.cordis:get("session"):info()
-            local child_path = string.gsub(s.path, "/[^/]+$", "/agents/run-1/000-explore.jsonl")
+            local dir = string.match(s.path, "^(.*)[/\\][^/\\]+$")
+            assert(dir, "expected directory in session path: " .. tostring(s.path))
+            local sep = mare.fs.sep
+            local child_path = dir .. sep .. "agents" .. sep .. "run-1" .. sep .. "000-explore.jsonl"
             local cf = mare.store.open(child_path)
             cf:append({
                 type = "session",

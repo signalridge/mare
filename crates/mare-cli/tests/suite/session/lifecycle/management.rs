@@ -828,3 +828,58 @@ async fn load_resolves_sessions_past_20_active_and_20_archived_and_detects_cross
     })
     .await
 }
+
+/// On Windows, `session.list({ all = true })` or external callers can supply a session path
+/// whose separators/case differ from the normalized path stored in the SQLite index.
+/// `session.get` must compare paths via `mare.fs.path_within` instead of raw string equality,
+/// or it misses the index row and falls back to reading the header with `archived = false`.
+#[tokio::test]
+async fn session_get_matches_archived_index_row_across_path_spellings() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path =
+            env.write_session("arch.jsonl", &[msg("u1", None, "user", "hi"), msg("a1", Some("u1"), "assistant", "ok")]);
+        let h = env.host().build().await;
+        expose(&h);
+        global(&h, "TARGET", path.to_string_lossy().into_owned());
+        let archived: bool = eval(
+            &h,
+            r#"
+            S:archive(TARGET)
+            local orig_index_read = mare.store.index_read
+            local orig_path_within = mare.fs.path_within
+            local function win_norm(p)
+                return type(p) == "string" and p:gsub("\\", "/"):gsub("/+$", ""):lower() or p
+            end
+            mare.store.index_read = function(opts)
+                local rows, total, unsup = orig_index_read(opts)
+                if type(rows) == "table" and opts and opts.path then
+                    local out = {}
+                    for i, r in ipairs(rows) do
+                        local copy = {}
+                        for k, v in pairs(r) do copy[k] = v end
+                        copy.path = tostring(copy.path):gsub("/", "\\")
+                        out[i] = copy
+                    end
+                    return out, total, unsup
+                end
+                return rows, total, unsup
+            end
+            mare.fs.path_within = function(a, b, conservative)
+                if win_norm(a) == win_norm(b) then
+                    return true
+                end
+                return orig_path_within(a, b, conservative)
+            end
+            local got = S:get(TARGET)
+            mare.store.index_read = orig_index_read
+            mare.fs.path_within = orig_path_within
+            return got.archived
+            "#,
+        )
+        .await;
+        assert!(archived, "session.get must keep archived=true when index row path differs only by separator spelling");
+        h.shutdown().await;
+    })
+    .await
+}

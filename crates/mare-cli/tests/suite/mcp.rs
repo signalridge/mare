@@ -37,10 +37,22 @@ impl Fake {
         Self { log: env.home.path().join(format!("{name}.log")) }
     }
     /// A server entry (`command`, `args`) with this config merged over `{log}`.
+    /// Large configs go through a file (`@<path>`) so Windows' 32,767-char command-line limit is
+    /// not exceeded.
     pub(crate) fn entry(&self, opts: Value) -> Value {
         let mut c = json!({ "log": self.log });
         merge(&mut c, opts);
-        json!({ "command": fake_mcp_bin(), "args": ["scripted", c.to_string()] })
+        let cfg = c.to_string();
+        let arg = if cfg.len() > 8000 {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = self.log.with_extension(format!("cfg-{n}.json"));
+            std::fs::write(&path, &cfg).unwrap();
+            format!("@{}", path.display())
+        } else {
+            cfg
+        };
+        json!({ "command": fake_mcp_bin(), "args": ["scripted", arg] })
     }
     fn lines(&self) -> Vec<String> {
         std::fs::read_to_string(&self.log).unwrap_or_default().lines().map(str::to_string).collect()

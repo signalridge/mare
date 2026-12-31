@@ -178,3 +178,124 @@ async fn sub_session_is_a_normal_session_readable_while_written() {
     })
     .await
 }
+
+/// Regression: `session:child()`, its failure cleanup, `session:children()`, and
+/// `session:load_transcript()` default titles must all use `mare.fs.sep` / both separators
+/// consistently so Windows child paths never disagree between creation and listing.
+#[tokio::test]
+async fn child_paths_use_native_separator_consistently() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let raw: String = eval(
+            &h,
+            r#"
+            S:prepare_children()
+            local orig_sep = mare.fs.sep
+            local orig_open = mare.store.open
+            local orig_open_async = mare.store.open_async
+            local orig_list = mare.fs.list
+            local orig_stat = mare.fs.stat
+            local orig_remove = mare.fs.remove
+            local orig_read_header = mare.store.read_header
+            local orig_read = mare.store.read
+            local orig_transcript = mare.ui.transcript
+            local opened, removed, listed_dirs, seen_title = {}, {}, {}, nil
+            local fail_next = false
+
+            mare.fs.sep = "\\"
+            local function fake_open(p, opts)
+                opened[#opened + 1] = tostring(p)
+                local hnd = {
+                    append = function()
+                        if fail_next then return false, "boom" end
+                        return true
+                    end,
+                    append_batch = function()
+                        if fail_next then return false, "boom" end
+                        return true
+                    end,
+                    append_batch_async = function()
+                        if fail_next then return false, "boom" end
+                        return true
+                    end,
+                    close = function() return true end,
+                    close_async = function() return true end,
+                    discard = function() return true end,
+                    discard_async = function() return true end,
+                }
+                return hnd
+            end
+            mare.store.open = fake_open
+            mare.store.open_async = fake_open
+            mare.fs.list = function(p)
+                listed_dirs[#listed_dirs + 1] = tostring(p)
+                if tostring(p):sub(-7) == "\\agents" then
+                    return { { name = "run1", kind = "dir" } }
+                end
+                if tostring(p):sub(-12) == "\\agents\\run1" then
+                    return { { name = "001-worker.jsonl", kind = "file" } }
+                end
+                return {}
+            end
+            mare.fs.stat = function(p)
+                if tostring(p):find("\\agents\\", 1, true) then
+                    return { kind = "dir", size = 0, mtime = 0 }
+                end
+                return orig_stat(p)
+            end
+            mare.fs.remove = function(p)
+                removed[#removed + 1] = tostring(p)
+                return true
+            end
+            mare.store.read_header = function()
+                return { run_id = "run1" }
+            end
+            mare.store.read = function()
+                return {}
+            end
+            mare.ui.transcript = function(title)
+                seen_title = title
+            end
+
+            local created = S:child({ run_id = "run1", seq = 1, label = "worker" })
+            local listed = S:children("run1")
+            fail_next = true
+            pcall(S.child, S, { run_id = "run2", seq = 1, label = "broken" })
+            S:load_transcript(created.path)
+            created.close()
+
+            mare.fs.sep = orig_sep
+            mare.store.open = orig_open
+            mare.store.open_async = orig_open_async
+            mare.fs.list = orig_list
+            mare.fs.stat = orig_stat
+            mare.fs.remove = orig_remove
+            mare.store.read_header = orig_read_header
+            mare.store.read = orig_read
+            mare.ui.transcript = orig_transcript
+
+            return mare.json.encode({
+                created_path = created.path,
+                listed_path = listed[1] and listed[1].path or nil,
+                removed = removed,
+                seen_title = seen_title,
+            })
+            "#,
+        )
+        .await;
+        let out: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let created = out["created_path"].as_str().unwrap();
+        let listed = out["listed_path"].as_str().unwrap();
+        assert!(created.ends_with(r"\agents\run1\001-worker.jsonl"), "child() must use mare.fs.sep: {created}");
+        assert_eq!(created, listed, "child().path and children()[1].path must match exactly");
+        assert!(
+            out["removed"].as_array().unwrap().iter().any(|v| v.as_str().unwrap_or("").ends_with(r"\agents\run2")),
+            "failed child cleanup must remove run dir using mare.fs.sep: {out}"
+        );
+        assert_eq!(out["seen_title"], "001-worker", "load_transcript title must strip backslash dirs: {out}");
+        h.shutdown().await;
+    })
+    .await
+}

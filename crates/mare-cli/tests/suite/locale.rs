@@ -495,6 +495,11 @@ async fn denied_turn(locale: &str) -> (Vec<String>, String) {
     term.until("the reason input", |s| !s.contains("(n)")).await;
     term.key(KeyCode::Enter, Modifiers::NONE);
     term.idle().await;
+    let json_escaped = |s: &str| {
+        let q = serde_json::to_string(s).unwrap();
+        q[1..q.len() - 1].to_owned()
+    };
+    let (home_json, cwd_json) = (json_escaped(&home), json_escaped(&cwd));
     let bodies = server
         .requests()
         .iter()
@@ -502,7 +507,11 @@ async fn denied_turn(locale: &str) -> (Vec<String>, String) {
         .map(|request| {
             let mut body = request.json();
             body.as_object_mut().unwrap().remove("prompt_cache_key"); // the session id
-            body.to_string().replace(&home, "<home>").replace(&cwd, "<cwd>")
+            body.to_string()
+                .replace(&home_json, "<home>")
+                .replace(&cwd_json, "<cwd>")
+                .replace(&home, "<home>")
+                .replace(&cwd, "<cwd>")
         })
         .collect();
     (bodies, prompt)

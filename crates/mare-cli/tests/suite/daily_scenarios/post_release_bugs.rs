@@ -313,10 +313,28 @@ async fn scenario_issue_20_shift_tab_opens_preset_picker_in_untrusted_folder() {
         exec(&t.vt.host, "mare.trusted = false; P = C.cordis:get('permissions'); P:set('full-access')").await;
         t.step().await;
 
-        // Step down FULL -> READ directly.
+        // Step down FULL -> READ directly. On Windows' default tier (and hosts lacking
+        // `fs_protect`), the status bar shows `PARTIAL` when an accepted capability is missing.
         t.key(KeyCode::Tab, Modifiers::SHIFT);
-        t.until("stepped down to READ", |s| s.lines().last().is_some_and(|bar| bar.contains("READ"))).await;
-        assert_eq!(eval::<String>(&t.vt.host, "return P:preset()").await, "read-only");
+        t.until("stepped down to READ", |s| {
+            s.lines().last().is_some_and(|bar| bar.contains("READ") || bar.contains("PARTIAL"))
+        })
+        .await;
+        let (preset, partial): (String, bool) = eval(
+            &t.vt.host,
+            r#"
+            local cur = mare.proc.sandbox.current() or {}
+            local acc, is_p = {}, false
+            for _, c in ipairs(cur.accept_partial or {}) do acc[c] = true end
+            for _, c in ipairs(cur.unavailable or {}) do if acc[c] then is_p = true break end end
+            return P:preset(), is_p
+            "#,
+        )
+        .await;
+        assert_eq!(preset, "read-only");
+        let want_ro = if partial { "PARTIAL" } else { "READ" };
+        t.until(&format!("status bar shows {want_ro}"), |s| s.lines().last().is_some_and(|bar| bar.contains(want_ro)))
+            .await;
 
         // Pressing Shift+Tab from READ in an untrusted folder opens the preset picker.
         t.key(KeyCode::Tab, Modifiers::SHIFT);
@@ -328,8 +346,27 @@ async fn scenario_issue_20_shift_tab_opens_preset_picker_in_untrusted_folder() {
         // Selecting AUTO switches to auto without marking the folder trusted.
         t.key(KeyCode::Down, Modifiers::NONE);
         t.key(KeyCode::Enter, Modifiers::NONE);
-        t.until("switched to AUTO via picker", |s| s.lines().last().is_some_and(|bar| bar.contains("AUTO"))).await;
-        assert_eq!(eval::<String>(&t.vt.host, "return P:preset()").await, "auto");
+        t.until("switched to AUTO via picker", |s| {
+            s.lines().last().is_some_and(|bar| bar.contains("AUTO") || bar.contains("PARTIAL"))
+        })
+        .await;
+        let (preset, partial): (String, bool) = eval(
+            &t.vt.host,
+            r#"
+            local cur = mare.proc.sandbox.current() or {}
+            local acc, is_p = {}, false
+            for _, c in ipairs(cur.accept_partial or {}) do acc[c] = true end
+            for _, c in ipairs(cur.unavailable or {}) do if acc[c] then is_p = true break end end
+            return P:preset(), is_p
+            "#,
+        )
+        .await;
+        assert_eq!(preset, "auto");
+        let want_auto = if partial { "PARTIAL" } else { "AUTO" };
+        t.until(&format!("status bar shows {want_auto}"), |s| {
+            s.lines().last().is_some_and(|bar| bar.contains(want_auto))
+        })
+        .await;
         assert!(!eval::<bool>(&t.vt.host, "return mare.trusted").await, "folder must remain untrusted");
     })
     .await;

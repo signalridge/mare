@@ -1294,8 +1294,11 @@ async fn child_transcript_preserves_schema_with_literal_session_secret_and_proje
         let path_key = out["path_key"].as_str().unwrap();
         let subagent_id = out["subagent_id"].as_str().unwrap();
         assert!(!path.contains(sec_run), "raw secret run_id leaked into disk path: {path}");
+        let parts: Vec<&str> = path.split(['/', '\\']).collect();
+        let expected_file = format!("004-{subagent_id}.jsonl");
         assert!(
-            path.contains("/agents/run-") && path.ends_with(&format!("/004-{subagent_id}.jsonl")),
+            parts.windows(2).any(|w| w[0] == "agents" && w[1].starts_with("run-"))
+                && parts.last() == Some(&expected_file.as_str()),
             "expected deterministic secret-free run-<hex> directory segment for projected run_id: {path}"
         );
         assert_eq!(
@@ -1840,7 +1843,7 @@ async fn children_filter_matches_header_run_id_without_directory_collision() {
 
                 local by_proj_before = S:children(_G.KEEP_W10_RUN.reference)
                 assert(#by_proj_before == 1, "expected 1 projected child before literal spawn")
-                local hex_dir = by_proj_before[1].path:match("/agents/(run%-[^/]+)/")
+                local hex_dir = by_proj_before[1].path:match("[/\\]agents[/\\](run%-[^/\\]+)[/\\]")
                 assert(hex_dir and hex_dir:match("^run%-"), "expected run-<hex> directory: " .. tostring(by_proj_before[1].path))
 
                 local c_literal = mare.subagent.start({{
@@ -1974,8 +1977,9 @@ async fn session_child_projects_secrets_from_paths_headers_and_rejects_secret_en
 
         assert!(!path.contains(sec_run), "handle.path leaked raw run_id secret: {path}");
         assert!(!path.contains(sec_label), "handle.path leaked raw label secret: {path}");
-        assert!(path.contains("/agents/run-"), "expected deterministic run-<hex> dir in handle.path: {path}");
-        assert!(path.contains("/001-lbl-"), "expected deterministic lbl-<hex> filename in handle.path: {path}");
+        let norm_path = path.replace('\\', "/");
+        assert!(norm_path.contains("/agents/run-"), "expected deterministic run-<hex> dir in handle.path: {path}");
+        assert!(norm_path.contains("/001-lbl-"), "expected deterministic lbl-<hex> filename in handle.path: {path}");
 
         // Walk `<child_dir>/agents/` recursively and ensure no path/dir/file name leaks either secret.
         let agents_root = std::path::Path::new(child_dir).join("agents");
@@ -2181,8 +2185,12 @@ async fn session_child_protects_assembled_basename_and_canonicalizes_seq_for_dup
         let p3 = out["p3"].as_str().unwrap();
         assert!(!p1.contains("301-example"), "assembled basename leaked registered 301-example: {p1}");
         assert!(!p2.contains("302-example") && !p2.contains("302-lbl-"), "fallback basename leaked: {p2}");
-        assert!(p2.contains("/c-"), "expected c-<hash>.jsonl fallback when 302-lbl- is registered: {p2}");
-        assert!(!p3.contains("r_slash/303-"), "composite dir_run/basename leaked registered literal: {p3}");
+        let p2_name = std::path::Path::new(p2).file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        assert!(p2_name.starts_with("c-"), "expected c-<hash>.jsonl fallback when 302-lbl- is registered: {p2}");
+        assert!(
+            !p3.replace('\\', "/").contains("r_slash/303-"),
+            "composite dir_run/basename leaked registered literal: {p3}"
+        );
 
         assert_eq!(out["ok_float"], false, "seq=1.0 must collide with seq=1: {out}");
         assert_eq!(out["float_code"], "session.already_exists", "{out}");
@@ -2270,7 +2278,7 @@ async fn session_children_skips_malformed_present_run_id_and_keeps_absent_legacy
             }
             mare.store.read_header = function(p)
                 local fname = p:match("([^/\\]+)$")
-                if p:find("/bad%-run%-dir/", 1, false) and stub_cases[fname] then
+                if p:gsub("\\", "/"):find("/bad%-run%-dir/", 1, false) and stub_cases[fname] then
                     return stub_cases[fname]
                 end
                 return orig_read_header(p)
@@ -2324,13 +2332,14 @@ async fn session_child_oversized_meta_fails_without_orphan_files() {
                 meta = { blob = string.rep("x", 8 * 1024 * 1024) },
             })
             local info = S:info()
-            local agents_root = info.children_dir .. "/agents"
+            local sep = mare.fs.sep
+            local agents_root = info.children_dir .. sep .. "agents"
             local agents_entries = mare.json.array()
             for _, e in ipairs(mare.fs.list(agents_root) or {}) do
                 agents_entries[#agents_entries + 1] = e.name
             end
             local run_entries = mare.json.array()
-            for _, e in ipairs(mare.fs.list(agents_root .. "/r_big") or {}) do
+            for _, e in ipairs(mare.fs.list(agents_root .. sep .. "r_big") or {}) do
                 run_entries[#run_entries + 1] = e.name
             end
             local children_after_fail = S:children()
@@ -2426,12 +2435,14 @@ async fn session_child_validates_complete_agents_relative_path_and_fails_closed(
             _G.KEEP_AGENTS_PREFIX = assert(mare.projection.register("agents/"))
             local ok2, err2 = pcall(S.child, S, { run_id = "blocked_run", seq = 3, label = "worker" })
             local info = S:info()
+            local sep = mare.fs.sep
+            local agents_root = info.children_dir .. sep .. "agents"
             local blocked_entries = mare.json.array()
-            for _, e in ipairs(mare.fs.list(info.children_dir .. "/agents/blocked_run") or {}) do
+            for _, e in ipairs(mare.fs.list(agents_root .. sep .. "blocked_run") or {}) do
                 blocked_entries[#blocked_entries + 1] = e.name
             end
             local agents_entries = mare.json.array()
-            for _, e in ipairs(mare.fs.list(info.children_dir .. "/agents") or {}) do
+            for _, e in ipairs(mare.fs.list(agents_root) or {}) do
                 agents_entries[#agents_entries + 1] = e.name
             end
 
@@ -2452,8 +2463,11 @@ async fn session_child_validates_complete_agents_relative_path_and_fails_closed(
         let out: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(out["ok1"], true, "spanning agents/<run> literal should hash dir_run cleanly: {out}");
         let p1 = out["p1"].as_str().unwrap();
-        assert!(!p1.contains("agents/rel_span_run"), "path leaked registered agents/rel_span_run literal: {p1}");
-        assert!(p1.contains("/agents/run-"), "expected run-<hex> fallback in path: {p1}");
+        assert!(
+            !p1.replace('\\', "/").contains("agents/rel_span_run"),
+            "path leaked registered agents/rel_span_run literal: {p1}"
+        );
+        assert!(p1.replace('\\', "/").contains("/agents/run-"), "expected run-<hex> fallback in path: {p1}");
 
         assert_eq!(out["ok_triple"], false, "exhausted dir_run fallbacks must fail closed: {out}");
         let err_triple = out["err_triple"].as_str().unwrap();
@@ -2503,7 +2517,7 @@ async fn session_child_stops_cleanup_when_discard_detects_replacement() {
             local function wrap_open(fn)
                 return function(path, opts)
                     local file = fn(path, opts)
-                    if type(opts) == "table" and opts.create_new and type(path) == "string" and path:find("/agents/r_replaced/", 1, true) then
+                    if type(opts) == "table" and opts.create_new and type(path) == "string" and path:gsub("\\", "/"):find("/agents/r_replaced/", 1, true) then
                         captured_path = path
                         assert(os.remove(path))
                         local f = assert(io.open(path, "wb"))
@@ -2598,7 +2612,8 @@ async fn native_subagent_validates_complete_agents_relative_path() {
 
             local info = S:info()
             local blocked_entries = mare.json.array()
-            for _, e in ipairs(mare.fs.list(info.children_dir .. "/agents/native_triple") or {}) do
+            local sep = mare.fs.sep
+            for _, e in ipairs(mare.fs.list(info.children_dir .. sep .. "agents" .. sep .. "native_triple") or {}) do
                 blocked_entries[#blocked_entries + 1] = e.name
             end
             return mare.json.encode({
@@ -2616,10 +2631,13 @@ async fn native_subagent_validates_complete_agents_relative_path() {
         assert_eq!(out["text"], "native-span-ok", "{out}");
         let child_path = out["child_path"].as_str().expect("expected child transcript path");
         assert!(
-            !child_path.contains("agents/native_span_run"),
+            !child_path.replace('\\', "/").contains("agents/native_span_run"),
             "native child transcript leaked spanning agents/<run> secret: {child_path}"
         );
-        assert!(child_path.contains("/agents/run-"), "expected hashed run-<hex16> fallback: {child_path}");
+        assert!(
+            child_path.replace('\\', "/").contains("/agents/run-"),
+            "expected hashed run-<hex16> fallback: {child_path}"
+        );
         assert_eq!(out["ok_triple"], false, "exhausted relative path fallbacks must fail closed: {out}");
         assert!(
             out["err_triple"].as_str().is_some_and(|e| e.contains("PROJECTION_INVALID")),
