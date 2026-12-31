@@ -13,6 +13,7 @@ version, `## <version>`.
 - The session cost now includes what subagents, `/review` and other child runs spent: in `/usage`, `/status`, the status line, ACP and `mare -p`. `/usage` and `/status` show that part in a `subagents` row, and resuming or forking a session keeps it.
 - In read-only mode, mare can again answer when a background subagent finishes: the turn that it starts no longer runs in the sandbox of the old tool call.
 - Subagent types (`agents/*.md`) take a `skills` list: the agent is offered only those skills, also when its body replaces the system prompt; `skills: []` offers none.
+- Typing `$` at the start of a word lists the skills you can mention in a prompt, as `@` does for files.
 - `/permission rules` lists the permission rules you saved and what you allowed for this session or turn, and revokes them one at a time.
 - Math in answers (`$…$` and `$$…$$`) is drawn as Unicode, for example α² + a/b; unsupported TeX still shows its source. `markdown = { math = false }` turns it off.
 - The agent can suggest an optional plugin when you ask for something mare has no tool for. It is installed only after you choose Enable, and mare reloads when the turn ends.
