@@ -94,6 +94,7 @@ markup5ever_rcdom.workspace = true
 codepage.workspace = true
 windows-sys = { workspace = true, features = [
   "Win32_Foundation",
+  "Win32_Globalization",
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Storage_FileSystem", # sandbox NUL device DACL grant
@@ -132,7 +133,7 @@ x509-parser.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSPasteboard", "NSPasteboardItem", "NSWorkspace"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSEnumerator", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSEnumerator", "NSLocale", "NSString", "NSURL"] }
 
 [dev-dependencies]
 mare-shared = { workspace = true, features = ["test-support"] }

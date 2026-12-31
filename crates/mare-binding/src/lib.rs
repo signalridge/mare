@@ -28,6 +28,7 @@ pub mod mcp;
 pub mod net_unix;
 pub mod netauth;
 pub mod netproxy;
+pub mod os_languages;
 pub mod ossandbox;
 pub mod outdecode;
 pub mod peer_client;
