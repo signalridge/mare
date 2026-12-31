@@ -188,6 +188,7 @@ return {
 	["read-only view"] = "只读视图",
 	["read-only view — nothing is saved; tools with side effects won't run; fork a completed snapshot; back up or repair damaged sources first"] = "只读视图 — 不会保存任何内容；有副作用的工具不会运行；可从已完成的快照分叉；请先备份或修复损坏的源会话",
 	["rename"] = "重命名",
+	["running in the background — `{cmd}`"] = "正在后台运行 — `{cmd}`",
 	["session index rebuilt ({why})"] = "会话索引已重建（{why}）",
 	["session switch cancelled"] = "已取消会话切换",
 	["session {id} is archived — unarchive it first: /resume, Ctrl+A lists the archived sessions, Enter unarchives"] = "会话 {id} 已归档 — 请先取消归档：/resume 后按 Ctrl+A 查看归档会话，按 Enter 取消归档",
@@ -229,6 +230,7 @@ return {
 	["▼ {n} more session — Enter to load"] = "▼ 另有 {n} 个会话 — 按 Enter 加载",
 	["▼ {n} more sessions — Enter to load"] = "▼ 另有 {n} 个会话 — 按 Enter 加载",
 	["◇ branch summary: {summary}"] = "◇ 分支摘要：{summary}",
+	["◌ background · {name}"] = "◌ 后台 · {name}",
 	["◌ open in {peer}"] = "◌ 已在 {peer} 中打开",
 	["⚠ crashed"] = "⚠ 异常退出",
 }

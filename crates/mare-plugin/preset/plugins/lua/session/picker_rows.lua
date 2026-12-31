@@ -203,11 +203,13 @@ return function(deps)
 		time_col = function(s)
 			return fmt.pad_col(relative_time(s.updated_at_ms or 0), 9, 1), "MareMuted"
 		end,
-		-- the session open here, in another process (its peer registry entry), or one whose last
-		-- run never closed it
+		-- the session open here, in another process (its peer registry entry — marked background
+		-- when it is a detachable worker), or one whose last run never closed it
 		mark = function(_, info)
 			if info.current then
 				return T("← current"), "MareSuccess"
+			elseif info.open and info.bg then
+				return T("◌ background · {name}", { name = info.open }), "MareWarning"
 			elseif info.open then
 				return T("◌ open in {peer}", { peer = info.open }), "MareWarning"
 			elseif info.crashed then
@@ -523,6 +525,7 @@ return function(deps)
 			local info = {
 				current = s.session_id ~= nil and s.session_id == marks.current,
 				open = s.session_id and (marks.open or {})[s.session_id],
+				bg = s.session_id and (marks.bg or {})[s.session_id] or nil,
 				crashed = (marks.crashed or {})[s.path],
 				short = (look.short or {})[s.session_id or ""] or string.sub(s.session_id or "?", 1, 8),
 				all = show_cwd,

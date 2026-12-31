@@ -243,21 +243,34 @@ return function(deps)
 		return s or id:sub(1, 8)
 	end
 
-	--- the sessions open in other processes: their peer registry entries (`plugins.session`,
-	--- published by this plugin there), id -> the process's peer name
+	--- the sessions open in other processes: their peer registry entries (core `session_id`,
+	--- falling back to `plugins.session.session_id`), id -> the process's peer name, and a set
+	--- of ids held by detachable background workers (`detachable` table present)
 	local function open_elsewhere()
-		local out = {}
+		local out, bg = {}, {}
 		local ok, list = pcall(function()
 			return mare.peers and mare.peers.list() or {}
 		end)
-		local me = mare.peers and mare.peers.self()
+		local ok_me, me = pcall(function()
+			return mare.peers and mare.peers.self and mare.peers.self() or nil
+		end)
+		me = ok_me and me or nil
 		for _, p in ipairs(ok and list or {}) do
-			local sess = type(p.plugins) == "table" and p.plugins.session
-			if type(sess) == "table" and type(sess.session_id) == "string" and not (me and me.pid == p.pid) then
-				out[sess.session_id] = tostring(p.name or p.pid)
+			if type(p) == "table" and not (me and me.pid == p.pid) then
+				local sid = p.session_id
+				if type(sid) ~= "string" or sid == "" then
+					local sess = type(p.plugins) == "table" and p.plugins.session
+					sid = type(sess) == "table" and sess.session_id or nil
+				end
+				if type(sid) == "string" and sid ~= "" then
+					out[sid] = tostring(p.name or p.pid)
+					if type(p.detachable) == "table" then
+						bg[sid] = true
+					end
+				end
 			end
 		end
-		return out
+		return out, bg
 	end
 
 	-- crash marks (the resume's rule
@@ -538,7 +551,7 @@ return function(deps)
 		local synced = watching
 		while true do
 			st.stale = false
-			st.open = nil -- read the peer registry again for each list
+			st.open, st.bg = nil, nil -- read the peer registry again for each list
 			local lists, more, unsupported = picker_ui.read_lists(P, st, opts)
 			local spec, maps = picker_ui.build_spec(P, st, cur, opts, lists, more, unsupported)
 			if not spec and not synced then

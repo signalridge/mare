@@ -69,7 +69,9 @@ function M.build_spec(P, st, cur, opts, lists, more, unsupported)
 	---@type {name: string, items: mare.SelectItem[], selected?: integer}[]
 	local tabs = {}
 	local maps, rowsets = {}, {}
-	st.open = st.open or P.open_elsewhere()
+	if not st.open then
+		st.open, st.bg = P.open_elsewhere()
+	end
 	local look = {
 		rows = P.R.look(P.view.style, P.cfg),
 		wide = (ui.width() or 0) >= 84,
@@ -78,7 +80,7 @@ function M.build_spec(P, st, cur, opts, lists, more, unsupported)
 		segments = P.cfg.picker_segments,
 		expanded = st.expanded,
 		short = P.short_map(),
-		marks = { current = P.S.id, open = st.open, crashed = P.crashed_marks() },
+		marks = { current = P.S.id, open = st.open, bg = st.bg, crashed = P.crashed_marks() },
 	}
 	for t, l in ipairs(lists) do
 		local rows = P.picker_rows(l, st)
