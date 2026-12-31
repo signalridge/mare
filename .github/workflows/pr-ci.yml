@@ -49,6 +49,7 @@ jobs:
       run_macos: ${{ steps.plan.outputs.run_macos }}
       run_windows: ${{ steps.plan.outputs.run_windows }}
       run_windows_sandbox: ${{ steps.plan.outputs.run_windows_sandbox }}
+      windows_compile_only: ${{ steps.plan.outputs.windows_compile_only }}
       linux_packages_args: ${{ steps.plan.outputs.linux_packages_args }}
       linux_filter: ${{ steps.plan.outputs.linux_filter }}
       linux_doctests: ${{ steps.plan.outputs.linux_doctests }}
@@ -400,7 +401,9 @@ jobs:
           PY
 
   test-windows:
-    name: test (windows-latest, shard ${{ matrix.shard }}/4)
+    name: >-
+      test (windows-latest, shard
+      ${{ matrix.shard }}/${{ needs.plan.outputs.windows_compile_only == 'true' && 1 || 4 }})
     needs: [start, plan]
     if: needs.plan.outputs.run_windows == 'true'
     runs-on: windows-latest
@@ -408,7 +411,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON(needs.plan.outputs.windows_compile_only == 'true' && '[1]' || '[1,2,3,4]') }}
     env:
       RUST_MIN_STACK: '8388608'
     steps:
@@ -424,6 +427,7 @@ jobs:
         with:
           tool: nextest
       - name: Create a private test parent (Windows)
+        if: needs.plan.outputs.windows_compile_only != 'true'
         shell: pwsh
         run: |
           git config --global core.longpaths true
@@ -446,10 +450,19 @@ jobs:
           }
           Set-Acl -Path $path -AclObject $acl
           "MARE_TMPDIR=$path" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - if: matrix.shard == 1
+      - if: matrix.shard == 1 && needs.plan.outputs.windows_compile_only != 'true'
         run: python scripts/test_nextest_test_home.py
+      - name: Build planned Windows tests
+        if: needs.plan.outputs.windows_compile_only == 'true'
+        shell: bash
+        env:
+          PLAN_PACKAGES_ARGS: ${{ needs.plan.outputs.windows_packages_args }}
+        run: |
+          set -euo pipefail
+          read -r -a pkg_args <<< "${PLAN_PACKAGES_ARGS}"
+          cargo nextest run "${pkg_args[@]}" --profile ci --no-run
       - name: Run planned Windows tests
-        if: needs.plan.outputs.windows_filter != ''
+        if: needs.plan.outputs.windows_compile_only != 'true' && needs.plan.outputs.windows_filter != ''
         shell: bash
         env:
           PLAN_PACKAGES_ARGS: ${{ needs.plan.outputs.windows_packages_args }}
@@ -475,7 +488,7 @@ jobs:
         shell: pwsh
         run: ./scripts/windows_sandbox_ci.ps1
       - name: Remove the private test parent
-        if: always()
+        if: always() && needs.plan.outputs.windows_compile_only != 'true'
         shell: bash
         run: |
           python - <<'PY'
