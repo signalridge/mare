@@ -1,4 +1,6 @@
 -- environments.commands: `/env` slash command formatting (display-width columns).
+local T = mare.i18n.bind("environments")
+
 local function pad_right(s, width)
 	local w = mare.text.width(s)
 	if w >= width then
@@ -29,7 +31,9 @@ end
 
 local function format_table(rows, current_id, max_width)
 	if #rows == 0 then
-		return "No remote environments configured.\nLocal surfaces: web, MCP, @path, /add-dir, instructions, skills."
+		return T(
+			"No remote environments configured.\nLocal surfaces: web, MCP, hooks. When bound remote, @path and !cmd run on the target (@ completion is off; /add-dir, local project instructions, and local skills are disabled)."
+		)
 	end
 	local headers = { "", "ID", "KIND", "CWD", "STATUS", "VERSION" }
 	local data = { headers }
@@ -73,8 +77,9 @@ local function format_table(rows, current_id, max_width)
 	end
 	if current_id then
 		lines[#lines + 1] = ""
-		lines[#lines + 1] = ("Bound to %s. Still local today: web, MCP, @path, /add-dir, instructions, skills. Remote bash and !cmd run without a sandbox (foreground only)."):format(
-			current_id
+		lines[#lines + 1] = T(
+			"Bound to {env}. Still local: web, MCP, hooks. @path and !cmd run on {env} (@ completion is off; /add-dir, local project instructions, and local skills are disabled). Remote bash and !cmd run without a sandbox (foreground only).",
+			{ env = current_id }
 		)
 	end
 	return table.concat(lines, "\n")

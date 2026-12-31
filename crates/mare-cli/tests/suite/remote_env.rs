@@ -1009,10 +1009,10 @@ async fn background_open_wait_is_bounded_and_honest_text_and_approval_env() {
             prompt.contains("bash and !cmd run on dev-box without a sandbox"),
             "prompt must honestly state bash and !cmd run remotely without a sandbox: {prompt}"
         );
-        assert!(prompt.contains("@path"), "prompt must honestly state @path is local today: {prompt}");
+        assert!(prompt.contains("@path resolves on dev-box"), "prompt must state @path resolves on target: {prompt}");
         assert!(
-            prompt.contains("instructions and skills"),
-            "prompt must honestly state instructions/skills are local today: {prompt}"
+            prompt.contains("local project instructions, and local skills are disabled"),
+            "prompt must state local instructions/skills are disabled: {prompt}"
         );
         assert_eq!(r2["saw_env"], "dev-box", "approval info must carry environment = dev-box");
         assert_eq!(r2["saw_unconfined"], true, "remote read must be unconfined until P3");
@@ -1020,7 +1020,7 @@ async fn background_open_wait_is_bounded_and_honest_text_and_approval_env() {
 
         let env_out = r2["env_out"].as_str().unwrap();
         assert!(env_out.contains("dev-box"), "/env output missing dev-box: {env_out}");
-        assert!(env_out.contains("Still local today"), "/env must state what is local today: {env_out}");
+        assert!(env_out.contains("Still local: web, MCP, hooks."), "/env must state what stays local: {env_out}");
         let status_cols: Vec<u64> = r2["status_cols"]
             .as_array()
             .unwrap()
@@ -1521,7 +1521,7 @@ async fn remote_image_size_bin_text_not_denied_single_event_group_label_and_over
         assert!(ov.contains("STATUS"), "overlay must keep STATUS column visible at 80 cols: {ov}");
         assert!(ov.contains("VERSION"), "overlay must keep VERSION column visible at 80 cols: {ov}");
         assert!(ov.contains("…"), "overlay must shorten long CWD from the left with ellipsis: {ov}");
-        assert!(ov.contains("Still local today"), "overlay must show local-surfaces note: {ov}");
+        assert!(ov.contains("Still local: web, MCP, hooks."), "overlay must show local-surfaces note: {ov}");
         assert!(
             ov.contains("without a sandbox"),
             "overlay must state remote bash and !cmd run without a sandbox: {ov}"

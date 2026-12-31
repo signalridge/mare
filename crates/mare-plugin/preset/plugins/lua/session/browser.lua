@@ -456,12 +456,14 @@ return function(deps)
 		---@type mare.SelectItem[]
 		local items = {}
 		for i, s in ipairs(list) do
+			local el = R.env_label(s)
 			items[i] = {
 				label = s.title or s.preview or (s.path:match("([^/\\]+)%.jsonl%.gz$") or s.path:match(
 					"([^/\\]+)%.jsonl$"
 				) or s.path),
 				detail = relative_time(s.archived_at_ms or s.updated_at_ms or 0)
-					.. (all and s.cwd and (" · " .. s.cwd) or ""),
+					.. (all and s.cwd and (" · " .. s.cwd) or "")
+					.. (el and (" · " .. el) or ""),
 			}
 		end
 		local i = ui.select({ title = T("Archived sessions — Enter unarchives"), items = items })

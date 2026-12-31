@@ -23,8 +23,17 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
-		-- the optional permissions service, read on each call
-		local svc = require("mare_lib").followers(ctx, { "permissions" })
+		-- the optional permissions and environments services, read on each call
+		local svc = require("mare_lib").followers(ctx, { "permissions", "environments" })
+		local T = mare.i18n.bind("file-ref")
+		local function active_binding()
+			local envs = svc.environments
+			return envs and envs.child_binding and envs:child_binding() or nil
+		end
+		local completion_notice_env = nil
+		ctx:on("environments/bound", function()
+			completion_notice_env = nil
+		end)
 		-- one index for the completion and the service, so both rank the same; built on the first
 		-- search and again after the workspace directories change
 		local index = nil
@@ -41,6 +50,9 @@ return {
 			FileRef.super.constructor(self, owner, "file_ref")
 		end
 		function FileRef:search(query, opts)
+			if active_binding() then
+				return { data = mare.json.array({}), truncated = false }
+			end
 			local found = search(query, opts and opts.limit or cfg.limit)
 			return { data = mare.json.array(found.data), truncated = found.truncated }
 		end
@@ -53,7 +65,27 @@ return {
 				min_prefix = 0,
 				score_offset = 5,
 				enabled = function(ev)
-					return (not ev.shell_mode or ev.force) and string.sub(ev.token or "", 1, 1) == "@"
+					if (ev.shell_mode and not ev.force) or string.sub(ev.token or "", 1, 1) ~= "@" then
+						return false
+					end
+					local b = active_binding()
+					if b then
+						if completion_notice_env ~= b.env_id then
+							completion_notice_env = b.env_id
+							if mare.ui and mare.ui.connected and mare.ui.connected() and mare.ui.notify then
+								pcall(
+									mare.ui.notify,
+									T(
+										"@ completion is off on {env} — type a path to attach it from {env}",
+										{ env = b.env_id }
+									),
+									"info"
+								)
+							end
+						end
+						return false
+					end
+					return true
 				end,
 				complete = function(ev)
 					local tok = ev.token or ""
@@ -172,6 +204,30 @@ return {
 			return out
 		end
 
+		local function local_access_entry(target)
+			local ok_r, resolved = pcall(mare.fs.resolve_path, target)
+			if ok_r and type(resolved) == "table" and resolved.logical and resolved.physical then
+				return {
+					kind = "file",
+					op = "read",
+					path = resolved.logical,
+					logical = resolved.logical,
+					physical = resolved.physical,
+					identity = resolved.identity,
+					recursive = false,
+				}
+			end
+			local logical = mare.fs.resolve(target)
+			return {
+				kind = "file",
+				op = "read",
+				path = logical,
+				logical = logical,
+				physical = logical,
+				recursive = false,
+			}
+		end
+
 		local function check_read_policy(target)
 			---@param spec mare.SandboxSpec
 			local function sandbox_allows(spec)
@@ -192,7 +248,13 @@ return {
 						name = "read",
 						arguments = { path = target },
 						cwd = mare.cwd,
-					}, { side_effect = "read", read_only = true, unconfined = false }, nil)
+					}, {
+						side_effect = "read",
+						read_only = true,
+						unconfined = false,
+						access_state = "declared",
+						access = { local_access_entry(target) },
+					}, nil)
 				)
 			end)
 			if not okp or type(verdict) ~= "table" then
@@ -371,6 +433,21 @@ return {
 				return msg
 			end
 			local text = msg.content[1] and msg.content[1].text or ""
+			local binding = active_binding()
+			if binding then
+				local attached_remote = require("file-ref.remote").attach_all(
+					ctx,
+					svc.permissions ~= nil,
+					svc.environments,
+					binding,
+					refs_of(text),
+					cfg
+				)
+				if #attached_remote > 0 then
+					table.insert(msg.content, { type = "text", text = table.concat(attached_remote, "\n\n") })
+				end
+				return msg
+			end
 			local left = cfg.max_total_bytes
 			for _, ref in ipairs(refs_of(text)) do
 				local p = ref.path

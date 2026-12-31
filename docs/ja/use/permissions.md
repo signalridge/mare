@@ -137,7 +137,7 @@ mare.plugin("permissions", {
 })
 ```
 
-`decision` は `allow`、`prompt` (常に確認)、`forbidden` (常に拒否) のいずれかで、各ルールには少なくとも 1 つの条件 (`argv`、`tool`、`path`、`op`) が必要です (`tool` と `argv` の併用、および `path`/`op` と `argv` の併用はできません)。複数のルールが一致した場合は、最も厳しいものが優先されます (`forbidden`、`prompt`、`allow` の順)。任意のフィールドは、`path` (パスグロブ)、`op` (`"read"`、`"write"`、`"create"`、`"delete"`)、`cwd` (`~/src/**` のようなグロブ)、`scope` (`"all"`、`"danger-full-access"`、`"network"`、`"workspace-write"`、`"network:<...>"`、`write:<path>`)、`deny_args`、`justification`、`name`、`description`、`expires` (`"session"` または `"never"`) です。"Allow and remember" で保存されたルールは `~/.local/state/mare/permissions.json` にあり、複数のセッションが安全に共有できます。`/permission rules` で確認または取り消しができ、`rules_file` を設定するとファイルの場所を移動できます。
+`decision` は `allow`、`prompt` (常に確認)、`forbidden` (常に拒否) のいずれかで、各ルールには少なくとも 1 つの条件 (`argv`、`tool`、`path`、`op`) が必要です (`tool` と `argv` の併用、および `path`/`op` と `argv` の併用はできません)。複数のルールが一致した場合は、最も厳しいものが優先されます (`forbidden`、`prompt`、`allow` の順)。任意のフィールドは、`path` (パスグロブ)、`op` (`"read"`、`"write"`、`"create"`、`"delete"`)、`cwd` (`~/src/**` のようなグロブ)、`env` (`"local"` またはリモート環境 ID。省略時は `allow` ルールがローカル呼び出しのみに一致し、`prompt` と `forbidden` はすべての環境に適用されます — [リモート実行環境](remote-environments.md)を参照)、`scope` (`"all"`、`"danger-full-access"`、`"network"`、`"workspace-write"`、`"network:<...>"`、`write:<path>`)、`deny_args`、`justification`、`name`、`description`、`expires` (`"session"` または `"never"`) です。"Allow and remember" で保存されたルールは `~/.local/state/mare/permissions.json` にあり、複数のセッションが安全に共有できます。`/permission rules` で確認または取り消しができ、`rules_file` を設定するとファイルの場所を移動できます。
 
 ## プロジェクトの信頼
 

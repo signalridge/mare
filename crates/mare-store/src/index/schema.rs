@@ -23,7 +23,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   indexed_lock_dev INTEGER NOT NULL, indexed_lock_ino INTEGER NOT NULL, indexed_lock_len INTEGER NOT NULL,
   verified_len INTEGER, verified_mtime INTEGER,
   last_input TEXT,
-  origin TEXT
+  origin TEXT,
+  env_id TEXT,
+  env_cwd TEXT
 );
 CREATE INDEX IF NOT EXISTS sessions_list ON sessions(kind, archived_at_ms, seq DESC);
 CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_root, seq DESC);
@@ -36,7 +38,7 @@ INSERT OR IGNORE INTO kv (k, v) VALUES ('seq', 0);
 pub(super) const COLS: &str = "session_id, path, kind, parent_session_id, run_id, cwd, project_root, title, preview, labels, archived_at_ms, \
     model, provider, git_branch, created_at_ms, updated_at_ms, seq, message_count, tokens_in, tokens_out, \
     format_version, indexed_len, indexed_mtime, verified_len, verified_mtime, last_input, indexed_dev, indexed_ino, \
-    indexed_lock_dev, indexed_lock_ino, indexed_lock_len, origin";
+    indexed_lock_dev, indexed_lock_ino, indexed_lock_len, origin, env_id, env_cwd";
 
 /// How the database was opened in this process.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +85,8 @@ pub(super) fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         indexed_lock_ino: r.get(29)?,
         indexed_lock_len: r.get(30)?,
         origin: r.get(31)?,
+        env_id: r.get(32)?,
+        env_cwd: r.get(33)?,
     })
 }
 
@@ -91,7 +95,7 @@ pub(super) fn write_row(c: &Connection, r: &Row) -> rusqlite::Result<()> {
         &format!(
             "INSERT OR REPLACE INTO sessions ({COLS}) VALUES \
              (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, \
-              ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)"
+              ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34)"
         ),
         params![
             r.session_id,
@@ -126,6 +130,8 @@ pub(super) fn write_row(c: &Connection, r: &Row) -> rusqlite::Result<()> {
             r.indexed_lock_ino,
             r.indexed_lock_len,
             r.origin,
+            r.env_id,
+            r.env_cwd,
         ],
     )?;
     Ok(())

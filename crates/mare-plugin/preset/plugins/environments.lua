@@ -241,7 +241,7 @@ return {
 
 		function service.child_binding(_, _)
 			local b = state.bound
-			if not b then
+			if not b or type(b.id) ~= "string" or b.id == "" or b.id == "local" then
 				return nil
 			end
 			return { env_id = b.id, cwd = b.cwd, fingerprint = b.generation }
