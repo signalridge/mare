@@ -25,6 +25,8 @@ mare 的全部内置工具都由 Lua 插件（`tools`、`tools-apply-patch`、`j
 
 `tools` 插件默认开启 `read_before_edit = true`：`edit`、`apply_patch` 和覆盖已有文件的 `write` 要求当前会话先读过该文件，并且若磁盘文件自读取后发生变化就会拒绝写入。压缩之后，之前的读取可能已不在上下文中，因此覆盖写的 `write` 需要重新读取该文件（读一部分即可）；`edit` 和 `apply_patch` 仍然允许，因为它们精确匹配的旧文本已能说明模型掌握当前内容。
 
+在绑定了远程环境的会话中，`read`、`ls`、`write`、`edit`、`apply_patch` 和前台 `bash` 都会在目标环境上无沙箱运行（在 `auto` 和 `read-only` 下每次调用前都会询问）。先读后改记录按环境与路径隔离，`/rewind` 会通过匹配的目标环境恢复远程文件（目标离线或配置变更时报告失败，绝不回退到本地文件）。
+
 在 `init.lua` 中调整编辑模式与超时参数：
 
 ```lua

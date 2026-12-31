@@ -25,6 +25,8 @@ Every built-in tool in mare is registered by Lua plugins (`tools`, `tools-apply-
 
 The `tools` plugin enforces `read_before_edit = true` by default: `edit`, `apply_patch`, and overwriting `write` refuse to touch an existing file unless the session read it first, and fail if the file changed on disk since that read. After a compaction, an overwriting `write` also needs a new read of the file (a part is enough), since the earlier read may no longer be in context; `edit` and `apply_patch` stay allowed because their exact old text shows the current content.
 
+In a session bound to a remote environment, `read`, `ls`, `write`, `edit`, `apply_patch`, and foreground `bash` run on the target without a sandbox (asking before each call under `auto` and `read-only`). Read-before-edit records are keyed per environment and path, and `/rewind` restores remote files through the matching target (reporting offline or reconfigured targets as failed, never falling back to local files).
+
 Switch edit tools in `init.lua` or on the command line:
 
 ```lua

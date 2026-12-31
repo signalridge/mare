@@ -2,7 +2,7 @@
 
 mare can carry out file and command operations on another machine. The machine the user sits at runs the **controller**: the agent, the plugins, the permission rules and the session. The other one runs an **executor**: the same mare binary, started as `mare exec-server --stdio`. The controller starts a **launcher** (ssh, `docker exec`, any command) whose stdin and stdout reach the executor.
 
-This page is the reference for the protocol between them and for the registry that shares executors inside one mare process. The `mare.target` Lua API exposes them to plugins; nothing in mare's user interface or built-in tools uses them yet.
+This page is the reference for the protocol between them and for the registry that shares executors inside one mare process. The `mare.target` Lua API exposes them to plugins; `read`, `ls`, `write`, `edit`, `apply_patch`, foreground `bash`, and `!cmd`/`!!cmd` use it in bound sessions.
 
 | Part | Source |
 |---|---|
@@ -46,11 +46,18 @@ The first request is `initialize`; the executor refuses any other until it succe
 | `fs/read_window` | `path`, `offset`, `limit`, `max_line_bytes`, `max_output_bytes` | as `mare.fs.read_window` |
 | `fs/sniff` | `path` | `binary`, `kind`, `size`, `encoding?` |
 | `fs/realpath` | `path` | `path` |
+| `fs/write` | `path`, `data`, `mode` (`truncate`, `append`, `exclusive`), `file_mode?`, `expected_hash?`, `temp?` | `{}` |
+| `fs/mkdir` | `path`, `recursive?` | `{}` |
+| `fs/remove` | `path`, `recursive?`, `refuse_links?` | `{}` |
+| `fs/rename` | `from`, `to`, `expected_hash?`, `create_new?`, `no_follow?`, `refuse_links?`, `file_mode?`, `preserve_mode?` | `{}` |
 | `proc/which` | `name` | `path` or null |
 | `process/start` | `id`, `argv`, `cwd`, `env?`, `stdin?`, `tty?` | `{}` |
 | `process/signal` | `id`, `signal` (`interrupt`, `terminate`, `kill`) | `{}` |
 
 - One `fs/read` returns at most 1 MiB. `size` and `mtime_ns` are the file's after the read. The client reads a whole file in such ranges, up to 32 MiB unless its caller names another limit, and fails with `io_failed` when they change between two ranges.
+- One `fs/write` chunk sends at most 1 MiB. Whole-file writes are capped at 32 MiB on the client. Atomic writes stage chunks into a private (`0600`) sibling temp file (`mode: "exclusive"`, `temp: true`) and publish it via `fs/rename` with `expected_hash`, `create_new`, `no_follow`/`refuse_links`, and mode preservation checked by the executor right before the rename. Writes to non-regular targets (such as FIFOs) fail with `io_failed` without blocking.
+- The executor removes unconsumed `temp: true` files when it shuts down; if it was killed abruptly, the client keeps those paths per `(id, generation)` and removes them best-effort when the connection comes back.
+- An older executor whose `initialize` `info.methods` omits a write method fails client-side with `ENV_UNSUPPORTED` (never a decoding error).
 - `fs/list` fails with `too_large` for a directory of more than 50,000 entries. Without `strict`, a directory that cannot be read is an empty list.
 - The executor carries out up to 16 file requests at once, and answers them in the order they finish.
 - A request with a field the executor does not know is refused with `-32602`, never carried out without it. Results and notifications may gain fields.
@@ -89,6 +96,7 @@ The client adds failures of the environment itself:
 | `ENV_EXECUTOR_VERSION` | The executor speaks another protocol major |
 | `ENV_LOST` | The connection dropped. For a call that was in flight, whether it took effect is unknown |
 | `ENV_CLOSED` | The handle was closed |
+| `ENV_UNSUPPORTED` | The executor does not advertise the requested method (older executor) |
 
 ## Registry
 
