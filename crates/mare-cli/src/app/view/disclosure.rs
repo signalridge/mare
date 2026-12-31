@@ -210,7 +210,15 @@ impl App {
             let tx = self.ui.i18n.bind(mare_shared::i18n::CORE_NS);
             let expanded = block.effective_expanded(Expand::View(self.expand_all), self.show_reasoning);
             let state = if expanded { tx.tr("expanded") } else { tx.tr("collapsed") };
-            let kind = tx.tr(&block.kind);
+            let kind = match block.kind.as_str() {
+                "tool" => tx.tr("tool"),
+                "reasoning" => tx.tr("reasoning"),
+                "info" => tx.tr("info"),
+                "assistant" => tx.tr("assistant"),
+                "custom" => tx.tr("custom"),
+                "entry" => tx.tr("entry"),
+                other => std::borrow::Cow::Borrowed(other),
+            };
             let full = format!(
                 " {arrow} {}",
                 tx.trf(
