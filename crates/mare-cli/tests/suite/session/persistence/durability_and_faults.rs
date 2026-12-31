@@ -1674,6 +1674,7 @@ async fn append_compaction_rejects_invalid_args_without_poisoning_session() {
 /// Aborting a Lua coroutine (e.g. losing arm of `mare.task.select`) while `append_batch_async`
 /// is already in flight on the blocking pool must still commit disk and memory together, keep
 /// `commit_mutex` and `active_writes` held until both finish, and never poison the session.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn aborted_persist_message_mid_append_keeps_disk_and_memory_together() {
     local(async {
@@ -1827,6 +1828,7 @@ async fn aborted_persist_message_mid_append_keeps_disk_and_memory_together() {
 
 /// Aborting a direct `S:add_record` caller (e.g. losing arm of `mare.task.select`) while its
 /// async append is in flight must still publish the record into memory and `known_ids`.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn aborted_add_record_mid_append_keeps_disk_and_memory_together() {
     local(async {
@@ -1924,6 +1926,7 @@ async fn aborted_add_record_mid_append_keeps_disk_and_memory_together() {
 
 /// Aborting a `session:child` handle's `append` caller while its async append is in flight must
 /// still update `seen` and `last`, and serialize the next `append` onto the new parent.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn aborted_child_append_mid_append_keeps_disk_and_memory_together() {
     local(async {
@@ -2018,6 +2021,7 @@ async fn aborted_child_append_mid_append_keeps_disk_and_memory_together() {
 
 /// Aborting a write while it is still queued behind an in-flight write (before its own
 /// `append_batch_async` has been handed to disk) must leave neither disk nor memory changed.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn aborted_queued_write_before_append_leaves_neither_disk_nor_memory() {
     local(async {
@@ -2150,6 +2154,7 @@ async fn aborted_queued_write_before_append_leaves_neither_disk_nor_memory() {
 /// Aborting the caller of `session:child(...).close()` while it is queued behind an in-flight
 /// append must still run the close: the closing state marker must reach disk and the file lock
 /// must be released.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn aborted_child_close_behind_paused_append_writes_marker_and_closes_file() {
     local(async {
