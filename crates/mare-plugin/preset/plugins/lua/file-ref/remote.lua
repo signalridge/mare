@@ -30,8 +30,52 @@ local function parse_line_range(raw)
 	return nil
 end
 
-local function skip_note(env_id, p, why)
+local function skip_note(env_id, p, why, with_read_hint)
+	if with_read_hint == false then
+		return ("[@%s:%s not attached: %s]"):format(env_id, p, why), 0
+	end
 	return ("[@%s:%s not attached: %s — use the read tool if it is needed]"):format(env_id, p, why), 0
+end
+
+local function check_read_policy(ctx, has_permissions, env_id, cwd, logical, physical)
+	local okp, verdict = pcall(function()
+		return ctx.policy:decide(
+			"tool/before",
+			table.pack({
+				id = "file-ref",
+				name = "read",
+				arguments = { path = logical },
+				cwd = cwd,
+			}, {
+				side_effect = "read",
+				read_only = true,
+				unconfined = false,
+				environment = env_id,
+				access_state = "declared",
+				access = {
+					{
+						kind = "file",
+						op = "read",
+						path = logical,
+						logical = logical,
+						physical = physical or logical,
+						target = env_id,
+						recursive = false,
+					},
+				},
+			}, nil)
+		)
+	end)
+	if not okp or type(verdict) ~= "table" then
+		return false, tostring(verdict)
+	end
+	if verdict.decision ~= "allow" then
+		return false, verdict.reason or "denied by permissions policy"
+	end
+	if has_permissions and not verdict.authority_approved then
+		return false, "permissions provider did not adjudicate read access"
+	end
+	return true, nil
 end
 
 local function unwrap_model_offline(id, err)
@@ -113,11 +157,11 @@ local function attach_dir(env_id, target, real, display_path, cfg, left, deadlin
 		return target.fs.list(real, { strict = true })
 	end)
 	if not ok then
-		return skip_note(env_id, display_path, env_err_msg(env_id, entries, lerr))
+		return skip_note(env_id, display_path, env_err_msg(env_id, entries, lerr), false)
 	end
 	if not entries then
 		if is_env_err(lkind) then
-			return skip_note(env_id, display_path, env_err_msg(env_id, lerr, lkind))
+			return skip_note(env_id, display_path, env_err_msg(env_id, lerr, lkind), false)
 		end
 		return skip_note(env_id, display_path, tostring(lerr or "cannot list directory"))
 	end
@@ -153,29 +197,29 @@ local function sniff_check(env_id, target, real, display_path, deadline_ms)
 		return target.fs.sniff(real)
 	end)
 	if not ok then
-		return false, env_err_msg(env_id, sn, serr)
+		return false, env_err_msg(env_id, sn, serr), false
 	end
 	if not sn then
 		if is_env_err(skind) then
-			return false, env_err_msg(env_id, serr, skind)
+			return false, env_err_msg(env_id, serr, skind), false
 		end
-		return false, tostring(serr or "cannot inspect file")
+		return false, tostring(serr or "cannot inspect file"), true
 	end
 	---@cast sn {binary: boolean, kind: string, size: integer}
 	if sn.binary then
 		local ext = string.lower(string.match(display_path, "%.(%w+)$") or "")
 		if IMAGE_EXT[ext] then
-			return false, "image file — use the read tool to view it"
+			return false, "image file", true
 		end
-		return false, "binary file"
+		return false, "binary file", true
 	end
-	return true, nil
+	return true, nil, true
 end
 
 local function attach_range(env_id, target, real, base_path, raw_ref, s, e, range_label, cfg, left, deadline_ms)
-	local ok_sn, sn_err = sniff_check(env_id, target, real, base_path, deadline_ms)
+	local ok_sn, sn_err, sn_hint = sniff_check(env_id, target, real, base_path, deadline_ms)
 	if not ok_sn then
-		return skip_note(env_id, raw_ref, sn_err)
+		return skip_note(env_id, raw_ref, sn_err, sn_hint)
 	end
 	local limit = math.min(cfg.max_bytes, left)
 	local header = ('<file lines="%s" path="%s:%s">\n'):format(range_label, env_id, base_path)
@@ -196,11 +240,11 @@ local function attach_range(env_id, target, real, base_path, raw_ref, s, e, rang
 		})
 	end)
 	if not ok then
-		return skip_note(env_id, raw_ref, env_err_msg(env_id, w, werr))
+		return skip_note(env_id, raw_ref, env_err_msg(env_id, w, werr), false)
 	end
 	if not w then
 		if is_env_err(wkind) then
-			return skip_note(env_id, raw_ref, env_err_msg(env_id, werr, wkind))
+			return skip_note(env_id, raw_ref, env_err_msg(env_id, werr, wkind), false)
 		end
 		if wkind == "not_text" then
 			return skip_note(env_id, raw_ref, "invalid UTF-8")
@@ -254,20 +298,20 @@ local function attach_file(env_id, target, real, st, display_path, cfg, left, de
 			("the attachments of this message would exceed %d bytes"):format(cfg.max_total_bytes)
 		)
 	end
-	local ok_sn, sn_err = sniff_check(env_id, target, real, display_path, deadline_ms)
+	local ok_sn, sn_err, sn_hint = sniff_check(env_id, target, real, display_path, deadline_ms)
 	if not ok_sn then
-		return skip_note(env_id, display_path, sn_err)
+		return skip_note(env_id, display_path, sn_err, sn_hint)
 	end
 	local limit = math.min(cfg.max_bytes, left)
 	local ok, data, rerr, rkind = with_deadline(env_id, deadline_ms, function()
 		return target.fs.read(real, { max_bytes = limit })
 	end)
 	if not ok then
-		return skip_note(env_id, display_path, env_err_msg(env_id, data, rerr))
+		return skip_note(env_id, display_path, env_err_msg(env_id, data, rerr), false)
 	end
 	if not data then
 		if is_env_err(rkind) then
-			return skip_note(env_id, display_path, env_err_msg(env_id, rerr, rkind))
+			return skip_note(env_id, display_path, env_err_msg(env_id, rerr, rkind), false)
 		end
 		if rkind == "too_large" then
 			return skip_note(
@@ -280,11 +324,7 @@ local function attach_file(env_id, target, real, st, display_path, cfg, left, de
 	end
 	if string.find(string.sub(data, 1, 4000), "\0", 1, true) then
 		local ext = string.lower(string.match(display_path, "%.(%w+)$") or "")
-		return skip_note(
-			env_id,
-			display_path,
-			IMAGE_EXT[ext] and "image file — use the read tool to view it" or "binary file"
-		)
+		return skip_note(env_id, display_path, IMAGE_EXT[ext] and "image file" or "binary file")
 	end
 	if not utf8.len(data) then
 		return skip_note(env_id, display_path, "invalid UTF-8")
@@ -293,40 +333,48 @@ local function attach_file(env_id, target, real, st, display_path, cfg, left, de
 	return require("mare_lib").data_block("file", { path = env_id .. ":" .. display_path }, data), #data
 end
 
-local function attach_one(env_id, target, binding, ref, cfg, left, deadline_ms)
+local function attach_one(ctx, has_permissions, env_id, target, binding, ref, cfg, left, deadline_ms)
 	local p = ref.path
 	local base_path, s, e, range_label = parse_line_range(p)
-	local explicit = ref.explicit or (base_path ~= nil)
-	local function skip(why)
+	local explicit = ref.explicit
+	local function skip(why, with_read_hint)
 		if not explicit then
 			return nil, 0
 		end
-		return skip_note(env_id, p, why)
+		return skip_note(env_id, p, why, with_read_hint)
 	end
 
 	local resolved = target.fs.resolve(p, binding.cwd)
+	local allowed, deny_why = check_read_policy(ctx, has_permissions, env_id, binding.cwd, resolved, nil)
+	if not allowed then
+		return skip(deny_why)
+	end
 	local ok, st, serr, skind = with_deadline(env_id, deadline_ms, function()
 		return target.fs.stat(resolved)
 	end)
 	if not ok then
-		return skip(env_err_msg(env_id, st, serr))
+		return skip(env_err_msg(env_id, st, serr), false)
 	end
 	if not st and is_env_err(skind) then
-		return skip(env_err_msg(env_id, serr, skind))
+		return skip(env_err_msg(env_id, serr, skind), false)
 	end
 
 	local display_path = p
 	local use_range = false
 	if not st and base_path then
 		resolved = target.fs.resolve(base_path, binding.cwd)
+		local b_allowed, b_deny = check_read_policy(ctx, has_permissions, env_id, binding.cwd, resolved, nil)
+		if not b_allowed then
+			return skip(b_deny)
+		end
 		ok, st, serr, skind = with_deadline(env_id, deadline_ms, function()
 			return target.fs.stat(resolved)
 		end)
 		if not ok then
-			return skip(env_err_msg(env_id, st, serr))
+			return skip(env_err_msg(env_id, st, serr), false)
 		end
 		if not st and is_env_err(skind) then
-			return skip(env_err_msg(env_id, serr, skind))
+			return skip(env_err_msg(env_id, serr, skind), false)
 		end
 		if st then
 			display_path = base_path
@@ -342,13 +390,20 @@ local function attach_one(env_id, target, binding, ref, cfg, left, deadline_ms)
 		return target.fs.realpath(resolved)
 	end)
 	if not ok_r then
-		return skip(env_err_msg(env_id, real, rerr))
+		return skip(env_err_msg(env_id, real, rerr), false)
 	end
 	if not real then
 		if is_env_err(rkind) then
-			return skip(env_err_msg(env_id, rerr, rkind))
+			return skip(env_err_msg(env_id, rerr, rkind), false)
 		end
 		real = resolved
+	end
+	if real ~= resolved then
+		local r_allowed, r_deny = check_read_policy(ctx, has_permissions, env_id, binding.cwd, resolved, real)
+		if not r_allowed then
+			-- Match local refusal behaviour even when a non-explicit base path resolved to a forbidden link target.
+			return skip_note(env_id, p, r_deny)
+		end
 	end
 
 	if st.kind == "dir" then
@@ -368,7 +423,7 @@ end
 
 --- Resolve and attach all `@` references in `refs` from the bound remote environment.
 ---@return string[] attached, integer used_bytes
-function M.attach_all(envs, binding, refs, cfg)
+function M.attach_all(ctx, has_permissions, envs, binding, refs, cfg)
 	local env_id = binding.env_id
 	local deadline_ms = mare.task.clock() + REMOTE_ATTACH_TIMEOUT_MS
 	local seen, attached = {}, {}
@@ -388,11 +443,9 @@ function M.attach_all(envs, binding, refs, cfg)
 	if not target then
 		for _, ref in ipairs(refs) do
 			local p = ref.path
-			local explicit = ref.explicit or (parse_line_range(p) ~= nil)
-			if p ~= "" and not seen[p] and explicit then
+			if p ~= "" and not seen[p] and ref.explicit then
 				seen[p] = true
-				local note = skip_note(env_id, p, resolve_err)
-				attached[#attached + 1] = note
+				attached[#attached + 1] = skip_note(env_id, p, resolve_err, false)
 			end
 		end
 		return attached, 0
@@ -401,7 +454,7 @@ function M.attach_all(envs, binding, refs, cfg)
 	for _, ref in ipairs(refs) do
 		local p = ref.path
 		if p ~= "" and not seen[p] then
-			local block, n = attach_one(env_id, target, binding, ref, cfg, left, deadline_ms)
+			local block, n = attach_one(ctx, has_permissions, env_id, target, binding, ref, cfg, left, deadline_ms)
 			left = left - n
 			if block then
 				seen[p] = true

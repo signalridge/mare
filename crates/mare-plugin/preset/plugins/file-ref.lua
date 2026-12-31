@@ -442,8 +442,14 @@ return {
 			local text = msg.content[1] and msg.content[1].text or ""
 			local binding = active_binding()
 			if binding then
-				local attached_remote =
-					require("file-ref.remote").attach_all(svc.environments, binding, refs_of(text), cfg)
+				local attached_remote = require("file-ref.remote").attach_all(
+					ctx,
+					svc.permissions ~= nil,
+					svc.environments,
+					binding,
+					refs_of(text),
+					cfg
+				)
 				if #attached_remote > 0 then
 					table.insert(msg.content, { type = "text", text = table.concat(attached_remote, "\n\n") })
 				end

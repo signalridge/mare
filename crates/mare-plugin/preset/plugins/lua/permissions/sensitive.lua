@@ -283,16 +283,17 @@ return function(D)
 		local home, state, auth = roots(mare.fs.home), roots(mare.paths.state), roots(mare.paths.auth)
 		local found = {}
 		local function consider(item, unresolved)
+			local is_remote = item.target ~= nil
 			local ci_logical = item.case_insensitive == true
 			local ci_physical = item.case_insensitive == true
-			if item.case_insensitive == nil and mare.os ~= "windows" and mare.os ~= "macos" then
+			if not is_remote and item.case_insensitive == nil and mare.os ~= "windows" and mare.os ~= "macos" then
 				local ok_l, rl = pcall(mare.fs.resolve_path, item.logical)
 				if ok_l and type(rl) == "table" and rl.case_insensitive == true then
 					ci_logical = true
 				end
 				if item.physical == item.logical then
 					ci_physical = ci_logical
-				else
+				elseif item.physical ~= nil then
 					local ok_p, rp = pcall(mare.fs.resolve_path, item.physical)
 					if ok_p and type(rp) == "table" and rp.case_insensitive == true then
 						ci_physical = true
@@ -301,7 +302,7 @@ return function(D)
 			end
 			local sensitive = unresolved
 				or hit(item.logical, item.recursive, home, state, auth, ci_logical)
-				or hit(item.physical, item.recursive, home, state, auth, ci_physical)
+				or (item.physical ~= nil and hit(item.physical, item.recursive, home, state, auth, ci_physical))
 			if not sensitive and item.user_tilde and home and home[1] then
 				local synth = item.user_tilde.tail and join_paths(home[1], item.user_tilde.tail) or home[1]
 				synth = lexical_normalize(synth)
