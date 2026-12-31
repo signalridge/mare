@@ -560,8 +560,13 @@ def _classify_mare_plugin(path: str, state: _PlanState) -> bool:
 
     state.platforms.add("linux")
     state.windows_sandbox_only = False
-    # Everything under crates/mare-plugin/ outside the early branches runs full mare-cli
-    # (unit tests included) on Linux so no plugin's own suites or rpc::/acp:: callers are skipped.
+    if path == "crates/mare-plugin/preset/NEWS.md" or path.startswith("crates/mare-plugin/preset/types/"):
+        # NEWS.md (read only by mare-plugin unit tests and plugins.news()) and generated LuaLS
+        # declarations under preset/types/ carry no runtime behaviour; keep main's narrow plan.
+        return True
+    # Everything else under crates/mare-plugin/ outside the early branches (including preset/skills/,
+    # which is listed in the system prompt, and preset/resources/models_dev.json.gz) runs full
+    # mare-cli (unit tests included) on Linux so no plugin's own suites or callers are skipped.
     state.cli_full_linux = True
     return True
 
@@ -1583,6 +1588,8 @@ class CiPlanSelfTests(unittest.TestCase):
             "crates/mare-plugin/preset/plugins/profile.lua",
             "crates/mare-plugin/preset/plugins/query-disk.lua",
             "crates/mare-plugin/preset/plugins/brand-new.lua",
+            "crates/mare-plugin/preset/skills/plugin-authoring/SKILL.md",
+            "crates/mare-plugin/preset/resources/models_dev.json.gz",
             "crates/mare-plugin/src/lib.rs",
         ):
             plan = compute_plan(files=[path], graph=self.graph)
@@ -1591,7 +1598,33 @@ class CiPlanSelfTests(unittest.TestCase):
             self.assertIn("package(mare-cli)", plan["linux"]["filter"].split(" | "), path)
             self.assertNotIn("package(mare-cli) &", plan["linux"]["filter"], path)
 
-        # 2) Permissions and UI branches include rpc:: and acp:: unit tests on Linux,
+        # 2) NEWS.md and preset/types/ alone stay narrow (main's LUA_CONSUMER_PREDICATES plan),
+        #    while NEWS.md paired with a plugin change stays wide.
+        for path, expect_docs in (
+            ("crates/mare-plugin/preset/NEWS.md", False),
+            ("crates/mare-plugin/preset/types/mare.lua", True),
+            ("crates/mare-plugin/preset/types/mare/config.lua", True),
+        ):
+            plan = compute_plan(files=[path], graph=self.graph)
+            self.assertFalse(plan["fail_wide"], path)
+            self.assertEqual(plan["platforms"], ["linux"], path)
+            self.assertIn("package(mare-cli) &", plan["linux"]["filter"], path)
+            self.assertIn("suite::lua_specs::", plan["linux"]["filter"], path)
+            self.assertNotIn("package(mare-cli)", plan["linux"]["filter"].split(" | "), path)
+            self.assertNotIn("rpc::", plan["linux"]["filter"], path)
+            self.assertEqual(plan["consumers"]["docs_site"], expect_docs, path)
+            self.assertEqual(plan["consumers"]["docs_gen"], expect_docs, path)
+
+        combo = compute_plan(
+            files=["crates/mare-plugin/preset/NEWS.md", "crates/mare-plugin/preset/plugins/agent.lua"],
+            graph=self.graph,
+        )
+        self.assertFalse(combo["fail_wide"])
+        self.assertEqual(combo["platforms"], ["linux"])
+        self.assertIn("package(mare-cli)", combo["linux"]["filter"].split(" | "))
+        self.assertNotIn("package(mare-cli) &", combo["linux"]["filter"])
+
+        # 3) Permissions and UI branches include rpc:: and acp:: unit tests on Linux,
         #    while macOS and Windows stay as they were.
         for path, extra_linux_needles in (
             ("crates/mare-plugin/preset/plugins/permissions.lua", ("test(/^rpc::/)", "test(/^acp::/)")),
