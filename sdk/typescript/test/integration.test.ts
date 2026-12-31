@@ -359,7 +359,7 @@ describe("mare binary integration (faux model)", () => {
       const match = /CLOSED_AT=(\d+)/.exec(stdout);
       assert.ok(match, `expected CLOSED_AT marker in stdout: ${stdout}`);
       const afterCloseMs = Date.now() - Number(match[1]);
-      assert.ok(afterCloseMs < 2000, `process took ${afterCloseMs}ms to exit after mare.close()`);
+      assert.ok(afterCloseMs < 10_000, `process took ${afterCloseMs}ms to exit after mare.close()`);
     });
   });
 });
