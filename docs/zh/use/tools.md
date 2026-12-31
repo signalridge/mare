@@ -92,6 +92,7 @@ mare.plugin("web", {
 - 默认限制：单文件上限 `100 KiB`（`max_bytes`），单条消息总上限 `256 KiB`（`max_total_bytes`）。
 - 引用目录时会附加目录清单。
 - 缺失、二进制、被策略拒绝或超限的文件不会悄悄丢弃，消息里会附一行说明原因并提示改用 `read` 工具。
+- 在[远程绑定会话](remote-environments.md)中，`@path` 会在目标端解析（支持文件、目录与 `:line` / `:start-end` 行范围），`@` 补全关闭，且 `/add-dir` / `--add-dir` 会被拒绝。
 
 ### 图片附件（`images`）
 
