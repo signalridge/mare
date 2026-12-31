@@ -227,9 +227,12 @@ return function(wakeup, turn_state)
 			s.ctx.kernel:mark_call_committed()
 		end
 		s.ctx.bus:emit("agent/commit", { turn_id = turn_id, kind = "started" })
-		s.ctx:spawn(function()
+		if not s.spawn_turn(function()
 			finish_prompt(s, text, run_opts, turn_id)
-		end)
+		end) then
+			s.A.busy = false
+			s.A.turn_id = nil
+		end
 		return started
 	end
 
@@ -294,11 +297,19 @@ return function(wakeup, turn_state)
 		if s.ctx and s.ctx.kernel and s.ctx.kernel.mark_call_committed then
 			s.ctx.kernel:mark_call_committed()
 		end
-		s.ctx:spawn(function()
-			s.ctx.bus:emit("turn/started", { turn_id = turn_id, trigger = run_opts.queued and "queued" or "continue" })
-			local ok, res = pcall(s.run, nil, run_opts)
-			finalize_turn(s, run_session_id, ok, res, turn_id)
-		end)
+		if
+			not s.spawn_turn(function()
+				s.ctx.bus:emit(
+					"turn/started",
+					{ turn_id = turn_id, trigger = run_opts.queued and "queued" or "continue" }
+				)
+				local ok, res = pcall(s.run, nil, run_opts)
+				finalize_turn(s, run_session_id, ok, res, turn_id)
+			end)
+		then
+			s.A.busy = false
+			s.A.turn_id = nil
+		end
 		return { turn_id = turn_id }
 	end
 
