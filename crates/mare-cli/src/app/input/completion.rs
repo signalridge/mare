@@ -247,7 +247,7 @@ impl App {
                 }
                 command_arguments = !items.is_empty();
             }
-            if !command_arguments {
+            if !command_arguments || force {
                 let ev = mare_shared::lua::json_to_lua(lua, &payload).unwrap_or(mlua::Value::Nil);
                 let ranked = collect_ranked(lua, &ui, &ev, &token, force).await;
                 items.reserve(ranked.len());
