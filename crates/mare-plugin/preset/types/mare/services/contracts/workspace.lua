@@ -9,6 +9,7 @@ return {
 			get = {
 				doc = "Return the canonical workspace root, trust state, and workspace directory list.",
 				expose = "both",
+				viewer_read = true,
 				provider = "host",
 				access = "peer",
 				scope = "workspace",

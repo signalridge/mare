@@ -108,27 +108,21 @@ pub struct MethodSpec {
     /// as the provider method's trailing `mare.RegistrationContext` argument.
     pub registration_context: bool,
     pub optional: bool,
-    /// Option fields a Lua caller may pass as functions (`login`'s `say`/`ask`/`choose`), each
-    /// with its LuaLS function type. They have no wire form: JSON callers never send them, the
-    /// proxy does not encode them.
+    /// Option fields a Lua caller may pass as functions (`login`'s `say`/`ask`/`choose`); no wire form.
     pub callbacks: BTreeMap<String, String>,
-    /// Callbacks a JSON caller may also implement (table form of `callbacks`): each becomes a
-    /// `callback.call` reverse request checked against these schemas.
+    /// Callbacks a JSON caller may also implement via `callback.call` reverse requests.
     pub remote_callbacks: BTreeMap<String, CallbackSpec>,
-    /// The service errors this method raises (names in the contract's `errors`); `None` when
-    /// the method does not say, then any of them.
+    /// Service error names this method raises (`None` allows any declared error).
     pub errors: Option<Vec<String>>,
-    /// Whether this method is allowed when the session barrier is poisoned (`Some(true)` = `"allow"`,
-    /// `Some(false)` = `"deny"`, `None` = unspecified).
+    /// Whether this method is allowed when the session barrier is poisoned (`None` = unspecified).
     pub poisoned: Option<bool>,
-    /// Host-query sandbox confinement: when `true`, direct RPC calls enter the host's active
-    /// sandbox policy (`run_host_query`) without bypassing netauth/approvals.
+    /// When `true`, direct RPC calls enter the host's active sandbox policy (`run_host_query`).
     pub confined: bool,
     /// SPI method called synchronously (non-yielding) during a baseline snapshot cut.
     pub baseline: bool,
-    /// Remote `Scope::Host` registration whose effect is inherently single-host (not replicated across sessions via `scope = "all"`).
+    /// Remote `Scope::Host` registration not replicated across sessions via `scope = "all"`.
     pub host_local: bool,
-    /// `Scope::Host` method that always executes on the anchor host rather than routing via `session_id` / default session.
+    /// `Scope::Host` method that always executes on the anchor host.
     pub host_anchor: bool,
     /// Parameter key on a `Scope::Host` registration that supersedes prior registrations of the same method when `replace = true`.
     pub replace_key: Option<String>,
@@ -136,8 +130,8 @@ pub struct MethodSpec {
     pub remote_identifier_key: Option<String>,
     /// Automatic release trigger for registrations held by a client connection.
     pub release_on: ReleaseOn,
-    /// Remote session-scoped method whose optional `viewport` argument updates the caller's shell viewport.
-    pub updates_viewport: bool,
+    pub updates_viewport: bool, // session-scoped method whose optional `viewport` updates caller viewport
+    pub viewer_read: bool,      // remote read-only method allowed for `Principal::Viewer`
     /// When true on a scoped registration, callers must pass an explicit `session_id` or `scope = "all"` (no implicit default).
     pub require_explicit_scope: bool,
     /// Named capabilities from the service contract that the active provider must implement for this method.
@@ -152,8 +146,7 @@ pub struct MethodSpec {
     pub lua_kind_errors: bool,
     /// Whether the Lua method is async and should be annotated with `---@async`.
     pub lua_async: bool,
-    /// Lua-only synchronous method whose `mare.Service` wrapper switches owner via
-    /// `prims.owner.enter_sync` on the caller's exact coroutine rather than `prims.owner.enter`.
+    /// Lua-only synchronous method switching owner via `prims.owner.enter_sync` on the caller's coroutine.
     pub lua_sync: bool,
 }
 
@@ -571,6 +564,7 @@ fn parse_method_json_owned(
                 | "remote_identifier_key"
                 | "release_on"
                 | "updates_viewport"
+                | "viewer_read"
                 | "require_explicit_scope"
                 | "requires_capabilities"
                 | "lua_unchecked"
@@ -692,7 +686,8 @@ fn parse_method_json_owned(
         },
         ReleaseOn::Callbacks,
     )?;
-    let updates_viewport = bool_attr(service, method, &table, "updates_viewport")?;
+    let (updates_viewport, viewer_read) =
+        (bool_attr(service, method, &table, "updates_viewport")?, bool_attr(service, method, &table, "viewer_read")?);
     let require_explicit_scope = bool_attr(service, method, &table, "require_explicit_scope")?;
     let lua_unchecked = bool_attr(service, method, &table, "lua_unchecked")?;
     let history_result = bool_attr(service, method, &table, "history_result")?;
@@ -758,6 +753,9 @@ fn parse_method_json_owned(
             service,
             format!("`{method}`: `updates_viewport = true` requires `expose = \"both\"` and `scope = \"session\"`"),
         ));
+    }
+    if viewer_read && !remote_flag {
+        return Err(error(service, format!("`{method}`: `viewer_read = true` requires `expose = \"both\"`")));
     }
     if require_explicit_scope && !(remote_flag && registration && scope == Scope::Host && !host_local) {
         return Err(error(
@@ -994,6 +992,7 @@ fn parse_method_json_owned(
         remote_identifier_key,
         release_on,
         updates_viewport,
+        viewer_read,
         require_explicit_scope,
         requires_capabilities,
         project_scoped: false,

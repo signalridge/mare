@@ -418,6 +418,7 @@ fn emit_static_contracts(parsed: &std::collections::BTreeMap<String, mare_kernel
             );
             let _ = writeln!(contracts_code, "                release_on: {release_on},");
             let _ = writeln!(contracts_code, "                updates_viewport: {},", m.updates_viewport);
+            let _ = writeln!(contracts_code, "                viewer_read: {},", m.viewer_read);
             let _ = writeln!(contracts_code, "                require_explicit_scope: {},", m.require_explicit_scope);
             let _ = writeln!(
                 contracts_code,

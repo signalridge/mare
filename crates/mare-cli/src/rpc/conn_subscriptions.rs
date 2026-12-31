@@ -179,36 +179,39 @@ impl Drop for PendingRegistrationDelivery {
 fn event_selected_for_config(
     tap_config: &Arc<std::sync::Mutex<J>>,
     event_log: &mare_kernel::EventLog,
-    primary: bool,
+    owner: bool,
+    viewer: bool,
     filter: &Arc<std::sync::RwLock<EventFilter>>,
     name: &str,
 ) -> bool {
     let cfg = tap_config.lock().unwrap_or_else(|e| e.into_inner());
-    let allowed = access::event_allowed_in(primary, &cfg, event_log, name);
+    let allowed = access::event_allowed_for_role(owner, viewer, &cfg, event_log, name);
     drop(cfg);
     allowed && filter.read().expect("event filter poisoned").wants(event_log, name)
 }
 
 pub(super) fn event_selected_for_rpc(
     host: &Arc<Host>,
-    primary: bool,
+    owner: bool,
+    viewer: bool,
     filter: &Arc<std::sync::RwLock<EventFilter>>,
     name: &str,
 ) -> bool {
     let tap_config = Arc::clone(&host.kernel.shared_config());
-    event_selected_for_config(&tap_config, host.kernel.event_log(), primary, filter, name)
+    event_selected_for_config(&tap_config, host.kernel.event_log(), owner, viewer, filter, name)
 }
 
 fn build_rpc_filter(
     host: &Arc<Host>,
-    primary: bool,
+    owner: bool,
+    viewer: bool,
     filter: Arc<std::sync::RwLock<EventFilter>>,
 ) -> mare_kernel::ReliableFilter {
     let tap_config = Arc::downgrade(&host.kernel.shared_config());
     let event_log = host.kernel.event_log().clone();
     Arc::new(move |name| {
         let tap_config = tap_config.upgrade()?;
-        event_selected_for_config(&tap_config, &event_log, primary, &filter, name).then_some(true)
+        event_selected_for_config(&tap_config, &event_log, owner, viewer, &filter, name).then_some(true)
     })
 }
 impl EventFilter {
@@ -243,11 +246,12 @@ impl Conn {
     ) -> Result<(proto::SubscribeMode, String, u64, PendingActivation), proto::RpcError> {
         let default_filter = update_default.then(|| event_filter.clone());
         let filter = Arc::new(std::sync::RwLock::new(event_filter));
-        let wants = build_rpc_filter(host, self.is_owner(), Arc::clone(&filter));
+        let wants = build_rpc_filter(host, self.is_owner(), self.is_viewer(), Arc::clone(&filter));
         let (outcome, snapshot) = if live_only {
             (host.kernel.subscribe_cursor(requested_epoch, last_seq, true, wants, Some(self.sub_wake.clone())), None)
         } else {
-            let retain_filter = |name: &str| event_selected_for_rpc(host, self.is_owner(), &filter, name);
+            let retain_filter =
+                |name: &str| event_selected_for_rpc(host, self.is_owner(), self.is_viewer(), &filter, name);
             let (extra, include_state, page_access) = self.baseline_access(host);
             host.kernel
                 .subscribe_with_baseline(

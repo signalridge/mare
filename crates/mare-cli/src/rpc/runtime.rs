@@ -36,6 +36,8 @@ impl RpcRuntime {
             peer_cleanup: RefCell::new(None),
             ext_layer_id: Cell::new(None),
             rekey_hook_id: Cell::new(None),
+            shell_sink_id: Cell::new(None),
+            on_viewers_changed: RefCell::new(None),
         });
         rpc.manager.orchestrator().set_project_cwd(&rpc.base_opts.borrow().cwd);
         rpc.manager.orchestrator().set_ext(Rc::new(session_ext::RpcSessionExt::new(Rc::downgrade(&rpc))));
@@ -85,7 +87,7 @@ impl RpcRuntime {
         }
     }
 
-    pub(super) async fn from_host(host: &Arc<Host>) -> Rc<Self> {
+    pub(crate) async fn from_host(host: &Arc<Host>) -> Rc<Self> {
         let manager = HostManager::new_single(host);
         let (ev_id, _) = host.kernel.event_log().session_identity();
         let ephemeral = ev_id.is_none()
@@ -158,7 +160,96 @@ impl RpcRuntime {
             peer_cleanup: RefCell::new(None),
             ext_layer_id: Cell::new(None),
             rekey_hook_id: Cell::new(None),
+            shell_sink_id: Cell::new(None),
+            on_viewers_changed: RefCell::new(None),
         });
+        if host.mode == mare_plugin::Mode::Tui {
+            mare_host::install_tui_mirror(host);
+            let weak_rpc = Rc::downgrade(&rpc);
+            let weak_host = Arc::downgrade(host);
+            let sink_id = host.shell.add_broadcast_sink(Box::new(move |msg| {
+                let (Some(rpc), Some(host)) = (weak_rpc.upgrade(), weak_host.upgrade()) else { return };
+                match msg {
+                    mare_host::ShellBroadcast::Notify { session_id, text, level, id } => {
+                        rpc.broadcast_ui(
+                            &host,
+                            methods::UI_NOTIFY,
+                            serde_json::to_value(proto::UiNotifyParams { session_id, text, level: Some(level), id })
+                                .unwrap_or(J::Null),
+                        );
+                    }
+                    mare_host::ShellBroadcast::SetEditor { session_id, text, keep_draft, prepend, state } => {
+                        rpc.broadcast_ui(
+                            &host,
+                            methods::UI_SET_EDITOR,
+                            serde_json::to_value(proto::UiSetEditorParams {
+                                session_id: session_id.clone(),
+                                text,
+                                keep_draft,
+                                prepend,
+                            })
+                            .unwrap_or(J::Null),
+                        );
+                        rpc.broadcast_editor_state(session_id.as_deref().unwrap_or(""), &host, &state);
+                    }
+                    mare_host::ShellBroadcast::EditorHint { session_id, text } => {
+                        rpc.broadcast_ui(
+                            &host,
+                            methods::UI_EDITOR_HINT,
+                            serde_json::to_value(proto::UiEditorHintParams { session_id, text }).unwrap_or(J::Null),
+                        );
+                    }
+                    mare_host::ShellBroadcast::EditorConfig(params) => {
+                        rpc.broadcast_ui(
+                            &host,
+                            methods::UI_EDITOR_CONFIG,
+                            serde_json::to_value(params).unwrap_or(J::Null),
+                        );
+                    }
+                    mare_host::ShellBroadcast::Widget(params) => {
+                        let sid = params.session_id.clone().unwrap_or_default();
+                        let comp = format!("widget:{}", params.widget_id);
+                        rpc.broadcast_component(
+                            &sid,
+                            &host,
+                            Some(methods::UI_WIDGET),
+                            &comp,
+                            serde_json::to_value(params).unwrap_or(J::Null),
+                        );
+                    }
+                    mare_host::ShellBroadcast::Status(params) => {
+                        let sid = params.session_id.clone().unwrap_or_default();
+                        rpc.broadcast_component(
+                            &sid,
+                            &host,
+                            Some(methods::UI_STATUS),
+                            "status",
+                            serde_json::to_value(params).unwrap_or(J::Null),
+                        );
+                    }
+                    mare_host::ShellBroadcast::Working { session_id, label, detail, background } => {
+                        let sid = session_id.unwrap_or_default();
+                        rpc.broadcast_takeover(
+                            &sid,
+                            &host,
+                            "working",
+                            json!({ "label": label, "detail": detail, "background": background }),
+                        );
+                    }
+                    mare_host::ShellBroadcast::Overlay(params) => {
+                        let sid = params.session_id.clone().unwrap_or_default();
+                        rpc.broadcast_component(
+                            &sid,
+                            &host,
+                            Some(methods::UI_OVERLAY),
+                            "overlay",
+                            serde_json::to_value(params).unwrap_or(J::Null),
+                        );
+                    }
+                }
+            }));
+            rpc.shell_sink_id.set(Some(sink_id));
+        }
         rpc.manager.orchestrator().set_project_cwd(&rpc.base_opts.borrow().cwd);
         let layer_id =
             rpc.manager.orchestrator().push_ext(Rc::new(session_ext::RpcSessionExt::new(Rc::downgrade(&rpc))));
@@ -385,6 +476,30 @@ impl RpcRuntime {
 
     pub(crate) fn active_peer_host(&self) -> Option<Arc<Host>> {
         self.anchor_session().ok().map(|rt| rt.host.clone()).or_else(|| self.anchor_host())
+    }
+
+    pub(crate) fn set_on_viewers_changed(&self, f: Option<ViewersChangedFn>) {
+        *self.on_viewers_changed.borrow_mut() = f;
+    }
+
+    pub(crate) fn viewer_count(&self) -> usize {
+        self.connections
+            .borrow()
+            .values()
+            .filter_map(Weak::upgrade)
+            .filter(|c| {
+                c.is_viewer()
+                    && !c.closed.get()
+                    && self.attached_host.as_ref().is_some_and(|h| h.shell.is_attached(c.id))
+            })
+            .count()
+    }
+
+    pub(super) fn notify_viewers_changed(&self) {
+        let count = self.viewer_count();
+        if let Some(cb) = self.on_viewers_changed.borrow().as_ref() {
+            cb(count);
+        }
     }
 
     pub(super) fn broadcast_ui_for(&self, host: &Host, method: &str, component: Option<&str>, params: J) {

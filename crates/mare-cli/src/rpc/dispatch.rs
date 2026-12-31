@@ -88,7 +88,7 @@ impl RpcTrace {
             target: "mare::rpc",
             phase = "start",
             conn_id = conn.id.0,
-            role = if conn.is_owner() { "owner" } else { "peer" },
+            role = if conn.is_owner() { "owner" } else if conn.is_viewer() { "viewer" } else { "peer" },
             remote = conn.is_remote_transport(),
             request_id = %request_id,
             method = %method,

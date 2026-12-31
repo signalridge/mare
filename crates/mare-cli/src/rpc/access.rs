@@ -42,6 +42,7 @@ pub(super) enum Op<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DenyReason {
     PeerNotAllowed,
+    ViewerReadOnly,
     PrimaryOnly,
     LocalTransportRequired,
     EventsFilterRestricted,
@@ -65,6 +66,10 @@ impl Decision {
     pub(super) fn into_protocol_error(self, method: &str) -> Result<(), proto::RpcError> {
         match self {
             Self::Allow => Ok(()),
+            Self::Deny(DenyReason::ViewerReadOnly) => Err(proto::RpcError::coded(
+                "denied",
+                format!("`{method}` is not allowed in view-only mode (this session is controlled by the terminal)"),
+            )),
             Self::Deny(_) => Err(proto::RpcError::core(
                 proto::ErrorCode::MethodNotFound,
                 format!(
@@ -77,6 +82,12 @@ impl Decision {
     pub(super) fn into_service_error(self, service: &str, method: &str) -> Result<(), proto::RpcError> {
         match self {
             Self::Allow => Ok(()),
+            Self::Deny(DenyReason::ViewerReadOnly) => Err(proto::RpcError::coded(
+                "denied",
+                format!(
+                    "`{service}.{method}` is not allowed in view-only mode (this session is controlled by the terminal)"
+                ),
+            )),
             Self::Deny(_) => {
                 Err(proto::RpcError::coded("denied", format!("`{service}.{method}` is not allowed on this connection")))
             }
@@ -116,6 +127,10 @@ impl Decision {
             Self::Deny(DenyReason::PeerHookEventNotPublic) => {
                 Err(proto::RpcError::coded("denied", format!("not a public event for a peer hook: {op_label}")))
             }
+            Self::Deny(DenyReason::ViewerReadOnly) => Err(proto::RpcError::coded(
+                "denied",
+                format!("{op_label} is not allowed in view-only mode (this session is controlled by the terminal)"),
+            )),
             Self::Deny(_) => {
                 Err(proto::RpcError::coded("denied", format!("`{op_label}` is not allowed on this connection")))
             }
@@ -175,6 +190,9 @@ pub(super) fn baseline_page_allowed_in(primary: bool, cfg: &serde_json::Value) -
 }
 
 pub(super) fn baseline_page_access(conn: &Conn, host: &Host) -> Option<mare_kernel::BaselineAccess> {
+    if conn.is_viewer() {
+        return Some(Arc::new(|_: &J| true) as mare_kernel::BaselineAccess);
+    }
     let primary = conn.is_owner();
     let allowed = primary || with_shared_config(host, |cfg| baseline_page_allowed_in(false, cfg));
     allowed
@@ -202,8 +220,51 @@ pub(super) fn event_allowed_in(
             && (events_stream_allowed_in(false, cfg) || PEER_DEFAULT_EVENTS.contains(&name)))
 }
 
+/// Event stream check distinguishing owners (all events), viewers (external events), and peers.
+pub(super) fn event_allowed_for_role(
+    owner: bool,
+    viewer: bool,
+    cfg: &serde_json::Value,
+    event_log: &mare_kernel::EventLog,
+    name: &str,
+) -> bool {
+    if viewer { event_log.is_external_event(name) } else { event_allowed_in(owner, cfg, event_log, name) }
+}
+
 /// Single authorization decision point for every RPC operation on `conn` targeting `host`.
 pub(super) fn authorize(conn: &Conn, host: &Host, op: Op<'_>) -> Decision {
+    if conn.is_viewer() {
+        return match op {
+            Op::Protocol(method) => {
+                if viewer::is_viewer_protocol_allowed(method) {
+                    Decision::Allow
+                } else {
+                    Decision::Deny(DenyReason::ViewerReadOnly)
+                }
+            }
+            Op::Contract { service, method } | Op::ContractMeta { service, method, .. } => {
+                if host.kernel.service_method(service, method).is_some_and(|spec| spec.viewer_read) {
+                    Decision::Allow
+                } else {
+                    Decision::Deny(DenyReason::ViewerReadOnly)
+                }
+            }
+            Op::EventsStream | Op::EventsSubscribe { .. } => Decision::Allow,
+            Op::Event(name) => {
+                if host.kernel.event_log().is_external_event(name) {
+                    Decision::Allow
+                } else {
+                    Decision::Deny(DenyReason::EventNotAllowed)
+                }
+            }
+            Op::GlobalScope
+            | Op::GlobalRegistrations
+            | Op::Answerer
+            | Op::ImagePath
+            | Op::HookActive { .. }
+            | Op::HookEvent(_) => Decision::Deny(DenyReason::ViewerReadOnly),
+        };
+    }
     match op {
         Op::Protocol(method) => {
             if conn.is_owner() {
