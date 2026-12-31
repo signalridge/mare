@@ -33,6 +33,8 @@ pub struct EditorStateSnapshot {
     pub revision: u64,
     pub images: Vec<serde_json::Value>,
     pub image_markers: Vec<serde_json::Value>,
+    /// The input is in shell mode (`!`).
+    pub shell_mode: bool,
 }
 
 /// Synchronous mutation requested by `mare.ui` editor manipulation APIs.

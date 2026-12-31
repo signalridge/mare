@@ -257,7 +257,7 @@ pub(super) async fn handle_ui_attach(
     {
         let cursor = mare_shared::ui::cursor_byte_offset(&snap.text, snap.cursor);
         let markers = snap.image_markers.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-        rt.host.shell.sync_editor_state(Some(&rt.session_id), snap.text, cursor, false, markers);
+        rt.host.shell.sync_editor_state(Some(&rt.session_id), snap.text, cursor, snap.shell_mode, markers);
     }
     let (accepted_takeover, snapshot) = rt.host.shell.attach(att, Some(&rt.session_id));
     rt.host.ui.set_shell_viewers(!rt.host.shell.attached_conns().is_empty());

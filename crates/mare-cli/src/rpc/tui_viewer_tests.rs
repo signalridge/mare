@@ -719,6 +719,20 @@ async fn tui_web_off_during_on_and_editor_sync_stay_truthful() {
                 assert!(tokio::time::Instant::now() < deadline, "did not see live editor_state update");
             }
 
+            // A viewer that attaches while the terminal is in shell mode is told so.
+            for _ in "edited!".chars() {
+                vt.key(KeyEvent::new(KeyCode::Backspace, Modifiers::NONE));
+            }
+            vt.type_str("!ls");
+            vt.frame().await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"ui.attach","params":{"session_id":sid,"responder":false}}),
+            )
+            .await;
+            let att = read_reply(&mut cr, 3).await;
+            assert_eq!(att["result"]["snapshot"]["editor_state"]["shell_mode"], true, "{att}");
+
             close_client(cr, cw, task).await;
             vt.shutdown().await;
         })
