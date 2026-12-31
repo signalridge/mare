@@ -860,6 +860,12 @@ impl Drop for Tree {
         // process identity) a pid may already name another process
         if id.tree_alive() {
             id.signal_tree(Signal::Kill);
+            // Only unregister once exit is confirmed: `TerminateJobObject` and `SIGKILL` are
+            // asynchronous, so keeping a still-live owned tree registered lets `end_all_graceful`
+            // wait until the OS finishes ending it instead of returning while its cwd is held open.
+            if self.owner.is_some() {
+                return;
+            }
         }
         track_identity(&id, false);
         if let Some(o) = &self.owner {
