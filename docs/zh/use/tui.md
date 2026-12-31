@@ -148,6 +148,7 @@ mare.plugin("file-ref", { max_bytes = 200 * 1024 })
 | `PageUp` / `PageDown`、`Shift+PageUp` / `Shift+PageDown` | 将对话滚动一页。 |
 | `Ctrl+Home` / `Ctrl+End`、`Alt+<` / `Alt+>` | 顶部 / 底部。 |
 | `Ctrl+Up` / `Ctrl+Down`、`Ctrl+Shift+Up` / `Ctrl+Shift+Down` | 跳转到上一条 / 下一条提示词。 |
+| `F4` | 聚焦工具和思考块（`Up`/`Down` 或 `Tab`/`Shift+Tab` 移动，`Enter`/`Space` 展开/收起，`Esc`/`F4` 离开；其他任意键会回到编辑器输入）。 |
 
 比窗口更宽的代码行会折到下一行显示，而不是被截断。最后一列始终预留给滚动条，对话超出视口高度时显示滑块；拖动滑块，或点击轨道任意位置让滑块居中到该行。鼠标滚轮滚动对话。按住左键拖动可选中文本，松开即复制到剪贴板（通过 SSH 时使用 OSC 52）。屏幕上折行的一行会作为一整行复制。拖动到对话的首行或末行会滚动对话，按住左键时滚轮也会滚动对话，因此选区可以超过一屏。向上滚动后，新的输出不会移动视图，底行会出现一个标签（`↓ Back to bottom`，有新内容到达后变为 `↓ New output`），表示你没有在跟随输出；点击它或按 `Ctrl+End` 回到底部。
 

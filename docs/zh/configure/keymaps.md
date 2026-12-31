@@ -71,6 +71,7 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 | `input` | `input` → `text` | `mare.ui.input` 文本输入弹窗（行编辑按键回落到 `text`）。 |
 | `transcript` | `transcript` → `global` | 对话记录浮层（`Ctrl+T`）以及插件打开的视图，例如子智能体的视图。 |
 | `transcript.search` | `transcript.search` → `transcript` → `global` | 在记录视图中输入 `/` 搜索词时生效（可打印字符先追加进搜索词，再查 `transcript` 和 `global`）。 |
+| `blocks` | `blocks` → `global` | 全屏对话记录中的块获得键盘焦点时生效（`F4`）。其他任意按键会离开焦点并交回编辑器。 |
 | `select` | `select` | 选择弹窗（`mare.ui.select`），支持按键序列；激活搜索时在插件额外 `keys` 之后依次查 `select.search` → `text` → `select`。 |
 | `select.vim` | `select.vim` → `select` | 在 `vim = true` 的选择弹窗且未输入搜索时生效。 |
 | `select.search` | `select.search` → `text` → `select` | 在选择弹窗中输入 `/` 搜索词时生效（在插件额外 `keys` 之后，单行 `text` 动作优先于 `select`）。 |
@@ -129,6 +130,7 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 | `transcript` | 打开对话记录浮层。 |
 | `transcript.prev_prompt` | 跳转到上一条提示词（仅全屏）。 |
 | `transcript.next_prompt` | 跳转到下一条提示词（仅全屏）。 |
+| `transcript.focus_blocks` | 用键盘聚焦可展开的对话记录块（仅全屏）。 |
 | `toggle-expand` | 在紧凑和展开的工具输出之间切换。 |
 | `steer` | 把输入送入正在运行的这一轮。 |
 | `follow-up` | 把输入排队，在当前一轮之后运行。 |
@@ -148,6 +150,8 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 在 `input` 上下文下，对话框动作有 `input.accept`（确认输入文本）和 `input.cancel`（以 `cancelled` 取消）。
 
 在 `transcript` 上下文下，动作有 `view.close`、`view.back`、`view.up`、`view.down`、`view.page_up`、`view.page_down`、`view.top`、`view.bottom`、`view.search`、`view.copy`、`view.next_match`、`view.prev_match`、`view.prev_prompt` 和 `view.next_prompt`。
+
+在 `blocks` 上下文下（仅全屏，不继承 `transcript`），动作有 `blocks.prev`（`<Up>`、`<S-Tab>`）、`blocks.next`（`<Down>`、`<Tab>`）、`blocks.toggle`（`<CR>`、`<Space>`）和 `blocks.leave`（`<Esc>`、`<F4>`）。其他任意按键会离开焦点并交回编辑器。
 
 模态上下文的动作及默认按键（由 `keymap-default` 注册）：
 - `select`（`select.vim` 补充 `k`/`j`/`g`/`<S-g>`/`l`/`h`，`select.approval` 在 `<C-t>` 绑定 `select.transcript`）：`select.up`（`<Up>`）、`select.down`（`<Down>`）、`select.page_up`（`<PageUp>`）、`select.page_down`（`<PageDown>`）、`select.top`（`<Home>`）、`select.bottom`（`<End>`）、`select.accept`（`<CR>`）、`select.back`（`<Esc>`）、`select.search`（`/`）、`select.tab_next`（`<Tab>`、`<Right>`、`]`）、`select.tab_prev`（`<S-Tab>`、`<Left>`、`[`）、`select.help`（`?`）、`select.preview_up`/`down`/`page_up`/`page_down`/`top`/`bottom`（`<S-Up>`/`<S-Down>`/`<S-PageUp>`/`<S-PageDown>`/`<S-Home>`/`<S-End>`）、`select.body_up`/`down`/`page_up`/`page_down`/`top`/`bottom`（`<C-Up>`/`<C-Down>`/`<C-PageUp>`/`<C-PageDown>`/`<C-Home>`/`<C-End>`）。
@@ -263,6 +267,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor` | `↓` | `tasks.focus_down` | `!completion_open` | enter below-editor task dock from bottom edge of editor |
 | `editor` | `Enter` | `editor.submit` |  | send the input |
 | `editor` | `Esc` | `interrupt` |  | interrupt the agent · twice when idle: rewind picker (/undo) |
+| `editor` | `F4` | `transcript.focus_blocks` |  | focus transcript blocks |
 | `editor` | `←` | `agents` | `editor_empty` | sub-agents and other sessions (/agents) |
 | `editor` | `PageDown` | `transcript.page_down` |  | scroll transcript down a page |
 | `editor` | `PageUp` | `transcript.page_up` |  | scroll transcript up a page |
@@ -451,6 +456,14 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `info` | `PageUp` | `info.page_up` |  | scroll page up |
 | `info` | `Space` | `info.page_down` |  | scroll page down |
 | `info` | `↑` | `info.up` |  | scroll up |
+| `blocks` | `↓` | `blocks.next` |  | focus the next expandable block |
+| `blocks` | `Enter` | `blocks.toggle` |  | open or close the focused block |
+| `blocks` | `Esc` | `blocks.leave` |  | leave block focus |
+| `blocks` | `F4` | `blocks.leave` |  | leave block focus |
+| `blocks` | `Shift+Tab` | `blocks.prev` |  | focus the previous expandable block |
+| `blocks` | `Space` | `blocks.toggle` |  | open or close the focused block |
+| `blocks` | `Tab` | `blocks.next` |  | focus the next expandable block |
+| `blocks` | `↑` | `blocks.prev` |  | focus the previous expandable block |
 | `editor.completion` | `PageDown` | `completion.page_down` |  | page down |
 | `editor.completion` | `PageUp` | `completion.page_up` |  | page up |
 | `editor.side` | `Ctrl+D` | `conversations.back` | `editor_empty`, `!completion_open` | close the side conversation and return |

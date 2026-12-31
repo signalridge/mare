@@ -2541,10 +2541,10 @@ async fn reload_rollback_preserves_plugin_and_setup_keys_and_enforces_priority_w
             local m_fwd = check_mask_prio(true)
             local m_rev = check_mask_prio(false)
 
-            -- P1.2: active child subcontext `editor.sub/F4` collides with `editor/F4 g`
+            -- P1.2: active child subcontext `editor.sub/F2` collides with `editor/F2 g`
             local sub = mare.keymap.context("editor.sub", { parent = "editor", active = true })
-            local h_ed = mare.keymap.set("editor", "<F4> g", "pa.c1")
-            local ok_sub_col = pcall(mare.keymap.set, "editor.sub", "<F4>", "pa.c2")
+            local h_ed = mare.keymap.set("editor", "<F2> g", "pa.c1")
+            local ok_sub_col = pcall(mare.keymap.set, "editor.sub", "<F2>", "pa.c2")
             h_ed:remove(); sub:remove()
 
             -- P1.7: user priority-0 (bound in init.lua above) sorts before plugin priority-100 in list(),
